@@ -675,6 +675,61 @@ def test_progress_manager():
     print("[PASS] test_progress_manager passed.")
 
 
+def test_opengl_and_preview_renderer():
+    """Verify OpenGLOffscreenRenderer hardware Z-buffering and PreviewRenderer integration."""
+    import dearpygui.dearpygui as dpg
+    from utils.gl_preview import OpenGLOffscreenRenderer, HAS_OPENGL
+    from utils.preview import PreviewRenderer
+    from utils.camera import FlyingCamera
+    from utils.primitives import BoxModel, CylinderModel
+    from utils.object import ObjectGroup
+
+    assert HAS_OPENGL is True, "PyOpenGL and glfw should be available"
+
+    cam = FlyingCamera()
+    box = BoxModel(length=10.0, width=10.0, height=10.0)
+    cyl = CylinderModel(radius=5.0, height=12.0)
+    group = ObjectGroup("TestComposite", [box, cyl])
+
+    # 1. Direct OpenGLOffscreenRenderer tests
+    gl_ren = OpenGLOffscreenRenderer(width=320, height=240)
+    assert gl_ren.width == 320
+    assert gl_ren.height == 240
+
+    for mode in ["Shaded + Wireframe", "Shaded", "Wireframe"]:
+        pixels = gl_ren.render(cam, group, render_mode=mode)
+        assert isinstance(pixels, np.ndarray)
+        assert pixels.dtype == np.float32
+        assert len(pixels) == 320 * 240 * 4
+
+    gl_ren.resize(400, 300)
+    assert gl_ren.width == 400
+    assert gl_ren.height == 300
+    pixels_resized = gl_ren.render(cam, box)
+    assert len(pixels_resized) == 400 * 300 * 4
+
+    gl_ren.cleanup()
+    assert gl_ren.window is None
+
+    # 2. PreviewRenderer mode switching with DPG context
+    dpg.create_context()
+    try:
+        renderer = PreviewRenderer(width=300, height=200)
+        assert renderer.use_opengl is True
+        assert renderer.gl_renderer is not None
+
+        renderer.set_use_opengl(False)
+        assert renderer.use_opengl is False
+
+        renderer.set_use_opengl(True)
+        assert renderer.use_opengl is True
+
+        renderer.cleanup()
+    finally:
+        dpg.destroy_context()
+    print("[PASS] test_opengl_and_preview_renderer passed.")
+
+
 if __name__ == "__main__":
     test_box_model_geometry_and_sdf()
     test_sphere_model_geometry_and_sdf()
@@ -693,4 +748,5 @@ if __name__ == "__main__":
     test_progress_manager()
     test_stl_helper_all_primitives()
     test_flying_camera()
+    test_opengl_and_preview_renderer()
     print("\nAll unit tests passed successfully!")

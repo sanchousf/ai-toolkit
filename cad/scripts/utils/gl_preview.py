@@ -1,0 +1,451 @@
+"""
+Hardware-Accelerated OpenGL Offscreen Renderer for 3D CAD & Scene Viewports.
+Uses an offscreen GLFW context with dedicated Framebuffer Object (FBO),
+hardware depth testing (Z-buffer), polygon offsets for CAD-style shaded wireframe,
+and dynamic DPG raw texture streaming.
+"""
+
+from __future__ import annotations
+import math
+import time
+import threading
+from typing import Optional, Tuple, List, Dict, Any
+import numpy as np
+
+try:
+    import glfw
+    from OpenGL.GL import *
+    from OpenGL.GLU import *
+    HAS_OPENGL = True
+except ImportError:
+    HAS_OPENGL = False
+
+
+class OpenGLOffscreenRenderer:
+    """
+    Offscreen OpenGL Renderer using GLFW and PyOpenGL Framebuffer Objects (FBO).
+    Renders 3D meshes with true per-pixel depth testing (Z-buffer),
+    directional lighting, and CAD wireframe overlay.
+    """
+
+    def __init__(self, width: int = 760, height: int = 600):
+        if not HAS_OPENGL:
+            raise RuntimeError("PyOpenGL and glfw must be installed for OpenGLOffscreenRenderer")
+
+        self.width: int = max(10, width)
+        self.height: int = max(10, height)
+        self.window = None
+        self.fbo = None
+        self.color_tex = None
+        self.depth_rbo = None
+        self._lock = threading.Lock()
+
+        self._init_gl()
+
+        # Cached mesh geometry arrays for high-performance zero-copy rendering
+        self._cached_model_ref: Optional[Any] = None
+        self._unrolled_verts: Optional[np.ndarray] = None
+        self._fill_colors: Optional[np.ndarray] = None
+        self._wire_colors: Optional[np.ndarray] = None
+        self._pure_wire_colors: Optional[np.ndarray] = None
+        self._vertex_count: int = 0
+        self._pixel_buffer: Optional[np.ndarray] = np.empty((self.height, self.width, 4), dtype=np.float32)
+
+    def _init_gl(self) -> None:
+        """Initialize GLFW dummy context and create offscreen Framebuffer Object (FBO)."""
+        if not glfw.init():
+            raise RuntimeError("Failed to initialize GLFW")
+
+        glfw.window_hint(glfw.VISIBLE, glfw.FALSE)
+        glfw.window_hint(glfw.DEPTH_BITS, 24)
+        glfw.window_hint(glfw.DOUBLEBUFFER, glfw.FALSE)
+
+        # Create a 1x1 dummy hidden window to host the WGL context
+        self.window = glfw.create_window(1, 1, "OffscreenViewport", None, None)
+        if not self.window:
+            raise RuntimeError("Failed to create offscreen GLFW dummy window")
+
+        glfw.make_context_current(self.window)
+
+        # Setup standard OpenGL state
+        glEnable(GL_DEPTH_TEST)
+        glDepthFunc(GL_LEQUAL)
+        glEnable(GL_BLEND)
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+        try:
+            glEnable(GL_LINE_SMOOTH)
+            glHint(GL_LINE_SMOOTH_HINT, GL_NICEST)
+        except Exception:
+            pass
+
+        # Create Framebuffer Object (FBO)
+        self.fbo = glGenFramebuffers(1)
+        glBindFramebuffer(GL_FRAMEBUFFER, self.fbo)
+
+        # Create Color Texture
+        self.color_tex = glGenTextures(1)
+        glBindTexture(GL_TEXTURE_2D, self.color_tex)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, self.width, self.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, None)
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, self.color_tex, 0)
+
+        # Create Depth Renderbuffer (24-bit depth for accurate per-pixel Z-buffering)
+        self.depth_rbo = glGenRenderbuffers(1)
+        glBindRenderbuffer(GL_RENDERBUFFER, self.depth_rbo)
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, self.width, self.height)
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, self.depth_rbo)
+
+        status = glCheckFramebufferStatus(GL_FRAMEBUFFER)
+        if status != GL_FRAMEBUFFER_COMPLETE:
+            raise RuntimeError(f"FBO initialization failed with status: {status}")
+
+        glBindFramebuffer(GL_FRAMEBUFFER, 0)
+
+    def resize(self, width: int, height: int) -> None:
+        """Resize the offscreen Framebuffer Object (FBO) attachments."""
+        new_w = max(10, width)
+        new_h = max(10, height)
+        if new_w == self.width and new_h == self.height:
+            return
+
+        with self._lock:
+            self.width = new_w
+            self.height = new_h
+            if self.window and self.fbo:
+                try:
+                    glfw.make_context_current(self.window)
+                    glBindFramebuffer(GL_FRAMEBUFFER, self.fbo)
+
+                    # Resize color texture
+                    glBindTexture(GL_TEXTURE_2D, self.color_tex)
+                    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, self.width, self.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, None)
+
+                    # Resize depth renderbuffer
+                    glBindRenderbuffer(GL_RENDERBUFFER, self.depth_rbo)
+                    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, self.width, self.height)
+
+                    self._pixel_buffer = np.empty((self.height, self.width, 4), dtype=np.float32)
+                    glBindFramebuffer(GL_FRAMEBUFFER, 0)
+                except Exception as e:
+                    print(f"[WARN] OpenGL FBO resize error: {e}")
+
+    def invalidate_geometry(self) -> None:
+        """Clear cached geometry to force recomputation on next render."""
+        with self._lock:
+            self._cached_model_ref = None
+            self._unrolled_verts = None
+            self._fill_colors = None
+            self._wire_colors = None
+            self._pure_wire_colors = None
+            self._vertex_count = 0
+
+    def update_geometry(
+        self,
+        model: Any,
+        light_dir: np.ndarray,
+        ambient: float = 0.35,
+        diffuse: float = 0.65
+    ) -> None:
+        """
+        Prepare unrolled vertices and per-face shaded colors.
+        Runs only when model geometry changes, avoiding per-frame CPU overhead during camera orbit.
+        """
+        if model is None:
+            self.invalidate_geometry()
+            return
+
+        try:
+            verts = model.vertices
+            faces = model.faces
+            normals = model.normals
+            face_colors = getattr(model, "face_colors", None)
+        except Exception:
+            self.invalidate_geometry()
+            return
+
+        if verts is None or faces is None or len(verts) == 0 or len(faces) == 0:
+            self.invalidate_geometry()
+            return
+
+        num_verts = len(verts)
+        if faces.size == 0 or np.max(faces) >= num_verts or np.min(faces) < 0:
+            self.invalidate_geometry()
+            return
+
+        self._cached_model_ref = model
+
+        # 1. Unroll vertices into contiguous (M * 3, 3) triangles
+        unrolled = verts[faces].reshape(-1, 3).astype(np.float32)
+        self._unrolled_verts = np.ascontiguousarray(unrolled)
+        self._vertex_count = len(self._unrolled_verts)
+
+        # 2. Compute Directional Lighting per face
+        n_faces = len(faces)
+        if normals is not None and len(normals) == n_faces:
+            dot_n = np.clip(np.dot(normals, light_dir), 0.0, 1.0)
+            intensities = (ambient + diffuse * dot_n).astype(np.float32)
+        else:
+            intensities = np.full(n_faces, 0.7, dtype=np.float32)
+
+        # 3. Base Colors (per-face or uniform model color)
+        if face_colors is not None and len(face_colors) == n_faces:
+            base_rgb = (face_colors[:, :3] / 255.0).astype(np.float32)
+            base_a = (face_colors[:, 3] / 255.0).astype(np.float32)
+        else:
+            c = getattr(model, "color", (180, 190, 205, 255))
+            base_rgb = np.tile(np.array(c[:3], dtype=np.float32) / 255.0, (n_faces, 1))
+            base_a = np.full(n_faces, c[3] / 255.0, dtype=np.float32)
+
+        # 4. Filled Shaded Colors: (n_faces, 4) -> unrolled to (n_faces * 3, 4)
+        shaded_rgb = np.clip(base_rgb * intensities[:, None], 0.0, 1.0)
+        shaded_rgba = np.column_stack([shaded_rgb, base_a]).astype(np.float32)
+        fill_cols = np.repeat(shaded_rgba, 3, axis=0)
+        self._fill_colors = np.ascontiguousarray(fill_cols)
+
+        # 5. Wireframe Accent Colors (CAD style slightly brighter edge)
+        wire_rgb = np.clip(shaded_rgb + (45.0 / 255.0), 0.0, 1.0)
+        wire_rgba = np.column_stack([wire_rgb, np.ones(n_faces, dtype=np.float32)])
+        wire_cols = np.repeat(wire_rgba, 3, axis=0)
+        self._wire_colors = np.ascontiguousarray(wire_cols)
+
+        # 6. Pure Wireframe Mode Color (bright cyan)
+        pure_col = np.array([80.0 / 255.0, 200.0 / 255.0, 255.0 / 255.0, 1.0], dtype=np.float32)
+        pure_cols = np.tile(pure_col, (self._vertex_count, 1))
+        self._pure_wire_colors = np.ascontiguousarray(pure_cols)
+
+    def draw_grid(self, size: float = 220.0, step: float = 20.0) -> None:
+        """
+        Draw ground plane build plate grid at Z=0.
+        Tested against depth buffer with depth writing disabled so it does not occlude models.
+        """
+        half = size / 2.0
+        grid_col = (55 / 255.0, 65 / 255.0, 80 / 255.0, 130 / 255.0)
+        center_col = (100 / 255.0, 130 / 255.0, 170 / 255.0, 220 / 255.0)
+
+        glDepthMask(GL_FALSE)
+        glLineWidth(1.0)
+        glBegin(GL_LINES)
+        for val in np.arange(-half, half + 0.1, step):
+            # Line parallel to Y
+            c = center_col if abs(val) < 1e-4 else grid_col
+            glColor4f(*c)
+            glVertex3f(val, -half, 0.0)
+            glVertex3f(val, half, 0.0)
+
+            # Line parallel to X
+            glVertex3f(-half, val, 0.0)
+            glVertex3f(half, val, 0.0)
+        glEnd()
+        glDepthMask(GL_TRUE)
+
+    def draw_axes(self, length: float = 35.0) -> None:
+        """Draw RGB coordinate axes at (0,0,0) in 3D: +X (Red), +Y (Green), +Z (Blue)."""
+        glLineWidth(2.5)
+        glBegin(GL_LINES)
+        # +X (Red)
+        glColor4f(240 / 255.0, 70 / 255.0, 70 / 255.0, 1.0)
+        glVertex3f(0.0, 0.0, 0.0)
+        glVertex3f(length, 0.0, 0.0)
+
+        # +Y (Green)
+        glColor4f(70 / 255.0, 220 / 255.0, 70 / 255.0, 1.0)
+        glVertex3f(0.0, 0.0, 0.0)
+        glVertex3f(0.0, length, 0.0)
+
+        # +Z (Blue)
+        glColor4f(70 / 255.0, 140 / 255.0, 255 / 255.0, 1.0)
+        glVertex3f(0.0, 0.0, 0.0)
+        glVertex3f(0.0, 0.0, length)
+        glEnd()
+
+    def draw_bounding_box(self, model: Any) -> None:
+        """Draw 3D bounding box wireframe around active model."""
+        if model is None:
+            return
+        try:
+            bbox = model.bounding_box
+        except Exception:
+            return
+        if bbox is None:
+            return
+        min_p, max_p, _ = bbox
+        if min_p is None or max_p is None or np.any(np.isnan(min_p)) or np.any(np.isnan(max_p)):
+            return
+        if np.all(min_p == 0) and np.all(max_p == 0):
+            return
+
+        corners = [
+            (min_p[0], min_p[1], min_p[2]),
+            (max_p[0], min_p[1], min_p[2]),
+            (max_p[0], max_p[1], min_p[2]),
+            (min_p[0], max_p[1], min_p[2]),
+            (min_p[0], min_p[1], max_p[2]),
+            (max_p[0], min_p[1], max_p[2]),
+            (max_p[0], max_p[1], max_p[2]),
+            (min_p[0], max_p[1], max_p[2]),
+        ]
+
+        edges = [
+            (0, 1), (1, 2), (2, 3), (3, 0),
+            (4, 5), (5, 6), (6, 7), (7, 4),
+            (0, 4), (1, 5), (2, 6), (3, 7)
+        ]
+
+        glLineWidth(1.0)
+        glColor4f(240 / 255.0, 180 / 255.0, 50 / 255.0, 120 / 255.0)
+        glBegin(GL_LINES)
+        for i0, i1 in edges:
+            glVertex3fv(corners[i0])
+            glVertex3fv(corners[i1])
+        glEnd()
+
+    def render(
+        self,
+        camera: Any,
+        model: Optional[Any],
+        render_mode: str = "Shaded + Wireframe",
+        show_grid: bool = True,
+        show_axes: bool = True,
+        show_bbox: bool = True,
+        backface_culling: bool = True,
+        light_dir: Optional[np.ndarray] = None,
+        ambient: float = 0.35,
+        diffuse: float = 0.65
+    ) -> Optional[np.ndarray]:
+        """
+        Render full 3D scene using OpenGL FBO with hardware Z-buffering and return RGBA float32 array.
+        """
+        if not self.window or not self.fbo:
+            return None
+
+        with self._lock:
+            try:
+                glfw.make_context_current(self.window)
+                glBindFramebuffer(GL_FRAMEBUFFER, self.fbo)
+                glViewport(0, 0, self.width, self.height)
+
+                # Clear color & depth buffers (Dark theme CAD background: rgb(22, 25, 32))
+                glClearColor(22 / 255.0, 25 / 255.0, 32 / 255.0, 1.0)
+                glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
+
+                # 1. Perspective Projection Matrix
+                glMatrixMode(GL_PROJECTION)
+                glLoadIdentity()
+                aspect = max(0.1, self.width / max(1.0, self.height))
+                gluPerspective(camera.fov_degrees, aspect, camera.near_clip, camera.far_clip)
+
+                # 2. Camera View / Modelview Matrix
+                glMatrixMode(GL_MODELVIEW)
+                glLoadIdentity()
+                gluLookAt(
+                    camera.eye[0], camera.eye[1], camera.eye[2],
+                    camera.target[0], camera.target[1], camera.target[2],
+                    camera.up[0], camera.up[1], camera.up[2]
+                )
+
+                # 3. Render 3D Model with Z-Buffer
+                if model is not None:
+                    # Check if geometry cache needs update
+                    if self._cached_model_ref is not model or self._unrolled_verts is None:
+                        ld = light_dir if light_dir is not None else np.array([0.5, -0.6, 0.8], dtype=np.float32)
+                        ld_norm = ld / np.linalg.norm(ld)
+                        self.update_geometry(model, ld_norm, ambient, diffuse)
+
+                    if self._vertex_count > 0 and self._unrolled_verts is not None:
+                        if backface_culling:
+                            glEnable(GL_CULL_FACE)
+                            glCullFace(GL_BACK)
+                            glFrontFace(GL_CCW)
+                        else:
+                            glDisable(GL_CULL_FACE)
+
+                        glEnableClientState(GL_VERTEX_ARRAY)
+                        glEnableClientState(GL_COLOR_ARRAY)
+                        glVertexPointer(3, GL_FLOAT, 0, self._unrolled_verts)
+
+                        if "Shaded" in render_mode and "Wireframe" in render_mode:
+                            # Pass 1: Filled Triangles with polygon offset to prevent Z-fighting
+                            glColorPointer(4, GL_FLOAT, 0, self._fill_colors)
+                            glEnable(GL_POLYGON_OFFSET_FILL)
+                            glPolygonOffset(1.0, 1.0)
+                            glPolygonMode(GL_FRONT_AND_BACK, GL_FILL)
+                            glDrawArrays(GL_TRIANGLES, 0, self._vertex_count)
+                            glDisable(GL_POLYGON_OFFSET_FILL)
+
+                            # Pass 2: Wireframe Overlay lines
+                            glColorPointer(4, GL_FLOAT, 0, self._wire_colors)
+                            glPolygonMode(GL_FRONT_AND_BACK, GL_LINE)
+                            glLineWidth(1.0)
+                            glDrawArrays(GL_TRIANGLES, 0, self._vertex_count)
+                            glPolygonMode(GL_FRONT_AND_BACK, GL_FILL)
+
+                        elif "Shaded" in render_mode:
+                            # Pure Shaded
+                            glColorPointer(4, GL_FLOAT, 0, self._fill_colors)
+                            glPolygonMode(GL_FRONT_AND_BACK, GL_FILL)
+                            glDrawArrays(GL_TRIANGLES, 0, self._vertex_count)
+
+                        else:
+                            # Pure Wireframe
+                            glColorPointer(4, GL_FLOAT, 0, self._pure_wire_colors)
+                            glPolygonMode(GL_FRONT_AND_BACK, GL_LINE)
+                            glLineWidth(1.0)
+                            glDrawArrays(GL_TRIANGLES, 0, self._vertex_count)
+                            glPolygonMode(GL_FRONT_AND_BACK, GL_FILL)
+
+                        glDisableClientState(GL_VERTEX_ARRAY)
+                        glDisableClientState(GL_COLOR_ARRAY)
+                        glDisable(GL_CULL_FACE)
+
+                # 4. Ground Grid (tested against depth buffer)
+                if show_grid:
+                    self.draw_grid()
+
+                # 5. Coordinate RGB Axes
+                if show_axes:
+                    self.draw_axes()
+
+                # 6. Bounding Box
+                if show_bbox and model is not None:
+                    self.draw_bounding_box(model)
+
+                # Read back rendered pixels from FBO into preallocated (height, width, 4) buffer
+                if self._pixel_buffer is None or self._pixel_buffer.shape != (self.height, self.width, 4):
+                    self._pixel_buffer = np.empty((self.height, self.width, 4), dtype=np.float32)
+
+                glReadPixels(0, 0, self.width, self.height, GL_RGBA, GL_FLOAT, self._pixel_buffer)
+                glBindFramebuffer(GL_FRAMEBUFFER, 0)
+
+                # Flip vertically (OpenGL bottom-left row 0 to image top-left row 0) and return contiguous 1D array
+                return np.ascontiguousarray(np.flipud(self._pixel_buffer)).ravel()
+
+            except Exception as e:
+                print(f"[WARN] OpenGL render exception: {e}")
+                try:
+                    glBindFramebuffer(GL_FRAMEBUFFER, 0)
+                except Exception:
+                    pass
+                return None
+
+    def cleanup(self) -> None:
+        """Free OpenGL FBO, textures, and GLFW resources."""
+        with self._lock:
+            if self.window:
+                try:
+                    glfw.make_context_current(self.window)
+                    if self.fbo:
+                        glDeleteFramebuffers(1, [self.fbo])
+                        self.fbo = None
+                    if self.color_tex:
+                        glDeleteTextures(1, [self.color_tex])
+                        self.color_tex = None
+                    if self.depth_rbo:
+                        glDeleteRenderbuffers(1, [self.depth_rbo])
+                        self.depth_rbo = None
+                    glfw.destroy_window(self.window)
+                except Exception:
+                    pass
+                self.window = None

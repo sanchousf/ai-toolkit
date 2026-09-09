@@ -1,22 +1,26 @@
 """
 3D Preview and Rendering Module for Dear PyGui Viewport.
 Renders real-time shaded 3D meshes, 3D printer build plate grids, RGB axes, and handles flying camera interactions.
+Supports hardware-accelerated offscreen OpenGL rendering with per-pixel Z-buffering (Approach 1)
+and automatic fallback to CPU Painter's algorithm.
 """
 
 from __future__ import annotations
 import math
 import time
-from typing import Optional, Tuple, List, Dict
+from typing import Optional, Tuple, List, Dict, Any
 import numpy as np
 import dearpygui.dearpygui as dpg
 
 from .camera import FlyingCamera
 from .object import MeshObject
+from .gl_preview import OpenGLOffscreenRenderer, HAS_OPENGL
 
 
 class PreviewRenderer:
     """
     Object-Oriented 3D Viewport Renderer for displaying meshes and handling flying camera input.
+    Supports both Hardware-Accelerated OpenGL Z-Buffer rendering and CPU Painter's algorithm fallback.
     """
 
     def __init__(
@@ -30,20 +34,20 @@ class PreviewRenderer:
         self.drawlist_tag: str = drawlist_tag
         self.width: int = width
         self.height: int = height
-        
+
         # Display settings
         self.render_mode: str = "Shaded + Wireframe"  # "Shaded", "Wireframe", "Shaded + Wireframe"
         self.show_grid: bool = True
         self.show_axes: bool = True
         self.show_bbox: bool = True
         self.show_hud: bool = True
-        
+
         # Lighting parameters
         self.light_dir: np.ndarray = np.array([0.5, -0.6, 0.8], dtype=np.float32)
         self.light_dir /= np.linalg.norm(self.light_dir)
         self.ambient_intensity: float = 0.35
         self.diffuse_intensity: float = 0.65
-        
+
         # Performance & Culling settings
         self.backface_culling: bool = True
         self.fps: float = 60.0
@@ -69,6 +73,54 @@ class PreviewRenderer:
         self._cached_normals: Optional[np.ndarray] = None
         self._cached_colors: Optional[np.ndarray] = None
 
+        # Hardware acceleration (OpenGL Z-Buffer) settings
+        self.use_opengl: bool = HAS_OPENGL
+        self.gl_renderer: Optional[OpenGLOffscreenRenderer] = None
+        if self.use_opengl:
+            try:
+                self.gl_renderer = OpenGLOffscreenRenderer(self.width, self.height)
+            except Exception as e:
+                print(f"[WARN] Failed to initialize OpenGL offscreen renderer: {e}. Falling back to CPU.")
+                self.use_opengl = False
+                self.gl_renderer = None
+
+        self.texture_registry_tag: str = "viewport_texture_registry"
+        self._tex_version: int = 0
+        self._current_tex_tag: str = f"viewport_raw_texture_{self._tex_version}"
+
+    def set_use_opengl(self, enabled: bool) -> None:
+        """Toggle between hardware-accelerated OpenGL Z-buffer and CPU Painter's algorithm."""
+        if enabled and HAS_OPENGL:
+            if self.gl_renderer is None:
+                try:
+                    self.gl_renderer = OpenGLOffscreenRenderer(self.width, self.height)
+                except Exception as e:
+                    print(f"[WARN] Failed to initialize OpenGL offscreen renderer: {e}")
+                    self.use_opengl = False
+                    return
+            self.use_opengl = True
+            self._ensure_texture()
+        else:
+            self.use_opengl = False
+        self.mark_dirty(reload_geometry=True)
+
+    def _ensure_texture(self) -> None:
+        """Ensure DearPyGui texture registry and raw texture exist."""
+        try:
+            if not dpg.does_item_exist(self.texture_registry_tag):
+                dpg.add_texture_registry(tag=self.texture_registry_tag)
+            if not dpg.does_item_exist(self._current_tex_tag):
+                dpg.add_raw_texture(
+                    self.width,
+                    self.height,
+                    default_value=np.zeros((self.width * self.height * 4,), dtype=np.float32),
+                    format=dpg.mvFormat_Float_rgba,
+                    tag=self._current_tex_tag,
+                    parent=self.texture_registry_tag
+                )
+        except Exception:
+            pass
+
     def mark_dirty(self, reload_geometry: bool = True) -> None:
         """Mark viewport as needing redraw, optionally reloading cached geometry."""
         self.is_dirty = True
@@ -78,23 +130,45 @@ class PreviewRenderer:
             self._cached_faces = None
             self._cached_normals = None
             self._cached_colors = None
+            if self.gl_renderer is not None:
+                self.gl_renderer.invalidate_geometry()
 
     def resize(self, width: int, height: int) -> None:
-        """Update viewport dimensions and drawlist canvas size."""
-        self.width = max(100, width)
-        self.height = max(100, height)
+        """Update viewport dimensions, drawlist canvas size, and OpenGL offscreen texture."""
+        new_w = max(100, width)
+        new_h = max(100, height)
+        if new_w == self.width and new_h == self.height:
+            return
+
+        self.width = new_w
+        self.height = new_h
         self.is_dirty = True
         if dpg.does_item_exist(self.drawlist_tag):
             dpg.configure_item(self.drawlist_tag, width=self.width, height=self.height)
 
+        if self.use_opengl and self.gl_renderer is not None:
+            self.gl_renderer.resize(self.width, self.height)
+            if dpg.does_item_exist(self.texture_registry_tag):
+                if dpg.does_item_exist(self._current_tex_tag):
+                    dpg.delete_item(self._current_tex_tag)
+                self._tex_version += 1
+                self._current_tex_tag = f"viewport_raw_texture_{self._tex_version}"
+                dpg.add_raw_texture(
+                    self.width,
+                    self.height,
+                    default_value=np.zeros((self.width * self.height * 4,), dtype=np.float32),
+                    format=dpg.mvFormat_Float_rgba,
+                    tag=self._current_tex_tag,
+                    parent=self.texture_registry_tag
+                )
+
     def draw_grid(self, origin_x: float, origin_y: float, size: float = 220.0, step: float = 20.0) -> None:
         """
-        Draw ground plane build plate grid at Z=0 (typical 220x220mm 3D printer bed).
+        Draw ground plane build plate grid at Z=0 for CPU fallback (typical 220x220mm 3D printer bed).
         """
         grid_lines = []
         half = size / 2.0
-        
-        # Generate grid lines parallel to X and Y
+
         for val in np.arange(-half, half + 0.1, step):
             grid_lines.append([[val, -half, 0.0], [val, half, 0.0]])
             grid_lines.append([[-half, val, 0.0], [half, val, 0.0]])
@@ -118,7 +192,7 @@ class PreviewRenderer:
 
     def draw_axes(self, origin_x: float, origin_y: float, length: float = 35.0) -> None:
         """
-        Draw RGB coordinate axes at (0,0,0): +X (Red), +Y (Green), +Z (Blue).
+        Draw RGB coordinate axes at (0,0,0) for CPU fallback: +X (Red), +Y (Green), +Z (Blue).
         """
         origin = np.array([0.0, 0.0, 0.0], dtype=np.float32)
         axis_x = np.array([length, 0.0, 0.0], dtype=np.float32)
@@ -151,10 +225,33 @@ class PreviewRenderer:
                     parent=self.drawlist_tag
                 )
 
+    def draw_axes_labels(self, origin_x: float, origin_y: float, length: float = 35.0) -> None:
+        """Draw 2D text labels for RGB coordinate axes at their 3D projected endpoints."""
+        pts = np.array([
+            [length, 0.0, 0.0],
+            [0.0, length, 0.0],
+            [0.0, 0.0, length],
+        ], dtype=np.float32)
+        screen_pts, _, valid = self.camera.project_points(
+            pts, self.width, self.height, origin_x, origin_y
+        )
+        axes_labels = [
+            (screen_pts[0], valid[0], (240, 70, 70, 255), "+X (Length)"),
+            (screen_pts[1], valid[1], (70, 220, 70, 255), "+Y (Width)"),
+            (screen_pts[2], valid[2], (70, 140, 255, 255), "+Z (Height)"),
+        ]
+        for pt, is_v, col, label in axes_labels:
+            if is_v:
+                dpg.draw_text(
+                    (pt[0] + 4, pt[1] - 6),
+                    label,
+                    color=col,
+                    size=12,
+                    parent=self.drawlist_tag
+                )
+
     def draw_bounding_box(self, origin_x: float, origin_y: float, model: Optional[MeshObject]) -> None:
-        """
-        Draw 3D bounding box wireframe around active mesh.
-        """
+        """Draw 3D bounding box wireframe around active mesh for CPU fallback."""
         if model is None:
             return
         try:
@@ -203,7 +300,7 @@ class PreviewRenderer:
 
     def render_mesh(self, model: Optional[MeshObject], origin_x: float, origin_y: float) -> None:
         """
-        Render 3D mesh with vectorized projection, 2D backface culling, lighting, and depth-sorted polygons.
+        CPU fallback: Render 3D mesh with vectorized projection, 2D backface culling, and Painter's algorithm.
         """
         if model is None:
             return
@@ -229,12 +326,10 @@ class PreviewRenderer:
         if verts is None or faces is None or len(verts) == 0 or len(faces) == 0:
             return
 
-        # Boundary guard against transient mesh updates during fast slider dragging
         num_verts = len(verts)
         if faces.size == 0 or np.max(faces) >= num_verts or np.min(faces) < 0:
             return
 
-        # 1. Vectorized World-to-Screen Projection
         screen_pts, depths, valid = self.camera.project_points(
             verts, self.width, self.height, origin_x, origin_y
         )
@@ -242,13 +337,10 @@ class PreviewRenderer:
         if len(valid) != num_verts:
             return
 
-        # 2. Extract triangle screen coordinates
         tri0 = screen_pts[faces[:, 0]]
         tri1 = screen_pts[faces[:, 1]]
         tri2 = screen_pts[faces[:, 2]]
 
-        # 3. Vectorized 2D Screen-space Backface Culling
-        # In screen space (Y downwards), CCW winding results in cross2d < 0 for front-facing triangles
         cross2d = (tri1[:, 0] - tri0[:, 0]) * (tri2[:, 1] - tri0[:, 1]) - (tri1[:, 1] - tri0[:, 1]) * (tri2[:, 0] - tri0[:, 0])
         valid_tri = valid[faces[:, 0]] & valid[faces[:, 1]] & valid[faces[:, 2]]
 
@@ -261,11 +353,9 @@ class PreviewRenderer:
         if len(vis_indices) == 0:
             return
 
-        # 4. Vectorized Depth Sorting for Painter's algorithm
         face_depths = (depths[faces[vis_indices, 0]] + depths[faces[vis_indices, 1]] + depths[faces[vis_indices, 2]]) / 3.0
         sort_order = vis_indices[np.argsort(-face_depths)]
 
-        # 5. Vectorized Directional Lighting & Per-Face Colors
         if len(normals) == len(faces):
             dot_n = np.clip(np.dot(normals[sort_order], self.light_dir), 0.0, 1.0)
             intensities = self.ambient_intensity + self.diffuse_intensity * dot_n
@@ -298,7 +388,6 @@ class PreviewRenderer:
         tag = self.drawlist_tag
         draw_tri = dpg.draw_triangle
 
-        # 6. Single-pass Triangle Rasterization
         if "Shaded" in mode and "Wireframe" in mode:
             for k in range(len(sort_order)):
                 r, g, b = int(r_vals[k]), int(g_vals[k]), int(b_vals[k])
@@ -317,13 +406,13 @@ class PreviewRenderer:
             for k in range(len(sort_order)):
                 draw_tri(p0_sorted[k], p1_sorted[k], p2_sorted[k], color=wire_col, fill=(0, 0, 0, 0), thickness=1.0, parent=tag)
 
-    def draw_hud(self, origin_x: float, origin_y: float, model: MeshObject) -> None:
+    def draw_hud(self, origin_x: float, origin_y: float, model: Optional[MeshObject] = None) -> None:
         """
         Draw on-screen heads up display with navigation instructions, FPS, and camera stats.
         """
-        hud_w = min(420, max(280, self.width - 40))
+        hud_w = min(440, max(280, self.width - 40))
         hud_bg_p0 = (origin_x + 12, origin_y + 12)
-        hud_bg_p1 = (origin_x + 12 + hud_w, origin_y + 96)
+        hud_bg_p1 = (origin_x + 12 + hud_w, origin_y + 98)
         dpg.draw_rectangle(
             hud_bg_p0,
             hud_bg_p1,
@@ -334,9 +423,10 @@ class PreviewRenderer:
         )
 
         eye = self.camera.eye
+        backend_str = "OpenGL Z-Buffer (HW)" if self.use_opengl else "CPU Painter's"
         dpg.draw_text(
             (origin_x + 22, origin_y + 18),
-            f"Camera: [{eye[0]:.1f}, {eye[1]:.1f}, {eye[2]:.1f}]  Dist: {self.camera.distance:.1f}mm  FPS: {self.fps:.1f}",
+            f"Cam: [{eye[0]:.1f}, {eye[1]:.1f}, {eye[2]:.1f}]  FPS: {self.fps:.1f}  [{backend_str}]",
             color=(200, 220, 255, 255),
             size=13,
             parent=self.drawlist_tag
@@ -358,6 +448,33 @@ class PreviewRenderer:
             size=11,
             parent=self.drawlist_tag
         )
+
+    def _render_cpu_scene(self, model: Optional[MeshObject], origin_x: float, origin_y: float) -> None:
+        """Render scene using CPU Painter's algorithm fallback."""
+        # Background Fill
+        dpg.draw_rectangle(
+            (origin_x, origin_y),
+            (origin_x + self.width, origin_y + self.height),
+            color=(22, 25, 32, 255),
+            fill=(22, 25, 32, 255),
+            parent=self.drawlist_tag
+        )
+
+        # 1. Ground Grid
+        if self.show_grid:
+            self.draw_grid(origin_x, origin_y)
+
+        # 2. Coordinate RGB Axes
+        if self.show_axes:
+            self.draw_axes(origin_x, origin_y)
+
+        # 3. 3D Model
+        if model is not None:
+            self.render_mesh(model, origin_x, origin_y)
+
+        # 4. Bounding Box
+        if self.show_bbox and model is not None:
+            self.draw_bounding_box(origin_x, origin_y, model)
 
     def update_and_render(self, model: Optional[MeshObject]) -> None:
         """
@@ -401,30 +518,42 @@ class PreviewRenderer:
         origin_x = 0.0
         origin_y = 0.0
 
-        # Background Fill
-        dpg.draw_rectangle(
-            (origin_x, origin_y),
-            (origin_x + self.width, origin_y + self.height),
-            color=(22, 25, 32, 255),
-            fill=(22, 25, 32, 255),
-            parent=self.drawlist_tag
-        )
-
-        # 1. Ground Grid
-        if self.show_grid:
-            self.draw_grid(origin_x, origin_y)
-
-        # 2. Coordinate RGB Axes
-        if self.show_axes:
-            self.draw_axes(origin_x, origin_y)
-
-        # 3. 3D Model
-        if model is not None:
-            self.render_mesh(model, origin_x, origin_y)
-
-        # 4. Bounding Box
-        if self.show_bbox and model is not None:
-            self.draw_bounding_box(origin_x, origin_y, model)
+        if self.use_opengl and self.gl_renderer is not None:
+            # 1. Hardware-Accelerated OpenGL Z-Buffer Rendering
+            pixels = self.gl_renderer.render(
+                camera=self.camera,
+                model=model,
+                render_mode=self.render_mode,
+                show_grid=self.show_grid,
+                show_axes=self.show_axes,
+                show_bbox=self.show_bbox,
+                backface_culling=self.backface_culling,
+                light_dir=self.light_dir,
+                ambient=self.ambient_intensity,
+                diffuse=self.diffuse_intensity
+            )
+            expected_size = self.width * self.height * 4
+            if pixels is not None and len(pixels) == expected_size:
+                # 2. Push pixels to DearPyGui raw texture
+                if not dpg.does_item_exist(self._current_tex_tag):
+                    self._ensure_texture()
+                try:
+                    dpg.set_value(self._current_tex_tag, pixels)
+                    dpg.draw_image(
+                        self._current_tex_tag,
+                        (origin_x, origin_y),
+                        (origin_x + self.width, origin_y + self.height),
+                        parent=self.drawlist_tag
+                    )
+                    # 3. 2D Coordinate Axis Text Labels
+                    if self.show_axes:
+                        self.draw_axes_labels(origin_x, origin_y)
+                except Exception:
+                    self._render_cpu_scene(model, origin_x, origin_y)
+            else:
+                self._render_cpu_scene(model, origin_x, origin_y)
+        else:
+            self._render_cpu_scene(model, origin_x, origin_y)
 
         # 5. On-screen HUD
         if self.show_hud:
@@ -438,19 +567,16 @@ class PreviewRenderer:
         right = 0.0
         up = 0.0
 
-        # W / S
         if dpg.is_key_down(dpg.mvKey_W):
             fwd += 1.0
         if dpg.is_key_down(dpg.mvKey_S):
             fwd -= 1.0
 
-        # A / D
         if dpg.is_key_down(dpg.mvKey_D):
             right += 1.0
         if dpg.is_key_down(dpg.mvKey_A):
             right -= 1.0
 
-        # E / Q / Space / Shift
         if dpg.is_key_down(dpg.mvKey_E) or dpg.is_key_down(dpg.mvKey_Spacebar):
             up += 1.0
         if dpg.is_key_down(dpg.mvKey_Q) or dpg.is_key_down(dpg.mvKey_LShift):
@@ -507,11 +633,17 @@ class PreviewRenderer:
             self.is_dirty = True
 
     def setup_drawlist(self, parent: str = "viewport_container") -> None:
-        """Create or initialize the viewport drawlist widget."""
+        """Create or initialize the viewport drawlist widget and raw texture."""
+        if self.use_opengl:
+            self._ensure_texture()
+
         if not dpg.does_item_exist(self.drawlist_tag):
             dpg.add_drawlist(tag=self.drawlist_tag, width=self.width, height=self.height, parent=parent)
         else:
             dpg.configure_item(self.drawlist_tag, width=self.width, height=self.height)
 
-
-
+    def cleanup(self) -> None:
+        """Clean up OpenGL and GLFW resources."""
+        if self.gl_renderer is not None:
+            self.gl_renderer.cleanup()
+            self.gl_renderer = None

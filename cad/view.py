@@ -399,6 +399,11 @@ class SceneViewerApp:
 
                     with dpg.group(horizontal=True):
                         dpg.add_checkbox(
+                            label="OpenGL Z-Buffer",
+                            default_value=self.renderer.use_opengl,
+                            callback=lambda s, v: self.renderer.set_use_opengl(v)
+                        )
+                        dpg.add_checkbox(
                             label="Invert Mouse X",
                             default_value=True,
                             callback=lambda s, v: setattr(self.renderer, "invert_x", v)
@@ -486,15 +491,7 @@ class SceneViewerApp:
 
     def on_viewport_resize(self) -> None:
         """Instant responsive callback triggered continuously as the window border is dragged."""
-        if dpg.does_item_exist("viewport_container"):
-            rect_size = dpg.get_item_rect_size("viewport_container")
-            if rect_size[0] > 50 and rect_size[1] > 50:
-                w = int(rect_size[0])
-                h = int(rect_size[1])
-                self.renderer.resize(w, h)
-                model = self.active_scene.get_model()
-                if model is not None:
-                    self.renderer.update_and_render(model)
+        self.renderer.mark_dirty(reload_geometry=False)
 
     def run(self) -> None:
         """Main application render and event loop."""
@@ -504,6 +501,7 @@ class SceneViewerApp:
             if model is not None:
                 self.renderer.update_and_render(model)
             dpg.render_dearpygui_frame()
+        self.renderer.cleanup()
         dpg.destroy_context()
 
 
