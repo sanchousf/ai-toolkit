@@ -1205,19 +1205,7 @@ class SceneViewerApp:
         """Load modern system font with full Unicode and Emoji support."""
         font_path = None
 
-        # 1. Direct path check on Windows for Segoe UI Emoji / Symbol (instant, full icon support)
-        if sys.platform.startswith("win"):
-            windir = os.environ.get("WINDIR", "C:\\Windows")
-            win_emoji_candidates = [
-                Path(windir) / "Fonts" / "seguiemj.ttf",
-                Path(windir) / "Fonts" / "seguisym.ttf",
-            ]
-            for cand in win_emoji_candidates:
-                if cand.is_file():
-                    font_path = str(cand)
-                    break
-
-        # 2. Search for preferred UI font families via resolve_font_path
+        # 1. Search for preferred cross-platform UI font families with emoji/symbol support
         if not font_path:
             ui_preferred = [
                 "Segoe UI Emoji",
@@ -1236,7 +1224,7 @@ class SceneViewerApp:
                     font_path = path
                     break
 
-        # 3. Fallback to any valid TTF/OTF font in system fonts map
+        # 2. Fallback to any valid TTF/OTF font in system fonts map
         if not font_path:
             fonts_map = get_system_fonts_map()
             for name, path in fonts_map.items():
