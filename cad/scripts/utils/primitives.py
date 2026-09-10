@@ -12,6 +12,7 @@ import numpy as np
 
 from .object import MeshObject
 from .enums import OriginMode
+from .polyline import PolylineModel, PolylineObject
 
 
 class BoxModel(MeshObject):
@@ -26,15 +27,20 @@ class BoxModel(MeshObject):
         height: float = 25.0,
         origin_mode: Union[OriginMode, str] = OriginMode.GROUND,
         subdivide: bool = False,
+        mesh_resolution: Union[int, Tuple[int, int, int]] = 16,
         color: Tuple[int, int, int, int] = (64, 150, 240, 255),
+        name: Optional[str] = None,
         user_data: Any = None,
     ):
-        super().__init__(name="Box", color=color, user_data=user_data)
         self._length: float = float(max(0.1, length))
         self._width: float = float(max(0.1, width))
         self._height: float = float(max(0.1, height))
         self._origin_mode: OriginMode = OriginMode.from_value(origin_mode)
         self._subdivide: bool = subdivide
+        self._mesh_resolution: Union[int, Tuple[int, int, int]] = mesh_resolution
+        self._init_done: bool = False
+        super().__init__(name=name or "Box", color=color, mesh_resolution=mesh_resolution, user_data=user_data)
+        self._init_done = True
         self.construct_mesh()
 
     @property
@@ -56,7 +62,8 @@ class BoxModel(MeshObject):
     @origin_mode.setter
     def origin_mode(self, mode: Union[OriginMode, str]) -> None:
         self._origin_mode = OriginMode.from_value(mode)
-        self.construct_mesh()
+        if getattr(self, "_init_done", False):
+            self.construct_mesh()
 
     @property
     def subdivide(self) -> bool:
@@ -65,7 +72,18 @@ class BoxModel(MeshObject):
     @subdivide.setter
     def subdivide(self, val: bool) -> None:
         self._subdivide = bool(val)
-        self.construct_mesh()
+        if getattr(self, "_init_done", False):
+            self.construct_mesh()
+
+    @property
+    def mesh_resolution(self) -> Union[int, Tuple[int, int, int]]:
+        return self._mesh_resolution
+
+    @mesh_resolution.setter
+    def mesh_resolution(self, val: Union[int, Tuple[int, int, int]]) -> None:
+        self._mesh_resolution = val
+        if getattr(self, "_init_done", False) and getattr(self, "_subdivide", False):
+            self.construct_mesh()
 
     def update_parameters(
         self,
@@ -73,7 +91,8 @@ class BoxModel(MeshObject):
         width: Optional[float] = None,
         height: Optional[float] = None,
         origin_mode: Optional[Union[OriginMode, str]] = None,
-        subdivide: Optional[bool] = None
+        subdivide: Optional[bool] = None,
+        mesh_resolution: Optional[Union[int, Tuple[int, int, int]]] = None,
     ) -> None:
         if length is not None:
             self._length = float(max(0.1, length))
@@ -85,6 +104,8 @@ class BoxModel(MeshObject):
             self._origin_mode = OriginMode.from_value(origin_mode)
         if subdivide is not None:
             self._subdivide = subdivide
+        if mesh_resolution is not None:
+            self._mesh_resolution = mesh_resolution
         self.construct_mesh()
 
     def construct_mesh(self) -> None:
@@ -128,11 +149,23 @@ class BoxModel(MeshObject):
             self.recompute_normals()
             return
 
-        # Subdivide large planar spans for precise depth-sorted rasterization
-        max_span = 20.0
-        nx = max(1, min(24, int(math.ceil(l / max_span))))
-        ny = max(1, min(24, int(math.ceil(w / max_span))))
-        nz = max(1, min(24, int(math.ceil(h / max_span))))
+        # Subdivide planar spans according to mesh_resolution
+        res = self._mesh_resolution
+        if isinstance(res, (tuple, list, np.ndarray)) and len(res) == 3:
+            nx = max(1, int(res[0]))
+            ny = max(1, int(res[1]))
+            nz = max(1, int(res[2]))
+        elif isinstance(res, (int, np.integer, float)) and res > 0:
+            r = max(1, int(res))
+            max_d = max(l, w, h)
+            nx = max(1, int(round((l / max_d) * r)))
+            ny = max(1, int(round((w / max_d) * r)))
+            nz = max(1, int(round((h / max_d) * r)))
+        else:
+            max_span = 20.0
+            nx = max(1, min(24, int(math.ceil(l / max_span))))
+            ny = max(1, min(24, int(math.ceil(w / max_span))))
+            nz = max(1, min(24, int(math.ceil(h / max_span))))
 
         verts: List[np.ndarray] = []
         faces: List[List[int]] = []
@@ -158,18 +191,18 @@ class BoxModel(MeshObject):
                         faces.append([v0, v2, v1])
                         faces.append([v0, v3, v2])
 
-        # Bottom face (-Z)
+        # Bottom face (-Z): normal [0, 0, -1]
         add_quad_grid(np.array([-hx, -hy, z0], dtype=np.float32), np.array([l, 0.0, 0.0], dtype=np.float32), np.array([0.0, w, 0.0], dtype=np.float32), nx, ny, flip=True)
-        # Top face (+Z)
+        # Top face (+Z): normal [0, 0, +1]
         add_quad_grid(np.array([-hx, -hy, z1], dtype=np.float32), np.array([l, 0.0, 0.0], dtype=np.float32), np.array([0.0, w, 0.0], dtype=np.float32), nx, ny, flip=False)
-        # Front face (-Y)
-        add_quad_grid(np.array([-hx, -hy, z0], dtype=np.float32), np.array([l, 0.0, 0.0], dtype=np.float32), np.array([0.0, 0.0, h], dtype=np.float32), nx, nz, flip=True)
-        # Back face (+Y)
-        add_quad_grid(np.array([-hx,  hy, z0], dtype=np.float32), np.array([l, 0.0, 0.0], dtype=np.float32), np.array([0.0, 0.0, h], dtype=np.float32), nx, nz, flip=False)
-        # Left face (-X)
-        add_quad_grid(np.array([-hx, -hy, z0], dtype=np.float32), np.array([0.0, w, 0.0], dtype=np.float32), np.array([0.0, 0.0, h], dtype=np.float32), ny, nz, flip=False)
-        # Right face (+X)
-        add_quad_grid(np.array([ hx, -hy, z0], dtype=np.float32), np.array([0.0, w, 0.0], dtype=np.float32), np.array([0.0, 0.0, h], dtype=np.float32), ny, nz, flip=True)
+        # Front face (-Y): normal [0, -1, 0]
+        add_quad_grid(np.array([-hx, -hy, z0], dtype=np.float32), np.array([l, 0.0, 0.0], dtype=np.float32), np.array([0.0, 0.0, h], dtype=np.float32), nx, nz, flip=False)
+        # Back face (+Y): normal [0, +1, 0]
+        add_quad_grid(np.array([-hx,  hy, z0], dtype=np.float32), np.array([l, 0.0, 0.0], dtype=np.float32), np.array([0.0, 0.0, h], dtype=np.float32), nx, nz, flip=True)
+        # Left face (-X): normal [-1, 0, 0]
+        add_quad_grid(np.array([-hx, -hy, z0], dtype=np.float32), np.array([0.0, w, 0.0], dtype=np.float32), np.array([0.0, 0.0, h], dtype=np.float32), ny, nz, flip=True)
+        # Right face (+X): normal [+1, 0, 0]
+        add_quad_grid(np.array([ hx, -hy, z0], dtype=np.float32), np.array([0.0, w, 0.0], dtype=np.float32), np.array([0.0, 0.0, h], dtype=np.float32), ny, nz, flip=False)
 
         self._vertices = np.array(verts, dtype=np.float32)
         self._faces = np.array(faces, dtype=np.int32)
@@ -206,9 +239,11 @@ class SphereModel(MeshObject):
         rings: int = 18,
         sectors: int = 24,
         origin_mode: Union[OriginMode, str] = OriginMode.GROUND,
-        color: Tuple[int, int, int, int] = (90, 180, 240, 255)
+        color: Tuple[int, int, int, int] = (90, 180, 240, 255),
+        name: Optional[str] = None,
+        user_data: Any = None,
     ):
-        super().__init__(name="Sphere", color=color)
+        super().__init__(name=name or "Sphere", color=color, user_data=user_data)
         self._radius: float = float(max(0.1, radius))
         self._rings: int = int(max(4, rings))
         self._sectors: int = int(max(4, sectors))
@@ -358,9 +393,10 @@ class CylinderModel(MeshObject):
         segments: int = 24,
         origin_mode: Union[OriginMode, str] = OriginMode.GROUND,
         color: Tuple[int, int, int, int] = (80, 195, 210, 255),
+        name: Optional[str] = None,
         user_data: Any = None,
     ):
-        super().__init__(name="Cylinder", color=color, user_data=user_data)
+        super().__init__(name=name or "Cylinder", color=color, user_data=user_data)
         self._radius: float = float(max(0.1, radius))
         self._height: float = float(max(0.1, height))
         self._segments: int = int(max(3, segments))
@@ -1011,5 +1047,7 @@ __all__ = [
     "CapsuleModel",
     "ConeModel",
     "TorusModel",
+    "PolylineModel",
+    "PolylineObject",
     "OriginMode",
 ]

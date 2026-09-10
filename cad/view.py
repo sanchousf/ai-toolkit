@@ -9,6 +9,7 @@ import os
 import sys
 import time
 import argparse
+import inspect
 import importlib
 import importlib.util
 from pathlib import Path
@@ -23,29 +24,82 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import dearpygui.dearpygui as dpg
 from utils.scene import BaseScene
-from utils.object import MeshObject
+from utils.object import MeshObject, ObjectGroup
 from utils.stl_helper import STLHelper
 from utils.preview import PreviewRenderer
+from utils.text import get_system_fonts_map, resolve_font_path, get_available_fonts
 
 
-def discover_scenes(scenes_dir: Path) -> Dict[str, Callable[[], BaseScene]]:
+class SceneEntry:
+    """Metadata and dynamic module reloader for a discovered scene."""
+
+    def __init__(
+        self,
+        key: str,
+        display_name: str,
+        stem: str,
+        module_name: str,
+        file_path: Optional[Path],
+        factory: Callable[[], BaseScene],
+        scene_cls: Optional[Type[BaseScene]] = None,
+    ):
+        self.key: str = key
+        self.display_name: str = display_name
+        self.stem: str = stem
+        self.module_name: str = module_name
+        self.file_path: Optional[Path] = file_path
+        self.factory: Callable[[], BaseScene] = factory
+        self.scene_cls: Optional[Type[BaseScene]] = scene_cls
+        self.last_mtime: float = file_path.stat().st_mtime if (file_path and file_path.exists()) else 0.0
+
+    def reload(self) -> BaseScene:
+        """Reload underlying python module from disk and return a fresh scene instance."""
+        if not self.file_path or not self.file_path.exists():
+            return self.factory()
+
+        importlib.invalidate_caches()
+        if self.module_name in sys.modules:
+            mod = importlib.reload(sys.modules[self.module_name])
+        else:
+            mod = importlib.import_module(self.module_name)
+
+        scene_cls: Optional[Type[BaseScene]] = None
+        if hasattr(mod, "Scene") and isinstance(mod.Scene, type) and issubclass(mod.Scene, BaseScene):
+            scene_cls = mod.Scene
+        else:
+            for attr_name in dir(mod):
+                attr = getattr(mod, attr_name)
+                if isinstance(attr, type) and issubclass(attr, BaseScene) and attr is not BaseScene:
+                    scene_cls = attr
+                    break
+
+        if scene_cls is not None:
+            self.scene_cls = scene_cls
+            self.factory = getattr(mod, "create_scene", lambda cls=scene_cls: cls())
+        elif hasattr(mod, "create_scene") and callable(mod.create_scene):
+            self.factory = mod.create_scene
+
+        self.last_mtime = self.file_path.stat().st_mtime
+        return self.factory()
+
+
+def discover_scenes(scenes_dir: Path) -> Dict[str, SceneEntry]:
     """
     Dynamically discover all available scenes in the scenes directory.
-    Returns a dictionary of {DisplayName: SceneFactory}.
+    Returns a dictionary of {DisplayName: SceneEntry}.
     """
-    scenes: Dict[str, Callable[[], BaseScene]] = {}
+    scenes: Dict[str, SceneEntry] = {}
 
     if not scenes_dir.is_dir():
         return scenes
 
     for py_file in sorted(scenes_dir.glob("*.py")):
-        if py_file.stem == "__init__":
+        if py_file.stem.startswith("__"):
             continue
 
         module_name = f"scenes.{py_file.stem}"
         try:
             mod = importlib.import_module(module_name)
-            # Find BaseScene subclass in module without instantiating it
             scene_cls: Optional[Type[BaseScene]] = None
             if hasattr(mod, "Scene") and isinstance(mod.Scene, type) and issubclass(mod.Scene, BaseScene):
                 scene_cls = mod.Scene
@@ -56,15 +110,51 @@ def discover_scenes(scenes_dir: Path) -> Dict[str, Callable[[], BaseScene]]:
                         scene_cls = attr
                         break
 
+            key = None
+            factory = None
+            display_name = py_file.stem
             if scene_cls is not None:
                 display_name = getattr(scene_cls, "name", py_file.stem)
+                key = f"{display_name} ({py_file.stem})"
                 factory = getattr(mod, "create_scene", lambda cls=scene_cls: cls())
-                scenes[f"{display_name} ({py_file.stem})"] = factory
             elif hasattr(mod, "create_scene") and callable(mod.create_scene):
                 display_name = getattr(mod.create_scene, "name", py_file.stem)
-                scenes[f"{display_name} ({py_file.stem})"] = mod.create_scene
+                key = f"{display_name} ({py_file.stem})"
+                factory = mod.create_scene
+
+            if key and factory:
+                scenes[key] = SceneEntry(
+                    key=key,
+                    display_name=display_name,
+                    stem=py_file.stem,
+                    module_name=module_name,
+                    file_path=py_file,
+                    factory=factory,
+                    scene_cls=scene_cls,
+                )
         except Exception as e:
             print(f"[WARN] Failed to load scene module {py_file.name}: {e}")
+
+    if not scenes:
+        class EmptyScene(BaseScene):
+            name = "Empty Scene"
+            def __init__(self):
+                super().__init__()
+                from utils.primitives import BoxModel
+                self.box = BoxModel(length=20.0, width=20.0, height=20.0)
+            def get_model(self):
+                return self.box
+
+        key = "Empty Scene (default)"
+        scenes[key] = SceneEntry(
+            key=key,
+            display_name="Empty Scene",
+            stem="default",
+            module_name="",
+            file_path=None,
+            factory=lambda: EmptyScene(),
+            scene_cls=EmptyScene
+        )
 
     return scenes
 
@@ -82,22 +172,11 @@ class SceneViewerApp:
         self.scenes_dir: Path = SCRIPTS_DIR / "scenes"
 
         # Discovered scenes mapping
-        self.scene_factories: Dict[str, Callable[[], BaseScene]] = discover_scenes(self.scenes_dir)
-        self.scene_names: List[str] = list(self.scene_factories.keys())
-
-        # Fallback scene if no scenes found
-        if not self.scene_names:
-            class EmptyScene(BaseScene):
-                name = "Empty Scene"
-                def __init__(self):
-                    super().__init__()
-                    from utils.primitives import BoxModel
-                    self.box = BoxModel(length=20.0, width=20.0, height=20.0)
-                def get_model(self):
-                    return self.box
-
-            self.scene_factories["Empty Scene (default)"] = lambda: EmptyScene()
-            self.scene_names = ["Empty Scene (default)"]
+        self.scene_entries: Dict[str, SceneEntry] = discover_scenes(self.scenes_dir)
+        self.scene_names: List[str] = list(self.scene_entries.keys())
+        self.scene_factories: Dict[str, Callable[[], BaseScene]] = {
+            k: entry.factory for k, entry in self.scene_entries.items()
+        }
 
         # Determine initial scene (default to gsp03s if available, otherwise first scene)
         self.active_scene_name: str = self.scene_names[0]
@@ -117,48 +196,119 @@ class SceneViewerApp:
                     self.active_scene_name = sname
                     break
 
-        self.active_scene: BaseScene = self.scene_factories[self.active_scene_name]()
+        self.active_scene: BaseScene = self.scene_entries[self.active_scene_name].factory()
 
         self.renderer: PreviewRenderer = PreviewRenderer(width=780, height=680)
+        self.renderer.on_object_selected = self.on_object_selected
         self.default_stl_path: str = str((WORKSPACE_ROOT / "export.stl").resolve())
         self.status_message: str = f"Loaded scene: {self.active_scene_name}"
 
-    def on_scene_changed(self, sender: Optional[str] = None, app_data: Optional[str] = None, user_data: Optional[Any] = None) -> None:
-        """Switch active scene when a new item is selected in the dropdown."""
-        if not app_data or app_data not in self.scene_factories:
-            return
+        # Live hot-reloading tracking
+        self.auto_reload_enabled: bool = True
+        self._last_file_check_time: float = 0.0
 
-        # Cleanup old scene
+    def reload_active_scene(self, force_file_reload: bool = True, reset_camera: bool = False) -> bool:
+        """
+        Reload the active scene's python module and refresh its 3D geometry in the viewport.
+
+        Args:
+            force_file_reload: Whether to re-import/reload the .py file from disk.
+            reset_camera: Whether to reset camera framing to fit the new model bounds.
+        """
+        entry = self.scene_entries.get(self.active_scene_name)
+        if entry is None:
+            return False
+
+        self.deselect_object()
+
+        try:
+            if force_file_reload:
+                new_scene = entry.reload()
+            else:
+                new_scene = entry.factory()
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            err_msg = f"Reload error in {entry.stem}: {e}"
+            self.status_message = err_msg
+            if dpg.does_item_exist("text_status"):
+                dpg.set_value("text_status", err_msg)
+                dpg.configure_item("text_status", color=(255, 100, 100, 255))
+            return False
+
+        # Cleanup old scene UI
         if hasattr(self.active_scene, "cleanup_ui"):
-            self.active_scene.cleanup_ui()
+            try:
+                self.active_scene.cleanup_ui()
+            except Exception:
+                pass
 
-        # Instantiate new scene
-        self.active_scene_name = app_data
-        self.active_scene = self.scene_factories[self.active_scene_name]()
+        self.active_scene = new_scene
 
-        # Re-populate scene UI container
+        # Re-populate dynamic scene controls
         if dpg.does_item_exist("group_scene_controls"):
             dpg.delete_item("group_scene_controls", children_only=True)
             self.active_scene.setup_ui("group_scene_controls", self.on_model_modified)
 
-        # Reset camera to frame new model
+        # Reset camera if requested
         model = self.active_scene.get_model()
-        if model is not None:
+        if model is not None and reset_camera:
             _, _, size = model.bounding_box
             extent = float(max(size)) if not np.all(size == 0) else 50.0
             self.renderer.camera.reset_view(model.centroid, extent=extent)
 
-        self.status_message = f"Active Scene: {self.active_scene_name}"
+        # Invalidate renderer geometry cache so OpenGL and CPU re-upload geometry
         self.renderer.mark_dirty(reload_geometry=True)
-        self.update_stats_ui()
+        self.status_message = f"Active Scene: {self.active_scene_name}"
+        if dpg.does_item_exist("text_status"):
+            dpg.set_value("text_status", self.status_message)
+            dpg.configure_item("text_status", color=(180, 220, 255, 255))
+        self.update_stats_ui(force=True)
+        return True
+
+    def on_scene_changed(self, sender: Optional[str] = None, app_data: Optional[str] = None, user_data: Optional[Any] = None) -> None:
+        """Switch active scene when a new item is selected in the dropdown."""
+        if not app_data or app_data not in self.scene_entries:
+            return
+
+        self.active_scene_name = app_data
+        self.reload_active_scene(force_file_reload=True, reset_camera=True)
+
+    def check_active_scene_file_changes(self) -> None:
+        """Auto hot-reload geometry when the active scene file on disk is modified."""
+        if not self.auto_reload_enabled:
+            return
+
+        now = time.perf_counter()
+        if (now - self._last_file_check_time) < 0.25:
+            return
+        self._last_file_check_time = now
+
+        entry = self.scene_entries.get(self.active_scene_name)
+        if entry is None or not entry.file_path or not entry.file_path.exists():
+            return
+
+        try:
+            mtime = entry.file_path.stat().st_mtime
+            if mtime > entry.last_mtime:
+                # Small debounce delay for atomic writes
+                time.sleep(0.04)
+                print(f"[SceneViewerApp] File changed on disk: '{entry.file_path.name}'. Reloading geometry...")
+                self.reload_active_scene(force_file_reload=True, reset_camera=False)
+        except Exception as e:
+            print(f"[WARN] Auto-reload check failed: {e}")
+
+    def _on_auto_reload_toggled(self, sender: Optional[str] = None, app_data: Optional[bool] = None, user_data: Optional[Any] = None) -> None:
+        if app_data is not None:
+            self.auto_reload_enabled = bool(app_data)
 
     def on_model_modified(self) -> None:
         """Callback invoked by scenes whenever their 3D model geometry updates."""
         self.renderer.mark_dirty(reload_geometry=True)
         self.update_stats_ui()
 
-    def update_stats_ui(self) -> None:
-        """Update statistics displayed in the ImGui control panel."""
+    def update_stats_ui(self, force: bool = False) -> None:
+        """Update statistics displayed in the ImGui control panel with throttled volume/area calculation."""
         model = self.active_scene.get_model()
         if model is None:
             return
@@ -166,9 +316,17 @@ class SceneViewerApp:
         min_xyz, max_xyz, size_xyz = model.bounding_box
         if dpg.does_item_exist("text_dim"):
             dpg.set_value("text_dim", f"{size_xyz[0]:.1f} x {size_xyz[1]:.1f} x {size_xyz[2]:.1f} mm")
+
+        # Throttle heavy volume and surface area calculations during active slider dragging
+        now = time.perf_counter()
+        if not force and hasattr(self, "_last_stats_calc") and (now - self._last_stats_calc) < 0.15:
+            return
+        self._last_stats_calc = now
+
         if dpg.does_item_exist("text_vol"):
-            vol_cm3 = model.volume / 1000.0
-            dpg.set_value("text_vol", f"{model.volume:,.1f} mm³ ({vol_cm3:.2f} cm³)")
+            vol = model.volume
+            vol_cm3 = vol / 1000.0
+            dpg.set_value("text_vol", f"{vol:,.1f} mm³ ({vol_cm3:.2f} cm³)")
         if dpg.does_item_exist("text_area"):
             dpg.set_value("text_area", f"{model.surface_area:,.1f} mm²")
         if dpg.does_item_exist("text_tris"):
@@ -176,6 +334,421 @@ class SceneViewerApp:
         if dpg.does_item_exist("text_status"):
             scene_msg = getattr(self.active_scene, "status_message", self.status_message)
             dpg.set_value("text_status", scene_msg)
+
+    def on_object_selected(self, obj: Optional[MeshObject], name: str, info: Dict[str, Any]) -> None:
+        """Callback triggered when an object is selected or deselected in the 3D viewport."""
+        if not dpg.does_item_exist("prop_obj_name"):
+            return
+
+        if obj is not None:
+            dpg.set_value("prop_obj_name", name)
+            dpg.configure_item("prop_obj_name", color=(80, 220, 255, 255))
+            if dpg.does_item_exist("group_selected_details"):
+                dpg.show_item("group_selected_details")
+
+            if dpg.does_item_exist("prop_obj_type"):
+                dpg.set_value("prop_obj_type", info.get("class", "MeshObject"))
+            if dpg.does_item_exist("prop_obj_parent"):
+                dpg.set_value("prop_obj_parent", info.get("parent", "None"))
+            parent_obj = info.get("parent_obj")
+            if dpg.does_item_exist("btn_select_parent"):
+                if parent_obj is not None:
+                    p_name = info.get("parent", "Parent")
+                    dpg.configure_item("btn_select_parent", show=True, label=f"Select {p_name}", user_data=parent_obj)
+                else:
+                    dpg.hide_item("btn_select_parent")
+            if dpg.does_item_exist("prop_obj_dim"):
+                size = info.get("size", [0.0, 0.0, 0.0])
+                dpg.set_value("prop_obj_dim", f"{size[0]:.1f} x {size[1]:.1f} x {size[2]:.1f} mm")
+            if dpg.does_item_exist("prop_obj_pos"):
+                pos = info.get("position", [0.0, 0.0, 0.0])
+                dpg.set_value("prop_obj_pos", f"[{pos[0]:.1f}, {pos[1]:.1f}, {pos[2]:.1f}] mm")
+            if dpg.does_item_exist("prop_obj_bbox"):
+                min_p = info.get("min_xyz", [0.0, 0.0, 0.0])
+                max_p = info.get("max_xyz", [0.0, 0.0, 0.0])
+                dpg.set_value("prop_obj_bbox", f"[{min_p[0]:.1f}, {min_p[1]:.1f}, {min_p[2]:.1f}] to [{max_p[0]:.1f}, {max_p[1]:.1f}, {max_p[2]:.1f}]")
+            if dpg.does_item_exist("prop_obj_color"):
+                dpg.set_value("prop_obj_color", str(info.get("color", "")))
+            if dpg.does_item_exist("prop_obj_tris"):
+                dpg.set_value("prop_obj_tris", f"{info.get('face_count', 0)} faces ({info.get('vertex_count', 0)} verts)")
+            if dpg.does_item_exist("prop_obj_userdata"):
+                ud = info.get("user_data", None)
+                if isinstance(ud, dict):
+                    ud_str = ", ".join(f"{k}: {v}" for k, v in ud.items())
+                elif ud is not None:
+                    ud_str = str(ud)
+                else:
+                    ud_str = "(None)"
+                dpg.set_value("prop_obj_userdata", ud_str)
+
+            # Check if this object is a floor zone in active scene for direct tweaking
+            if hasattr(self.active_scene, "floor_zones") and name in self.active_scene.floor_zones:
+                if dpg.does_item_exist("group_zone_quick_edit"):
+                    dpg.show_item("group_zone_quick_edit")
+                    props = self.active_scene.floor_zones[name]
+                    if dpg.does_item_exist("prop_slider_u"):
+                        dpg.set_value("prop_slider_u", props[0])
+                    if dpg.does_item_exist("prop_slider_v"):
+                        dpg.set_value("prop_slider_v", props[1])
+                    if dpg.does_item_exist("prop_slider_w"):
+                        dpg.set_value("prop_slider_w", props[2])
+                    if dpg.does_item_exist("prop_slider_h"):
+                        dpg.set_value("prop_slider_h", props[3])
+            else:
+                if dpg.does_item_exist("group_zone_quick_edit"):
+                    dpg.hide_item("group_zone_quick_edit")
+
+            # Build dynamic editable properties UI
+            self._build_dynamic_properties_ui(obj)
+
+            self.status_message = f"Selected: {name}"
+            if dpg.does_item_exist("text_status"):
+                dpg.set_value("text_status", self.status_message)
+        else:
+            dpg.set_value("prop_obj_name", "(None - Click object in 3D view)")
+            dpg.configure_item("prop_obj_name", color=(140, 150, 170, 255))
+            if dpg.does_item_exist("group_selected_details"):
+                dpg.hide_item("group_selected_details")
+            if dpg.does_item_exist("group_zone_quick_edit"):
+                dpg.hide_item("group_zone_quick_edit")
+            if dpg.does_item_exist("btn_select_parent"):
+                dpg.hide_item("btn_select_parent")
+            self._build_dynamic_properties_ui(None)
+
+    def deselect_object(self, sender: Optional[Any] = None, app_data: Optional[Any] = None, user_data: Optional[Any] = None) -> None:
+        """Deselect the currently selected object."""
+        self.renderer.deselect()
+        if dpg.does_item_exist("btn_select_parent"):
+            dpg.hide_item("btn_select_parent")
+
+    def _on_select_parent_clicked(self, sender: Any, app_data: Any, user_data: Any) -> None:
+        """Select the parent group of the currently selected object."""
+        if user_data is not None and hasattr(self.renderer, "select_by_object"):
+            self.renderer.select_by_object(user_data)
+
+    def _select_object_from_ui(self, target_obj: Any) -> None:
+        """Select an object directly from a UI button click."""
+        if target_obj is not None and hasattr(self.renderer, "select_by_object"):
+            self.renderer.select_by_object(target_obj)
+
+    def _clean_prop_label(self, name: str) -> str:
+        """Format property identifier into a clean UI label."""
+        return name.replace("_", " ").strip().title()
+
+    def _update_selected_info_labels(self, obj: MeshObject) -> None:
+        """Refresh read-only summary labels for the currently selected object."""
+        verts = obj.get_vertices(self.renderer.selected_object_transform)
+        if len(verts) > 0:
+            min_p = np.min(verts, axis=0)
+            max_p = np.max(verts, axis=0)
+            size_p = max_p - min_p
+            if dpg.does_item_exist("prop_obj_dim"):
+                dpg.set_value("prop_obj_dim", f"{size_p[0]:.1f} x {size_p[1]:.1f} x {size_p[2]:.1f} mm")
+            if dpg.does_item_exist("prop_obj_pos"):
+                dpg.set_value("prop_obj_pos", f"[{obj.position[0]:.1f}, {obj.position[1]:.1f}, {obj.position[2]:.1f}] mm")
+            if dpg.does_item_exist("prop_obj_bbox"):
+                dpg.set_value("prop_obj_bbox", f"[{min_p[0]:.1f}, {min_p[1]:.1f}, {min_p[2]:.1f}] to [{max_p[0]:.1f}, {max_p[1]:.1f}, {max_p[2]:.1f}]")
+            if dpg.does_item_exist("prop_obj_color"):
+                dpg.set_value("prop_obj_color", str(obj.color))
+            if dpg.does_item_exist("prop_obj_tris"):
+                dpg.set_value("prop_obj_tris", f"{obj.face_count} faces ({obj.vertex_count} verts)")
+
+    def _build_dynamic_properties_ui(self, obj: Optional[MeshObject]) -> None:
+        """Dynamically inspect and construct editable widgets for all properties of the selected object."""
+        if not dpg.does_item_exist("group_dynamic_properties"):
+            return
+
+        dpg.delete_item("group_dynamic_properties", children_only=True)
+
+        if obj is None:
+            dpg.add_text("(No object selected)", color=(140, 150, 170, 255), parent="group_dynamic_properties")
+            return
+
+        # 1. Transform & Spatial Identity
+        dpg.add_text("Transform & Identity:", color=(100, 200, 255, 255), parent="group_dynamic_properties")
+        dpg.add_input_text(label="Name", default_value=str(obj.name), width=180, on_enter=True, callback=self._on_dynamic_prop_changed, user_data=("name", str), parent="group_dynamic_properties")
+        dpg.add_color_edit(default_value=list(obj.color), label="Color", alpha_bar=True, callback=self._on_dynamic_prop_changed, user_data=("color", "color"), parent="group_dynamic_properties")
+        dpg.add_drag_floatx(label="Position [X,Y,Z]", default_value=list(obj.position), size=3, speed=0.5, format="%.2f", min_value=-100000.0, max_value=100000.0, callback=self._on_dynamic_prop_changed, user_data=("position", "float3"), parent="group_dynamic_properties")
+        dpg.add_drag_floatx(label="Rotation [R,P,Y]", default_value=list(obj.euler_angles), size=3, speed=1.0, format="%.1f°", min_value=-360.0, max_value=360.0, callback=self._on_dynamic_prop_changed, user_data=("euler_angles", "float3"), parent="group_dynamic_properties")
+        dpg.add_drag_floatx(label="Scale [X,Y,Z]", default_value=list(obj.scale), size=3, speed=0.05, format="%.3f", min_value=0.001, max_value=1000.0, callback=self._on_dynamic_prop_changed, user_data=("scale", "float3"), parent="group_dynamic_properties")
+
+        # 2. Group Container / Children Navigation
+        if hasattr(obj, "children") and len(obj.children) > 0:
+            dpg.add_separator(parent="group_dynamic_properties")
+            dpg.add_text(f"Child Objects ({len(obj.children)}):", color=(180, 220, 255, 255), parent="group_dynamic_properties")
+            for child in obj.children:
+                if child is None:
+                    continue
+                c_name = getattr(child, "name", str(child))
+                dpg.add_button(
+                    label=f"Select: {c_name}",
+                    user_data=child,
+                    callback=lambda s, a, u: self._select_object_from_ui(u),
+                    parent="group_dynamic_properties"
+                )
+            if not hasattr(obj, "construct_mesh") and not hasattr(obj, "update_parameters"):
+                # Pure container without own mesh parameters
+                return
+
+        # 3. Object-Specific Parameters Discovery
+        blacklist = {
+            "vertices", "faces", "normals", "vertex_normals", "face_colors",
+            "transform_matrix", "inverse_transform_matrix", "quaternion",
+            "rotation_quaternion", "rotation", "rotation_euler", "euler_angles",
+            "position", "scale", "name", "color", "parent", "_parent",
+            "children", "user_data", "_user_data", "bounding_box", "centroid",
+            "surface_area", "volume", "face_count", "vertex_count",
+            "effective_resolution", "segment_count", "total_length",
+            "local_points", "_local_points", "points", "_raw_points",
+            "mesh_cached", "_mesh_cached", "is_dirty", "normals_valid",
+            "drawlist_tag", "_origin_x_mm", "_origin_y_mm", "_pad_px",
+            "_mm_per_px", "_sdf_2d_grid", "_effective_resolution",
+            "_segments", "_segment_starts", "_segment_ends", "_segment_vecs",
+            "_segment_lens_sq", "_offset"
+        }
+
+        props: Dict[str, Any] = {}
+        cls = type(obj)
+
+        if hasattr(obj, "update_parameters"):
+            try:
+                sig = inspect.signature(obj.update_parameters)
+                for p_name in sig.parameters.keys():
+                    if p_name in ("self", "args", "kwargs") or p_name in blacklist:
+                        continue
+                    val = getattr(obj, p_name, getattr(obj, f"_{p_name}", None))
+                    if val is not None:
+                        props[p_name] = val
+            except Exception:
+                pass
+
+        for name, member in inspect.getmembers(cls):
+            if name in props or name in blacklist or name.startswith("_"):
+                continue
+            if isinstance(member, property) and member.fset is not None:
+                try:
+                    val = getattr(obj, name, None)
+                    if val is not None and not callable(val):
+                        props[name] = val
+                except Exception:
+                    pass
+
+        for name, val in vars(obj).items():
+            clean_name = name.lstrip("_")
+            if clean_name in props or name in props or clean_name in blacklist or name in blacklist:
+                continue
+            if callable(val) or name.startswith("_cached"):
+                continue
+            if not name.startswith("_"):
+                props[name] = val
+            elif not hasattr(cls, clean_name):
+                props[clean_name] = val
+
+        if "resolution" in props and "mesh_resolution" in props:
+            del props["resolution"]
+        if "simplify" in props and "simplify_enabled" in props:
+            del props["simplify"]
+
+        if props:
+            dpg.add_separator(parent="group_dynamic_properties")
+            dpg.add_text("Object Parameters:", color=(255, 200, 100, 255), parent="group_dynamic_properties")
+
+            for p_name, val in props.items():
+                lbl = self._clean_prop_label(p_name)
+                if p_name in ("op", "operation") or hasattr(val, "__name__") or "Op" in type(val).__name__:
+                    op_items = ["union", "intersection", "difference", "smooth_union", "smooth_intersection", "smooth_difference", "blend"]
+                    curr_op = type(val).__name__.lower().replace("op", "")
+                    if curr_op not in op_items:
+                        curr_op = "union"
+                    dpg.add_combo(items=op_items, default_value=curr_op, label=lbl, callback=self._on_dynamic_prop_changed, user_data=(p_name, "csg_op"), parent="group_dynamic_properties")
+                elif p_name == "origin_mode" or hasattr(val, "value"):
+                    curr_str = str(val.value if hasattr(val, "value") else val).lower()
+                    dpg.add_combo(items=["ground", "center"], default_value=curr_str, label=lbl, callback=self._on_dynamic_prop_changed, user_data=(p_name, "origin_mode"), parent="group_dynamic_properties")
+                elif p_name == "mesh_mode":
+                    dpg.add_combo(items=["sdf", "sweep"], default_value=str(val).lower(), label=lbl, callback=self._on_dynamic_prop_changed, user_data=(p_name, "mesh_mode"), parent="group_dynamic_properties")
+                elif p_name == "font_name":
+                    fonts = get_available_fonts()
+                    dpg.add_combo(items=fonts, default_value=str(val) if val else "Arial", label=lbl, width=180, callback=self._on_dynamic_prop_changed, user_data=(p_name, "font_name"), parent="group_dynamic_properties")
+                elif isinstance(val, bool):
+                    dpg.add_checkbox(label=lbl, default_value=bool(val), callback=self._on_dynamic_prop_changed, user_data=(p_name, bool), parent="group_dynamic_properties")
+                elif isinstance(val, (int, np.integer)):
+                    min_v = 3 if any(s in p_name for s in ("segment", "ring", "sector")) else 0
+                    dpg.add_drag_int(label=lbl, default_value=int(val), speed=1, min_value=min_v, max_value=2000, callback=self._on_dynamic_prop_changed, user_data=(p_name, int), parent="group_dynamic_properties")
+                elif isinstance(val, (float, np.floating)):
+                    speed = 0.5 if abs(float(val)) >= 10.0 else 0.1
+                    min_v = 0.0 if "bevel" in p_name else (0.01 if any(s in p_name for s in ("radius", "thick", "len", "wid", "hei", "size", "depth")) else -10000.0)
+                    dpg.add_drag_float(label=lbl, default_value=float(val), speed=speed, min_value=min_v, max_value=10000.0, format="%.2f", callback=self._on_dynamic_prop_changed, user_data=(p_name, float), parent="group_dynamic_properties")
+                elif isinstance(val, str):
+                    dpg.add_input_text(label=lbl, default_value=str(val), width=180, callback=self._on_dynamic_prop_changed, user_data=(p_name, str), parent="group_dynamic_properties")
+                elif isinstance(val, (list, tuple, np.ndarray)) and len(val) == 3:
+                    if all(isinstance(x, (int, np.integer)) for x in val):
+                        dpg.add_drag_intx(label=lbl, default_value=[int(x) for x in val], size=3, speed=1, min_value=1, max_value=1024, callback=self._on_dynamic_prop_changed, user_data=(p_name, "int3"), parent="group_dynamic_properties")
+                    elif all(isinstance(x, (float, int, np.number)) for x in val):
+                        dpg.add_drag_floatx(label=lbl, default_value=[float(x) for x in val], size=3, speed=0.1, format="%.2f", callback=self._on_dynamic_prop_changed, user_data=(p_name, "float3"), parent="group_dynamic_properties")
+
+    def _on_dynamic_prop_changed(self, sender: Any, app_data: Any, user_data: Tuple[str, Any]) -> None:
+        """Callback when an editable property widget in the Properties section is changed."""
+        obj = self.renderer.selected_object
+        if obj is None:
+            return
+
+        prop_name, prop_type = user_data
+
+        # Convert app_data to target type
+        try:
+            if prop_type is bool:
+                val = bool(app_data)
+            elif prop_type is int:
+                val = int(app_data)
+            elif prop_type is float:
+                val = float(app_data)
+            elif prop_type is str or prop_type in ("origin_mode", "mesh_mode", "font_name"):
+                val = str(app_data)
+            elif prop_type == "float3":
+                arr_slice = app_data[:3] if hasattr(app_data, "__getitem__") else app_data
+                val = np.array([float(x) for x in arr_slice], dtype=np.float32)
+            elif prop_type == "int3":
+                arr_slice = app_data[:3] if hasattr(app_data, "__getitem__") else app_data
+                val = tuple(int(x) for x in arr_slice)
+            elif prop_type == "color":
+                if all(isinstance(c, (int, np.integer)) or (isinstance(c, float) and c > 1.0) for c in app_data):
+                    val = tuple(int(max(0, min(255, round(c)))) for c in app_data[:4])
+                else:
+                    val = tuple(int(max(0, min(255, round(c * 255)))) for c in app_data[:4])
+                if len(val) == 3:
+                    val = (*val, 255)
+            else:
+                val = app_data
+        except Exception:
+            return
+
+        # Special handling for spatial transform and identity properties
+        if prop_name == "name":
+            obj.name = str(val)
+            self.renderer.selected_object_name = str(val)
+            if dpg.does_item_exist("prop_obj_name"):
+                dpg.set_value("prop_obj_name", str(val))
+            self.status_message = f"Selected: {val}"
+            if dpg.does_item_exist("text_status"):
+                dpg.set_value("text_status", self.status_message)
+            return
+
+        if prop_type == "csg_op":
+            if hasattr(obj, "set_operation"):
+                obj.set_operation(str(val))
+                if hasattr(obj, "construct_mesh"):
+                    obj.construct_mesh()
+                if hasattr(self.renderer, "refresh_selected_object_transform"):
+                    self.renderer.refresh_selected_object_transform()
+                self.on_model_modified()
+                self._update_selected_info_labels(obj)
+                return
+
+        if prop_name == "color":
+            obj.color = val
+            obj.invalidate_cache()
+            p = getattr(obj, "_parent", None)
+            while p is not None:
+                p.invalidate_cache()
+                p = getattr(p, "_parent", None)
+            self.on_model_modified()
+            if dpg.does_item_exist("prop_obj_color"):
+                dpg.set_value("prop_obj_color", str(val))
+            return
+
+        if prop_name in ("position", "euler_angles", "scale"):
+            if prop_name == "position":
+                obj.position = val[:3] if hasattr(val, "__getitem__") else val
+            elif prop_name == "euler_angles":
+                obj.euler_angles = val[:3] if hasattr(val, "__getitem__") else val
+            elif prop_name == "scale":
+                obj.scale = val[:3] if hasattr(val, "__getitem__") else val
+
+            obj.invalidate_cache()
+            p = getattr(obj, "_parent", None)
+            while p is not None:
+                p.invalidate_cache()
+                if hasattr(p, "construct_mesh"):
+                    try:
+                        p.construct_mesh()
+                    except Exception:
+                        pass
+                p = getattr(p, "_parent", None)
+
+            if hasattr(self.renderer, "refresh_selected_object_transform"):
+                self.renderer.refresh_selected_object_transform()
+
+            self.on_model_modified()
+            self._update_selected_info_labels(obj)
+            return
+
+        # Try update_parameters if available and prop_name is in signature
+        updated_via_params = False
+        if hasattr(obj, "update_parameters"):
+            try:
+                sig = inspect.signature(obj.update_parameters)
+                if prop_name in sig.parameters:
+                    obj.update_parameters(**{prop_name: val})
+                    updated_via_params = True
+            except Exception:
+                pass
+
+        if not updated_via_params:
+            prop_obj = getattr(type(obj), prop_name, None)
+            is_property_setter = isinstance(prop_obj, property) and prop_obj.fset is not None
+            if hasattr(obj, prop_name):
+                try:
+                    setattr(obj, prop_name, val)
+                except Exception:
+                    setattr(obj, f"_{prop_name}", val)
+            elif hasattr(obj, f"_{prop_name}"):
+                setattr(obj, f"_{prop_name}", val)
+            else:
+                setattr(obj, prop_name, val)
+
+            # If not already handled by a property setter, call construct_mesh if present
+            if not is_property_setter and hasattr(obj, "construct_mesh"):
+                try:
+                    obj.construct_mesh()
+                except Exception:
+                    pass
+
+        # Invalidate caches
+        obj.invalidate_cache()
+        p = getattr(obj, "_parent", None)
+        while p is not None:
+            p.invalidate_cache()
+            if hasattr(p, "construct_mesh"):
+                try:
+                    p.construct_mesh()
+                except Exception:
+                    pass
+            p = getattr(p, "_parent", None)
+
+        if hasattr(self.renderer, "refresh_selected_object_transform"):
+            self.renderer.refresh_selected_object_transform()
+
+        if hasattr(self.active_scene, "_cached_model"):
+            self.active_scene._cached_model = None
+
+        self.on_model_modified()
+        self._update_selected_info_labels(obj)
+
+    def _on_prop_zone_slider_changed(self, sender: Any, app_data: float, user_data: int) -> None:
+        """Live slider tweak callback from the Selected Object Property Panel."""
+        sel_name = self.renderer.selected_object_name
+        if hasattr(self.active_scene, "floor_zones") and sel_name in self.active_scene.floor_zones:
+            self.active_scene.floor_zones[sel_name][user_data] = float(app_data)
+            if hasattr(self.active_scene, "update_zone_geometry"):
+                self.active_scene.update_zone_geometry(sel_name)
+            else:
+                self.active_scene.construct_model()
+            self.on_model_modified()
+
+            # Update dimensions and coordinates without re-setting active slider widgets
+            obj = self.renderer.selected_object
+            if obj is not None:
+                self._update_selected_info_labels(obj)
 
     def _set_stl_status(self, msg: str, color: Tuple[int, int, int, int] = (120, 230, 150, 255)) -> None:
         """Update STL status label and global status label."""
@@ -293,9 +866,49 @@ class SceneViewerApp:
             self.renderer.render_mode = app_data
             self.renderer.mark_dirty(reload_geometry=False)
 
+    def _setup_fonts(self) -> None:
+        """Load modern system font with Unicode support using utils.text font discovery."""
+        ui_preferred = [
+            "Segoe UI",
+            "Inter",
+            "Roboto",
+            "Arial",
+            "Helvetica",
+            "Ubuntu",
+            "DejaVu Sans",
+            "Liberation Sans",
+            "FreeSans",
+        ]
+
+        fonts_map = get_system_fonts_map()
+        font_path = None
+
+        # 1. Search for preferred UI font families via resolve_font_path
+        for pref in ui_preferred:
+            path = resolve_font_path(pref)
+            if path and os.path.isfile(path) and path.lower().endswith((".ttf", ".otf")):
+                font_path = path
+                break
+
+        # 2. Fallback to any valid TTF/OTF font in system fonts map
+        if not font_path:
+            for name, path in fonts_map.items():
+                if path and os.path.isfile(path) and path.lower().endswith((".ttf", ".otf")):
+                    font_path = path
+                    break
+
+        if font_path:
+            try:
+                with dpg.font_registry():
+                    font = dpg.add_font(font_path, 15)
+                    dpg.bind_font(font)
+            except Exception as e:
+                print(f"[WARN] Failed to load system font {font_path}: {e}")
+
     def setup_ui(self) -> None:
         """Construct Dear ImGui interface layout and widgets."""
         dpg.create_context()
+        self._setup_fonts()
         dpg.create_viewport(
             title="3D CAD & Scene Viewer - Creality Ready",
             width=self.window_width,
@@ -311,15 +924,78 @@ class SceneViewerApp:
                     dpg.add_text("3D CAD & Scene Viewer", color=(80, 190, 255, 255))
                     dpg.add_separator()
 
-                    # 1. Scene Selection Dropdown
+                    # 1. Scene Selection Dropdown & Live Reload Controls
                     dpg.add_text("Select Active Scene:", color=(255, 200, 80, 255))
-                    dpg.add_combo(
-                        tag="combo_scene_select",
-                        items=self.scene_names,
-                        default_value=self.active_scene_name,
-                        callback=self.on_scene_changed,
-                        width=-1
+                    with dpg.group(horizontal=True):
+                        dpg.add_combo(
+                            tag="combo_scene_select",
+                            items=self.scene_names,
+                            default_value=self.active_scene_name,
+                            callback=self.on_scene_changed,
+                            width=240
+                        )
+                        dpg.add_button(
+                            label="Reload (F5)",
+                            tag="btn_reload_scene",
+                            width=100,
+                            callback=lambda: self.reload_active_scene(force_file_reload=True, reset_camera=False)
+                        )
+                    dpg.add_checkbox(
+                        label="Auto-reload on file change",
+                        tag="chk_auto_reload",
+                        default_value=True,
+                        callback=self._on_auto_reload_toggled
                     )
+                    dpg.add_spacer(height=6)
+                    dpg.add_separator()
+
+                    # ---------------- SELECTED OBJECT PROPERTY PANEL ----------------
+                    with dpg.collapsing_header(label="Selected Object Properties", default_open=True, tag="header_object_properties"):
+                        with dpg.group(horizontal=True):
+                            dpg.add_text("Selected:", color=(180, 200, 220, 255))
+                            dpg.add_text("(None - Click object in 3D view)", tag="prop_obj_name", color=(140, 150, 170, 255), wrap=260)
+
+                        with dpg.group(tag="group_selected_details", show=False):
+                            dpg.add_separator()
+                            with dpg.group(horizontal=True):
+                                dpg.add_text("Type:", color=(150, 160, 180, 255))
+                                dpg.add_text("", tag="prop_obj_type", color=(255, 200, 80, 255))
+                            with dpg.group(horizontal=True):
+                                dpg.add_text("Parent:", color=(150, 160, 180, 255))
+                                dpg.add_text("", tag="prop_obj_parent", color=(200, 200, 200, 255))
+                                dpg.add_button(label="Select", tag="btn_select_parent", show=False, callback=self._on_select_parent_clicked)
+                            with dpg.group(horizontal=True):
+                                dpg.add_text("Dimensions:", color=(150, 160, 180, 255))
+                                dpg.add_text("", tag="prop_obj_dim", color=(120, 255, 180, 255))
+                            with dpg.group(horizontal=True):
+                                dpg.add_text("Center Pos:", color=(150, 160, 180, 255))
+                                dpg.add_text("", tag="prop_obj_pos", color=(255, 220, 140, 255))
+                            with dpg.group(horizontal=True):
+                                dpg.add_text("Bounding Box:", color=(150, 160, 180, 255))
+                                dpg.add_text("", tag="prop_obj_bbox", color=(180, 220, 255, 255))
+                            with dpg.group(horizontal=True):
+                                dpg.add_text("Color (RGBA):", color=(150, 160, 180, 255))
+                                dpg.add_text("", tag="prop_obj_color", color=(220, 220, 220, 255))
+                            with dpg.group(horizontal=True):
+                                dpg.add_text("Mesh:", color=(150, 160, 180, 255))
+                                dpg.add_text("", tag="prop_obj_tris", color=(200, 200, 200, 255))
+
+                            dpg.add_text("User Data / Metadata:", color=(150, 160, 180, 255))
+                            dpg.add_text("", tag="prop_obj_userdata", wrap=360, color=(240, 240, 160, 255))
+
+                            with dpg.collapsing_header(label="Quick Tweak Zone", tag="group_zone_quick_edit", default_open=True, show=False):
+                                dpg.add_slider_float(label="U", tag="prop_slider_u", min_value=0.0, max_value=1.0, format="%.3f", callback=self._on_prop_zone_slider_changed, user_data=0)
+                                dpg.add_slider_float(label="V", tag="prop_slider_v", min_value=0.0, max_value=1.0, format="%.3f", callback=self._on_prop_zone_slider_changed, user_data=1)
+                                dpg.add_slider_float(label="Width", tag="prop_slider_w", min_value=0.01, max_value=1.0, format="%.3f", callback=self._on_prop_zone_slider_changed, user_data=2)
+                                dpg.add_slider_float(label="Height", tag="prop_slider_h", min_value=0.01, max_value=1.0, format="%.3f", callback=self._on_prop_zone_slider_changed, user_data=3)
+
+                            with dpg.collapsing_header(label="Properties", tag="header_dynamic_properties", default_open=False):
+                                with dpg.group(tag="group_dynamic_properties"):
+                                    dpg.add_text("(No object selected)", color=(140, 150, 170, 255))
+
+                            dpg.add_spacer(height=4)
+                            dpg.add_button(label="Deselect Object", width=-1, callback=self.deselect_object)
+
                     dpg.add_spacer(height=6)
                     dpg.add_separator()
 
@@ -457,9 +1133,10 @@ class SceneViewerApp:
                 dpg.add_theme_style(dpg.mvStyleVar_ItemSpacing, 0, 0)
         dpg.bind_item_theme("viewport_container", viewport_theme)
 
-        # Mouse wheel handler for zoom
+        # Mouse wheel handler for zoom & F5 key handler for scene reload
         with dpg.handler_registry():
             dpg.add_mouse_wheel_handler(callback=lambda s, a: self.renderer.on_mouse_wheel(a))
+            dpg.add_key_press_handler(key=dpg.mvKey_F5, callback=lambda: self.reload_active_scene(force_file_reload=True, reset_camera=False))
 
         # Real-time smooth live window resizing callback
         dpg.set_viewport_resize_callback(self.on_viewport_resize)
@@ -497,6 +1174,7 @@ class SceneViewerApp:
         """Main application render and event loop."""
         self.setup_ui()
         while dpg.is_dearpygui_running():
+            self.check_active_scene_file_changes()
             model = self.active_scene.get_model()
             if model is not None:
                 self.renderer.update_and_render(model)

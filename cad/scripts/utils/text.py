@@ -76,7 +76,10 @@ def get_system_fonts_map() -> Dict[str, str]:
         import matplotlib.font_manager as fm
         for entry in fm.fontManager.ttflist:
             name = entry.name.strip()
-            if name and name not in fonts_map and os.path.isfile(entry.fname):
+            if not name or not os.path.isfile(entry.fname):
+                continue
+            is_regular = getattr(entry, "weight", "") in ("normal", "regular", 400) and getattr(entry, "style", "") == "normal"
+            if name not in fonts_map or is_regular:
                 fonts_map[name] = entry.fname
     except ImportError:
         pass
@@ -162,7 +165,7 @@ class TextObject(MeshObject):
         bevel_radius: float = 0.0,
         origin_mode: str = "ground",
         raster_font_px: int = 72,
-        resolution: Union[int, Tuple[int, int, int]] = (36, 36, 8),
+        resolution: Union[int, Tuple[int, int, int]] = 24,
         name: str = "TextObject",
         color: Tuple[int, int, int, int] = (240, 180, 50, 255)
     ):
@@ -182,6 +185,7 @@ class TextObject(MeshObject):
         self._pad_px: int = 20
         self._origin_x_mm: float = 0.0
         self._origin_y_mm: float = 0.0
+        self._effective_resolution: Tuple[int, int, int] = (24, 24, 6)
 
         super().__init__(name=name, color=color, mesh_resolution=resolution)
         self._generate_2d_sdf_grid()
@@ -248,6 +252,31 @@ class TextObject(MeshObject):
         self._origin_mode = val.lower()
         self.construct_mesh()
 
+    @property
+    def resolution_per_line(self) -> Union[int, Tuple[int, int, int]]:
+        """Grid resolution setting (cells per line height or explicit (Nx, Ny, Nz) tuple)."""
+        return self.mesh_resolution
+
+    @resolution_per_line.setter
+    def resolution_per_line(self, val: Union[int, Tuple[int, int, int]]) -> None:
+        self.mesh_resolution = val
+        self.construct_mesh(resolution=val)
+
+    @property
+    def effective_resolution(self) -> Tuple[int, int, int]:
+        """Actual evaluated 3D grid resolution (Nx, Ny, Nz) for current text dimensions."""
+        return self._effective_resolution
+
+    @property
+    def width(self) -> float:
+        """Physical text bounding box width in millimeters."""
+        return self._width_mm
+
+    @property
+    def height(self) -> float:
+        """Physical text bounding box height in millimeters."""
+        return self._height_mm
+
     # ---------------- 2D Signed Distance Grid Generation ----------------
 
     def _load_font(self, font_size_px: int) -> ImageFont.ImageFont:
@@ -277,25 +306,33 @@ class TextObject(MeshObject):
         """
         Rasterize text string onto a 2D high-res bitmap and compute the Euclidean
         Distance Transform (EDT) to produce a precise 2D continuous Signed Distance Field.
+        Supports single-line and multi-line strings with exact physical millimeter scaling.
         """
         display_text = self._text if self._text.strip() else " "
         font = self._load_font(self._raster_font_px)
 
-        # Compute text bounding box
-        bbox = font.getbbox(display_text)
-        w_px = max(1, bbox[2] - bbox[0])
-        h_px = max(1, bbox[3] - bbox[1])
+        # Measure reference cap-height in pixels (height of capital 'H')
+        # This defines the physical scale: font_size_mm corresponds to cap_h_px.
+        ref_bbox = font.getbbox("H")
+        cap_h_px = max(1.0, float(ref_bbox[3] - ref_bbox[1]))
+
+        # Measure full multiline text bounding box in pixel coordinates
+        dummy_img = Image.new("L", (1, 1), 0)
+        dummy_draw = ImageDraw.Draw(dummy_img)
+        bbox = dummy_draw.multiline_textbbox((0, 0), display_text, font=font, align="center")
+        w_px = int(math.ceil(max(1.0, bbox[2] - bbox[0])))
+        h_px = int(math.ceil(max(1.0, bbox[3] - bbox[1])))
 
         # Add generous padding so distance transform accurately radiates outward
-        pad = max(16, int(self._raster_font_px * 0.4))
+        pad = int(math.ceil(max(16, self._raster_font_px * 0.4)))
         self._pad_px = pad
-        img_w = w_px + 2 * pad
-        img_h = h_px + 2 * pad
+        img_w = int(w_px + 2 * pad)
+        img_h = int(h_px + 2 * pad)
 
-        # Render monochrome glyph mask
+        # Render monochrome glyph mask (supports multiline)
         img = Image.new("L", (img_w, img_h), 0)
         draw = ImageDraw.Draw(img)
-        draw.text((pad - bbox[0], pad - bbox[1]), display_text, fill=255, font=font)
+        draw.multiline_text((pad - bbox[0], pad - bbox[1]), display_text, fill=255, font=font, align="center")
 
         arr = np.array(img, dtype=bool)
 
@@ -304,10 +341,10 @@ class TextObject(MeshObject):
         d_out = distance_transform_edt(~arr)
         sdf_grid_px = d_out - d_in
 
-        # Physical millimeter scaling
-        self._mm_per_px = self._font_size_mm / float(h_px)
-        self._height_mm = self._font_size_mm
-        self._width_mm = w_px * self._mm_per_px
+        # Physical millimeter scaling: 1 line cap-height = font_size_mm
+        self._mm_per_px = self._font_size_mm / float(cap_h_px)
+        self._width_mm = float(w_px * self._mm_per_px)
+        self._height_mm = float(h_px * self._mm_per_px)
         self._sdf_2d_grid = (sdf_grid_px * self._mm_per_px).astype(np.float32)
 
         # Coordinate origin references (XY centered)
@@ -381,7 +418,7 @@ class TextObject(MeshObject):
         depth: Optional[float] = None,
         bevel_radius: Optional[float] = None,
         origin_mode: Optional[str] = None,
-        resolution: Optional[int] = None
+        resolution: Optional[Union[int, Tuple[int, int, int]]] = None
     ) -> None:
         """Update multiple text parameters dynamically and reconstruct the mesh."""
         regen_2d = False
@@ -409,6 +446,57 @@ class TextObject(MeshObject):
         res = resolution if resolution is not None else self.mesh_resolution
         self.construct_mesh(resolution=res)
 
+    def compute_grid_resolution(
+        self,
+        resolution: Optional[Union[int, Tuple[int, int, int]]] = None
+    ) -> Tuple[int, int, int]:
+        """
+        Compute anisotropic 3D grid resolution (Nx, Ny, Nz) based on resolution per line height.
+        Automatically scales Nx proportionally with text length along the line,
+        scales Ny proportionally with total text height for single or multi-line text,
+        and scales Nz with extrusion depth.
+        """
+        raw_res = resolution if resolution is not None else self.mesh_resolution
+
+        # If caller explicitly provided a 3-tuple (Nx, Ny, Nz), respect it
+        if isinstance(raw_res, (tuple, list)) and len(raw_res) == 3:
+            return (int(raw_res[0]), int(raw_res[1]), int(raw_res[2]))
+
+        res_per_line = float(raw_res) if isinstance(raw_res, (int, float, np.number)) else 24.0
+        res_per_line = max(8.0, res_per_line)
+
+        # Reference line height / font size in mm
+        line_h_mm = max(1.0, self._font_size_mm)
+        voxel_size = line_h_mm / res_per_line
+
+        # Bounding box dimensions in local space
+        half_w = self._width_mm / 2.0 + self._bevel_radius
+        half_h = self._height_mm / 2.0 + self._bevel_radius
+        total_w = 2.0 * half_w + 3.0
+        total_h = 2.0 * half_h + 3.0
+        total_d = self._depth_mm + 2.0 * self._bevel_radius + 2.0
+
+        # Calculate cells along each axis proportionally
+        nx = int(round(total_w / voxel_size))
+        ny = int(round(total_h / voxel_size))
+        nz = int(round(total_d / voxel_size))
+
+        min_nz = 8 if self._bevel_radius > 0.0 else 6
+        nx = max(16, min(4096, nx))
+        ny = max(16, min(4096, ny))
+        nz = max(min_nz, min(256, nz))
+
+        # Memory safety cap (max 12 million grid cells)
+        max_total = 12_000_000
+        total_vox = nx * ny * nz
+        if total_vox > max_total:
+            factor = (max_total / total_vox) ** (1.0 / 3.0)
+            nx = max(16, int(nx * factor))
+            ny = max(16, int(ny * factor))
+            nz = max(min_nz, int(nz * factor))
+
+        return (nx, ny, nz)
+
     def construct_mesh(
         self,
         resolution: Optional[Union[int, Tuple[int, int, int]]] = None,
@@ -416,12 +504,8 @@ class TextObject(MeshObject):
         simplifier: Optional[Any] = None,
     ) -> None:
         """Extract canonical triangular mesh for the 3D text in local coordinates, simplified with MeshSimplifier."""
-        raw_res = resolution if resolution is not None else self.mesh_resolution
-        if isinstance(raw_res, (int, np.integer)):
-            nz = max(6, int(raw_res // 4)) if self._bevel_radius == 0.0 else max(8, int(raw_res // 3))
-            vec_res = (int(raw_res), int(raw_res), nz)
-        else:
-            vec_res = raw_res
+        vec_res = self.compute_grid_resolution(resolution)
+        self._effective_resolution = vec_res
 
         mesher = SDFMesher(default_resolution=vec_res)
 

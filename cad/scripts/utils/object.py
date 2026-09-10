@@ -94,7 +94,8 @@ class MeshObject(ABC):
         if isinstance(val, (int, float, np.number)):
             self._position = np.array([val, val, val], dtype=np.float32)
         else:
-            self._position = np.asarray(val, dtype=np.float32).reshape(3)
+            arr = np.asarray(val, dtype=np.float32).flatten()
+            self._position = arr[:3] if len(arr) >= 3 else np.pad(arr, (0, 3 - len(arr)))
         self.invalidate_transform_cache()
 
     @property
@@ -109,8 +110,9 @@ class MeshObject(ABC):
             self._rotation = arr
         elif arr.size == 4:
             self._rotation = quat_to_matrix(arr)
-        elif arr.size == 3:
-            self._rotation = euler_to_matrix(arr[0], arr[1], arr[2], degrees=True)
+        elif arr.size >= 3:
+            flat = arr.flatten()
+            self._rotation = euler_to_matrix(flat[0], flat[1], flat[2], degrees=True)
         else:
             raise ValueError(f"Invalid rotation input of shape {arr.shape}. Expected (3,3) matrix, (4,) quaternion, or (3,) Euler angles.")
         self.invalidate_transform_cache()
@@ -141,7 +143,7 @@ class MeshObject(ABC):
 
     @euler_angles.setter
     def euler_angles(self, val: Sequence[float]) -> None:
-        arr = np.asarray(val, dtype=np.float32).reshape(3)
+        arr = np.asarray(val, dtype=np.float32).flatten()
         self._rotation = euler_to_matrix(arr[0], arr[1], arr[2], degrees=True)
         self.invalidate_transform_cache()
 
@@ -164,7 +166,8 @@ class MeshObject(ABC):
         if isinstance(val, (int, float, np.number)):
             self._scale = np.array([val, val, val], dtype=np.float32)
         else:
-            self._scale = np.asarray(val, dtype=np.float32).reshape(3)
+            arr = np.asarray(val, dtype=np.float32).flatten()
+            self._scale = arr[:3] if len(arr) >= 3 else np.pad(arr, (0, 3 - len(arr)))
         self.invalidate_transform_cache()
 
     @property
@@ -588,7 +591,7 @@ class MeshObject(ABC):
             return d * min_scale
         return float(d) * min_scale
 
-    def signed_distance_gradient_local(self, point: np.ndarray, eps: float = 1e-5) -> np.ndarray:
+    def signed_distance_gradient_local(self, point: np.ndarray, eps: float = 1e-4) -> np.ndarray:
         """
         Evaluate gradient of signed distance in object local space.
         Subclasses with analytical gradients can override this method.
@@ -596,7 +599,7 @@ class MeshObject(ABC):
         """
         return self.compute_numerical_gradient_local(point, eps=eps)
 
-    def signed_distance_gradient(self, point: np.ndarray, eps: float = 1e-5) -> np.ndarray:
+    def signed_distance_gradient(self, point: np.ndarray, eps: float = 1e-4) -> np.ndarray:
         """
         Evaluate signed distance gradient in world space.
         Transforms query point from world to local space, evaluates local gradient,
@@ -606,7 +609,7 @@ class MeshObject(ABC):
         g_loc = self.signed_distance_gradient_local(p_loc, eps=eps)
         return transform_normals_fn(g_loc, self.transform_matrix)
 
-    def compute_numerical_gradient_local(self, point: np.ndarray, eps: float = 1e-5) -> np.ndarray:
+    def compute_numerical_gradient_local(self, point: np.ndarray, eps: float = 1e-4) -> np.ndarray:
         """
         Central finite-difference gradient computation in local coordinates.
         """
@@ -655,8 +658,8 @@ class ObjectGroup(MeshObject):
         color: Tuple[int, int, int, int] = (64, 150, 240, 255),
         user_data: Any = None,
     ):
-        super().__init__(name=name, color=color, user_data=user_data)
         self.children: List[MeshObject] = []
+        super().__init__(name=name, color=color, user_data=user_data)
         self._cached_world_verts: Optional[np.ndarray] = None
         self._cached_faces: Optional[np.ndarray] = None
         self._cached_normals: Optional[np.ndarray] = None
@@ -740,6 +743,10 @@ class ObjectGroup(MeshObject):
 
     # ---------------- Hierarchical Transformation Pipeline ----------------
 
+    def get_child_transform(self, parent_transform: Optional[np.ndarray] = None) -> np.ndarray:
+        """Compute the cumulative parent transform to pass down to child objects."""
+        return combine_transforms(parent_transform, self.transform_matrix)
+
     def get_vertices(self, parent_transform: Optional[np.ndarray] = None) -> np.ndarray:
         """
         Collect and transform vertices from all children using compound world transformation.
@@ -748,7 +755,7 @@ class ObjectGroup(MeshObject):
         if parent_transform is None and self._cached_world_verts is not None:
             return self._cached_world_verts.copy()
 
-        M = combine_transforms(parent_transform, self.transform_matrix)
+        M = self.get_child_transform(parent_transform)
         child_verts = []
         for child in self.children:
             if child is None:
@@ -773,7 +780,7 @@ class ObjectGroup(MeshObject):
         if parent_transform is None and self._cached_normals is not None:
             return self._cached_normals.copy()
 
-        M = combine_transforms(parent_transform, self.transform_matrix)
+        M = self.get_child_transform(parent_transform)
         child_norms = []
         for child in self.children:
             if child is None:
@@ -798,7 +805,7 @@ class ObjectGroup(MeshObject):
         if parent_transform is None and self._cached_vertex_normals is not None:
             return self._cached_vertex_normals.copy()
 
-        M = combine_transforms(parent_transform, self.transform_matrix)
+        M = self.get_child_transform(parent_transform)
         child_vnorms = []
         for child in self.children:
             if child is None:

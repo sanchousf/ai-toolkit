@@ -133,14 +133,13 @@ class OpenGLOffscreenRenderer:
                     print(f"[WARN] OpenGL FBO resize error: {e}")
 
     def invalidate_geometry(self) -> None:
-        """Clear cached geometry to force recomputation on next render."""
-        with self._lock:
-            self._cached_model_ref = None
-            self._unrolled_verts = None
-            self._fill_colors = None
-            self._wire_colors = None
-            self._pure_wire_colors = None
-            self._vertex_count = 0
+        """Clear cached geometry to force recomputation on next render without blocking."""
+        self._cached_model_ref = None
+        self._unrolled_verts = None
+        self._fill_colors = None
+        self._wire_colors = None
+        self._pure_wire_colors = None
+        self._vertex_count = 0
 
     def update_geometry(
         self,

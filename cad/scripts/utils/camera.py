@@ -215,3 +215,52 @@ class FlyingCamera:
         screen_pts = np.column_stack([screen_x, screen_y])
         return screen_pts, cam_z, valid
 
+    def screen_point_to_ray(
+        self,
+        screen_x: float,
+        screen_y: float,
+        view_width: float,
+        view_height: float,
+        origin_x: float = 0.0,
+        origin_y: float = 0.0
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """
+        Compute 3D world ray (ray_origin, ray_direction) from 2D screen coordinates.
+        Mathematically inverts perspective project_points.
+        
+        Args:
+            screen_x: Screen X position in pixels.
+            screen_y: Screen Y position in pixels.
+            view_width: Viewport width in pixels.
+            view_height: Viewport height in pixels.
+            origin_x: Viewport top-left screen X.
+            origin_y: Viewport top-left screen Y.
+            
+        Returns:
+            Tuple of:
+            - ray_origin: (3,) float32 world position (camera eye).
+            - ray_dir: (3,) float32 normalized direction vector.
+        """
+        aspect = max(0.1, view_width / max(1.0, view_height))
+        fov_rad = math.radians(self.fov_degrees)
+        tan_half_fov = math.tan(fov_rad / 2.0)
+
+        # Invert viewport screen mapping to NDC [-1, 1]
+        ndc_x = (screen_x - origin_x) / (0.5 * max(1.0, view_width)) - 1.0
+        ndc_y = 1.0 - (screen_y - origin_y) / (0.5 * max(1.0, view_height))
+
+        # Invert perspective projection to camera space direction (Z = 1.0 forward)
+        cam_x = ndc_x * tan_half_fov * aspect
+        cam_y = ndc_y * tan_half_fov
+        cam_z = 1.0
+
+        # Transform to world space using camera basis vectors
+        world_dir = cam_x * self.right + cam_y * self.up + cam_z * self.forward
+        norm = np.linalg.norm(world_dir)
+        if norm > 1e-8:
+            world_dir = world_dir / norm
+        else:
+            world_dir = self.forward.copy()
+
+        return self.eye.copy().astype(np.float32), world_dir.astype(np.float32)
+

@@ -19,6 +19,7 @@ class OriginMode(str, Enum):
     """
     GROUND = "ground"
     CENTER = "center"
+    RAW = "raw"
 
     @classmethod
     def from_value(cls, val: Union[str, OriginMode], default: Optional[OriginMode] = None) -> OriginMode:
@@ -26,6 +27,8 @@ class OriginMode(str, Enum):
         if isinstance(val, cls):
             return val
         s = str(val).lower().strip()
+        if "raw" in s or "none" in s or "identity" in s:
+            return cls.RAW
         if "ground" in s:
             return cls.GROUND
         if "center" in s:

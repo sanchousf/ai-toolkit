@@ -49,6 +49,8 @@ from utils.primitives import (
     CapsuleModel,
     ConeModel,
     TorusModel,
+    PolylineModel,
+    PolylineObject,
 )
 from utils.stl_helper import STLHelper
 from utils.camera import FlyingCamera
@@ -198,6 +200,112 @@ def test_torus_model_geometry_and_sdf():
     assert np.allclose(grad_outer, [1.0, 0.0, 0.0], atol=1e-3)
     
     print("[PASS] test_torus_model_geometry_and_sdf passed.")
+
+
+def test_polyline_model_geometry_and_sdf():
+    """Verify parametric polyline core line signed distance, gradient, swept and SDF meshing."""
+    # 1. Geometry & Distance to Core Line
+    points = [
+        [0.0, 0.0, 0.0],
+        [20.0, 0.0, 0.0],
+        [20.0, 20.0, 0.0],
+        [20.0, 20.0, 20.0],
+    ]
+    r = 3.0
+    poly = PolylineModel(
+        points=points,
+        radius=r,
+        closed=False,
+        capped="round",
+        mesh_mode="sweep",
+        origin_mode="raw",
+    )
+
+    assert poly.segment_count == 3
+    assert math.isclose(poly.total_length, 60.0, rel_tol=1e-3)
+    assert poly.vertex_count > 0
+    assert poly.face_count > 0
+
+    # Distance to core test
+    p_node = np.array([20.0, 0.0, 0.0])
+    p_seg = np.array([10.0, 0.0, 0.0])
+    p_surf = np.array([10.0, 3.0, 0.0])      # Perpendicular +Y by radius
+    p_out = np.array([10.0, 8.0, 0.0])       # Perpendicular +Y by radius + 5
+    p_cap_out = np.array([20.0, 20.0, 27.0]) # Past end node along +Z by radius + 4
+
+    assert math.isclose(poly.distance_to_core(p_node), 0.0, abs_tol=1e-5)
+    assert math.isclose(poly.distance_to_core(p_seg), 0.0, abs_tol=1e-5)
+    assert math.isclose(poly.distance_to_core(p_surf), r, abs_tol=1e-5)
+    assert math.isclose(poly.distance_to_core(p_out), 8.0, abs_tol=1e-5)
+
+    # Signed distance test: SDF = dist - radius
+    assert math.isclose(poly.signed_distance(p_node), -r, abs_tol=1e-5)
+    assert math.isclose(poly.signed_distance(p_seg), -r, abs_tol=1e-5)
+    assert math.isclose(poly.signed_distance(p_surf), 0.0, abs_tol=1e-5)
+    assert math.isclose(poly.signed_distance(p_out), 5.0, abs_tol=1e-5)
+    assert math.isclose(poly.signed_distance(p_cap_out), 4.0, abs_tol=1e-5)
+
+    # Batch distance query
+    batch_dists = poly.signed_distance(np.array([p_node, p_surf, p_out]))
+    assert len(batch_dists) == 3
+    assert math.isclose(batch_dists[0], -r, abs_tol=1e-4)
+    assert math.isclose(batch_dists[1], 0.0, abs_tol=1e-4)
+    assert math.isclose(batch_dists[2], 5.0, abs_tol=1e-4)
+
+    # Analytical gradient test (= unit outward normal)
+    grad_surf = poly.signed_distance_gradient(p_surf)
+    assert np.allclose(grad_surf, [0.0, 1.0, 0.0], atol=1e-3)
+
+    grad_cap = poly.signed_distance_gradient(p_cap_out)
+    assert np.allclose(grad_cap, [0.0, 0.0, 1.0], atol=1e-3)
+
+    # 2. SDF Meshing Mode
+    poly_sdf = PolylineModel(
+        points=points,
+        radius=r,
+        closed=False,
+        capped="round",
+        mesh_mode="sdf",
+        resolution=24,
+        origin_mode="center",
+    )
+    assert poly_sdf.vertex_count > 100
+    assert poly_sdf.face_count > 100
+    assert len(poly_sdf.vertex_normals) == poly_sdf.vertex_count
+
+    # 3. Closed Loop Topology
+    poly_closed = PolylineModel(
+        points=[[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0]],
+        radius=1.5,
+        closed=True,
+        mesh_mode="sweep",
+    )
+    assert poly_closed.segment_count == 4
+    assert math.isclose(poly_closed.total_length, 40.0, rel_tol=1e-3)
+
+    # 4. CSG Boolean operation with PolylineModel
+    box = BoxModel(length=10.0, width=10.0, height=10.0, origin_mode="center")
+    csg_merged = merge_to_sdf_group([poly_sdf, box], csg_op="union", grid_res=24)
+    assert csg_merged.vertex_count > 0
+    assert csg_merged.face_count > 0
+
+    # 5. Flat End Caps (U-bend / spiral non-clipping test)
+    poly_flat = PolylineModel(
+        points=[[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0]],
+        radius=2.0,
+        closed=False,
+        capped="flat",
+        mesh_mode="sdf",
+        resolution=24,
+        origin_mode="raw",
+    )
+    assert math.isclose(poly_flat.signed_distance([0, 0, 0]), 0.0, abs_tol=1e-4)
+    assert math.isclose(poly_flat.signed_distance([0, 10, 0]), 0.0, abs_tol=1e-4)
+    assert math.isclose(poly_flat.signed_distance([10, 10, 0]), -2.0, abs_tol=1e-4)
+    assert math.isclose(poly_flat.signed_distance([-1.5, 0, 0]), 1.5, abs_tol=1e-4)
+    assert poly_flat.vertex_count > 50 and poly_flat.face_count > 50
+
+    print("[PASS] test_polyline_model_geometry_and_sdf passed.")
 
 
 def test_sdf_mesher_and_sdf_model():
@@ -355,6 +463,7 @@ def test_stl_helper_all_primitives():
             CapsuleModel(radius=8, height=15, cap_rings=6, radial_segments=12),
             ConeModel(base_radius=12, top_radius=0, height=20, segments=16),
             TorusModel(major_radius=15, tube_radius=5, radial_segments=12, tubular_segments=8),
+            PolylineModel(points=[[0, 0, 0], [10, 0, 0], [10, 10, 0]], radius=2.0, mesh_mode="sweep"),
         ]
         
         for p in primitives:
@@ -418,6 +527,24 @@ def test_text_object_sdf_and_mesh():
     text_model.update_parameters(text="OFFICE", font_size=25.0, depth=8.0, resolution=24)
     assert text_model.vertex_count > 100
     assert text_model.face_count > 100
+
+    # Dynamic anisotropic resolution scaling:
+    # 1. Scaling along X when text gets longer
+    text_model.update_parameters(text="3D", font_size=20.0, depth=5.0, resolution=24)
+    nx_short, ny_short, nz_short = text_model.effective_resolution
+    text_model.update_parameters(text="CAD 3D PRINTING", font_size=20.0, depth=5.0, resolution=24)
+    nx_long, ny_long, nz_long = text_model.effective_resolution
+    assert nx_long > nx_short * 2, f"Expected Nx to scale with text length: {nx_long} vs {nx_short}"
+    assert abs(ny_long - ny_short) <= 2, f"Ny should remain consistent for single line: {ny_long} vs {ny_short}"
+
+    # 2. Scaling along Y when text has multiple lines
+    text_model.update_parameters(text="CAD\n3D\nPRINT", font_size=20.0, depth=5.0, resolution=24)
+    nx_multi, ny_multi, nz_multi = text_model.effective_resolution
+    assert ny_multi > ny_short * 2, f"Expected Ny to scale with multiline text: {ny_multi} vs {ny_short}"
+
+    # 3. Explicit tuple resolution backwards-compatibility
+    text_model.update_parameters(text="TEST", resolution=(48, 36, 12))
+    assert text_model.effective_resolution == (48, 36, 12)
 
     # STL roundtrip serialization
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -737,6 +864,7 @@ if __name__ == "__main__":
     test_capsule_model_geometry_and_sdf()
     test_cone_model_geometry_and_sdf()
     test_torus_model_geometry_and_sdf()
+    test_polyline_model_geometry_and_sdf()
     test_text_object_sdf_and_mesh()
     test_anisotropic_vector_resolution()
     test_spatial_transformations()

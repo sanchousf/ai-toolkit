@@ -13,8 +13,130 @@ import numpy as np
 import dearpygui.dearpygui as dpg
 
 from .camera import FlyingCamera
-from .object import MeshObject
+from .object import MeshObject, ObjectGroup
 from .gl_preview import OpenGLOffscreenRenderer, HAS_OPENGL
+
+
+def get_object_name(obj: MeshObject) -> str:
+    """Extract a human-readable display name from an object's metadata or attributes."""
+    if hasattr(obj, "user_data") and isinstance(obj.user_data, dict) and "name" in obj.user_data:
+        return str(obj.user_data["name"])
+    if hasattr(obj, "name") and obj.name and obj.name not in ("Box", "MeshObject", "ObjectGroup"):
+        return str(obj.name)
+    if hasattr(obj, "user_data") and obj.user_data is not None:
+        return str(obj.user_data)
+    return getattr(obj, "name", "Unnamed Object")
+
+
+def ray_triangles_intersection(
+    ray_origin: np.ndarray,
+    ray_dir: np.ndarray,
+    v0: np.ndarray,
+    v1: np.ndarray,
+    v2: np.ndarray
+) -> np.ndarray:
+    """
+    Vectorized Möller–Trumbore ray-triangle intersection algorithm for N triangles.
+    Args:
+        ray_origin: (3,) float32 world ray origin
+        ray_dir: (3,) float32 world normalized ray direction
+        v0, v1, v2: (N, 3) float32 triangle vertices in world space
+    Returns:
+        hit_distances: (N,) float32 distance along ray, or inf if no intersection
+    """
+    N = len(v0)
+    if N == 0:
+        return np.empty(0, dtype=np.float32)
+
+    e1 = v1 - v0
+    e2 = v2 - v0
+    pvec = np.cross(ray_dir, e2)
+    det = np.einsum('ij,ij->i', e1, pvec)
+    non_parallel = np.abs(det) > 1e-7
+
+    inv_det = np.zeros(N, dtype=np.float32)
+    inv_det[non_parallel] = 1.0 / det[non_parallel]
+
+    tvec = ray_origin - v0
+    u = np.einsum('ij,ij->i', tvec, pvec) * inv_det
+    valid_u = non_parallel & (u >= -1e-4) & (u <= 1.0001)
+
+    qvec = np.cross(tvec, e1)
+    v = (ray_dir[0] * qvec[:, 0] + ray_dir[1] * qvec[:, 1] + ray_dir[2] * qvec[:, 2]) * inv_det
+    valid_uv = valid_u & (v >= -1e-4) & (u + v <= 1.0001)
+
+    t = np.einsum('ij,ij->i', e2, qvec) * inv_det
+    valid_hit = valid_uv & (t > 1e-3)
+
+    hit_t = np.full(N, np.inf, dtype=np.float32)
+    hit_t[valid_hit] = t[valid_hit]
+    return hit_t
+
+
+def ray_aabb_intersection(
+    ray_origin: np.ndarray,
+    ray_dir: np.ndarray,
+    min_xyz: np.ndarray,
+    max_xyz: np.ndarray,
+    padding: float = 1.0
+) -> bool:
+    """Fast slab test for ray-AABB intersection with slight padding."""
+    inv_d = np.where(np.abs(ray_dir) > 1e-8, 1.0 / ray_dir, 1e8)
+    t0 = ((min_xyz - padding) - ray_origin) * inv_d
+    t1 = ((max_xyz + padding) - ray_origin) * inv_d
+    tmin = np.minimum(t0, t1)
+    tmax = np.maximum(t0, t1)
+    t_enter = float(np.max(tmin))
+    t_exit = float(np.min(tmax))
+    return t_exit >= max(0.0, t_enter)
+
+
+def collect_leaf_mesh_objects(
+    node: MeshObject,
+    parent_transform: Optional[np.ndarray] = None,
+    parent_group: Optional[MeshObject] = None
+) -> List[Tuple[MeshObject, np.ndarray, Optional[MeshObject]]]:
+    """
+    Recursively collect all selectable MeshObjects with their cumulative parent transform matrix.
+    Returns: list of (mesh_object, parent_transform_matrix, immediate_parent).
+    """
+    from .transform import combine_transforms
+    results = []
+
+    # If node is an SDFGroup or procedural model, ensure its mesh is generated
+    if hasattr(node, "construct_mesh") and (getattr(node, "_vertices", None) is None or not getattr(node, "_mesh_cached", False)):
+        try:
+            node.construct_mesh()
+        except Exception:
+            pass
+
+    # Check if this node has its own distinct mesh geometry
+    has_own_mesh = (
+        getattr(node, "_vertices", None) is not None
+        and len(node._vertices) > 0
+        and getattr(node, "_faces", None) is not None
+        and len(node._faces) > 0
+    )
+
+    if has_own_mesh:
+        results.append((node, parent_transform, parent_group))
+
+    # If node is a container group with children, recurse into children
+    if isinstance(node, ObjectGroup) or hasattr(node, "children"):
+        if hasattr(node, "get_child_transform"):
+            child_parent_transform = node.get_child_transform(parent_transform)
+        else:
+            child_parent_transform = combine_transforms(parent_transform, node.transform_matrix)
+
+        for child in getattr(node, "children", []):
+            if child is None:
+                continue
+            results.extend(collect_leaf_mesh_objects(child, child_parent_transform, node))
+    elif not has_own_mesh:
+        # Leaf object without explicit _vertices cached yet (e.g. primitive that generates mesh on demand)
+        results.append((node, parent_transform, parent_group))
+
+    return results
 
 
 class PreviewRenderer:
@@ -87,6 +209,19 @@ class PreviewRenderer:
         self.texture_registry_tag: str = "viewport_texture_registry"
         self._tex_version: int = 0
         self._current_tex_tag: str = f"viewport_raw_texture_{self._tex_version}"
+
+        # Object Selection & Inspection State
+        self.selected_object: Optional[MeshObject] = None
+        self.selected_object_name: str = ""
+        self.selected_object_info: Dict[str, Any] = {}
+        self.selected_object_transform: Optional[np.ndarray] = None
+        self.on_object_selected: Optional[Callable[[Optional[MeshObject], str, Dict[str, Any]], None]] = None
+
+        # Click detection tracking (to distinguish click vs drag)
+        self._click_start_pos: Optional[Tuple[float, float]] = None
+        self._click_max_drag: float = 0.0
+        self._was_left_down: bool = False
+        self._current_model: Optional[MeshObject] = None
 
     def set_use_opengl(self, enabled: bool) -> None:
         """Toggle between hardware-accelerated OpenGL Z-buffer and CPU Painter's algorithm."""
@@ -406,13 +541,317 @@ class PreviewRenderer:
             for k in range(len(sort_order)):
                 draw_tri(p0_sorted[k], p1_sorted[k], p2_sorted[k], color=wire_col, fill=(0, 0, 0, 0), thickness=1.0, parent=tag)
 
+    def select_object(
+        self,
+        obj: Optional[MeshObject],
+        name: str = "",
+        info: Optional[Dict[str, Any]] = None,
+        transform: Optional[np.ndarray] = None
+    ) -> None:
+        """Set the active selected object and trigger selection callback."""
+        self.selected_object = obj
+        self.selected_object_name = name
+        self.selected_object_info = info if info is not None else {}
+        self.selected_object_transform = transform
+        self.mark_dirty(reload_geometry=False)
+
+        if self.on_object_selected is not None:
+            try:
+                self.on_object_selected(obj, name, self.selected_object_info)
+            except Exception as e:
+                print(f"[WARN] Error in on_object_selected callback: {e}")
+
+    def deselect(self) -> None:
+        """Clear active object selection."""
+        if self.selected_object is not None:
+            self.selected_object = None
+            self.selected_object_name = ""
+            self.selected_object_info = {}
+            self.selected_object_transform = None
+            self.mark_dirty(reload_geometry=False)
+
+            if self.on_object_selected is not None:
+                try:
+                    self.on_object_selected(None, "", {})
+                except Exception as e:
+                    print(f"[WARN] Error in on_object_selected callback: {e}")
+
+    def pick_at_screen(self, screen_x: float, screen_y: float) -> Optional[MeshObject]:
+        """
+        Perform 3D ray-casting at 2D screen coordinates against the active model hierarchy.
+        Selects the closest intersected object and fires the selection callback.
+        """
+        model = self._current_model if self._current_model is not None else self._cached_model_ref
+        if model is None:
+            self.deselect()
+            return None
+
+        # 1. Cast 3D ray from camera through screen cursor
+        ray_origin, ray_dir = self.camera.screen_point_to_ray(
+            screen_x, screen_y, self.width, self.height, origin_x=0.0, origin_y=0.0
+        )
+
+        # 2. Collect all selectable mesh objects in the hierarchy
+        leaf_objects = collect_leaf_mesh_objects(model)
+        if not leaf_objects:
+            self.deselect()
+            return None
+
+        hits: List[Tuple[float, MeshObject, np.ndarray, Optional[MeshObject]]] = []
+
+        for child, M, parent_group in leaf_objects:
+            verts = child.get_vertices(M)
+            faces = child.get_faces()
+            if len(verts) == 0 or len(faces) == 0:
+                continue
+
+            # Quick AABB bounding box rejection
+            min_xyz = np.min(verts, axis=0)
+            max_xyz = np.max(verts, axis=0)
+            if not ray_aabb_intersection(ray_origin, ray_dir, min_xyz, max_xyz, padding=1.0):
+                continue
+
+            # Vectorized Möller-Trumbore ray-triangle test
+            v0 = verts[faces[:, 0]]
+            v1 = verts[faces[:, 1]]
+            v2 = verts[faces[:, 2]]
+
+            hit_distances = ray_triangles_intersection(ray_origin, ray_dir, v0, v1, v2)
+            if len(hit_distances) > 0:
+                min_t = float(np.min(hit_distances))
+                hits.append((min_t, child, M, parent_group))
+
+        if not hits:
+            self.deselect()
+            return None
+
+        # Sort hits by ascending distance along ray
+        hits.sort(key=lambda h: h[0])
+
+        # Deduplicate hits by object preserving first occurrence
+        unique_hits: List[Tuple[float, MeshObject, np.ndarray, Optional[MeshObject]]] = []
+        seen_objs = set()
+        for h in hits:
+            if h[1] not in seen_objs:
+                seen_objs.add(h[1])
+                unique_hits.append(h)
+        hits = unique_hits
+
+        # Repeat-click cycling: if currently selected object is among hits, cycle to next
+        hit_objects = [h[1] for h in hits]
+        selected_idx = 0
+        if self.selected_object in hit_objects and len(hits) > 1:
+            curr_idx = hit_objects.index(self.selected_object)
+            selected_idx = (curr_idx + 1) % len(hits)
+
+        closest_dist, closest_obj, closest_transform, closest_parent = hits[selected_idx]
+
+        obj_name = get_object_name(closest_obj)
+        verts = closest_obj.get_vertices(closest_transform)
+        if len(verts) > 0:
+            min_p = np.min(verts, axis=0)
+            max_p = np.max(verts, axis=0)
+            size_p = max_p - min_p
+            centroid_p = (min_p + max_p) / 2.0
+        else:
+            min_p = np.zeros(3, dtype=np.float32)
+            max_p = np.zeros(3, dtype=np.float32)
+            size_p = np.zeros(3, dtype=np.float32)
+            centroid_p = np.zeros(3, dtype=np.float32)
+
+        info = {
+            "name": obj_name,
+            "class": closest_obj.__class__.__name__,
+            "parent": getattr(closest_parent, "name", "None") if closest_parent else "None",
+            "parent_obj": closest_parent,
+            "position": [float(c) for c in closest_obj.position],
+            "centroid": [float(c) for c in centroid_p],
+            "size": [float(s) for s in size_p],
+            "min_xyz": [float(m) for m in min_p],
+            "max_xyz": [float(m) for m in max_p],
+            "color": tuple(int(c) for c in closest_obj.color),
+            "face_count": int(closest_obj.face_count),
+            "vertex_count": int(closest_obj.vertex_count),
+            "user_data": getattr(closest_obj, "user_data", None),
+            "hit_distance": closest_dist,
+        }
+
+        self.select_object(closest_obj, obj_name, info, closest_transform)
+        return closest_obj
+
+    def refresh_selected_object_transform(self) -> None:
+        """Update selected_object_transform from the current model hierarchy."""
+        if self.selected_object is None:
+            return
+        model = self._current_model if self._current_model is not None else self._cached_model_ref
+        if model is None:
+            return
+        leaf_objects = collect_leaf_mesh_objects(model)
+        for child, M, parent_group in leaf_objects:
+            if child is self.selected_object:
+                self.selected_object_transform = M
+                return
+
+    def select_by_object(self, target_obj: MeshObject) -> bool:
+        """
+        Programmatically select a MeshObject within the active model hierarchy.
+        Computes its compound world transform and metadata.
+        """
+        if target_obj is None:
+            self.deselect()
+            return False
+
+        model = self._current_model if self._current_model is not None else self._cached_model_ref
+        if model is None:
+            return False
+
+        leaf_objects = collect_leaf_mesh_objects(model)
+        for child, M, parent_group in leaf_objects:
+            if child is target_obj:
+                obj_name = get_object_name(child)
+                verts = child.get_vertices(M)
+                if len(verts) > 0:
+                    min_p = np.min(verts, axis=0)
+                    max_p = np.max(verts, axis=0)
+                    size_p = max_p - min_p
+                    centroid_p = (min_p + max_p) / 2.0
+                else:
+                    min_p = np.zeros(3, dtype=np.float32)
+                    max_p = np.zeros(3, dtype=np.float32)
+                    size_p = np.zeros(3, dtype=np.float32)
+                    centroid_p = np.zeros(3, dtype=np.float32)
+
+                info = {
+                    "name": obj_name,
+                    "class": child.__class__.__name__,
+                    "parent": getattr(parent_group, "name", "None") if parent_group else "None",
+                    "parent_obj": parent_group,
+                    "position": [float(c) for c in child.position],
+                    "centroid": [float(c) for c in centroid_p],
+                    "size": [float(s) for s in size_p],
+                    "min_xyz": [float(m) for m in min_p],
+                    "max_xyz": [float(m) for m in max_p],
+                    "color": tuple(int(c) for c in child.color),
+                    "face_count": int(child.face_count),
+                    "vertex_count": int(child.vertex_count),
+                    "user_data": getattr(child, "user_data", None),
+                    "hit_distance": 0.0,
+                }
+                self.select_object(child, obj_name, info, M)
+                return True
+
+        # Fallback if target_obj is a container group not in leaf_objects
+        obj_name = get_object_name(target_obj)
+        info = {
+            "name": obj_name,
+            "class": target_obj.__class__.__name__,
+            "parent": getattr(target_obj, "_parent", None).name if getattr(target_obj, "_parent", None) else "None",
+            "parent_obj": getattr(target_obj, "_parent", None),
+            "position": [float(c) for c in target_obj.position],
+            "color": tuple(int(c) for c in target_obj.color),
+            "face_count": int(target_obj.face_count),
+            "vertex_count": int(target_obj.vertex_count),
+            "user_data": getattr(target_obj, "user_data", None),
+        }
+        self.select_object(target_obj, obj_name, info, None)
+        return True
+
+    def draw_selection_highlight(self, origin_x: float, origin_y: float) -> None:
+        """
+        Render 3D highlight bounding wireframe and floating name badge for the selected object.
+        """
+        if self.selected_object is None:
+            return
+
+        try:
+            verts = self.selected_object.get_vertices(self.selected_object_transform)
+            if len(verts) == 0:
+                return
+            min_p = np.min(verts, axis=0)
+            max_p = np.max(verts, axis=0)
+        except Exception:
+            return
+
+        # 1. 3D Bounding Box Wireframe (Vibrant Electric Cyan)
+        corners = np.array([
+            [min_p[0], min_p[1], min_p[2]],
+            [max_p[0], min_p[1], min_p[2]],
+            [max_p[0], max_p[1], min_p[2]],
+            [min_p[0], max_p[1], min_p[2]],
+            [min_p[0], min_p[1], max_p[2]],
+            [max_p[0], min_p[1], max_p[2]],
+            [max_p[0], max_p[1], max_p[2]],
+            [min_p[0], max_p[1], max_p[2]],
+        ], dtype=np.float32)
+
+        edges = [
+            (0, 1), (1, 2), (2, 3), (3, 0),
+            (4, 5), (5, 6), (6, 7), (7, 4),
+            (0, 4), (1, 5), (2, 6), (3, 7)
+        ]
+
+        screen_pts, depths, valid = self.camera.project_points(
+            corners, self.width, self.height, origin_x, origin_y
+        )
+
+        hl_color = (0, 240, 255, 255)
+        for i0, i1 in edges:
+            if valid[i0] and valid[i1]:
+                dpg.draw_line(
+                    screen_pts[i0],
+                    screen_pts[i1],
+                    color=hl_color,
+                    thickness=2.5,
+                    parent=self.drawlist_tag
+                )
+
+        # 2. Floating 3D Badge / Name Tag hovering directly above the selected object
+        centroid_3d = (min_p + max_p) / 2.0
+        top_center_3d = np.array([centroid_3d[0], centroid_3d[1], max_p[2] + 3.0], dtype=np.float32)
+        tag_pts, _, tag_valid = self.camera.project_points(
+            np.array([top_center_3d]), self.width, self.height, origin_x, origin_y
+        )
+
+        if tag_valid[0]:
+            tx, ty = tag_pts[0]
+            display_text = self.selected_object_name if self.selected_object_name else "Object"
+            text_w = max(70, len(display_text) * 8 + 18)
+            text_h = 22.0
+            p0 = (tx - text_w / 2.0, ty - text_h - 6.0)
+            p1 = (tx + text_w / 2.0, ty - 6.0)
+
+            # Badge pill background with rounded corners and cyan border
+            dpg.draw_rectangle(
+                p0, p1,
+                color=(0, 240, 255, 240),
+                fill=(18, 26, 38, 230),
+                rounding=4,
+                thickness=1.5,
+                parent=self.drawlist_tag
+            )
+            dpg.draw_text(
+                (p0[0] + 9, p0[1] + 3),
+                display_text,
+                color=(255, 255, 255, 255),
+                size=12,
+                parent=self.drawlist_tag
+            )
+            dpg.draw_line(
+                (tx, ty - 6.0),
+                (tx, ty),
+                color=(0, 240, 255, 220),
+                thickness=1.5,
+                parent=self.drawlist_tag
+            )
+
     def draw_hud(self, origin_x: float, origin_y: float, model: Optional[MeshObject] = None) -> None:
         """
-        Draw on-screen heads up display with navigation instructions, FPS, and camera stats.
+        Draw on-screen heads up display with navigation instructions, FPS, camera stats, and selection.
         """
-        hud_w = min(440, max(280, self.width - 40))
+        hud_w = min(460, max(280, self.width - 40))
+        hud_h = 118 if self.selected_object is not None else 98
         hud_bg_p0 = (origin_x + 12, origin_y + 12)
-        hud_bg_p1 = (origin_x + 12 + hud_w, origin_y + 98)
+        hud_bg_p1 = (origin_x + 12 + hud_w, origin_y + hud_h)
         dpg.draw_rectangle(
             hud_bg_p0,
             hud_bg_p1,
@@ -443,11 +882,20 @@ class PreviewRenderer:
 
         dpg.draw_text(
             (origin_x + 22, origin_y + 58),
-            "Left-Drag: Orbit | Right-Drag: Pan | Scroll: Zoom\nWASD: Fly | Q,E or Space/Shift: Elevate",
+            "Left-Click: Select Object | Left-Drag: Orbit | Right-Drag: Pan\nScroll: Zoom | WASD: Fly | Q,E: Elevate",
             color=(165, 180, 200, 255),
             size=11,
             parent=self.drawlist_tag
         )
+
+        if self.selected_object is not None:
+            dpg.draw_text(
+                (origin_x + 22, origin_y + 92),
+                f"Selected: {self.selected_object_name}",
+                color=(0, 240, 255, 255),
+                size=12,
+                parent=self.drawlist_tag
+            )
 
     def _render_cpu_scene(self, model: Optional[MeshObject], origin_x: float, origin_y: float) -> None:
         """Render scene using CPU Painter's algorithm fallback."""
@@ -499,6 +947,7 @@ class PreviewRenderer:
         # Check if model changed
         if model is not self._cached_model_ref:
             self.mark_dirty(reload_geometry=True)
+            self._cached_model_ref = model
 
         # Auto-resize viewport canvas if container size changes
         if dpg.does_item_exist("viewport_container"):
@@ -555,10 +1004,15 @@ class PreviewRenderer:
         else:
             self._render_cpu_scene(model, origin_x, origin_y)
 
+        # 4. Selection Highlight
+        if self.selected_object is not None:
+            self.draw_selection_highlight(origin_x, origin_y)
+
         # 5. On-screen HUD
         if self.show_hud:
             self.draw_hud(origin_x, origin_y, model)
 
+        self._current_model = model
         self.is_dirty = False
 
     def handle_flight_input(self, dt: float) -> None:
@@ -589,17 +1043,42 @@ class PreviewRenderer:
             self.is_dirty = True
 
     def handle_mouse_input(self) -> None:
-        """Process mouse input each frame for smooth 60fps orbit and pan."""
+        """Process mouse input each frame for smooth 60fps orbit, pan, and cursor object selection."""
         mouse_pos = dpg.get_mouse_pos(local=False)
         left_down = dpg.is_mouse_button_down(0)
         right_down = dpg.is_mouse_button_down(1)
         middle_down = dpg.is_mouse_button_down(2)
         any_down = left_down or right_down or middle_down
 
-        # Check if cursor is in the preview viewport region (right of sidebar)
-        is_in_viewport = mouse_pos[0] >= 370
+        # Get exact viewport container screen coordinates
+        vx, vy = 380.0, 0.0
+        vw, vh = float(self.width), float(self.height)
+        if dpg.does_item_exist("viewport_container"):
+            try:
+                pos = dpg.get_item_pos("viewport_container")
+                if pos and len(pos) >= 2:
+                    vx, vy = float(pos[0]), float(pos[1])
+                size = dpg.get_item_rect_size("viewport_container")
+                if size and len(size) >= 2 and size[0] > 10 and size[1] > 10:
+                    vw, vh = float(size[0]), float(size[1])
+            except Exception:
+                pass
 
+        is_in_viewport = (vx <= mouse_pos[0] <= vx + vw) and (vy <= mouse_pos[1] <= vy + vh)
+
+        # 1. Left Mouse Down - Record click origin
+        if left_down and not self._was_left_down:
+            if is_in_viewport:
+                self._click_start_pos = mouse_pos
+                self._click_max_drag = 0.0
+            self._was_left_down = True
+
+        # 2. Track drag distance while mouse is held down
         if any_down:
+            if self._click_start_pos is not None:
+                d_dist = math.hypot(mouse_pos[0] - self._click_start_pos[0], mouse_pos[1] - self._click_start_pos[1])
+                self._click_max_drag = max(self._click_max_drag, d_dist)
+
             if not self.is_dragging:
                 # Only initiate drag if click occurred inside the viewport
                 if is_in_viewport:
@@ -621,6 +1100,18 @@ class PreviewRenderer:
                             self.camera.pan(dx, dy, self.height)
                 self.last_mouse_pos = mouse_pos
         else:
+            # 3. Mouse Released - Check if it was a stationary click (< 5px drag)
+            if self._was_left_down:
+                self._was_left_down = False
+                if self._click_start_pos is not None and self._click_max_drag < 5.0 and is_in_viewport:
+                    # Cursor click on 3D viewport! Perform object picking!
+                    local_x = self._click_start_pos[0] - vx
+                    local_y = self._click_start_pos[1] - vy
+                    self.pick_at_screen(local_x, local_y)
+
+                self._click_start_pos = None
+                self._click_max_drag = 0.0
+
             self.is_dragging = False
             self.drag_button = -1
             self.last_mouse_pos = mouse_pos

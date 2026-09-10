@@ -45,6 +45,8 @@ from .primitives import (
     CapsuleModel,
     ConeModel,
     TorusModel,
+    PolylineModel,
+    PolylineObject,
 )
 from .text import (
     TextObject,
@@ -124,6 +126,8 @@ __all__ = [
     "CapsuleModel",
     "ConeModel",
     "TorusModel",
+    "PolylineModel",
+    "PolylineObject",
     "FlyingCamera",
     "PreviewRenderer",
     "ProgressManager",

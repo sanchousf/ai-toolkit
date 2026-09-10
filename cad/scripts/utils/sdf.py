@@ -14,7 +14,7 @@ from .object import MeshObject, ObjectGroup
 from .sdf_mesher import SDFMesher
 from .remesh import MeshSimplifier
 from .enums import OriginMode, CSGOperation
-from .transform import combine_transforms
+from .transform import combine_transforms, compose_transform_matrix
 from .progress import ProgressManager
 
 
@@ -451,16 +451,78 @@ class SDFGroup(ObjectGroup):
         origin_mode: Union[OriginMode, str] = OriginMode.CENTER,
         **op_kwargs
     ):
-        super().__init__(name=name, objects=objects, color=color)
-        self.mesh_resolution = resolution
-        self.simplify_enabled = simplify
-        self.simplifier = simplifier
+        self._mesh_resolution: Union[int, Tuple[int, int, int]] = resolution
+        self.simplify_enabled: bool = simplify
+        self.simplifier: Optional[MeshSimplifier] = simplifier
         self._origin_mode: OriginMode = OriginMode.from_value(origin_mode)
         self._z_ground_offset: float = 0.0
-        self._op: Callable = UnionOp()
+        self._init_done: bool = False
+        super().__init__(name=name, objects=objects, color=color)
         self.set_operation(op, **op_kwargs)
+        self._init_done = True
 
-    # ---------------- Functor Configuration ----------------
+    # ---------------- Hierarchical Transformation Pipeline ----------------
+
+    def get_child_transform(self, parent_transform: Optional[np.ndarray] = None) -> np.ndarray:
+        """
+        Compute cumulative parent transform matrix to propagate down to child objects.
+        If origin_mode is GROUND, accounts for vertical ground offset so children align with the mesh.
+        """
+        M = combine_transforms(parent_transform, self.transform_matrix)
+        if self._origin_mode == OriginMode.GROUND and getattr(self, "_z_ground_offset", 0.0) != 0.0:
+            T_ground = compose_transform_matrix(
+                np.array([0.0, 0.0, self._z_ground_offset], dtype=np.float32),
+                np.eye(3, dtype=np.float32),
+                np.array([1.0, 1.0, 1.0], dtype=np.float32),
+            )
+            return combine_transforms(M, T_ground)
+        return M
+
+    # ---------------- Functor & Parameter Configuration ----------------
+
+    @property
+    def mesh_resolution(self) -> Union[int, Tuple[int, int, int]]:
+        return self._mesh_resolution
+
+    @mesh_resolution.setter
+    def mesh_resolution(self, val: Union[int, Tuple[int, int, int]]) -> None:
+        self._mesh_resolution = val
+        if getattr(self, "_init_done", False):
+            self.invalidate_cache()
+            self.construct_mesh()
+
+    @property
+    def resolution(self) -> Union[int, Tuple[int, int, int]]:
+        return self._mesh_resolution
+
+    @resolution.setter
+    def resolution(self, val: Union[int, Tuple[int, int, int]]) -> None:
+        self.mesh_resolution = val
+
+    def update_parameters(self, **kwargs) -> None:
+        """Update SDFGroup parameters and regenerate mesh."""
+        modified = False
+        if "resolution" in kwargs:
+            self._mesh_resolution = kwargs["resolution"]
+            modified = True
+        if "mesh_resolution" in kwargs:
+            self._mesh_resolution = kwargs["mesh_resolution"]
+            modified = True
+        if "simplify" in kwargs:
+            self.simplify_enabled = bool(kwargs["simplify"])
+            modified = True
+        if "simplify_enabled" in kwargs:
+            self.simplify_enabled = bool(kwargs["simplify_enabled"])
+            modified = True
+        if "origin_mode" in kwargs:
+            self._origin_mode = OriginMode.from_value(kwargs["origin_mode"])
+            modified = True
+        if "op" in kwargs:
+            self.set_operation(kwargs["op"])
+            modified = True
+        if modified:
+            self.invalidate_cache()
+            self.construct_mesh()
 
     @property
     def origin_mode(self) -> OriginMode:

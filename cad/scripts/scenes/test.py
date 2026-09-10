@@ -30,6 +30,7 @@ from utils.primitives import (
     CapsuleModel,
     ConeModel,
     TorusModel,
+    PolylineModel,
 )
 from utils.text import TextObject, get_available_fonts
 
@@ -62,6 +63,7 @@ class TestScene(BaseScene):
         "Capsule",
         "Cone",
         "Torus",
+        "Polyline",
         "Text 3D",
         "SDF Gyroid",
         "SDF CSG Group",
@@ -107,13 +109,23 @@ class TestScene(BaseScene):
             "Capsule": CapsuleModel(radius=14.0, height=28.0, cap_rings=10, radial_segments=24, origin_mode=OriginMode.GROUND),
             "Cone": ConeModel(base_radius=22.0, top_radius=0.0, height=40.0, segments=28, origin_mode=OriginMode.GROUND),
             "Torus": TorusModel(major_radius=25.0, tube_radius=8.0, radial_segments=24, tubular_segments=16, origin_mode=OriginMode.GROUND),
+            "Polyline": PolylineModel(
+                points=[[-25.0, -15.0, 0.0], [0.0, 15.0, 8.0], [20.0, -15.0, 18.0], [30.0, 15.0, 26.0]],
+                radius=3.5,
+                closed=False,
+                capped="round",
+                mesh_mode="sdf",
+                resolution=28,
+                origin_mode=OriginMode.GROUND,
+                color=(52, 168, 235, 255),
+            ),
             "Text 3D": TextObject(
                 text="CAD",
                 font_size=24.0,
                 depth=6.0,
                 bevel_radius=0.0,
                 origin_mode=OriginMode.GROUND,
-                resolution=(36, 36, 8),
+                resolution=32,
                 color=(245, 180, 50, 255)
             ),
             "SDF Gyroid": None,
@@ -260,14 +272,27 @@ class TestScene(BaseScene):
             nrad = int(dpg.get_value("torus_nrad") or 24) if dpg.does_item_exist("torus_nrad") else 24
             ntub = int(dpg.get_value("torus_ntub") or 16) if dpg.does_item_exist("torus_ntub") else 16
             self.model.update_parameters(major_radius=R, tube_radius=r, radial_segments=nrad, tubular_segments=ntub, origin_mode=self.origin_mode)
+        elif self.current_type == "Polyline":
+            rad = float(dpg.get_value("poly_rad") or 3.5) if dpg.does_item_exist("poly_rad") else 3.5
+            closed = bool(dpg.get_value("poly_closed")) if dpg.does_item_exist("poly_closed") else False
+            mode_str = dpg.get_value("poly_mode") if dpg.does_item_exist("poly_mode") else "SDF (Smooth Elbows)"
+            mesh_mode = "sdf" if "sdf" in mode_str.lower() else "sweep"
+            res = int(dpg.get_value("poly_res") or 28) if dpg.does_item_exist("poly_res") else 28
+            self.model.update_parameters(radius=rad, closed=closed, mesh_mode=mesh_mode, resolution=res, origin_mode=self.origin_mode)
         elif self.current_type == "Text 3D":
             txt = dpg.get_value("text_str") if dpg.does_item_exist("text_str") else "CAD"
+            txt = txt.replace("\\n", "\n")
             font_nm = dpg.get_value("text_font") if dpg.does_item_exist("text_font") else "Arial"
             fs = float(dpg.get_value("text_size") or 24.0) if dpg.does_item_exist("text_size") else 24.0
             depth = float(dpg.get_value("text_depth") or 6.0) if dpg.does_item_exist("text_depth") else 6.0
             bevel = float(dpg.get_value("text_bevel") or 0.0) if dpg.does_item_exist("text_bevel") else 0.0
             res = int(dpg.get_value("text_res") or 32) if dpg.does_item_exist("text_res") else 32
             self.model.update_parameters(text=txt, font_name=font_nm, font_size=fs, depth=depth, bevel_radius=bevel, origin_mode=self.origin_mode, resolution=res)
+            if dpg.does_item_exist("text_grid_info") and hasattr(self.model, "effective_resolution"):
+                nx, ny, nz = self.model.effective_resolution
+                w = getattr(self.model, "width", 0.0)
+                h = getattr(self.model, "height", 0.0)
+                dpg.set_value("text_grid_info", f"Grid cells: {nx}x{ny}x{nz} ({w:.1f}x{h:.1f} mm)")
         elif self.current_type == "SDF Gyroid":
             scale = float(dpg.get_value("gyroid_scale") or 0.18) if dpg.does_item_exist("gyroid_scale") else 0.18
             thick = float(dpg.get_value("gyroid_thick") or 0.25) if dpg.does_item_exist("gyroid_thick") else 0.25
@@ -497,12 +522,37 @@ class TestScene(BaseScene):
                     callback=self.construct_primitive_callback
                 )
 
+            # --- Polyline Parameters ---
+            with dpg.group(tag="group_params_polyline", show=(self.current_type == "Polyline")):
+                dpg.add_slider_float(
+                    label="Tube Radius", tag="poly_rad", default_value=3.5,
+                    min_value=0.5, max_value=20.0, format="%.1f mm",
+                    callback=self.construct_primitive_callback
+                )
+                dpg.add_checkbox(
+                    label="Closed Loop", tag="poly_closed", default_value=False,
+                    callback=self.construct_primitive_callback
+                )
+                dpg.add_combo(
+                    label="Meshing Mode",
+                    items=["SDF (Smooth Elbows)", "Sweep (Tubular)"],
+                    default_value="SDF (Smooth Elbows)",
+                    tag="poly_mode",
+                    callback=self.construct_primitive_callback
+                )
+                dpg.add_slider_int(
+                    label="SDF Grid Res", tag="poly_res", default_value=28,
+                    min_value=16, max_value=64,
+                    callback=self.construct_primitive_callback
+                )
+
             # --- Text 3D Parameters ---
             with dpg.group(tag="group_params_text_3d", show=(self.current_type == "Text 3D")):
                 dpg.add_input_text(
                     label="Text String", tag="text_str", default_value="CAD",
                     callback=self.construct_primitive_callback
                 )
+                dpg.add_text("Tip: Use \\n for multi-line text", color=(150, 150, 150))
                 dpg.add_combo(
                     items=self.available_fonts,
                     default_value=self.available_fonts[0] if self.available_fonts else "Arial",
@@ -527,10 +577,16 @@ class TestScene(BaseScene):
                     callback=self.construct_primitive_callback
                 )
                 dpg.add_slider_int(
-                    label="Mesh Grid Res", tag="text_res", default_value=32,
-                    min_value=16, max_value=48,
+                    label="Res / Line Height", tag="text_res", default_value=32,
+                    min_value=16, max_value=64, format="%d cells/line",
                     callback=self.construct_primitive_callback
                 )
+                init_info = ""
+                if isinstance(self.model, TextObject) and hasattr(self.model, "effective_resolution"):
+                    nx, ny, nz = self.model.effective_resolution
+                    w, h = getattr(self.model, "width", 0.0), getattr(self.model, "height", 0.0)
+                    init_info = f"Grid cells: {nx}x{ny}x{nz} ({w:.1f}x{h:.1f} mm)"
+                dpg.add_text(init_info, tag="text_grid_info", color=(52, 168, 235))
 
             # --- SDF Gyroid Parameters ---
             with dpg.group(tag="group_params_sdf_gyroid", show=(self.current_type == "SDF Gyroid")):
