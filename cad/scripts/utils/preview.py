@@ -15,6 +15,7 @@ import dearpygui.dearpygui as dpg
 from .camera import FlyingCamera
 from .object import MeshObject, ObjectGroup
 from .gl_preview import OpenGLOffscreenRenderer, HAS_OPENGL
+from .scratchpad import SceneScratchpad
 
 
 def get_object_name(obj: MeshObject) -> str:
@@ -211,6 +212,8 @@ class PreviewRenderer:
         self.drag_button: int = -1
         self.fly_mode: bool = False
         self.last_frame_time: float = time.perf_counter()
+        self.is_ctrl_down: bool = False
+        self.scratchpad: SceneScratchpad = SceneScratchpad(ground_z=1.0)
 
         # Dirty-frame and geometry caching
         self.is_dirty: bool = True
@@ -897,8 +900,9 @@ class PreviewRenderer:
         """
         Draw on-screen heads up display with navigation instructions, FPS, camera stats, and selection.
         """
+        drawings_cnt = len(self.scratchpad.strokes) if hasattr(self, "scratchpad") else 0
         hud_w = min(460, max(280, self.width - 40))
-        hud_h = 118 if self.selected_object is not None else 98
+        hud_h = 120 if (self.selected_object is not None or drawings_cnt > 0) else 98
         hud_bg_p0 = (origin_x + 12, origin_y + 12)
         hud_bg_p1 = (origin_x + 12 + hud_w, origin_y + hud_h)
         dpg.draw_rectangle(
@@ -921,9 +925,10 @@ class PreviewRenderer:
         )
 
         mode_str = "Flying Camera (WASD+QE)" if self.fly_mode else "Turntable Orbit (Mouse Drag)"
+        drawings_info = f" | ✏️ Drawings: {drawings_cnt}" if drawings_cnt > 0 else ""
         dpg.draw_text(
             (origin_x + 22, origin_y + 38),
-            f"Mode: {mode_str}",
+            f"Mode: {mode_str}{drawings_info}",
             color=(100, 240, 180, 255),
             size=13,
             parent=self.drawlist_tag
@@ -931,7 +936,7 @@ class PreviewRenderer:
 
         dpg.draw_text(
             (origin_x + 22, origin_y + 58),
-            "Left-Click: Select Object | Left-Drag: Orbit | Right-Drag: Pan\nScroll: Zoom | WASD: Fly | Q,E: Elevate",
+            "Left-Click: Select | Left-Drag: Orbit | Ctrl+LMouse: Draw Polyline\nRight-Drag: Pan | Scroll: Zoom | WASD: Fly | Q,E: Elevate",
             color=(165, 180, 200, 255),
             size=11,
             parent=self.drawlist_tag
@@ -942,6 +947,24 @@ class PreviewRenderer:
                 (origin_x + 22, origin_y + 92),
                 f"Selected: {self.selected_object_name}",
                 color=(0, 240, 255, 255),
+                size=12,
+                parent=self.drawlist_tag
+            )
+
+        # Highlight scratchpad mode when Ctrl is held down or actively drawing
+        if getattr(self, "is_ctrl_down", False) or getattr(self.scratchpad, "is_drawing", False):
+            dpg.draw_rectangle(
+                (origin_x + 12, origin_y + hud_h + 16),
+                (origin_x + 360, origin_y + hud_h + 46),
+                color=(255, 215, 0, 240),
+                fill=(40, 32, 10, 230),
+                rounding=6,
+                parent=self.drawlist_tag
+            )
+            dpg.draw_text(
+                (origin_x + 22, origin_y + hud_h + 23),
+                "✏️ SCRATCHPAD MODE: Drag Left Mouse to Draw",
+                color=(255, 225, 50, 255),
                 size=12,
                 parent=self.drawlist_tag
             )
@@ -1057,7 +1080,18 @@ class PreviewRenderer:
         if self.selected_object is not None:
             self.draw_selection_highlight(origin_x, origin_y)
 
-        # 5. On-screen HUD
+        # 5. Scratchpad Polyline Annotations (Ctrl + LMouse)
+        if hasattr(self, "scratchpad"):
+            self.scratchpad.render(
+                camera=self.camera,
+                view_width=self.width,
+                view_height=self.height,
+                origin_x=origin_x,
+                origin_y=origin_y,
+                drawlist_tag=self.drawlist_tag
+            )
+
+        # 6. On-screen HUD
         if self.show_hud:
             self.draw_hud(origin_x, origin_y, model)
 
@@ -1114,6 +1148,53 @@ class PreviewRenderer:
                 pass
 
         is_in_viewport = (vx <= mouse_pos[0] <= vx + vw) and (vy <= mouse_pos[1] <= vy + vh)
+
+        # Check for Ctrl key modifier (for scratchpad drawing mode)
+        ctrl_down = False
+        try:
+            ctrl_down = dpg.is_key_down(dpg.mvKey_LControl) or dpg.is_key_down(dpg.mvKey_RControl)
+        except Exception:
+            pass
+
+        if getattr(self, "is_ctrl_down", False) != ctrl_down:
+            self.is_ctrl_down = ctrl_down
+            self.is_dirty = True
+
+        # ---------------- SCRATCHPAD DRAWING MODE (Ctrl + Left Mouse) ----------------
+        if getattr(self.scratchpad, "is_drawing", False) or (ctrl_down and left_down and is_in_viewport and not self.is_dragging):
+            local_x = mouse_pos[0] - vx
+            local_y = mouse_pos[1] - vy
+
+            if left_down:
+                if not self.scratchpad.is_drawing:
+                    self.scratchpad.on_mouse_down(
+                        (local_x, local_y),
+                        self.camera,
+                        self.width,
+                        self.height,
+                        origin_x=0.0,
+                        origin_y=0.0
+                    )
+                    self.is_dirty = True
+                else:
+                    if self.scratchpad.on_mouse_drag(
+                        (local_x, local_y),
+                        self.camera,
+                        self.width,
+                        self.height,
+                        origin_x=0.0,
+                        origin_y=0.0
+                    ):
+                        self.is_dirty = True
+            else:
+                self.scratchpad.on_mouse_up()
+                self.is_dirty = True
+                self._click_start_pos = None
+                self._click_max_drag = 0.0
+
+            self._was_left_down = left_down
+            self.last_mouse_pos = mouse_pos
+            return
 
         # 1. Left Mouse Down - Record click origin
         if left_down and not self._was_left_down:

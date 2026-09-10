@@ -70,6 +70,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
 
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path.rstrip("/")
+        query = urllib.parse.parse_qs(parsed.query)
 
         if path in ("", "/status"):
             snapshot = bridge.get_snapshot()
@@ -95,6 +96,19 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             self._send_json_response(200, {
                 "objects": snapshot.get("scene_objects", [])
             })
+        elif path in ("/drawings", "/annotations", "/scratchpad"):
+            snapshot = bridge.get_snapshot()
+            self._send_json_response(200, snapshot.get("drawings", {"stroke_count": 0, "strokes": []}))
+        elif path == "/object" or path.startswith("/object/"):
+            target_name = query.get("name", [""])[0] if path == "/object" else urllib.parse.unquote(path[len("/object/"):].strip())
+            if not target_name:
+                self._send_json_response(400, {"error": "Missing 'name' query parameter"})
+                return
+            obj_info = bridge.get_object_info(target_name)
+            if obj_info is not None:
+                self._send_json_response(200, {"status": "ok", "object": obj_info})
+            else:
+                self._send_json_response(404, {"error": f"Object '{target_name}' not found"})
         else:
             self._send_json_response(404, {"error": f"Path '{self.path}' not found"})
 
@@ -163,6 +177,22 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 "action": "camera",
                 "camera_action": action_type
             })
+        elif path in ("/drawings/clear", "/clear_drawings", "/scratchpad/clear"):
+            bridge.queue_action({"type": "clear_drawings"})
+            self._send_json_response(200, {
+                "status": "queued",
+                "action": "clear_drawings"
+            })
+        elif path in ("/object", "/get_object", "/inspect"):
+            target_name = post_data.get("name") or post_data.get("target")
+            if not target_name:
+                self._send_json_response(400, {"error": "Missing 'name' parameter in JSON payload"})
+                return
+            obj_info = bridge.get_object_info(str(target_name))
+            if obj_info is not None:
+                self._send_json_response(200, {"status": "ok", "object": obj_info})
+            else:
+                self._send_json_response(404, {"error": f"Object '{target_name}' not found"})
         else:
             self._send_json_response(404, {"error": f"Unknown POST endpoint '{self.path}'"})
 
@@ -417,7 +447,135 @@ class CollabBridge:
                 }
             if self.app and hasattr(self.app, "active_scene") and hasattr(self.app.active_scene, "floor_zones"):
                 snap["active_scene_floor_zones"] = _json_serializable(self.app.active_scene.floor_zones)
+            if self.app and hasattr(self.app, "renderer") and hasattr(self.app.renderer, "scratchpad"):
+                snap["drawings"] = self.app.renderer.scratchpad.get_annotations_summary(
+                    getattr(self.app, "active_scene", None)
+                )
             return snap
+
+    def get_object_info(self, name: str) -> Optional[Dict[str, Any]]:
+        """
+        Inspect and retrieve complete geometric details and properties of an object by name
+        WITHOUT altering the user's active viewport selection or GUI state.
+        """
+        if not name or not isinstance(name, str):
+            return None
+
+        # 1. Obtain active model
+        model = None
+        scene = None
+        if self.app:
+            scene = getattr(self.app, "active_scene", None)
+            if scene and hasattr(scene, "get_model"):
+                try:
+                    model = scene.get_model()
+                except Exception:
+                    model = None
+
+        if model is None:
+            with self._lock:
+                for obj_meta in self._state.get("scene_objects", []):
+                    if obj_meta.get("name", "").lower() == name.lower():
+                        return dict(obj_meta)
+            return None
+
+        found_obj = self._find_object_by_name(model, name)
+        if found_obj is None:
+            return None
+
+        actual_name = getattr(found_obj, "name", name)
+
+        # 2. Compute world transform and bounding box
+        parent_transform = None
+        try:
+            from .preview import find_object_parent_transform
+            parent_transform = find_object_parent_transform(model, found_obj)
+        except Exception:
+            try:
+                from utils.preview import find_object_parent_transform
+                parent_transform = find_object_parent_transform(model, found_obj)
+            except Exception:
+                pass
+
+        verts = []
+        if hasattr(found_obj, "get_vertices"):
+            try:
+                verts = found_obj.get_vertices(parent_transform)
+            except Exception:
+                pass
+
+        if verts is not None and len(verts) > 0:
+            import numpy as np
+            min_p = [float(v) for v in np.min(verts, axis=0)]
+            max_p = [float(v) for v in np.max(verts, axis=0)]
+            size_p = [float(s) for s in (np.array(max_p) - np.array(min_p))]
+            centroid_p = [float(c) for c in ((np.array(min_p) + np.array(max_p)) / 2.0)]
+        elif hasattr(found_obj, "bounding_box"):
+            try:
+                b_min, b_max, b_size = found_obj.bounding_box
+                min_p = [float(v) for v in b_min]
+                max_p = [float(v) for v in b_max]
+                size_p = [float(v) for v in b_size]
+                centroid_p = [float((min_p[i] + max_p[i]) / 2.0) for i in range(3)]
+            except Exception:
+                min_p = [0.0, 0.0, 0.0]
+                max_p = [0.0, 0.0, 0.0]
+                size_p = [0.0, 0.0, 0.0]
+                centroid_p = [0.0, 0.0, 0.0]
+        else:
+            min_p = [0.0, 0.0, 0.0]
+            max_p = [0.0, 0.0, 0.0]
+            size_p = [0.0, 0.0, 0.0]
+            centroid_p = [0.0, 0.0, 0.0]
+
+        # 3. Extract editable properties
+        props = {}
+        for attr_name in (
+            "length", "width", "height", "radius", "thickness",
+            "segments", "mesh_resolution", "color", "euler_angles", "origin_mode"
+        ):
+            if hasattr(found_obj, attr_name):
+                val = getattr(found_obj, attr_name)
+                props[attr_name] = _json_serializable(val)
+        props["position"] = _json_serializable(getattr(found_obj, "position", [0, 0, 0]))
+        props["scale"] = _json_serializable(getattr(found_obj, "scale", [1, 1, 1]))
+
+        # 4. Floor zone coordinates if applicable
+        floor_zone_info = None
+        if scene and hasattr(scene, "floor_zones") and actual_name in scene.floor_zones:
+            fz = scene.floor_zones[actual_name]
+            floor_zone_info = {
+                "u": float(fz[0]),
+                "v": float(fz[1]),
+                "width_du": float(fz[2]),
+                "height_dv": float(fz[3]),
+            }
+            if len(fz) > 4:
+                floor_zone_info["color"] = _json_serializable(fz[4])
+
+        parent_node = getattr(found_obj, "_parent", None)
+        parent_name = getattr(parent_node, "name", "None") if parent_node else "None"
+
+        result = {
+            "name": actual_name,
+            "type": getattr(found_obj, "object_type", found_obj.__class__.__name__),
+            "class": found_obj.__class__.__name__,
+            "parent": parent_name,
+            "position": _json_serializable(getattr(found_obj, "position", [0, 0, 0])),
+            "centroid": centroid_p,
+            "size": size_p,
+            "min_xyz": min_p,
+            "max_xyz": max_p,
+            "color": _json_serializable(getattr(found_obj, "color", [200, 200, 200, 255])),
+            "face_count": int(getattr(found_obj, "face_count", 0)),
+            "vertex_count": int(getattr(found_obj, "vertex_count", 0)),
+            "user_data": _json_serializable(getattr(found_obj, "user_data", None)),
+            "properties": props,
+        }
+        if floor_zone_info:
+            result["floor_zone"] = floor_zone_info
+
+        return result
 
     # ---------------- Action Queue & Main Thread Execution ----------------
 
@@ -488,6 +646,14 @@ class CollabBridge:
                         self.app.reset_camera_callback()
                     print(f"[CollabBridge] Camera action: {cam_action}")
 
+                elif atype == "clear_drawings":
+                    if hasattr(self.app, "renderer") and hasattr(self.app.renderer, "scratchpad"):
+                        self.app.renderer.scratchpad.clear()
+                        self.app.renderer.mark_dirty(False)
+                        if hasattr(self.app, "_sync_scratchpad_ui"):
+                            self.app._sync_scratchpad_ui()
+                        print("[CollabBridge] Cleared all scratchpad drawings")
+
                 executed.append(action)
             except Exception as e:
                 print(f"[WARN] [CollabBridge] Error executing action {action}: {e}")
@@ -552,15 +718,37 @@ def send_command(endpoint: str, payload: Optional[Dict[str, Any]] = None, port: 
         data=data,
         headers={"Content-Type": "application/json", "User-Agent": "CollabBridgeClient/1.0"}
     )
-    with urllib.request.urlopen(req, timeout=2.0) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=2.0) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        try:
+            return json.loads(e.read().decode("utf-8"))
+        except Exception:
+            return {"error": f"HTTP {e.code}: {e.reason}"}
+
+
+def query_object(name: str, port: int = DEFAULT_PORT) -> Dict[str, Any]:
+    """Fetch complete object details by name directly from running CAD viewer without altering selection."""
+    quoted = urllib.parse.quote(name)
+    url = f"http://127.0.0.1:{port}/object?name={quoted}"
+    req = urllib.request.Request(url, headers={"User-Agent": "CollabBridgeClient/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=2.0) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        try:
+            return json.loads(e.read().decode("utf-8"))
+        except Exception:
+            return {"error": f"HTTP {e.code}: {e.reason}"}
 
 
 def main():
     import argparse
     parser = argparse.ArgumentParser(description="CollabBridge CLI: Query & Control Running 3D CAD Viewer")
-    parser.add_argument("command", choices=["status", "scenes", "selected", "tweaks", "scene", "select", "deselect", "reload", "camera"], help="Action to perform")
-    parser.add_argument("target", nargs="?", default=None, help="Target scene name or object name (for scene or select)")
+    parser.add_argument("command", choices=["status", "scenes", "selected", "tweaks", "scene", "select", "deselect", "reload", "camera", "drawings", "clear-drawings", "get", "inspect"], help="Action to perform")
+    parser.add_argument("target", nargs="?", default=None, help="Target scene name, object name, or 'clear' (for drawings)")
+    parser.add_argument("--json", action="store_true", help="Output raw JSON response")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="Bridge HTTP port (default: 8765)")
     args = parser.parse_args()
 
@@ -589,6 +777,32 @@ def main():
                 print(json.dumps(tweaks, indent=2))
             else:
                 print("(No UI tweaks recorded)")
+        elif args.command in ("get", "inspect"):
+            if not args.target:
+                print("Error: Specify object name, e.g.: python bridge.py get core_central_elevators")
+                sys.exit(1)
+            res = query_object(args.target, port=args.port)
+            if "error" in res:
+                print(f"Error: {res.get('error')}")
+                sys.exit(1)
+            if getattr(args, "json", False):
+                print(json.dumps(res, indent=2))
+            else:
+                obj = res.get("object", {})
+                print(f"Object: {obj.get('name')} | Type: {obj.get('type', obj.get('class'))} | Parent: {obj.get('parent')}")
+                pos = obj.get("position", [0, 0, 0])
+                size = obj.get("size", [0, 0, 0])
+                print(f"Position: [{pos[0]:.2f}, {pos[1]:.2f}, {pos[2]:.2f}] mm")
+                print(f"Size (dx, dy, dz): {size[0]:.2f} x {size[1]:.2f} x {size[2]:.2f} mm")
+                bmin = obj.get("min_xyz", [0, 0, 0])
+                bmax = obj.get("max_xyz", [0, 0, 0])
+                print(f"Bounding Box: [{bmin[0]:.2f}, {bmin[1]:.2f}, {bmin[2]:.2f}] to [{bmax[0]:.2f}, {bmax[1]:.2f}, {bmax[2]:.2f}]")
+                if "floor_zone" in obj:
+                    fz = obj["floor_zone"]
+                    print(f"Floor Zone UV: U={fz.get('u'):.3f}, V={fz.get('v'):.3f}, Width={fz.get('width_du'):.3f}, Height={fz.get('height_dv'):.3f}")
+                props = obj.get("properties", {})
+                if props:
+                    print(f"Properties: {json.dumps(props, indent=2)}")
         elif args.command == "scene":
             if not args.target:
                 print("Error: Specify target scene name, e.g.: python bridge.py scene gsp03s")
@@ -609,6 +823,39 @@ def main():
             print(f"Result: {res}")
         elif args.command == "camera":
             res = send_command("camera", {"action": args.target or "reset"}, port=args.port)
+            print(f"Result: {res}")
+        elif args.command in ("drawings", "annotations"):
+            if args.target in ("clear", "reset"):
+                res = send_command("drawings/clear", {}, port=args.port)
+                print(f"Result: {res}")
+            else:
+                res = query_status(args.port)
+                drawings = res.get("drawings", {})
+                cnt = drawings.get("stroke_count", 0)
+                if cnt == 0:
+                    print("(No scratchpad drawings currently on scene. Hold Ctrl+LMouse in viewer to draw.)")
+                else:
+                    print(f"=== Scratchpad Annotations ({cnt} strokes) ===")
+                    for s in drawings.get("strokes", []):
+                        sid = s.get("stroke_id")
+                        pts = s.get("point_count")
+                        length = s.get("length_mm")
+                        bounds = s.get("bounds_3d", {})
+                        size = bounds.get("size_mm", [0, 0, 0])
+                        centroid = s.get("centroid_3d", [0, 0, 0])
+                        uv = s.get("floor_uv", {})
+                        zones = s.get("intersected_zones", [])
+                        closed_str = " (closed loop)" if s.get("closed") else ""
+                        print(f"Stroke #{sid}{closed_str}:")
+                        print(f"  Points: {pts} | Length: {length} mm")
+                        print(f"  Size (dx, dy): {size[0]} x {size[1]} mm")
+                        print(f"  Centroid (3D): X={centroid[0]}, Y={centroid[1]}, Z={centroid[2]} mm")
+                        print(f"  Floor UV: U=[{uv.get('u_min')}..{uv.get('u_max')}], V=[{uv.get('v_min')}..{uv.get('v_max')}], Centroid=[{uv.get('u_centroid')}, {uv.get('v_centroid')}]")
+                        if zones:
+                            print(f"  Intersected/Enclosed Floor Zones: {', '.join(zones)}")
+                        print()
+        elif args.command == "clear-drawings":
+            res = send_command("drawings/clear", {}, port=args.port)
             print(f"Result: {res}")
 
     except urllib.error.URLError as e:

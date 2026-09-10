@@ -257,6 +257,9 @@ class SceneViewerApp:
             available_scenes=self.scene_names,
             model=self.active_scene.get_model() if self.active_scene else None
         )
+        self._last_scratchpad_count: int = 0
+        if hasattr(self.renderer, "scratchpad"):
+            self.renderer.scratchpad.set_active_scene(self.active_scene)
 
     def reload_active_scene(self, force_file_reload: bool = True, reset_camera: bool = False) -> bool:
         """
@@ -322,6 +325,8 @@ class SceneViewerApp:
                 available_scenes=self.scene_names,
                 model=model
             )
+        if hasattr(self.renderer, "scratchpad"):
+            self.renderer.scratchpad.set_active_scene(self.active_scene)
         self.update_stats_ui(force=True)
         return True
 
@@ -1052,6 +1057,34 @@ class SceneViewerApp:
             if obj is not None:
                 self._update_selected_info_labels(obj)
 
+    def _on_clear_scratchpad_clicked(self, sender: Any = None, app_data: Any = None, user_data: Any = None) -> None:
+        """Clear all drawn polyline annotations."""
+        if hasattr(self.renderer, "scratchpad"):
+            self.renderer.scratchpad.clear()
+            self.renderer.mark_dirty(False)
+            self._sync_scratchpad_ui()
+
+    def _on_undo_scratchpad_clicked(self, sender: Any = None, app_data: Any = None, user_data: Any = None) -> None:
+        """Undo the most recent polyline stroke."""
+        if hasattr(self.renderer, "scratchpad"):
+            self.renderer.scratchpad.undo_last_stroke()
+            self.renderer.mark_dirty(False)
+            self._sync_scratchpad_ui()
+
+    def _on_key_z_pressed(self) -> None:
+        """Handler for Ctrl+Z shortcut to undo scratchpad stroke."""
+        try:
+            if dpg.is_key_down(dpg.mvKey_LControl) or dpg.is_key_down(dpg.mvKey_RControl):
+                self._on_undo_scratchpad_clicked()
+        except Exception:
+            pass
+
+    def _sync_scratchpad_ui(self) -> None:
+        """Synchronize UI label for scratchpad stroke counter."""
+        if dpg.does_item_exist("text_scratchpad_count") and hasattr(self.renderer, "scratchpad"):
+            count = len(self.renderer.scratchpad.strokes)
+            dpg.set_value("text_scratchpad_count", f"Strokes: {count}")
+
     def _set_stl_status(self, msg: str, color: Tuple[int, int, int, int] = (120, 230, 150, 255)) -> None:
         """Update STL status label and global status label."""
         self.status_message = msg
@@ -1423,7 +1456,21 @@ class SceneViewerApp:
                         )
                     dpg.add_separator()
 
-                    # 5. Model Statistics
+                    # 5. Scratchpad / Polyline Annotations
+                    with dpg.collapsing_header(label="✏️ Scratchpad / Annotations", default_open=True):
+                        dpg.add_text("Hold Ctrl + Left Mouse to draw freehand polylines directly on the 3D scene.", color=(170, 190, 215, 255), wrap=340)
+                        with dpg.group(horizontal=True):
+                            dpg.add_text("Strokes: 0", tag="text_scratchpad_count", color=(255, 220, 100, 255))
+                            dpg.add_button(label="Clear All", callback=self._on_clear_scratchpad_clicked)
+                            dpg.add_button(label="Undo (Ctrl+Z)", callback=self._on_undo_scratchpad_clicked)
+                        dpg.add_checkbox(
+                            label="Show Drawings",
+                            default_value=True,
+                            callback=lambda s, v: (setattr(self.renderer.scratchpad, "is_enabled", v), self.renderer.mark_dirty(False))
+                        )
+                    dpg.add_separator()
+
+                    # 6. Model Statistics
                     dpg.add_text("Model Statistics:", color=(100, 200, 255, 255))
                     with dpg.group(horizontal=True):
                         dpg.add_text("Dimensions: ")
@@ -1460,10 +1507,11 @@ class SceneViewerApp:
                 dpg.add_theme_style(dpg.mvStyleVar_ItemSpacing, 0, 0)
         dpg.bind_item_theme("viewport_container", viewport_theme)
 
-        # Mouse wheel handler for zoom & F5 key handler for scene reload
+        # Mouse wheel handler for zoom, F5 for reload, Ctrl+Z for undo scratchpad
         with dpg.handler_registry():
             dpg.add_mouse_wheel_handler(callback=lambda s, a: self.renderer.on_mouse_wheel(a))
             dpg.add_key_press_handler(key=dpg.mvKey_F5, callback=lambda: self.reload_active_scene(force_file_reload=True, reset_camera=False))
+            dpg.add_key_press_handler(key=dpg.mvKey_Z, callback=self._on_key_z_pressed)
 
         # Real-time smooth live window resizing callback
         dpg.set_viewport_resize_callback(self.on_viewport_resize)
@@ -1509,6 +1557,11 @@ class SceneViewerApp:
             if model is not None:
                 self.check_scene_hierarchy_changes(model)
                 self.renderer.update_and_render(model)
+            if hasattr(self.renderer, "scratchpad"):
+                cnt = len(self.renderer.scratchpad.strokes)
+                if cnt != getattr(self, "_last_scratchpad_count", 0):
+                    self._last_scratchpad_count = cnt
+                    self._sync_scratchpad_ui()
             dpg.render_dearpygui_frame()
         if hasattr(self, "bridge"):
             self.bridge.stop()
