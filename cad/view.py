@@ -1202,31 +1202,43 @@ class SceneViewerApp:
             self.renderer.mark_dirty(reload_geometry=False)
 
     def _setup_fonts(self) -> None:
-        """Load modern system font with Unicode support using utils.text font discovery."""
-        ui_preferred = [
-            "Segoe UI",
-            "Inter",
-            "Roboto",
-            "Arial",
-            "Helvetica",
-            "Ubuntu",
-            "DejaVu Sans",
-            "Liberation Sans",
-            "FreeSans",
-        ]
-
-        fonts_map = get_system_fonts_map()
+        """Load modern system font with full Unicode and Emoji support."""
         font_path = None
 
-        # 1. Search for preferred UI font families via resolve_font_path
-        for pref in ui_preferred:
-            path = resolve_font_path(pref)
-            if path and os.path.isfile(path) and path.lower().endswith((".ttf", ".otf")):
-                font_path = path
-                break
+        # 1. Direct path check on Windows for Segoe UI Emoji / Symbol (instant, full icon support)
+        if sys.platform.startswith("win"):
+            windir = os.environ.get("WINDIR", "C:\\Windows")
+            win_emoji_candidates = [
+                Path(windir) / "Fonts" / "seguiemj.ttf",
+                Path(windir) / "Fonts" / "seguisym.ttf",
+            ]
+            for cand in win_emoji_candidates:
+                if cand.is_file():
+                    font_path = str(cand)
+                    break
 
-        # 2. Fallback to any valid TTF/OTF font in system fonts map
+        # 2. Search for preferred UI font families via resolve_font_path
         if not font_path:
+            ui_preferred = [
+                "Segoe UI Emoji",
+                "Segoe UI Symbol",
+                "Apple Color Emoji",
+                "Noto Color Emoji",
+                "DejaVu Sans",
+                "Segoe UI",
+                "Inter",
+                "Roboto",
+                "Arial",
+            ]
+            for pref in ui_preferred:
+                path = resolve_font_path(pref)
+                if path and os.path.isfile(path) and path.lower().endswith((".ttf", ".otf")):
+                    font_path = path
+                    break
+
+        # 3. Fallback to any valid TTF/OTF font in system fonts map
+        if not font_path:
+            fonts_map = get_system_fonts_map()
             for name, path in fonts_map.items():
                 if path and os.path.isfile(path) and path.lower().endswith((".ttf", ".otf")):
                     font_path = path
@@ -1237,6 +1249,7 @@ class SceneViewerApp:
                 with dpg.font_registry():
                     font = dpg.add_font(font_path, 15)
                     dpg.bind_font(font)
+                    self._loaded_font = font
             except Exception as e:
                 print(f"[WARN] Failed to load system font {font_path}: {e}")
 
@@ -1457,7 +1470,7 @@ class SceneViewerApp:
                     dpg.add_separator()
 
                     # 5. Scratchpad / Polyline Annotations
-                    with dpg.collapsing_header(label="✏️ Scratchpad / Annotations", default_open=True):
+                    with dpg.collapsing_header(label="✏  Scratchpad / Annotations", tag="header_scratchpad", default_open=True):
                         dpg.add_text("Hold Ctrl + Left Mouse to draw freehand polylines directly on the 3D scene.", color=(170, 190, 215, 255), wrap=340)
                         with dpg.group(horizontal=True):
                             dpg.add_text("Strokes: 0", tag="text_scratchpad_count", color=(255, 220, 100, 255))
