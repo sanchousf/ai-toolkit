@@ -16,6 +16,8 @@ try:
 except ImportError:
     dpg = None
 
+from .raycast import raycast_scene_geometry, raycast_camera_plane
+
 
 class DrawStroke:
     """Represents a single continuous polyline stroke drawn on the scene."""
@@ -85,10 +87,15 @@ class SceneScratchpad:
         self.stroke_thickness: float = 3.0
         self.min_screen_distance: float = 3.0  # Min pixel spacing between samples
         self._active_scene_ref: Optional[Any] = None
+        self._model: Optional[Any] = None
 
     def set_active_scene(self, scene: Any) -> None:
         """Associate active scene instance for UV conversion and object lookup."""
         self._active_scene_ref = scene
+
+    def set_model(self, model: Optional[Any]) -> None:
+        """Associate active 3D model/geometry hierarchy for object surface snapping."""
+        self._model = model
 
     # ---------------- Input & Stroke Life-Cycle ----------------
 
@@ -100,14 +107,25 @@ class SceneScratchpad:
         view_width: float,
         view_height: float,
         origin_x: float = 0.0,
-        origin_y: float = 0.0
+        origin_y: float = 0.0,
+        model: Optional[Any] = None,
+        ref_point: Optional[np.ndarray] = None,
     ) -> np.ndarray:
         """
         Cast a ray from screen coordinates to find the corresponding 3D world position.
-        Prioritizes horizontal floor plane Z = ground_z, falling back to camera view plane.
+        
+        Drawing behavior:
+          1. Over objects: If any 3D mesh geometry is under the cursor, draws directly on its surface.
+          2. No geometry under cursor fallback:
+             - Draws on a plane parallel to the camera view plane.
+             - If this is a subsequent point in a stroke, the plane passes through the last point drawn (ref_point).
+             - If this is the first point of a stroke, the plane passes through the camera's anchor (camera.target).
+             - If the plane would be behind the camera (or closer than near clipping plane),
+               it is shifted forward to (near_clip + stroke_radius) in front of the camera.
         """
         if not hasattr(camera, "screen_point_to_ray"):
-            return np.array([0.0, 0.0, self.ground_z], dtype=np.float32)
+            target = getattr(camera, "target", np.zeros(3, dtype=np.float32))
+            return np.array(target, dtype=np.float32)
 
         ray_origin, ray_dir = camera.screen_point_to_ray(
             screen_x=screen_x,
@@ -118,26 +136,40 @@ class SceneScratchpad:
             origin_y=origin_y
         )
 
-        # 1. Test intersection with ground floor plane Z = self.ground_z
-        dz = float(ray_dir[2])
-        if abs(dz) > 1e-4:
-            t_floor = (self.ground_z - float(ray_origin[2])) / dz
-            if 0.1 < t_floor < 4000.0:
-                hit = ray_origin + t_floor * ray_dir
-                hit[2] = self.ground_z
-                return hit.astype(np.float32)
+        # 1. Test intersection with 3D scene geometry (drawing over objects)
+        target_model = model if model is not None else self._model
+        if target_model is None and self._active_scene_ref is not None:
+            if hasattr(self._active_scene_ref, "get_model"):
+                try:
+                    target_model = self._active_scene_ref.get_model()
+                except Exception:
+                    target_model = None
 
-        # 2. Fallback: intersect with plane passing through camera target
-        fwd = getattr(camera, "forward", np.array([0.0, 1.0, 0.0], dtype=np.float32))
-        denom = float(np.dot(ray_dir, fwd))
-        if denom > 1e-4:
-            target = getattr(camera, "target", np.array([0.0, 0.0, 0.0], dtype=np.float32))
-            t_plane = float(np.dot(target - ray_origin, fwd)) / denom
-            if t_plane > 0.1:
-                return (ray_origin + t_plane * ray_dir).astype(np.float32)
+        if target_model is not None:
+            near_clip = float(getattr(camera, "near_clip", 1.0))
+            hit = raycast_scene_geometry(ray_origin, ray_dir, target_model, min_t=near_clip)
+            if hit is not None:
+                hit_dist, hit_pt, _ = hit
+                # Offset slightly towards camera along the ray (0.05 mm) to avoid Z-fighting/clipping
+                res_pt = hit_pt - 0.05 * ray_dir
+                return res_pt.astype(np.float32)
 
-        target = getattr(camera, "target", np.zeros(3, dtype=np.float32))
-        return np.array(target, dtype=np.float32)
+        # 2. No geometry under cursor: fallback to camera-parallel plane
+        if ref_point is None:
+            if self.active_stroke is not None and self.active_stroke.point_count > 0:
+                ref_point = self.active_stroke.points_3d[-1]
+            else:
+                ref_point = getattr(camera, "target", getattr(camera, "anchor", None))
+
+        stroke_radius = max(0.5, float(self.stroke_thickness) * 0.2)
+        plane_pt = raycast_camera_plane(
+            ray_origin=ray_origin,
+            ray_dir=ray_dir,
+            camera=camera,
+            ref_point=ref_point,
+            min_offset=stroke_radius
+        )
+        return plane_pt.astype(np.float32)
 
     def on_mouse_down(
         self,
@@ -146,12 +178,17 @@ class SceneScratchpad:
         view_width: float,
         view_height: float,
         origin_x: float = 0.0,
-        origin_y: float = 0.0
+        origin_y: float = 0.0,
+        model: Optional[Any] = None
     ) -> None:
         """Begin a new drawing stroke at the given screen position."""
         if not self.is_enabled:
             return
 
+        if model is not None:
+            self._model = model
+
+        # First point of stroke: active_stroke is None, so raycast_screen_to_scene will use camera anchor if no geometry
         pt_3d = self.raycast_screen_to_scene(
             camera=camera,
             screen_x=screen_pos[0],
@@ -159,7 +196,9 @@ class SceneScratchpad:
             view_width=view_width,
             view_height=view_height,
             origin_x=origin_x,
-            origin_y=origin_y
+            origin_y=origin_y,
+            model=model,
+            ref_point=None  # Explicitly None so first point uses camera anchor
         )
 
         stroke = DrawStroke(
@@ -180,7 +219,8 @@ class SceneScratchpad:
         view_width: float,
         view_height: float,
         origin_x: float = 0.0,
-        origin_y: float = 0.0
+        origin_y: float = 0.0,
+        model: Optional[Any] = None
     ) -> bool:
         """Add points to the active stroke as the mouse moves. Returns True if a point was added."""
         if not self.is_drawing or self.active_stroke is None:
@@ -193,6 +233,11 @@ class SceneScratchpad:
             if dist < self.min_screen_distance:
                 return False
 
+        if model is not None:
+            self._model = model
+
+        last_pt = self.active_stroke.points_3d[-1] if self.active_stroke.points_3d else None
+
         pt_3d = self.raycast_screen_to_scene(
             camera=camera,
             screen_x=screen_pos[0],
@@ -200,7 +245,9 @@ class SceneScratchpad:
             view_width=view_width,
             view_height=view_height,
             origin_x=origin_x,
-            origin_y=origin_y
+            origin_y=origin_y,
+            model=model,
+            ref_point=last_pt
         )
 
         self.active_stroke.add_point(screen_pos, pt_3d)

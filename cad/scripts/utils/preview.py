@@ -28,116 +28,13 @@ def get_object_name(obj: MeshObject) -> str:
         return str(obj.user_data)
     return getattr(obj, "name", "Unnamed Object")
 
-
-def ray_triangles_intersection(
-    ray_origin: np.ndarray,
-    ray_dir: np.ndarray,
-    v0: np.ndarray,
-    v1: np.ndarray,
-    v2: np.ndarray
-) -> np.ndarray:
-    """
-    Vectorized Möller–Trumbore ray-triangle intersection algorithm for N triangles.
-    Args:
-        ray_origin: (3,) float32 world ray origin
-        ray_dir: (3,) float32 world normalized ray direction
-        v0, v1, v2: (N, 3) float32 triangle vertices in world space
-    Returns:
-        hit_distances: (N,) float32 distance along ray, or inf if no intersection
-    """
-    N = len(v0)
-    if N == 0:
-        return np.empty(0, dtype=np.float32)
-
-    e1 = v1 - v0
-    e2 = v2 - v0
-    pvec = np.cross(ray_dir, e2)
-    det = np.einsum('ij,ij->i', e1, pvec)
-    non_parallel = np.abs(det) > 1e-7
-
-    inv_det = np.zeros(N, dtype=np.float32)
-    inv_det[non_parallel] = 1.0 / det[non_parallel]
-
-    tvec = ray_origin - v0
-    u = np.einsum('ij,ij->i', tvec, pvec) * inv_det
-    valid_u = non_parallel & (u >= -1e-4) & (u <= 1.0001)
-
-    qvec = np.cross(tvec, e1)
-    v = (ray_dir[0] * qvec[:, 0] + ray_dir[1] * qvec[:, 1] + ray_dir[2] * qvec[:, 2]) * inv_det
-    valid_uv = valid_u & (v >= -1e-4) & (u + v <= 1.0001)
-
-    t = np.einsum('ij,ij->i', e2, qvec) * inv_det
-    valid_hit = valid_uv & (t > 1e-3)
-
-    hit_t = np.full(N, np.inf, dtype=np.float32)
-    hit_t[valid_hit] = t[valid_hit]
-    return hit_t
-
-
-def ray_aabb_intersection(
-    ray_origin: np.ndarray,
-    ray_dir: np.ndarray,
-    min_xyz: np.ndarray,
-    max_xyz: np.ndarray,
-    padding: float = 1.0
-) -> bool:
-    """Fast slab test for ray-AABB intersection with slight padding."""
-    inv_d = np.where(np.abs(ray_dir) > 1e-8, 1.0 / ray_dir, 1e8)
-    t0 = ((min_xyz - padding) - ray_origin) * inv_d
-    t1 = ((max_xyz + padding) - ray_origin) * inv_d
-    tmin = np.minimum(t0, t1)
-    tmax = np.maximum(t0, t1)
-    t_enter = float(np.max(tmin))
-    t_exit = float(np.min(tmax))
-    return t_exit >= max(0.0, t_enter)
-
-
-def collect_leaf_mesh_objects(
-    node: MeshObject,
-    parent_transform: Optional[np.ndarray] = None,
-    parent_group: Optional[MeshObject] = None
-) -> List[Tuple[MeshObject, np.ndarray, Optional[MeshObject]]]:
-    """
-    Recursively collect all selectable MeshObjects with their cumulative parent transform matrix.
-    Returns: list of (mesh_object, parent_transform_matrix, immediate_parent).
-    """
-    from .transform import combine_transforms
-    results = []
-
-    # If node is an SDFGroup or procedural model, ensure its mesh is generated
-    if hasattr(node, "construct_mesh") and (getattr(node, "_vertices", None) is None or not getattr(node, "_mesh_cached", False)):
-        try:
-            node.construct_mesh()
-        except Exception:
-            pass
-
-    # Check if this node has its own distinct mesh geometry
-    has_own_mesh = (
-        getattr(node, "_vertices", None) is not None
-        and len(node._vertices) > 0
-        and getattr(node, "_faces", None) is not None
-        and len(node._faces) > 0
-    )
-
-    if has_own_mesh:
-        results.append((node, parent_transform, parent_group))
-
-    # If node is a container group with children, recurse into children
-    if isinstance(node, ObjectGroup) or hasattr(node, "children"):
-        if hasattr(node, "get_child_transform"):
-            child_parent_transform = node.get_child_transform(parent_transform)
-        else:
-            child_parent_transform = combine_transforms(parent_transform, node.transform_matrix)
-
-        for child in getattr(node, "children", []):
-            if child is None:
-                continue
-            results.extend(collect_leaf_mesh_objects(child, child_parent_transform, node))
-    elif not has_own_mesh:
-        # Leaf object without explicit _vertices cached yet (e.g. primitive that generates mesh on demand)
-        results.append((node, parent_transform, parent_group))
-
-    return results
+from .raycast import (
+    ray_triangles_intersection,
+    ray_aabb_intersection,
+    collect_leaf_mesh_objects,
+    raycast_scene_geometry,
+    raycast_camera_plane,
+)
 
 
 def find_object_parent_transform(
@@ -1012,6 +909,10 @@ class PreviewRenderer:
             self._frame_count = 0
             self._fps_timer = current_time
 
+        self._current_model = model
+        if hasattr(self, "scratchpad") and self.scratchpad is not None:
+            self.scratchpad.set_model(model)
+
         # Update keyboard flight motion and mouse drag
         self.handle_flight_input(dt)
         self.handle_mouse_input()
@@ -1164,6 +1065,7 @@ class PreviewRenderer:
         if getattr(self.scratchpad, "is_drawing", False) or (ctrl_down and left_down and is_in_viewport and not self.is_dragging):
             local_x = mouse_pos[0] - vx
             local_y = mouse_pos[1] - vy
+            active_model = getattr(self, "_current_model", None) or self._cached_model_ref
 
             if left_down:
                 if not self.scratchpad.is_drawing:
@@ -1173,7 +1075,8 @@ class PreviewRenderer:
                         self.width,
                         self.height,
                         origin_x=0.0,
-                        origin_y=0.0
+                        origin_y=0.0,
+                        model=active_model
                     )
                     self.is_dirty = True
                 else:
@@ -1183,7 +1086,8 @@ class PreviewRenderer:
                         self.width,
                         self.height,
                         origin_x=0.0,
-                        origin_y=0.0
+                        origin_y=0.0,
+                        model=active_model
                     ):
                         self.is_dirty = True
             else:

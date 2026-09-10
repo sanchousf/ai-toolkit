@@ -58,6 +58,14 @@ from .text import (
 )
 from .camera import FlyingCamera
 from .preview import PreviewRenderer
+from .raycast import (
+    ray_triangles_intersection,
+    ray_aabb_intersection,
+    collect_leaf_mesh_objects,
+    raycast_scene_geometry,
+    raycast_camera_plane,
+)
+from .scratchpad import DrawStroke, SceneScratchpad
 from .scene import BaseScene
 from .transform import (
     quat_to_matrix,
@@ -130,6 +138,13 @@ __all__ = [
     "PolylineObject",
     "FlyingCamera",
     "PreviewRenderer",
+    "ray_triangles_intersection",
+    "ray_aabb_intersection",
+    "collect_leaf_mesh_objects",
+    "raycast_scene_geometry",
+    "raycast_camera_plane",
+    "DrawStroke",
+    "SceneScratchpad",
     "ProgressManager",
     "NullProgress",
     "ProgressCallback",
