@@ -29,6 +29,7 @@ from utils.sdf import SDFGroup
 from utils.stl_helper import STLHelper
 from utils.preview import PreviewRenderer
 from utils.text import get_system_fonts_map, resolve_font_path, get_available_fonts
+from utils.bridge import CollabBridge
 
 
 def get_object_icon(obj: Any) -> str:
@@ -242,6 +243,21 @@ class SceneViewerApp:
         self._total_scene_objects: int = 0
         self._last_tree_check_time: float = 0.0
 
+        # Collaborative AI Bridge (REST API & State Sync)
+        self.bridge: CollabBridge = CollabBridge(
+            app=self,
+            port=8765,
+            state_file=WORKSPACE_ROOT / ".cad_live_state.json"
+        )
+        self.bridge.start()
+        entry = self.scene_entries.get(self.active_scene_name)
+        self.bridge.update_scene(
+            scene_name=self.active_scene_name,
+            file_path=entry.file_path if entry else None,
+            available_scenes=self.scene_names,
+            model=self.active_scene.get_model() if self.active_scene else None
+        )
+
     def reload_active_scene(self, force_file_reload: bool = True, reset_camera: bool = False) -> bool:
         """
         Reload the active scene's python module and refresh its 3D geometry in the viewport.
@@ -299,6 +315,13 @@ class SceneViewerApp:
             dpg.set_value("text_status", self.status_message)
             dpg.configure_item("text_status", color=(180, 220, 255, 255))
         self.check_scene_hierarchy_changes(model=model, force=True)
+        if hasattr(self, "bridge"):
+            self.bridge.update_scene(
+                scene_name=self.active_scene_name,
+                file_path=entry.file_path if entry else None,
+                available_scenes=self.scene_names,
+                model=model
+            )
         self.update_stats_ui(force=True)
         return True
 
@@ -442,6 +465,8 @@ class SceneViewerApp:
             if dpg.does_item_exist("text_status"):
                 dpg.set_value("text_status", self.status_message)
             self._sync_scene_tree_selection(obj)
+            if hasattr(self, "bridge"):
+                self.bridge.update_selection(obj, name, info)
         else:
             dpg.set_value("prop_obj_name", "(None - Click object in 3D view)")
             dpg.configure_item("prop_obj_name", color=(140, 150, 170, 255))
@@ -453,11 +478,15 @@ class SceneViewerApp:
                 dpg.hide_item("btn_select_parent")
             self._build_dynamic_properties_ui(None)
             self._sync_scene_tree_selection(None)
+            if hasattr(self, "bridge"):
+                self.bridge.update_selection(None, "", {})
 
     def deselect_object(self, sender: Optional[Any] = None, app_data: Optional[Any] = None, user_data: Optional[Any] = None) -> None:
         """Deselect the currently selected object."""
         self.renderer.deselect()
         self._sync_scene_tree_selection(None)
+        if hasattr(self, "bridge"):
+            self.bridge.update_selection(None, "", {})
         if dpg.does_item_exist("btn_select_parent"):
             dpg.hide_item("btn_select_parent")
 
@@ -1000,6 +1029,8 @@ class SceneViewerApp:
 
         self.on_model_modified()
         self._update_selected_info_labels(obj)
+        if hasattr(self, "bridge"):
+            self.bridge.record_tweak(str(obj.name), prop_name, val)
 
     def _on_prop_zone_slider_changed(self, sender: Any, app_data: float, user_data: int) -> None:
         """Live slider tweak callback from the Selected Object Property Panel."""
@@ -1011,6 +1042,10 @@ class SceneViewerApp:
             else:
                 self.active_scene.construct_model()
             self.on_model_modified()
+            if hasattr(self, "bridge"):
+                param_names = ["zone_u", "zone_v", "zone_width_du", "zone_height_dv"]
+                p_name = param_names[user_data] if 0 <= user_data < len(param_names) else f"param_{user_data}"
+                self.bridge.record_tweak(sel_name, p_name, float(app_data))
 
             # Update dimensions and coordinates without re-setting active slider widgets
             obj = self.renderer.selected_object
@@ -1467,12 +1502,16 @@ class SceneViewerApp:
         """Main application render and event loop."""
         self.setup_ui()
         while dpg.is_dearpygui_running():
+            if hasattr(self, "bridge"):
+                self.bridge.process_pending_actions()
             self.check_active_scene_file_changes()
             model = self.active_scene.get_model()
             if model is not None:
                 self.check_scene_hierarchy_changes(model)
                 self.renderer.update_and_render(model)
             dpg.render_dearpygui_frame()
+        if hasattr(self, "bridge"):
+            self.bridge.stop()
         self.renderer.cleanup()
         dpg.destroy_context()
 

@@ -82,6 +82,19 @@ class MeshObject(ABC):
     def user_data(self, val: Any) -> None:
         self._user_data = val
 
+    @property
+    def object_type(self) -> str:
+        """Return the clean, human-readable object type (e.g. 'BoxModel', 'SphereModel', 'ObjectGroup')."""
+        if isinstance(self._user_data, dict) and "type" in self._user_data:
+            return str(self._user_data["type"])
+        return self.__class__.__name__
+
+    @object_type.setter
+    def object_type(self, val: str) -> None:
+        if not isinstance(self._user_data, dict):
+            self._user_data = {"data": self._user_data} if self._user_data is not None else {}
+        self._user_data["type"] = str(val)
+
     # ---------------- 3D Spatial Transformation Properties ----------------
 
     @property
