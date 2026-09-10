@@ -139,6 +139,31 @@ def collect_leaf_mesh_objects(
     return results
 
 
+def find_object_parent_transform(
+    root: MeshObject,
+    target: MeshObject,
+    parent_transform: Optional[np.ndarray] = None
+) -> Optional[np.ndarray]:
+    """
+    Compute cumulative world transform of a target object's parent in the scene graph.
+    """
+    from .transform import combine_transforms
+    if root is target:
+        return parent_transform
+    if isinstance(root, ObjectGroup) or hasattr(root, "children"):
+        if hasattr(root, "get_child_transform"):
+            child_parent_transform = root.get_child_transform(parent_transform)
+        else:
+            child_parent_transform = combine_transforms(parent_transform, root.transform_matrix)
+        for child in getattr(root, "children", []):
+            if child is target:
+                return child_parent_transform
+            res = find_object_parent_transform(child, target, child_parent_transform)
+            if res is not None:
+                return res
+    return None
+
+
 class PreviewRenderer:
     """
     Object-Oriented 3D Viewport Renderer for displaying meshes and handling flying camera input.
@@ -703,7 +728,10 @@ class PreviewRenderer:
 
         model = self._current_model if self._current_model is not None else self._cached_model_ref
         if model is None:
-            return False
+            curr = target_obj
+            while getattr(curr, "_parent", None) is not None:
+                curr = curr._parent
+            model = curr
 
         leaf_objects = collect_leaf_mesh_objects(model)
         for child, M, parent_group in leaf_objects:
@@ -742,18 +770,36 @@ class PreviewRenderer:
 
         # Fallback if target_obj is a container group not in leaf_objects
         obj_name = get_object_name(target_obj)
+        M = find_object_parent_transform(model, target_obj)
+        verts = target_obj.get_vertices(M)
+        if len(verts) > 0:
+            min_p = np.min(verts, axis=0)
+            max_p = np.max(verts, axis=0)
+            size_p = max_p - min_p
+            centroid_p = (min_p + max_p) / 2.0
+        else:
+            min_p = np.zeros(3, dtype=np.float32)
+            max_p = np.zeros(3, dtype=np.float32)
+            size_p = np.zeros(3, dtype=np.float32)
+            centroid_p = np.zeros(3, dtype=np.float32)
+
         info = {
             "name": obj_name,
             "class": target_obj.__class__.__name__,
             "parent": getattr(target_obj, "_parent", None).name if getattr(target_obj, "_parent", None) else "None",
             "parent_obj": getattr(target_obj, "_parent", None),
             "position": [float(c) for c in target_obj.position],
+            "centroid": [float(c) for c in centroid_p],
+            "size": [float(s) for s in size_p],
+            "min_xyz": [float(m) for m in min_p],
+            "max_xyz": [float(m) for m in max_p],
             "color": tuple(int(c) for c in target_obj.color),
             "face_count": int(target_obj.face_count),
             "vertex_count": int(target_obj.vertex_count),
             "user_data": getattr(target_obj, "user_data", None),
+            "hit_distance": 0.0,
         }
-        self.select_object(target_obj, obj_name, info, None)
+        self.select_object(target_obj, obj_name, info, M)
         return True
 
     def draw_selection_highlight(self, origin_x: float, origin_y: float) -> None:

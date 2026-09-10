@@ -650,6 +650,7 @@ class ObjectGroup(MeshObject):
     Propagates parent transformations down to children when computing world vertices and normals,
     and transforms query points from world to local space when evaluating signed distance functions.
     """
+    _global_structure_version: int = 0
 
     def __init__(
         self,
@@ -705,10 +706,17 @@ class ObjectGroup(MeshObject):
                 or hasattr(obj, "get_vertices")
             )
             if is_mesh_obj and obj is not self and obj not in self.children:
+                old_parent = getattr(obj, "_parent", None)
+                if old_parent is not None and old_parent is not self:
+                    try:
+                        old_parent.remove(obj)
+                    except Exception:
+                        pass
                 obj._parent = self
                 self.children.append(obj)
                 modified = True
         if modified:
+            ObjectGroup._global_structure_version += 1
             self.invalidate_cache()
         return self
 
@@ -723,14 +731,17 @@ class ObjectGroup(MeshObject):
             if getattr(obj, "_parent", None) is self:
                 obj._parent = None
             self.children.remove(obj)
+            ObjectGroup._global_structure_version += 1
             self.invalidate_cache()
 
     def clear(self) -> None:
-        for child in self.children:
-            if getattr(child, "_parent", None) is self:
-                child._parent = None
-        self.children.clear()
-        self.invalidate_cache()
+        if self.children:
+            for child in self.children:
+                if getattr(child, "_parent", None) is self:
+                    child._parent = None
+            self.children.clear()
+            ObjectGroup._global_structure_version += 1
+            self.invalidate_cache()
 
     def __len__(self) -> int:
         return len(self.children)
