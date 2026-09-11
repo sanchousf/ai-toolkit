@@ -243,11 +243,10 @@ class SceneViewerApp:
         self._total_scene_objects: int = 0
         self._last_tree_check_time: float = 0.0
 
-        # Collaborative AI Bridge (REST API & State Sync)
+        # Collaborative AI Bridge (REST API)
         self.bridge: CollabBridge = CollabBridge(
             app=self,
             port=8765,
-            state_file=WORKSPACE_ROOT / ".cad_live_state.json"
         )
         self.bridge.start()
         entry = self.scene_entries.get(self.active_scene_name)
