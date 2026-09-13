@@ -20,6 +20,12 @@ try:
 except ImportError:
     HAS_OPENGL = False
 
+try:
+    from ..common.constants import GEOMETRIC_TOLERANCE
+except ImportError:
+    from core.common.constants import GEOMETRIC_TOLERANCE
+
+
 
 class OpenGLOffscreenRenderer:
     """
@@ -229,7 +235,7 @@ class OpenGLOffscreenRenderer:
         glBegin(GL_LINES)
         for val in np.arange(-half, half + 0.1, step):
             # Line parallel to Y
-            c = center_col if abs(val) < 1e-4 else grid_col
+            c = center_col if abs(val) < GEOMETRIC_TOLERANCE else grid_col
             glColor4f(*c)
             glVertex3f(val, -half, 0.0)
             glVertex3f(val, half, 0.0)

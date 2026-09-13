@@ -19,8 +19,12 @@ except ImportError:
 
 try:
     from ..common.progress import ProgressManager
+    from ..common.constants import DEFAULT_GRADIENT_EPS, GEOMETRIC_TOLERANCE
 except ImportError:
     from core.common.progress import ProgressManager
+    from core.common.constants import DEFAULT_GRADIENT_EPS, GEOMETRIC_TOLERANCE
+
+
 
 
 ResolutionType = Union[int, Tuple[int, int, int], Sequence[int], np.ndarray]
@@ -368,7 +372,7 @@ class SDFMesher:
             progress.set_stage("Welding chunk seams & calculating normals", total=2, unit="steps")
             progress.update(completed=1, message="Deduplicating interface vertices", unit="steps")
 
-        tol = min(dx, dy, dz) * 1e-4
+        tol = min(dx, dy, dz) * GEOMETRIC_TOLERANCE
         quantized = np.round(all_v / tol).astype(np.int64)
         _, unique_idx, inverse = np.unique(quantized, axis=0, return_index=True, return_inverse=True)
         welded_v = all_v[unique_idx]
@@ -422,7 +426,7 @@ class SDFMesher:
         self,
         sdf_func: Callable[[np.ndarray], Union[float, np.ndarray]],
         pts: np.ndarray,
-        eps: float = 1e-4,
+        eps: float = DEFAULT_GRADIENT_EPS,
         batch_size: int = 50_000,
     ) -> np.ndarray:
         """Evaluate numerical gradient in batches to maintain small memory footprint."""

@@ -18,6 +18,7 @@ from .gl_preview import OpenGLOffscreenRenderer, HAS_OPENGL
 try:
     from ..geometry.object import MeshObject, ObjectGroup
     from ..scratchpad.scratchpad import SceneScratchpad
+    from ..common.constants import GEOMETRIC_TOLERANCE
     from ..spatial.raycast import (
         ray_triangles_intersection,
         ray_aabb_intersection,
@@ -28,6 +29,7 @@ try:
 except ImportError:
     from core.geometry.object import MeshObject, ObjectGroup
     from core.scratchpad.scratchpad import SceneScratchpad
+    from core.common.constants import GEOMETRIC_TOLERANCE
     from core.spatial.raycast import (
         ray_triangles_intersection,
         ray_aabb_intersection,
@@ -35,6 +37,7 @@ except ImportError:
         raycast_scene_geometry,
         raycast_camera_plane,
     )
+
 
 
 def find_object_parent_transform(
@@ -249,7 +252,7 @@ class PreviewRenderer:
                 p1 = screen_pts[i]
                 p2 = screen_pts[i + 1]
                 val = grid_pts_3d[i][0] if grid_pts_3d[i][0] == grid_pts_3d[i][1] else grid_pts_3d[i][1]
-                col = center_color if abs(val) < 1e-4 else grid_color
+                col = center_color if abs(val) < GEOMETRIC_TOLERANCE else grid_color
                 thickness = 1.5 if col == center_color else 1.0
                 dpg.draw_line(p1, p2, color=col, thickness=thickness, parent=self.drawlist_tag)
 

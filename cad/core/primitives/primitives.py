@@ -13,9 +13,12 @@ import numpy as np
 try:
     from ..geometry.object import MeshObject
     from ..geometry.enums import OriginMode
+    from ..common.constants import GEOMETRIC_TOLERANCE
 except ImportError:
     from core.geometry.object import MeshObject
     from core.geometry.enums import OriginMode
+    from core.common.constants import GEOMETRIC_TOLERANCE
+
 from .polyline import PolylineModel, PolylineObject
 
 
@@ -836,7 +839,7 @@ class ConeModel(MeshObject):
             theta = 2.0 * math.pi * i / segs
             verts.append([r0 * math.cos(theta), r0 * math.sin(theta), z0])
 
-        if r1 > 1e-4:
+        if r1 > GEOMETRIC_TOLERANCE:
             # Truncated cone (Frustum)
             verts.append([0.0, 0.0, z1])  # segs + 1
             top_center_idx = segs + 1
@@ -1151,7 +1154,7 @@ class WedgeModel(MeshObject):
         z0 = 0.0 if self._origin_mode == "ground" else -h / 2.0
         z1 = z0 + h
 
-        if ltx <= 1e-4:
+        if ltx <= GEOMETRIC_TOLERANCE:
             # 6-vertex right triangular prism
             verts = [
                 [-hx, -hy, z0],  # 0: bottom front left

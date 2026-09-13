@@ -11,8 +11,11 @@ import numpy as np
 
 try:
     from ..sdf.sdf_mesher import SDFMesher
+    from ..common.constants import DEFAULT_GRADIENT_EPS
 except ImportError:
     from core.sdf.sdf_mesher import SDFMesher
+    from core.common.constants import DEFAULT_GRADIENT_EPS
+
 from .transform import (
     quat_to_matrix,
     matrix_to_quat,
@@ -610,7 +613,7 @@ class MeshObject(ABC):
             return d * min_scale
         return float(d) * min_scale
 
-    def signed_distance_gradient_local(self, point: np.ndarray, eps: float = 1e-4) -> np.ndarray:
+    def signed_distance_gradient_local(self, point: np.ndarray, eps: float = DEFAULT_GRADIENT_EPS) -> np.ndarray:
         """
         Evaluate gradient of signed distance in object local space.
         Subclasses with analytical gradients can override this method.
@@ -618,7 +621,7 @@ class MeshObject(ABC):
         """
         return self.compute_numerical_gradient_local(point, eps=eps)
 
-    def signed_distance_gradient(self, point: np.ndarray, eps: float = 1e-4) -> np.ndarray:
+    def signed_distance_gradient(self, point: np.ndarray, eps: float = DEFAULT_GRADIENT_EPS) -> np.ndarray:
         """
         Evaluate signed distance gradient in world space.
         Transforms query point from world to local space, evaluates local gradient,
@@ -628,7 +631,7 @@ class MeshObject(ABC):
         g_loc = self.signed_distance_gradient_local(p_loc, eps=eps)
         return transform_normals_fn(g_loc, self.transform_matrix)
 
-    def compute_numerical_gradient_local(self, point: np.ndarray, eps: float = 1e-4) -> np.ndarray:
+    def compute_numerical_gradient_local(self, point: np.ndarray, eps: float = DEFAULT_GRADIENT_EPS) -> np.ndarray:
         """
         Central finite-difference gradient computation in local coordinates.
         """
@@ -988,24 +991,34 @@ class ObjectGroup(MeshObject):
 
     # ---------------- Signed Distance Function (SDF) Union ----------------
 
+    def signed_distance_local(self, point: np.ndarray) -> Union[float, np.ndarray]:
+        """
+        Signed distance for the union of all child objects in local space:
+        queries each child and computes minimum distance.
+        """
+        if not self.children:
+            p = np.asarray(point, dtype=np.float32)
+            return float("inf") if p.ndim == 1 else np.full(len(p), float("inf"), dtype=np.float32)
+
+        child_dists = [child.signed_distance(point) for child in self.children]
+        p_arr = np.asarray(point, dtype=np.float32)
+        if p_arr.ndim == 1:
+            return float(min(child_dists))
+        else:
+            return np.minimum.reduce(child_dists)
+
     def signed_distance(self, point: np.ndarray) -> Union[float, np.ndarray]:
         """
         Signed distance for the union of all child objects in the group:
         Transforms point from world to local space, queries each child,
         computes minimum distance, and scales by group's scale factor.
         """
-        if not self.children:
-            p = np.asarray(point, dtype=np.float32)
-            return float("inf") if p.ndim == 1 else np.full(len(p), float("inf"), dtype=np.float32)
-
         p_loc = self.world_to_local(point)
-        child_dists = [child.signed_distance(p_loc) for child in self.children]
         min_scale = float(np.min(np.abs(self._scale)))
-        p_arr = np.asarray(point, dtype=np.float32)
-        if p_arr.ndim == 1:
-            return float(min(child_dists)) * min_scale
-        else:
-            return np.minimum.reduce(child_dists) * min_scale
+        d = self.signed_distance_local(p_loc)
+        if isinstance(d, np.ndarray):
+            return d * min_scale
+        return float(d) * min_scale
 
     def signed_distance_gradient_local(self, point: np.ndarray, eps: float = 1e-5) -> np.ndarray:
         """
@@ -1061,17 +1074,29 @@ class CADPart(MeshObject):
         vertices: Optional[np.ndarray] = None,
         faces: Optional[np.ndarray] = None,
         base_mesh: Optional[MeshObject] = None,
+        sdf_group: Optional[Any] = None,
+        object_group: Optional[Any] = None,
         color: Tuple[int, int, int, int] = (64, 150, 240, 255),
         mesh_resolution: Union[int, Tuple[int, int, int]] = (32, 32, 32),
         user_data: Any = None,
     ):
         self.material: str = material
         self._feature_tree = None
-        if base_mesh is not None:
-            if vertices is None and base_mesh.vertices is not None:
+        self._base_mesh: Optional[MeshObject] = base_mesh
+        self._sdf_group: Optional[Any] = sdf_group
+        self._object_group: Optional[Any] = object_group
+
+        if vertices is None:
+            if base_mesh is not None and base_mesh.vertices is not None and len(base_mesh.vertices) > 0:
                 vertices = base_mesh.vertices.copy()
-            if faces is None and base_mesh.faces is not None:
-                faces = base_mesh.faces.copy()
+                faces = base_mesh.faces.copy() if faces is None and base_mesh.faces is not None else faces
+            elif sdf_group is not None and getattr(sdf_group, "vertices", None) is not None and len(sdf_group.vertices) > 0:
+                vertices = sdf_group.vertices.copy()
+                faces = sdf_group.faces.copy() if faces is None and getattr(sdf_group, "faces", None) is not None else faces
+            elif object_group is not None and getattr(object_group, "vertices", None) is not None and len(object_group.vertices) > 0:
+                vertices = object_group.vertices.copy()
+                faces = object_group.faces.copy() if faces is None and getattr(object_group, "faces", None) is not None else faces
+
         super().__init__(
             name=name,
             vertices=vertices,
@@ -1083,6 +1108,60 @@ class CADPart(MeshObject):
         if base_mesh is not None:
             from ..modeling.features import BaseBodyFeature
             self.feature_tree.add(BaseBodyFeature(name="BaseBody", body=base_mesh))
+
+    @property
+    def base_mesh(self) -> Optional[MeshObject]:
+        """Base solid body underlying this CADPart, if any."""
+        return self._base_mesh
+
+    @base_mesh.setter
+    def base_mesh(self, val: Optional[MeshObject]) -> None:
+        self._base_mesh = val
+
+    @property
+    def sdf_group(self) -> Optional[Any]:
+        """Attached composite SDFGroup representation for procedural SDF queries."""
+        return self._sdf_group
+
+    @sdf_group.setter
+    def sdf_group(self, val: Any) -> None:
+        self._sdf_group = val
+
+    @property
+    def object_group(self) -> Optional[Any]:
+        """Attached ObjectGroup representation, if any."""
+        return self._object_group
+
+    @object_group.setter
+    def object_group(self, val: Any) -> None:
+        self._object_group = val
+
+    # ---------------- Signed Distance Function (SDF) ----------------
+
+    def signed_distance_local(self, point: np.ndarray) -> Union[float, np.ndarray]:
+        """
+        Evaluate local signed distance by querying the attached sdf_group,
+        object_group, or base_mesh.
+        """
+        if self._sdf_group is not None:
+            return self._sdf_group.signed_distance(point)
+        if self._object_group is not None:
+            return self._object_group.signed_distance(point)
+        if self._base_mesh is not None:
+            return self._base_mesh.signed_distance(point)
+        return 0.0
+
+    def signed_distance_gradient_local(self, point: np.ndarray, eps: float = DEFAULT_GRADIENT_EPS) -> np.ndarray:
+        """
+        Evaluate local signed distance gradient.
+        """
+        if self._sdf_group is not None and hasattr(self._sdf_group, "signed_distance_gradient_local"):
+            return self._sdf_group.signed_distance_gradient_local(point, eps=eps)
+        if self._object_group is not None and hasattr(self._object_group, "signed_distance_gradient_local"):
+            return self._object_group.signed_distance_gradient_local(point, eps=eps)
+        if self._base_mesh is not None and hasattr(self._base_mesh, "signed_distance_gradient_local"):
+            return self._base_mesh.signed_distance_gradient_local(point, eps=eps)
+        return super().signed_distance_gradient_local(point, eps=eps)
 
     @property
     def feature_tree(self):
@@ -1103,12 +1182,18 @@ class CADPart(MeshObject):
         return self.feature_tree.set_param(feature_name, param_name, value, rebuild=rebuild)
 
     def rebuild(self) -> None:
-        """Re-evaluate feature tree to update part geometry."""
+        """Re-evaluate feature tree to update part geometry and attached SDF representation."""
         if self._feature_tree and len(self._feature_tree) > 0:
             result_body = self._feature_tree.evaluate()
             if result_body is not None:
                 self._vertices = np.asarray(result_body.vertices, dtype=np.float32)
                 self._faces = np.asarray(result_body.faces, dtype=np.int32)
+                if hasattr(result_body, "sdf_group") and result_body.sdf_group is not None:
+                    self._sdf_group = result_body.sdf_group
+                elif hasattr(result_body, "object_group") and result_body.object_group is not None:
+                    self._object_group = result_body.object_group
+                elif isinstance(result_body, CADPart) and result_body.base_mesh is not None:
+                    self._base_mesh = result_body.base_mesh
                 self._mesh_cached = True
                 self.recompute_normals()
                 self.invalidate_transform_cache()

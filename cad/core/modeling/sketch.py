@@ -12,6 +12,12 @@ import shapely.geometry as sg
 import shapely.affinity as sa
 import shapely.ops as so
 
+try:
+    from ..common.constants import MIN_FEATURE_SIZE, GEOMETRIC_TOLERANCE
+except ImportError:
+    from core.common.constants import MIN_FEATURE_SIZE, GEOMETRIC_TOLERANCE
+
+
 
 class WorkPlane:
     """
@@ -215,7 +221,7 @@ class Sketch2D:
         plane: Union[WorkPlane, str] = "XY",
     ) -> Sketch2D:
         """Create a circular sketch profile."""
-        r = float(max(1e-4, radius))
+        r = float(max(MIN_FEATURE_SIZE, radius))
         pt = sg.Point(center[0], center[1])
         # quad_segs = segments // 4 gives ~segments points around circle
         quad_segs = max(4, segments // 4)
@@ -232,7 +238,7 @@ class Sketch2D:
         plane: Union[WorkPlane, str] = "XY",
     ) -> Sketch2D:
         """Create a rectangular sketch profile."""
-        w, h = float(max(1e-4, width)), float(max(1e-4, height))
+        w, h = float(max(MIN_FEATURE_SIZE, width)), float(max(MIN_FEATURE_SIZE, height))
         cx, cy = float(center[0]), float(center[1])
         if centered:
             minx, maxx = cx - w / 2.0, cx + w / 2.0
@@ -254,9 +260,9 @@ class Sketch2D:
         plane: Union[WorkPlane, str] = "XY",
     ) -> Sketch2D:
         """Create a rectangular profile with rounded corners."""
-        w, h = float(max(1e-4, width)), float(max(1e-4, height))
-        r = float(max(0.0, min(min(w, h) / 2.0 - 1e-4, corner_radius)))
-        if r <= 1e-5:
+        w, h = float(max(MIN_FEATURE_SIZE, width)), float(max(MIN_FEATURE_SIZE, height))
+        r = float(max(0.0, min(min(w, h) / 2.0 - MIN_FEATURE_SIZE, corner_radius)))
+        if r <= GEOMETRIC_TOLERANCE:
             return cls.rectangle(width=w, height=h, center=center, centered=True, plane=plane)
 
         # Inset core rectangle by radius and buffer outward by radius
@@ -283,7 +289,7 @@ class Sketch2D:
                 width = radius * 2.0
             else:
                 width = 10.0
-        l, w = float(max(1e-4, length)), float(max(1e-4, width))
+        l, w = float(max(MIN_FEATURE_SIZE, length)), float(max(MIN_FEATURE_SIZE, width))
         r = w / 2.0
         d = max(0.0, l - 2.0 * r)
         cx, cy = float(center[0]), float(center[1])
@@ -309,7 +315,7 @@ class Sketch2D:
     ) -> Sketch2D:
         """Create a regular N-gon (hexagon, triangle, pentagon, etc.)."""
         n = int(max(3, sides))
-        r = float(max(1e-4, radius))
+        r = float(max(MIN_FEATURE_SIZE, radius))
         cx, cy = float(center[0]), float(center[1])
         pts = [
             (cx + r * math.cos(2.0 * math.pi * i / n), cy + r * math.sin(2.0 * math.pi * i / n))

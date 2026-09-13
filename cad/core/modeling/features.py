@@ -14,13 +14,16 @@ import manifold3d
 try:
     from ..geometry.object import MeshObject, CADPart, ObjectGroup
     from ..geometry.enums import OriginMode, CSGOperation
+    from ..common.constants import BLEND_EPSILON
     from .sketch import Sketch2D
     from .operations import ExtrusionModel, RevolveModel, SweepModel
 except ImportError:
     from core.geometry.object import MeshObject, CADPart, ObjectGroup
     from core.geometry.enums import OriginMode, CSGOperation
+    from core.common.constants import BLEND_EPSILON
     from core.modeling.sketch import Sketch2D
     from core.modeling.operations import ExtrusionModel, RevolveModel, SweepModel
+
 
 
 def to_manifold(obj: MeshObject) -> manifold3d.Manifold:
@@ -72,9 +75,40 @@ def mesh_boolean(
         Resulting watertight CADPart.
     """
     op_clean = str(op).lower().strip()
+    part_name = name or f"{a.name}_{op_clean}_{b.name}"
 
-    # If smooth blend requested, use core.sdf
-    if blend_radius > 1e-4:
+    try:
+        from ..sdf.sdf import SDFGroup, SDFOps, UnionOp, DifferenceOp, IntersectionOp
+    except ImportError:
+        from core.sdf.sdf import SDFGroup, SDFOps, UnionOp, DifferenceOp, IntersectionOp
+
+    # Determine SDF combination functor
+    if op_clean in ("cut", "difference", "subtract", "sub", "-"):
+        if blend_radius > BLEND_EPSILON:
+            sdf_op = SDFOps.smooth_difference(blend_radius)
+        else:
+            sdf_op = DifferenceOp()
+    elif op_clean in ("union", "add", "merge", "+"):
+        if blend_radius > BLEND_EPSILON:
+            sdf_op = SDFOps.smooth_union(blend_radius)
+        else:
+            sdf_op = UnionOp()
+    elif op_clean in ("intersect", "intersection", "common", "&"):
+        if blend_radius > BLEND_EPSILON:
+            sdf_op = SDFOps.smooth_intersection(blend_radius)
+        else:
+            sdf_op = IntersectionOp()
+    else:
+        sdf_op = UnionOp()
+
+    sdf_group = SDFGroup(
+        name=f"SDF_{part_name}",
+        objects=[a, b],
+        op=sdf_op,
+    )
+
+    # If smooth blend requested, use core.sdf for mesh generation
+    if blend_radius > BLEND_EPSILON:
         try:
             from ..sdf.sdf import merge_to_sdf_group
         except ImportError:
@@ -82,23 +116,25 @@ def mesh_boolean(
 
         csg_op = CSGOperation.from_value(op_clean, default=CSGOperation.UNION)
         if csg_op == CSGOperation.DIFFERENCE:
-            sdf_op = CSGOperation.SMOOTH_DIFFERENCE
+            sdf_op_enum = CSGOperation.SMOOTH_DIFFERENCE
         elif csg_op == CSGOperation.INTERSECTION:
-            sdf_op = CSGOperation.SMOOTH_INTERSECTION
+            sdf_op_enum = CSGOperation.SMOOTH_INTERSECTION
         else:
-            sdf_op = CSGOperation.SMOOTH_UNION
+            sdf_op_enum = CSGOperation.SMOOTH_UNION
 
         merged = merge_to_sdf_group(
             model=ObjectGroup("CSG_Group", [a, b]),
-            op=sdf_op,
+            op=sdf_op_enum,
             k=blend_radius,
-            name=name or f"{a.name}_{op_clean}_{b.name}",
+            name=part_name,
         )
         return CADPart(
             name=merged.name,
             vertices=merged.vertices,
             faces=merged.faces,
+            sdf_group=merged,
             color=a.color,
+            material=getattr(a, "material", "Generic"),
         )
 
     # Exact Manifold3D Boolean
@@ -118,11 +154,11 @@ def mesh_boolean(
     res_verts = np.asarray(res_mesh.vert_properties[:, :3], dtype=np.float32)
     res_faces = np.asarray(res_mesh.tri_verts, dtype=np.int32)
 
-    part_name = name or f"{a.name}_{op_clean}_{b.name}"
     part = CADPart(
         name=part_name,
         vertices=res_verts,
         faces=res_faces,
+        sdf_group=sdf_group,
         color=a.color,
         material=getattr(a, "material", "Generic"),
     )

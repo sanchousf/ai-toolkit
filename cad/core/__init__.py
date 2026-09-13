@@ -105,7 +105,13 @@ from .common import (
     ProgressManager,
     NullProgress,
     ProgressCallback,
+    GEOMETRIC_TOLERANCE,
+    MIN_FEATURE_SIZE,
+    BLEND_EPSILON,
+    DEFAULT_GRADIENT_EPS,
+    EPSILON,
 )
+
 
 __all__ = [
     # Geometry
@@ -201,5 +207,11 @@ __all__ = [
     "ProgressManager",
     "NullProgress",
     "ProgressCallback",
+    "GEOMETRIC_TOLERANCE",
+    "MIN_FEATURE_SIZE",
+    "BLEND_EPSILON",
+    "DEFAULT_GRADIENT_EPS",
+    "EPSILON",
 ]
+
 

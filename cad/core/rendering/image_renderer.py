@@ -15,8 +15,11 @@ from PIL import Image, ImageDraw
 from .camera import FlyingCamera
 try:
     from ..geometry.object import MeshObject
+    from ..common.constants import GEOMETRIC_TOLERANCE, EPSILON
 except ImportError:
     from core.geometry.object import MeshObject
+    from core.common.constants import GEOMETRIC_TOLERANCE, EPSILON
+
 
 
 # ==============================================================================
@@ -105,8 +108,8 @@ def compute_camera_fit(
         cam_y = abs(float(np.dot(rel, u)))
         cam_z_rel = float(np.dot(rel, f))
 
-        req_dist_x = cam_x / max(1e-4, tan_half_x)
-        req_dist_y = cam_y / max(1e-4, tan_half_y)
+        req_dist_x = cam_x / max(EPSILON, tan_half_x)
+        req_dist_y = cam_y / max(EPSILON, tan_half_y)
         req_z = max(req_dist_x, req_dist_y)
 
         d_corner = req_z - cam_z_rel
@@ -507,13 +510,13 @@ def _draw_ground_grid(
     
     # Lines along X
     y = -half
-    while y <= half + 1e-4:
+    while y <= half + GEOMETRIC_TOLERANCE:
         lines.append((np.array([-half, y, 0.0], dtype=np.float32), np.array([half, y, 0.0], dtype=np.float32)))
         y += grid_step
 
     # Lines along Y
     x = -half
-    while x <= half + 1e-4:
+    while x <= half + GEOMETRIC_TOLERANCE:
         lines.append((np.array([x, -half, 0.0], dtype=np.float32), np.array([x, half, 0.0], dtype=np.float32)))
         x += grid_step
 

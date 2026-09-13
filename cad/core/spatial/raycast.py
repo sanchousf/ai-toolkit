@@ -10,8 +10,11 @@ import numpy as np
 
 try:
     from ..geometry.object import MeshObject, ObjectGroup
+    from ..common.constants import GEOMETRIC_TOLERANCE
 except ImportError:
     from core.geometry.object import MeshObject, ObjectGroup
+    from core.common.constants import GEOMETRIC_TOLERANCE
+
 
 
 def ray_triangles_intersection(
@@ -47,11 +50,11 @@ def ray_triangles_intersection(
 
     tvec = ray_origin - v0
     u = np.einsum('ij,ij->i', tvec, pvec) * inv_det
-    valid_u = non_parallel & (u >= -1e-4) & (u <= 1.0001)
+    valid_u = non_parallel & (u >= -GEOMETRIC_TOLERANCE) & (u <= 1.0 + GEOMETRIC_TOLERANCE)
 
     qvec = np.cross(tvec, e1)
     v = (ray_dir[0] * qvec[:, 0] + ray_dir[1] * qvec[:, 1] + ray_dir[2] * qvec[:, 2]) * inv_det
-    valid_uv = valid_u & (v >= -1e-4) & (u + v <= 1.0001)
+    valid_uv = valid_u & (v >= -GEOMETRIC_TOLERANCE) & (u + v <= 1.0 + GEOMETRIC_TOLERANCE)
 
     t = np.einsum('ij,ij->i', e2, qvec) * inv_det
     valid_hit = valid_uv & (t > 1e-3)

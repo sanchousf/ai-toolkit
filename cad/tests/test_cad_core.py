@@ -163,3 +163,36 @@ def test_backwards_compatibility_utils_shim():
     assert BoxModel is not None
     assert BaseScene is not None
 
+
+def test_cad_constants():
+    """Verify CAD numerical and geometric constants and import paths."""
+    import core
+    import core.common
+    from core.common.constants import (
+        GEOMETRIC_TOLERANCE,
+        MIN_FEATURE_SIZE,
+        BLEND_EPSILON,
+        DEFAULT_GRADIENT_EPS,
+        EPSILON,
+    )
+
+    assert GEOMETRIC_TOLERANCE == 1e-4
+    assert MIN_FEATURE_SIZE == 1e-4
+    assert BLEND_EPSILON == 1e-4
+    assert DEFAULT_GRADIENT_EPS == 1e-4
+    assert EPSILON == 1e-4
+
+    # Check re-exports from core and core.common
+    assert core.GEOMETRIC_TOLERANCE == GEOMETRIC_TOLERANCE
+    assert core.MIN_FEATURE_SIZE == MIN_FEATURE_SIZE
+    assert core.BLEND_EPSILON == BLEND_EPSILON
+    assert core.DEFAULT_GRADIENT_EPS == DEFAULT_GRADIENT_EPS
+    assert core.EPSILON == EPSILON
+
+    assert core.common.GEOMETRIC_TOLERANCE == GEOMETRIC_TOLERANCE
+    assert core.common.MIN_FEATURE_SIZE == MIN_FEATURE_SIZE
+    assert core.common.BLEND_EPSILON == BLEND_EPSILON
+    assert core.common.DEFAULT_GRADIENT_EPS == DEFAULT_GRADIENT_EPS
+    assert core.common.EPSILON == EPSILON
+
+

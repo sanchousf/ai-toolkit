@@ -16,6 +16,7 @@ try:
     from ..geometry.transform import combine_transforms, compose_transform_matrix
     from ..modeling.remesh import MeshSimplifier
     from ..common.progress import ProgressManager
+    from ..common.constants import MIN_FEATURE_SIZE
     from .sdf_mesher import SDFMesher
 except ImportError:
     from core.geometry.object import MeshObject, ObjectGroup
@@ -23,7 +24,9 @@ except ImportError:
     from core.geometry.transform import combine_transforms, compose_transform_matrix
     from core.modeling.remesh import MeshSimplifier
     from core.common.progress import ProgressManager
+    from core.common.constants import MIN_FEATURE_SIZE
     from core.sdf.sdf_mesher import SDFMesher
+
 
 
 # ==============================================================================
@@ -77,7 +80,7 @@ class SmoothUnionOp(SDFOperation):
     """Smooth Polynomial Blend Union: Smooth min with radius k (Inigo Quilez smin)."""
 
     def __init__(self, k: float = 4.0):
-        self.k = float(max(1e-4, k))
+        self.k = float(max(MIN_FEATURE_SIZE, k))
 
     def __call__(self, dists: List[Union[float, np.ndarray]]) -> Union[float, np.ndarray]:
         if not dists:
@@ -93,7 +96,7 @@ class SmoothIntersectionOp(SDFOperation):
     """Smooth Polynomial Blend Intersection: Smooth max with radius k."""
 
     def __init__(self, k: float = 4.0):
-        self.k = float(max(1e-4, k))
+        self.k = float(max(MIN_FEATURE_SIZE, k))
 
     def __call__(self, dists: List[Union[float, np.ndarray]]) -> Union[float, np.ndarray]:
         if not dists:
@@ -109,7 +112,7 @@ class SmoothDifferenceOp(SDFOperation):
     """Smooth Difference / Subtraction with blend radius k."""
 
     def __init__(self, k: float = 4.0):
-        self.k = float(max(1e-4, k))
+        self.k = float(max(MIN_FEATURE_SIZE, k))
 
     def __call__(self, dists: List[Union[float, np.ndarray]]) -> Union[float, np.ndarray]:
         if not dists:
@@ -178,7 +181,7 @@ class ChamferUnionOp(SDFOperation):
     """Chamfer / Bevel Union: blends sharp corners at a 45-degree angle with radius r."""
 
     def __init__(self, r: float = 4.0):
-        self.r = float(max(1e-4, r))
+        self.r = float(max(MIN_FEATURE_SIZE, r))
 
     def __call__(self, dists: List[Union[float, np.ndarray]]) -> Union[float, np.ndarray]:
         if not dists:
@@ -195,7 +198,7 @@ class ChamferDifferenceOp(SDFOperation):
     """Chamfer / Bevel Difference with radius r."""
 
     def __init__(self, r: float = 4.0):
-        self.r = float(max(1e-4, r))
+        self.r = float(max(MIN_FEATURE_SIZE, r))
 
     def __call__(self, dists: List[Union[float, np.ndarray]]) -> Union[float, np.ndarray]:
         if not dists or len(dists) == 1:
@@ -210,7 +213,7 @@ class ChamferIntersectionOp(SDFOperation):
     """Chamfer / Bevel Intersection with radius r."""
 
     def __init__(self, r: float = 4.0):
-        self.r = float(max(1e-4, r))
+        self.r = float(max(MIN_FEATURE_SIZE, r))
 
     def __call__(self, dists: List[Union[float, np.ndarray]]) -> Union[float, np.ndarray]:
         if not dists:
@@ -565,23 +568,31 @@ class SDFGroup(ObjectGroup):
 
     # ---------------- Signed Distance Function (SDF) ----------------
 
+    def signed_distance_local(self, point: np.ndarray) -> Union[float, np.ndarray]:
+        """
+        Evaluate the combined signed distance field in local coordinates.
+        Delegates to children and applies active combination functor.
+        """
+        if not self.children:
+            p = np.asarray(point, dtype=np.float32)
+            return float("inf") if p.ndim == 1 else np.full(len(p), float("inf"), dtype=np.float32)
+
+        pt = point
+        if self._origin_mode == OriginMode.GROUND and getattr(self, "_z_ground_offset", 0.0) != 0.0:
+            if isinstance(pt, np.ndarray):
+                pt = pt.copy()
+                pt[..., 2] -= self._z_ground_offset
+        child_dists = [child.signed_distance(pt) for child in self.children]
+        return self._op(child_dists)
+
     def signed_distance(self, point: np.ndarray) -> Union[float, np.ndarray]:
         """
         Evaluate the combined signed distance field across all children using the active functor.
         Transforms query point from world to local space, delegates to children, applies functor,
         and scales by group's scale factor.
         """
-        if not self.children:
-            p = np.asarray(point, dtype=np.float32)
-            return float("inf") if p.ndim == 1 else np.full(len(p), float("inf"), dtype=np.float32)
-
         p_loc = self.world_to_local(point)
-        if self._origin_mode == OriginMode.GROUND and getattr(self, "_z_ground_offset", 0.0) != 0.0:
-            if isinstance(p_loc, np.ndarray):
-                p_loc = p_loc.copy()
-                p_loc[..., 2] -= self._z_ground_offset
-        child_dists = [child.signed_distance(p_loc) for child in self.children]
-        dist = self._op(child_dists)
+        dist = self.signed_distance_local(p_loc)
         min_scale = float(np.min(np.abs(self._scale)))
         if isinstance(dist, np.ndarray):
             return dist * min_scale
