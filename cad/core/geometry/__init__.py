@@ -1,0 +1,52 @@
+"""
+Core Geometry Subpackage.
+Provides 3D spatial entities, scene graph hierarchy, transforms, enums, and STL I/O.
+"""
+
+from .enums import OriginMode, CSGOperation, DecimateMethod, SimplifierBackend
+from .transform import (
+    quat_to_matrix,
+    matrix_to_quat,
+    euler_to_matrix,
+    matrix_to_euler,
+    axis_angle_to_matrix,
+    compose_transform_matrix,
+    combine_transforms,
+    normalize_vector,
+    local_to_world,
+    world_to_local,
+    transform_normals,
+)
+from .stl_helper import STLHelper
+from .object import (
+    MeshObject,
+    ObjectGroup,
+    ObjectsGroup,
+    CADPart,
+    CADAssembly,
+)
+
+__all__ = [
+    "OriginMode",
+    "CSGOperation",
+    "DecimateMethod",
+    "SimplifierBackend",
+    "quat_to_matrix",
+    "matrix_to_quat",
+    "euler_to_matrix",
+    "matrix_to_euler",
+    "axis_angle_to_matrix",
+    "compose_transform_matrix",
+    "combine_transforms",
+    "normalize_vector",
+    "local_to_world",
+    "world_to_local",
+    "transform_normals",
+    "STLHelper",
+    "MeshObject",
+    "ObjectGroup",
+    "ObjectsGroup",
+    "CADPart",
+    "CADAssembly",
+]
+

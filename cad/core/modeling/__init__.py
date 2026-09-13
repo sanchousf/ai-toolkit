@@ -1,0 +1,79 @@
+"""
+Core Modeling Subpackage.
+Provides 2D sketching (Shapely), procedural 3D operations (extrude, revolve, sweep, loft),
+transform modifiers (linear & circular patterns, mirror, align), exact 3D booleans (Manifold3D),
+parametric FeatureTree, and mesh decimation/simplification.
+"""
+
+from .remesh_custom import (
+    CustomMeshSimplifier,
+    PlanarPolygon,
+    point_in_polygon_2d,
+)
+from .remesh import (
+    MeshSimplifier,
+    MeshRemesher,
+    RemeshHelper,
+    simplify_mesh,
+)
+from .sketch import (
+    WorkPlane,
+    Sketch2D,
+)
+from .operations import (
+    ExtrusionModel,
+    RevolveModel,
+    SweepModel,
+    LoftModel,
+)
+from .modifiers import (
+    linear_pattern,
+    circular_pattern,
+    mirror_object,
+    align_objects,
+)
+from .features import (
+    mesh_boolean,
+    to_manifold,
+    Feature,
+    BaseBodyFeature,
+    ExtrudeFeature,
+    RevolveFeature,
+    CutFeature,
+    AddFeature,
+    FeatureTree,
+)
+
+__all__ = [
+    # Remeshing & decimation
+    "CustomMeshSimplifier",
+    "PlanarPolygon",
+    "point_in_polygon_2d",
+    "MeshSimplifier",
+    "MeshRemesher",
+    "RemeshHelper",
+    "simplify_mesh",
+    # 2D Sketching
+    "WorkPlane",
+    "Sketch2D",
+    # 3D Operations
+    "ExtrusionModel",
+    "RevolveModel",
+    "SweepModel",
+    "LoftModel",
+    # Modifiers & Patterns
+    "linear_pattern",
+    "circular_pattern",
+    "mirror_object",
+    "align_objects",
+    # Feature Tree & Booleans
+    "mesh_boolean",
+    "to_manifold",
+    "Feature",
+    "BaseBodyFeature",
+    "ExtrudeFeature",
+    "RevolveFeature",
+    "CutFeature",
+    "AddFeature",
+    "FeatureTree",
+]

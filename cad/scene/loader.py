@@ -1,0 +1,327 @@
+"""
+Universal Scene Loader and Dynamic Reloader.
+Allows CAD viewers, CLI exporters, and headless runners to discover and dynamically
+load scenes from anywhere on disk (inside or outside the repository) with live hot-reloading.
+"""
+
+from __future__ import annotations
+import os
+import sys
+import time
+import inspect
+import importlib
+import importlib.util
+from pathlib import Path
+from typing import Dict, Any, Optional, Type, Callable, List, Tuple, Sequence, Union
+
+from .base import BaseScene
+
+
+class SceneEntry:
+    """Metadata container and dynamic module reloader for a loaded CAD scene."""
+
+    def __init__(
+        self,
+        key: str,
+        display_name: str,
+        stem: str,
+        module_name: str,
+        file_path: Optional[Path],
+        factory: Callable[[], BaseScene],
+        scene_cls: Optional[Type[BaseScene]] = None,
+    ):
+        self.key: str = key
+        self.display_name: str = display_name
+        self.stem: str = stem
+        self.module_name: str = module_name
+        self.file_path: Optional[Path] = file_path
+        self.factory: Callable[[], BaseScene] = factory
+        self.scene_cls: Optional[Type[BaseScene]] = scene_cls
+        self.last_mtime: float = (
+            file_path.stat().st_mtime if (file_path and file_path.exists()) else 0.0
+        )
+
+    def reload(self) -> BaseScene:
+        """Reload underlying python module from disk and return a fresh scene instance."""
+        if not self.file_path or not self.file_path.exists():
+            return self.factory()
+
+        parent_dir = str(self.file_path.parent.resolve())
+        if parent_dir not in sys.path:
+            sys.path.insert(0, parent_dir)
+
+        importlib.invalidate_caches()
+
+        # Dynamic loading via spec for files anywhere on disk
+        try:
+            spec = importlib.util.spec_from_file_location(self.module_name, str(self.file_path))
+            if spec and spec.loader:
+                mod = importlib.util.module_from_spec(spec)
+                sys.modules[self.module_name] = mod
+                spec.loader.exec_module(mod)
+            elif self.module_name in sys.modules:
+                mod = importlib.reload(sys.modules[self.module_name])
+            else:
+                mod = importlib.import_module(self.module_name)
+        except Exception:
+            if self.module_name in sys.modules:
+                mod = importlib.reload(sys.modules[self.module_name])
+            else:
+                raise
+
+        scene_cls: Optional[Type[BaseScene]] = None
+        if hasattr(mod, "Scene") and isinstance(mod.Scene, type) and issubclass(mod.Scene, BaseScene):
+            scene_cls = mod.Scene
+        else:
+            for attr_name in dir(mod):
+                attr = getattr(mod, attr_name)
+                if isinstance(attr, type) and issubclass(attr, BaseScene) and attr is not BaseScene:
+                    scene_cls = attr
+                    break
+
+        if scene_cls is not None:
+            self.scene_cls = scene_cls
+            self.factory = getattr(mod, "create_scene", lambda cls=scene_cls: cls())
+        elif hasattr(mod, "create_scene") and callable(mod.create_scene):
+            self.factory = mod.create_scene
+
+        self.last_mtime = self.file_path.stat().st_mtime
+        return self.factory()
+
+
+def load_scene_from_file(file_path: Union[str, Path]) -> SceneEntry:
+    """
+    Load an arbitrary standalone scene Python file from anywhere on disk.
+    
+    Args:
+        file_path: Absolute or relative path to a .py file defining a BaseScene or create_scene().
+        
+    Returns:
+        SceneEntry wrapping the loaded scene with live reload capability.
+    """
+    p = Path(file_path).resolve()
+    if not p.is_file():
+        raise FileNotFoundError(f"Scene file not found: {p}")
+
+    parent_dir = str(p.parent)
+    if parent_dir not in sys.path:
+        sys.path.insert(0, parent_dir)
+
+    stem = p.stem
+
+    # Check if this exact file is already imported in sys.modules
+    existing_mod_name = None
+    for m_name, m_val in list(sys.modules.items()):
+        if m_val and getattr(m_val, "__file__", None):
+            try:
+                if os.path.samefile(m_val.__file__, p):
+                    existing_mod_name = m_name
+                    break
+            except Exception:
+                pass
+
+    if existing_mod_name:
+        module_name = existing_mod_name
+    elif p.parent.name == "scenes":
+        module_name = f"scenes.{stem}"
+    else:
+        module_name = f"scene_{stem}_{abs(hash(str(p))) % 100000}"
+
+    if existing_mod_name and existing_mod_name in sys.modules:
+        mod = sys.modules[existing_mod_name]
+    else:
+        importlib.invalidate_caches()
+        spec = importlib.util.spec_from_file_location(module_name, str(p))
+        if spec is None or spec.loader is None:
+            raise ImportError(f"Could not load module specification from {p}")
+
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[module_name] = mod
+        spec.loader.exec_module(mod)
+
+    scene_cls: Optional[Type[BaseScene]] = None
+    if hasattr(mod, "Scene") and isinstance(mod.Scene, type) and issubclass(mod.Scene, BaseScene):
+        scene_cls = mod.Scene
+    else:
+        for attr_name in dir(mod):
+            attr = getattr(mod, attr_name)
+            if isinstance(attr, type) and issubclass(attr, BaseScene) and attr is not BaseScene:
+                scene_cls = attr
+                break
+
+    display_name = stem
+    factory = None
+    if scene_cls is not None:
+        display_name = getattr(scene_cls, "name", stem)
+        factory = getattr(mod, "create_scene", lambda cls=scene_cls: cls())
+    elif hasattr(mod, "create_scene") and callable(mod.create_scene):
+        display_name = getattr(mod.create_scene, "name", stem)
+        factory = mod.create_scene
+    else:
+        raise ValueError(
+            f"Scene file '{p.name}' does not define a BaseScene subclass or a 'create_scene()' function."
+        )
+
+    key = f"{display_name} ({stem})"
+    return SceneEntry(
+        key=key,
+        display_name=display_name,
+        stem=stem,
+        module_name=module_name,
+        file_path=p,
+        factory=factory,
+        scene_cls=scene_cls,
+    )
+
+
+def discover_scenes(
+    directories: Optional[Sequence[Union[str, Path]]] = None,
+    explicit_files: Optional[Sequence[Union[str, Path]]] = None,
+) -> Dict[str, SceneEntry]:
+    """
+    Dynamically discover all available scenes across one or more directories
+    plus any explicitly specified individual scene files.
+    
+    Returns:
+        Dict mapping display key -> SceneEntry.
+    """
+    scenes: Dict[str, SceneEntry] = {}
+
+    # 1. Load explicit scene files
+    if explicit_files:
+        for f in explicit_files:
+            try:
+                entry = load_scene_from_file(f)
+                scenes[entry.key] = entry
+            except Exception as e:
+                print(f"[WARN] Failed to load explicit scene file '{f}': {e}")
+
+    # 2. Scan directories
+    if directories:
+        for d in directories:
+            dir_path = Path(d).resolve()
+            if not dir_path.is_dir():
+                continue
+
+            if str(dir_path) not in sys.path:
+                sys.path.insert(0, str(dir_path))
+
+            for py_file in sorted(dir_path.glob("*.py")):
+                if py_file.stem.startswith("__"):
+                    continue
+                try:
+                    entry = load_scene_from_file(py_file)
+                    scenes[entry.key] = entry
+                except Exception as e:
+                    # Silently ignore non-scene helper scripts in scene directory
+                    pass
+
+    return scenes
+
+
+def resolve_scene(
+    scene_entries: Dict[str, SceneEntry],
+    query: Optional[str] = None,
+) -> Tuple[str, SceneEntry]:
+    """
+    Resolve a matching SceneEntry from discovered scenes or an on-the-fly file path.
+    
+    Resolution order:
+    1. If query is a direct existing file path or ends with '.py': load on the fly.
+    2. Exact display key or name match.
+    3. Stem match inside parentheses or file stem.
+    4. Substring match.
+    5. First available scene.
+    """
+    if query:
+        q_path = Path(query.strip())
+        if q_path.is_file() or query.strip().endswith(".py"):
+            entry = load_scene_from_file(q_path)
+            scene_entries[entry.key] = entry
+            return entry.key, entry
+
+    if not scene_entries:
+        raise RuntimeError("No scenes available. Specify a valid --scene-file or --scenes-dir.")
+
+    names = list(scene_entries.keys())
+
+    if not query:
+        # Default: first discovered scene
+        return names[0], scene_entries[names[0]]
+
+    q = query.strip().lower()
+
+    # 1. Exact match
+    for name in names:
+        if q == name.lower():
+            return name, scene_entries[name]
+
+    # 2. Match stem inside parentheses, e.g. "test" from "3D Primitives & SDF (test)"
+    for name in names:
+        if f"({q})" in name.lower() or name.lower().endswith(f"({q})"):
+            return name, scene_entries[name]
+
+    # 3. Match stem attribute directly
+    for name, entry in scene_entries.items():
+        if q == entry.stem.lower():
+            return name, entry
+
+    # 4. Substring match
+    for name in names:
+        if q in name.lower():
+            return name, scene_entries[name]
+
+    avail = "\n  - " + "\n  - ".join(names)
+    raise ValueError(f"Scene '{query}' not found. Available scenes:{avail}")
+
+
+class SceneLoader:
+    """
+    Universal Scene Loader and Manager.
+    Provides directory scanning, file loading, scene resolving, and live reloading.
+    """
+
+    def __init__(
+        self,
+        directories: Optional[Sequence[Union[str, Path]]] = None,
+        explicit_files: Optional[Sequence[Union[str, Path]]] = None,
+    ):
+        self.directories: List[Path] = [Path(d) for d in (directories or [])]
+        self.explicit_files: List[Path] = [Path(f) for f in (explicit_files or [])]
+        self.scenes: Dict[str, SceneEntry] = {}
+        if self.directories or self.explicit_files:
+            self.discover()
+
+    def discover(self) -> Dict[str, SceneEntry]:
+        """Discover scenes across all configured directories and explicit files."""
+        self.scenes = discover_scenes(
+            directories=self.directories,
+            explicit_files=self.explicit_files,
+        )
+        return self.scenes
+
+    def load_file(self, file_path: Union[str, Path]) -> SceneEntry:
+        """Dynamically load an individual scene file from disk."""
+        entry = load_scene_from_file(file_path)
+        self.scenes[entry.key] = entry
+        return entry
+
+    def resolve(self, query: Optional[str] = None) -> Tuple[str, SceneEntry]:
+        """Resolve a scene entry matching query."""
+        return resolve_scene(self.scenes, query)
+
+    # Static convenience methods
+    load_from_file = staticmethod(load_scene_from_file)
+    discover_scenes = staticmethod(discover_scenes)
+    resolve_scene = staticmethod(resolve_scene)
+
+
+__all__ = [
+    "BaseScene",
+    "SceneEntry",
+    "SceneLoader",
+    "load_scene_from_file",
+    "discover_scenes",
+    "resolve_scene",
+]
+

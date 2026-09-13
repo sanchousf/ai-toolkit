@@ -13,23 +13,26 @@ import inspect
 import importlib
 import importlib.util
 from pathlib import Path
-from typing import Dict, Any, Optional, Type, Callable, List, Tuple
+from typing import Dict, Any, Optional, Type, Callable, List, Tuple, Union
 import numpy as np
 
-# Ensure scripts directory is in sys.path
 WORKSPACE_ROOT = Path(__file__).resolve().parent
-SCRIPTS_DIR = WORKSPACE_ROOT / "scripts"
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
+if str(WORKSPACE_ROOT) not in sys.path:
+    sys.path.insert(0, str(WORKSPACE_ROOT))
 
 import dearpygui.dearpygui as dpg
-from utils.scene import BaseScene
-from utils.object import MeshObject, ObjectGroup
-from utils.sdf import SDFGroup
-from utils.stl_helper import STLHelper
-from utils.preview import PreviewRenderer
-from utils.text import get_system_fonts_map, resolve_font_path, get_available_fonts
-from utils.bridge import CollabBridge
+from scene import (
+    BaseScene,
+    SceneEntry,
+    discover_scenes,
+    resolve_scene,
+    load_scene_from_file,
+)
+from core.geometry import MeshObject, ObjectGroup, STLHelper
+from core.sdf import SDFGroup
+from core.rendering import PreviewRenderer
+from core.primitives import get_system_fonts_map, resolve_font_path, get_available_fonts
+from core.bridge import CollabBridge
 
 
 def get_object_icon(obj: Any) -> str:
@@ -49,180 +52,60 @@ def get_object_icon(obj: Any) -> str:
         return "🔺"
     if "Torus" in cls_name:
         return "🍩"
-    if "Polyline" in cls_name or "Line" in cls_name:
+    if "Assembly" in cls_name:
+        return "🗃️"
+    if "CADPart" in cls_name or "Part" in cls_name:
+        return "⚙️"
+    if "Wedge" in cls_name:
         return "📐"
-    if "Text" in cls_name:
-        return "🔤"
+    if "Prism" in cls_name:
+        return "⬡"
+    if "Extrude" in cls_name:
+        return "🏛️"
+    if "Revolve" in cls_name:
+        return "🔄"
+    if "Sweep" in cls_name:
+        return "〰️"
+    if "Loft" in cls_name:
+        return "🏺"
     return "🔷"
-
-
-class SceneEntry:
-    """Metadata and dynamic module reloader for a discovered scene."""
-
-    def __init__(
-        self,
-        key: str,
-        display_name: str,
-        stem: str,
-        module_name: str,
-        file_path: Optional[Path],
-        factory: Callable[[], BaseScene],
-        scene_cls: Optional[Type[BaseScene]] = None,
-    ):
-        self.key: str = key
-        self.display_name: str = display_name
-        self.stem: str = stem
-        self.module_name: str = module_name
-        self.file_path: Optional[Path] = file_path
-        self.factory: Callable[[], BaseScene] = factory
-        self.scene_cls: Optional[Type[BaseScene]] = scene_cls
-        self.last_mtime: float = file_path.stat().st_mtime if (file_path and file_path.exists()) else 0.0
-
-    def reload(self) -> BaseScene:
-        """Reload underlying python module from disk and return a fresh scene instance."""
-        if not self.file_path or not self.file_path.exists():
-            return self.factory()
-
-        importlib.invalidate_caches()
-        if self.module_name in sys.modules:
-            mod = importlib.reload(sys.modules[self.module_name])
-        else:
-            mod = importlib.import_module(self.module_name)
-
-        scene_cls: Optional[Type[BaseScene]] = None
-        if hasattr(mod, "Scene") and isinstance(mod.Scene, type) and issubclass(mod.Scene, BaseScene):
-            scene_cls = mod.Scene
-        else:
-            for attr_name in dir(mod):
-                attr = getattr(mod, attr_name)
-                if isinstance(attr, type) and issubclass(attr, BaseScene) and attr is not BaseScene:
-                    scene_cls = attr
-                    break
-
-        if scene_cls is not None:
-            self.scene_cls = scene_cls
-            self.factory = getattr(mod, "create_scene", lambda cls=scene_cls: cls())
-        elif hasattr(mod, "create_scene") and callable(mod.create_scene):
-            self.factory = mod.create_scene
-
-        self.last_mtime = self.file_path.stat().st_mtime
-        return self.factory()
-
-
-def discover_scenes(scenes_dir: Path) -> Dict[str, SceneEntry]:
-    """
-    Dynamically discover all available scenes in the scenes directory.
-    Returns a dictionary of {DisplayName: SceneEntry}.
-    """
-    scenes: Dict[str, SceneEntry] = {}
-
-    if not scenes_dir.is_dir():
-        return scenes
-
-    for py_file in sorted(scenes_dir.glob("*.py")):
-        if py_file.stem.startswith("__"):
-            continue
-
-        module_name = f"scenes.{py_file.stem}"
-        try:
-            mod = importlib.import_module(module_name)
-            scene_cls: Optional[Type[BaseScene]] = None
-            if hasattr(mod, "Scene") and isinstance(mod.Scene, type) and issubclass(mod.Scene, BaseScene):
-                scene_cls = mod.Scene
-            else:
-                for attr_name in dir(mod):
-                    attr = getattr(mod, attr_name)
-                    if isinstance(attr, type) and issubclass(attr, BaseScene) and attr is not BaseScene:
-                        scene_cls = attr
-                        break
-
-            key = None
-            factory = None
-            display_name = py_file.stem
-            if scene_cls is not None:
-                display_name = getattr(scene_cls, "name", py_file.stem)
-                key = f"{display_name} ({py_file.stem})"
-                factory = getattr(mod, "create_scene", lambda cls=scene_cls: cls())
-            elif hasattr(mod, "create_scene") and callable(mod.create_scene):
-                display_name = getattr(mod.create_scene, "name", py_file.stem)
-                key = f"{display_name} ({py_file.stem})"
-                factory = mod.create_scene
-
-            if key and factory:
-                scenes[key] = SceneEntry(
-                    key=key,
-                    display_name=display_name,
-                    stem=py_file.stem,
-                    module_name=module_name,
-                    file_path=py_file,
-                    factory=factory,
-                    scene_cls=scene_cls,
-                )
-        except Exception as e:
-            print(f"[WARN] Failed to load scene module {py_file.name}: {e}")
-
-    if not scenes:
-        class EmptyScene(BaseScene):
-            name = "Empty Scene"
-            def __init__(self):
-                super().__init__()
-                from utils.primitives import BoxModel
-                self.box = BoxModel(length=20.0, width=20.0, height=20.0)
-            def get_model(self):
-                return self.box
-
-        key = "Empty Scene (default)"
-        scenes[key] = SceneEntry(
-            key=key,
-            display_name="Empty Scene",
-            stem="default",
-            module_name="",
-            file_path=None,
-            factory=lambda: EmptyScene(),
-            scene_cls=EmptyScene
-        )
-
-    return scenes
 
 
 class SceneViewerApp:
     """
     Modular 3D CAD & Scene Viewer Application.
-    Supports dynamic scene selection from 'scripts/scenes/', real-time 3D rendering,
-    flying camera, STL export/import, and statistical analysis.
+    Supports dynamic scene selection, arbitrary scene file loading from anywhere on disk,
+    real-time 3D rendering, flying camera, and STL export.
     """
 
-    def __init__(self, window_width: int = 1200, window_height: int = 750, initial_scene: Optional[str] = None):
+    def __init__(
+        self,
+        window_width: int = 1200,
+        window_height: int = 750,
+        initial_scene: Optional[str] = None,
+        scenes_dir: Optional[Union[str, Path]] = None,
+        scene_file: Optional[Union[str, Path]] = None,
+    ):
         self.window_width: int = window_width
         self.window_height: int = window_height
-        self.scenes_dir: Path = SCRIPTS_DIR / "scenes"
+        self.scenes_dir: Path = Path(scenes_dir).resolve() if scenes_dir else (WORKSPACE_ROOT / "scenes")
+        explicit_files = [Path(scene_file).resolve()] if scene_file else []
 
         # Discovered scenes mapping
-        self.scene_entries: Dict[str, SceneEntry] = discover_scenes(self.scenes_dir)
+        self.scene_entries: Dict[str, SceneEntry] = discover_scenes(
+            directories=[self.scenes_dir] if self.scenes_dir.is_dir() else [],
+            explicit_files=explicit_files,
+        )
+
+        # Resolve initial scene (direct file, name match, or first available)
+        query = scene_file if scene_file else initial_scene
+        self.active_scene_name, entry = resolve_scene(self.scene_entries, str(query) if query else None)
+
         self.scene_names: List[str] = list(self.scene_entries.keys())
         self.scene_factories: Dict[str, Callable[[], BaseScene]] = {
-            k: entry.factory for k, entry in self.scene_entries.items()
+            k: e.factory for k, e in self.scene_entries.items()
         }
-
-        # Determine initial scene (default to gsp03s if available, otherwise first scene)
-        self.active_scene_name: str = self.scene_names[0]
-        if initial_scene:
-            init_lower = initial_scene.strip().lower()
-            for sname in self.scene_names:
-                if (
-                    init_lower == sname.lower()
-                    or f"({init_lower})" in sname.lower()
-                    or init_lower in sname.lower()
-                ):
-                    self.active_scene_name = sname
-                    break
-        else:
-            for sname in self.scene_names:
-                if "gsp03s" in sname.lower():
-                    self.active_scene_name = sname
-                    break
-
-        self.active_scene: BaseScene = self.scene_entries[self.active_scene_name].factory()
+        self.active_scene: BaseScene = entry.factory()
 
         self.renderer: PreviewRenderer = PreviewRenderer(width=780, height=680)
         self.renderer.on_object_selected = self.on_object_selected
@@ -335,7 +218,7 @@ class SceneViewerApp:
             return
 
         self.active_scene_name = app_data
-        self.reload_active_scene(force_file_reload=True, reset_camera=True)
+        self.reload_active_scene(force_file_reload=False, reset_camera=True)
 
     def check_active_scene_file_changes(self) -> None:
         """Auto hot-reload geometry when the active scene file on disk is modified."""
@@ -1570,11 +1453,32 @@ class SceneViewerApp:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="3D CAD & Scene Viewer - Creality Ready")
-    parser.add_argument("-s", "--scene", type=str, default=None, help="Initial scene to activate (e.g. 'gsp03s', 'test')")
+    parser = argparse.ArgumentParser(description="3D CAD & Scene Viewer")
+    parser.add_argument(
+        "-s", "--scene",
+        type=str,
+        default=None,
+        help="Initial scene name, stem, or direct file path (.py)"
+    )
+    parser.add_argument(
+        "-d", "--scenes-dir",
+        type=str,
+        default=None,
+        help="Directory to scan for scene files (default: cad/scenes)"
+    )
+    parser.add_argument(
+        "-f", "--scene-file",
+        type=str,
+        default=None,
+        help="Direct path to a standalone scene file anywhere on disk"
+    )
     args = parser.parse_args()
 
-    app = SceneViewerApp(initial_scene=args.scene)
+    app = SceneViewerApp(
+        initial_scene=args.scene,
+        scenes_dir=args.scenes_dir,
+        scene_file=args.scene_file,
+    )
     app.run()
 
 

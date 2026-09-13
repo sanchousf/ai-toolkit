@@ -1,0 +1,483 @@
+"""
+Scene Scratchpad & Annotation Module.
+Allows interactive freehand drawing of 3D polylines and sketches directly on the CAD scene
+using Ctrl + Left Mouse Button. Supports 3D projection, live overlay rendering,
+semantic object intersection detection, and collaborative AI querying via CollabBridge.
+"""
+
+from __future__ import annotations
+import time
+import math
+from typing import List, Dict, Any, Optional, Tuple, Sequence
+import numpy as np
+
+try:
+    import dearpygui.dearpygui as dpg
+except ImportError:
+    dpg = None
+
+try:
+    from ..spatial.raycast import raycast_scene_geometry, raycast_camera_plane
+except ImportError:
+    from core.spatial.raycast import raycast_scene_geometry, raycast_camera_plane
+
+
+class DrawStroke:
+    """Represents a single continuous polyline stroke drawn on the scene."""
+
+    def __init__(
+        self,
+        stroke_id: int,
+        color: Tuple[int, int, int, int] = (255, 215, 0, 255),
+        thickness: float = 3.0
+    ):
+        self.stroke_id: int = stroke_id
+        self.color: Tuple[int, int, int, int] = color
+        self.thickness: float = thickness
+        self.points_3d: List[np.ndarray] = []
+        self.points_screen: List[Tuple[float, float]] = []
+        self.created_at: float = time.time()
+        self.closed: bool = False
+
+    def add_point(self, screen_pt: Tuple[float, float], pt_3d: np.ndarray) -> None:
+        """Add a sampled point to the stroke."""
+        self.points_screen.append((float(screen_pt[0]), float(screen_pt[1])))
+        self.points_3d.append(np.asarray(pt_3d, dtype=np.float32).copy())
+
+    @property
+    def point_count(self) -> int:
+        return len(self.points_3d)
+
+    def total_length_mm(self) -> float:
+        """Calculate total Euclidean path length in 3D millimeters."""
+        if len(self.points_3d) < 2:
+            return 0.0
+        pts = np.array(self.points_3d)
+        diffs = np.diff(pts, axis=0)
+        return float(np.sum(np.linalg.norm(diffs, axis=1)))
+
+    def get_bounds_3d(self) -> Tuple[np.ndarray, np.ndarray]:
+        """Compute 3D bounding box (min_xyz, max_xyz)."""
+        if not self.points_3d:
+            return np.zeros(3, dtype=np.float32), np.zeros(3, dtype=np.float32)
+        pts = np.array(self.points_3d)
+        return np.min(pts, axis=0), np.max(pts, axis=0)
+
+    def get_centroid_3d(self) -> np.ndarray:
+        """Compute 3D centroid."""
+        if not self.points_3d:
+            return np.zeros(3, dtype=np.float32)
+        return np.mean(np.array(self.points_3d), axis=0)
+
+
+class SceneScratchpad:
+    """
+    Manages interactive freehand drawing, live rendering, and spatial querying
+    of annotations drawn with Ctrl + Left Mouse Button.
+    """
+
+    DEFAULT_COLOR = (255, 215, 0, 255)  # Vivid Highlighter Yellow / Amber
+    SHADOW_COLOR = (20, 20, 25, 200)
+
+    def __init__(self, ground_z: float = 1.0):
+        self.ground_z: float = ground_z
+        self.strokes: List[DrawStroke] = []
+        self.active_stroke: Optional[DrawStroke] = None
+        self._next_stroke_id: int = 1
+        self.is_drawing: bool = False
+        self.is_enabled: bool = True
+        self.stroke_color: Tuple[int, int, int, int] = self.DEFAULT_COLOR
+        self.stroke_thickness: float = 3.0
+        self.min_screen_distance: float = 3.0  # Min pixel spacing between samples
+        self._active_scene_ref: Optional[Any] = None
+        self._model: Optional[Any] = None
+
+    def set_active_scene(self, scene: Any) -> None:
+        """Associate active scene instance for UV conversion and object lookup."""
+        self._active_scene_ref = scene
+
+    def set_model(self, model: Optional[Any]) -> None:
+        """Associate active 3D model/geometry hierarchy for object surface snapping."""
+        self._model = model
+
+    # ---------------- Input & Stroke Life-Cycle ----------------
+
+    def raycast_screen_to_scene(
+        self,
+        camera: Any,
+        screen_x: float,
+        screen_y: float,
+        view_width: float,
+        view_height: float,
+        origin_x: float = 0.0,
+        origin_y: float = 0.0,
+        model: Optional[Any] = None,
+        ref_point: Optional[np.ndarray] = None,
+    ) -> np.ndarray:
+        """
+        Cast a ray from screen coordinates to find the corresponding 3D world position.
+        
+        Drawing behavior:
+          1. Over objects: If any 3D mesh geometry is under the cursor, draws directly on its surface.
+          2. No geometry under cursor fallback:
+             - Draws on a plane parallel to the camera view plane.
+             - If this is a subsequent point in a stroke, the plane passes through the last point drawn (ref_point).
+             - If this is the first point of a stroke, the plane passes through the camera's anchor (camera.target).
+             - If the plane would be behind the camera (or closer than near clipping plane),
+               it is shifted forward to (near_clip + stroke_radius) in front of the camera.
+        """
+        if not hasattr(camera, "screen_point_to_ray"):
+            target = getattr(camera, "target", np.zeros(3, dtype=np.float32))
+            return np.array(target, dtype=np.float32)
+
+        ray_origin, ray_dir = camera.screen_point_to_ray(
+            screen_x=screen_x,
+            screen_y=screen_y,
+            view_width=view_width,
+            view_height=view_height,
+            origin_x=origin_x,
+            origin_y=origin_y
+        )
+
+        # 1. Test intersection with 3D scene geometry (drawing over objects)
+        target_model = model if model is not None else self._model
+        if target_model is None and self._active_scene_ref is not None:
+            if hasattr(self._active_scene_ref, "get_model"):
+                try:
+                    target_model = self._active_scene_ref.get_model()
+                except Exception:
+                    target_model = None
+
+        if target_model is not None:
+            near_clip = float(getattr(camera, "near_clip", 1.0))
+            hit = raycast_scene_geometry(ray_origin, ray_dir, target_model, min_t=near_clip)
+            if hit is not None:
+                hit_dist, hit_pt, _ = hit
+                # Offset slightly towards camera along the ray (0.05 mm) to avoid Z-fighting/clipping
+                res_pt = hit_pt - 0.05 * ray_dir
+                return res_pt.astype(np.float32)
+
+        # 2. No geometry under cursor: fallback to camera-parallel plane
+        if ref_point is None:
+            if self.active_stroke is not None and self.active_stroke.point_count > 0:
+                ref_point = self.active_stroke.points_3d[-1]
+            else:
+                ref_point = getattr(camera, "target", getattr(camera, "anchor", None))
+
+        stroke_radius = max(0.5, float(self.stroke_thickness) * 0.2)
+        plane_pt = raycast_camera_plane(
+            ray_origin=ray_origin,
+            ray_dir=ray_dir,
+            camera=camera,
+            ref_point=ref_point,
+            min_offset=stroke_radius
+        )
+        return plane_pt.astype(np.float32)
+
+    def on_mouse_down(
+        self,
+        screen_pos: Tuple[float, float],
+        camera: Any,
+        view_width: float,
+        view_height: float,
+        origin_x: float = 0.0,
+        origin_y: float = 0.0,
+        model: Optional[Any] = None
+    ) -> None:
+        """Begin a new drawing stroke at the given screen position."""
+        if not self.is_enabled:
+            return
+
+        if model is not None:
+            self._model = model
+
+        # First point of stroke: active_stroke is None, so raycast_screen_to_scene will use camera anchor if no geometry
+        pt_3d = self.raycast_screen_to_scene(
+            camera=camera,
+            screen_x=screen_pos[0],
+            screen_y=screen_pos[1],
+            view_width=view_width,
+            view_height=view_height,
+            origin_x=origin_x,
+            origin_y=origin_y,
+            model=model,
+            ref_point=None  # Explicitly None so first point uses camera anchor
+        )
+
+        stroke = DrawStroke(
+            stroke_id=self._next_stroke_id,
+            color=self.stroke_color,
+            thickness=self.stroke_thickness
+        )
+        self._next_stroke_id += 1
+        stroke.add_point(screen_pos, pt_3d)
+
+        self.active_stroke = stroke
+        self.is_drawing = True
+
+    def on_mouse_drag(
+        self,
+        screen_pos: Tuple[float, float],
+        camera: Any,
+        view_width: float,
+        view_height: float,
+        origin_x: float = 0.0,
+        origin_y: float = 0.0,
+        model: Optional[Any] = None
+    ) -> bool:
+        """Add points to the active stroke as the mouse moves. Returns True if a point was added."""
+        if not self.is_drawing or self.active_stroke is None:
+            return False
+
+        # Filter points by screen pixel distance to avoid duplicate points
+        if self.active_stroke.points_screen:
+            last_x, last_y = self.active_stroke.points_screen[-1]
+            dist = math.hypot(screen_pos[0] - last_x, screen_pos[1] - last_y)
+            if dist < self.min_screen_distance:
+                return False
+
+        if model is not None:
+            self._model = model
+
+        last_pt = self.active_stroke.points_3d[-1] if self.active_stroke.points_3d else None
+
+        pt_3d = self.raycast_screen_to_scene(
+            camera=camera,
+            screen_x=screen_pos[0],
+            screen_y=screen_pos[1],
+            view_width=view_width,
+            view_height=view_height,
+            origin_x=origin_x,
+            origin_y=origin_y,
+            model=model,
+            ref_point=last_pt
+        )
+
+        self.active_stroke.add_point(screen_pos, pt_3d)
+        return True
+
+    def on_mouse_up(self) -> None:
+        """Complete the current active drawing stroke."""
+        if not self.is_drawing:
+            return
+
+        self.is_drawing = False
+        if self.active_stroke is not None:
+            # If stroke has at least 1 point, keep it
+            if self.active_stroke.point_count >= 1:
+                # If only 1 point, add a slightly offset second point so it renders as a visible dot/dash
+                if self.active_stroke.point_count == 1:
+                    p = self.active_stroke.points_3d[0]
+                    sp = self.active_stroke.points_screen[0]
+                    self.active_stroke.add_point((sp[0] + 1.0, sp[1] + 1.0), p + np.array([0.1, 0.1, 0.0], dtype=np.float32))
+
+                # Check if closed loop (start and end within 15 screen pixels)
+                if self.active_stroke.point_count >= 4:
+                    first_p = self.active_stroke.points_screen[0]
+                    last_p = self.active_stroke.points_screen[-1]
+                    if math.hypot(first_p[0] - last_p[0], first_p[1] - last_p[1]) < 18.0:
+                        self.active_stroke.closed = True
+                        # Snap end point to start
+                        self.active_stroke.points_3d[-1] = self.active_stroke.points_3d[0].copy()
+                        self.active_stroke.points_screen[-1] = self.active_stroke.points_screen[0]
+
+                self.strokes.append(self.active_stroke)
+            self.active_stroke = None
+
+    def undo_last_stroke(self) -> bool:
+        """Remove the most recently drawn stroke."""
+        if self.strokes:
+            self.strokes.pop()
+            return True
+        return False
+
+    def clear(self) -> None:
+        """Remove all drawn strokes."""
+        self.strokes.clear()
+        self.active_stroke = None
+        self.is_drawing = False
+
+    # ---------------- Live Rendering ----------------
+
+    def render(
+        self,
+        camera: Any,
+        view_width: float,
+        view_height: float,
+        origin_x: float = 0.0,
+        origin_y: float = 0.0,
+        drawlist_tag: str = "viewport_drawlist"
+    ) -> None:
+        """Render all strokes onto the Dear PyGui viewport drawlist."""
+        if not self.is_enabled or dpg is None or not dpg.does_item_exist(drawlist_tag):
+            return
+
+        all_strokes = list(self.strokes)
+        if self.active_stroke is not None:
+            all_strokes.append(self.active_stroke)
+
+        if not all_strokes:
+            return
+
+        for stroke in all_strokes:
+            if stroke.point_count < 2:
+                continue
+
+            pts_3d = np.array(stroke.points_3d, dtype=np.float32)
+            # Project 3D points to 2D screen coordinates using the camera matrices
+            screen_pts, _, valid = camera.project_points(
+                pts_3d,
+                view_width=view_width,
+                view_height=view_height,
+                origin_x=origin_x,
+                origin_y=origin_y
+            )
+
+            # Draw stroke segments
+            n = len(screen_pts)
+            for i in range(n - 1):
+                if valid[i] and valid[i + 1]:
+                    p0 = (float(screen_pts[i][0]), float(screen_pts[i][1]))
+                    p1 = (float(screen_pts[i + 1][0]), float(screen_pts[i + 1][1]))
+
+                    # 1. Subtle drop-shadow / border outline for high contrast on any floor color
+                    dpg.draw_line(
+                        (p0[0] + 1.0, p0[1] + 1.0),
+                        (p1[0] + 1.0, p1[1] + 1.0),
+                        color=self.SHADOW_COLOR,
+                        thickness=stroke.thickness + 2.0,
+                        parent=drawlist_tag
+                    )
+
+                    # 2. Main polyline line segment
+                    dpg.draw_line(
+                        p0,
+                        p1,
+                        color=stroke.color,
+                        thickness=stroke.thickness,
+                        parent=drawlist_tag
+                    )
+
+            # Draw neat endpoint dots
+            if valid[0]:
+                dpg.draw_circle(
+                    (float(screen_pts[0][0]), float(screen_pts[0][1])),
+                    radius=stroke.thickness * 0.8,
+                    color=stroke.color,
+                    fill=stroke.color,
+                    parent=drawlist_tag
+                )
+            if valid[-1] and not stroke.closed:
+                dpg.draw_circle(
+                    (float(screen_pts[-1][0]), float(screen_pts[-1][1])),
+                    radius=stroke.thickness * 0.8,
+                    color=stroke.color,
+                    fill=stroke.color,
+                    parent=drawlist_tag
+                )
+
+    # ---------------- Semantic Spatial Analysis for AI ----------------
+
+    def get_annotations_summary(self, active_scene: Optional[Any] = None) -> Dict[str, Any]:
+        """
+        Generate detailed geometric and semantic annotations summary
+        including 3D millimeter bounds, fitted plane normal, curve length, and optional scene annotations.
+        """
+        scene = active_scene or self._active_scene_ref
+        stroke_summaries = []
+
+        for stroke in self.strokes:
+            if stroke.point_count == 0:
+                continue
+
+            min_p, max_p = stroke.get_bounds_3d()
+            centroid = stroke.get_centroid_3d()
+            dim_x = float(max_p[0] - min_p[0])
+            dim_y = float(max_p[1] - min_p[1])
+            dim_z = float(max_p[2] - min_p[2])
+
+            # Sample 3D points along the stroke for AI visualization
+            pts = stroke.points_3d
+            step = max(1, len(pts) // 15)
+            sampled = [[round(float(p[0]), 2), round(float(p[1]), 2), round(float(p[2]), 2)] for p in pts[::step]]
+            if len(sampled) == 0 or sampled[-1] != [round(float(pts[-1][0]), 2), round(float(pts[-1][1]), 2), round(float(pts[-1][2]), 2)]:
+                sampled.append([round(float(pts[-1][0]), 2), round(float(pts[-1][1]), 2), round(float(pts[-1][2]), 2)])
+
+            # Estimate fitted plane normal vector via SVD / covariance if >= 3 points
+            normal_3d = [0.0, 0.0, 1.0]
+            if len(pts) >= 3:
+                try:
+                    pts_arr = np.array(pts, dtype=np.float32)
+                    centered = pts_arr - np.mean(pts_arr, axis=0)
+                    _, _, vh = np.linalg.svd(centered)
+                    n = vh[-1]
+                    norm = np.linalg.norm(n)
+                    if norm > 1e-6:
+                        n = n / norm
+                        normal_3d = [round(float(n[0]), 4), round(float(n[1]), 4), round(float(n[2]), 4)]
+                except Exception:
+                    pass
+
+            stroke_dict: Dict[str, Any] = {
+                "stroke_id": stroke.stroke_id,
+                "point_count": stroke.point_count,
+                "length_mm": round(stroke.total_length_mm(), 2),
+                "closed": stroke.closed,
+                "bounds_3d": {
+                    "min": [round(float(min_p[0]), 2), round(float(min_p[1]), 2), round(float(min_p[2]), 2)],
+                    "max": [round(float(max_p[0]), 2), round(float(max_p[1]), 2), round(float(max_p[2]), 2)],
+                    "size_mm": [round(dim_x, 2), round(dim_y, 2), round(dim_z, 2)],
+                },
+                "centroid_3d": [round(float(centroid[0]), 2), round(float(centroid[1]), 2), round(float(centroid[2]), 2)],
+                "normal_3d": normal_3d,
+                "sampled_points_3d": sampled,
+            }
+
+            # Optional domain-specific annotation hook from scene
+            if scene and hasattr(scene, "get_semantic_annotations"):
+                try:
+                    custom_annotations = scene.get_semantic_annotations(stroke)
+                    if isinstance(custom_annotations, dict):
+                        stroke_dict.update(custom_annotations)
+                except Exception:
+                    pass
+            elif scene and hasattr(scene, "room_length") and hasattr(scene, "room_width"):
+                # Backward-compatibility for architectural scenes
+                room_len = float(scene.room_length)
+                room_wid = float(scene.room_width)
+                u_min = float(min_p[0] / room_len + 0.5)
+                u_max = float(max_p[0] / room_len + 0.5)
+                v_min = float(0.5 - max_p[1] / room_wid)
+                v_max = float(0.5 - min_p[1] / room_wid)
+                u_lo, u_hi = min(u_min, u_max), max(u_min, u_max)
+                v_lo, v_hi = min(v_min, v_max), max(v_min, v_max)
+                u_center = float(centroid[0] / room_len + 0.5)
+                v_center = float(0.5 - centroid[1] / room_wid)
+
+                intersected_zones = []
+                if hasattr(scene, "floor_zones") and isinstance(scene.floor_zones, dict):
+                    for z_name, z_props in scene.floor_zones.items():
+                        zu, zv, zdu, zdv = z_props[0], z_props[1], z_props[2], z_props[3]
+                        if not (u_hi < zu or u_lo > zu + zdu or v_hi < zv or v_lo > zv + zdv):
+                            intersected_zones.append(z_name)
+
+                stroke_dict["floor_uv"] = {
+                    "u_min": round(u_lo, 4),
+                    "u_max": round(u_hi, 4),
+                    "v_min": round(v_lo, 4),
+                    "v_max": round(v_hi, 4),
+                    "u_centroid": round(u_center, 4),
+                    "v_centroid": round(v_center, 4),
+                    "u_width": round(u_hi - u_lo, 4),
+                    "v_height": round(v_hi - v_lo, 4),
+                }
+                stroke_dict["intersected_zones"] = intersected_zones
+
+            stroke_summaries.append(stroke_dict)
+
+        return {
+            "stroke_count": len(self.strokes),
+            "is_drawing_active": self.is_drawing,
+            "strokes": stroke_summaries,
+            "last_updated": time.time(),
+        }

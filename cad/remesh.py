@@ -7,17 +7,19 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-_SCRIPTS_DIR = Path(__file__).resolve().parent / "scripts"
-if str(_SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(_SCRIPTS_DIR))
+WORKSPACE_ROOT = Path(__file__).resolve().parent
+if str(WORKSPACE_ROOT) not in sys.path:
+    sys.path.insert(0, str(WORKSPACE_ROOT))
 
-from utils.remesh import (
+from core.modeling.remesh import (
     MeshSimplifier,
     CustomMeshSimplifier,
     MeshRemesher,
     RemeshHelper,
     PlanarPolygon,
     simplify_mesh,
+)
+from core.geometry.enums import (
     SimplifierBackend,
     DecimateMethod,
 )

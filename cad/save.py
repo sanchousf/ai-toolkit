@@ -20,70 +20,34 @@ from pathlib import Path
 from typing import Dict, Callable, Optional, Sequence, List, Tuple
 import numpy as np
 
-# Ensure scripts directory is in sys.path
 WORKSPACE_ROOT = Path(__file__).resolve().parent
-SCRIPTS_DIR = WORKSPACE_ROOT / "scripts"
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
 if str(WORKSPACE_ROOT) not in sys.path:
     sys.path.insert(0, str(WORKSPACE_ROOT))
 
-from utils.scene import BaseScene
-from utils.object import MeshObject, ObjectGroup
-from utils.stl_helper import STLHelper
-from utils.enums import OriginMode, SimplifierBackend, CSGOperation
-from utils.remesh import MeshSimplifier
-from utils.sdf import merge_to_sdf_group, SDFGroup
-from utils.progress import ProgressManager
-from utils.image_renderer import (
+from scene import (
+    BaseScene,
+    SceneEntry,
+    discover_scenes,
+    resolve_scene,
+    load_scene_from_file,
+)
+from core.geometry import (
+    MeshObject,
+    ObjectGroup,
+    STLHelper,
+    OriginMode,
+    SimplifierBackend,
+    CSGOperation,
+)
+from core.modeling import MeshSimplifier
+from core.sdf import merge_to_sdf_group, SDFGroup
+from core.common import ProgressManager
+from core.rendering import (
     setup_camera_for_scene,
     render_scene_to_file,
     parse_orientation,
-    compute_camera_fit
+    compute_camera_fit,
 )
-from view import discover_scenes, SceneViewerApp
-
-
-def resolve_scene_factory(
-    scene_factories: Dict[str, Callable[[], BaseScene]],
-    query: Optional[str] = None
-) -> Tuple[str, Callable[[], BaseScene]]:
-    """
-    Find matching scene by exact name, filename stem, or case-insensitive substring.
-    Defaults to 'gsp03s' or the first available scene if not specified.
-    """
-    if not scene_factories:
-        raise RuntimeError("No scenes discovered in scripts/scenes/")
-
-    names = list(scene_factories.keys())
-
-    if not query:
-        # Default preference: gsp03s if present, else first
-        for name in names:
-            if "gsp03s" in name.lower():
-                return name, scene_factories[name]
-        return names[0], scene_factories[names[0]]
-
-    q = query.strip().lower()
-
-    # 1. Exact match
-    for name in names:
-        if q == name.lower():
-            return name, scene_factories[name]
-
-    # 2. Match stem inside parentheses, e.g. "gsp03s" from "GSP03S Office Plan (gsp03s)"
-    for name in names:
-        if f"({q})" in name.lower() or name.lower().endswith(f"({q})"):
-            return name, scene_factories[name]
-
-    # 3. Substring match
-    for name in names:
-        if q in name.lower():
-            return name, scene_factories[name]
-
-    # If no match found, show available scenes
-    avail = "\n  - " + "\n  - ".join(names)
-    raise ValueError(f"Scene '{query}' not found. Available scenes:{avail}")
 
 
 def parse_resolution(res_str: str) -> Tuple[int, int]:
@@ -157,7 +121,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     """Construct CLI argument parser."""
     parser = argparse.ArgumentParser(
         prog="save.py",
-        description="OfficePlan CLI Tool: Scene Exporter, Snapshot Generator & Viewer Launcher",
+        description="3D CAD Toolkit CLI: Scene Exporter, Snapshot Generator & Viewer Launcher",
         formatter_class=argparse.RawTextHelpFormatter
     )
 
@@ -166,7 +130,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "-s", "--scene",
         type=str,
         default=None,
-        help="Scene to start or load (e.g. 'gsp03s', 'test'). Matches name or file stem."
+        help="Scene name, stem, or direct file path (.py) to start or load."
+    )
+    parser.add_argument(
+        "-d", "--scenes-dir",
+        type=str,
+        default=None,
+        help="Directory to scan for scene files (default: cad/scenes)."
+    )
+    parser.add_argument(
+        "-f", "--scene-file",
+        type=str,
+        default=None,
+        help="Direct path to a standalone scene file anywhere on disk."
     )
     parser.add_argument(
         "--primitive", "--primitives",
@@ -429,26 +405,31 @@ def main():
     args = parser.parse_args()
 
     # Discover scenes
-    scenes_dir = SCRIPTS_DIR / "scenes"
-    scene_factories = discover_scenes(scenes_dir)
+    scenes_dir = Path(args.scenes_dir).resolve() if args.scenes_dir else (WORKSPACE_ROOT / "scenes")
+    explicit_files = [Path(args.scene_file).resolve()] if args.scene_file else []
+    scene_entries = discover_scenes(
+        directories=[scenes_dir] if scenes_dir.is_dir() else [],
+        explicit_files=explicit_files,
+    )
 
     # Handle --list-scenes
     if args.list_scenes:
-        print("\nAvailable Scenes in scripts/scenes/:")
-        for name in scene_factories:
+        print(f"\nAvailable Scenes in {scenes_dir}:")
+        for name in scene_entries:
             print(f"  * {name}")
         print()
         sys.exit(0)
 
     # Resolve active scene
+    query = args.scene_file if args.scene_file else args.scene
     try:
-        scene_display_name, scene_factory = resolve_scene_factory(scene_factories, args.scene)
+        scene_display_name, entry = resolve_scene(scene_entries, str(query) if query else None)
     except Exception as e:
         print(f"[ERROR] {e}")
         sys.exit(1)
 
     print(f"[INFO] Active Scene: {scene_display_name}")
-    scene = scene_factory()
+    scene = entry.factory()
 
     if args.primitive:
         prim_list = args.primitive if isinstance(args.primitive, list) else [args.primitive]
@@ -637,7 +618,12 @@ def main():
 
     if should_start_viewer:
         print(f"[INFO] Launching 3D Scene Viewer with scene: '{scene_display_name}'...")
-        app = SceneViewerApp(initial_scene=scene_display_name)
+        from view import SceneViewerApp
+        app = SceneViewerApp(
+            initial_scene=scene_display_name,
+            scenes_dir=scenes_dir,
+            scene_file=args.scene_file,
+        )
         app.run()
     else:
         print("[INFO] Done.")

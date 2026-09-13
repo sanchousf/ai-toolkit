@@ -1,0 +1,165 @@
+"""
+Unit Tests for CAD Core Engine, CADPart, CADAssembly, and SceneLoader.
+Validates the decoupled 3D architecture, modular subpackages, and arbitrary disk scene loading.
+"""
+
+import os
+import sys
+import tempfile
+from pathlib import Path
+import numpy as np
+import pytest
+
+TESTS_DIR = Path(__file__).resolve().parent
+CAD_DIR = TESTS_DIR.parent
+if str(CAD_DIR) not in sys.path:
+    sys.path.insert(0, str(CAD_DIR))
+
+from core.geometry import (
+    MeshObject,
+    ObjectGroup,
+    CADPart,
+    CADAssembly,
+    OriginMode,
+    CSGOperation,
+)
+from core.primitives import (
+    BoxModel,
+    SphereModel,
+    CylinderModel,
+    CapsuleModel,
+    ConeModel,
+    TorusModel,
+)
+from core.sdf import SDFModel, SDFGroup, UnionOp, DifferenceOp
+from core.scratchpad import SceneScratchpad, DrawStroke
+from core.bridge import CollabBridge
+from scene import (
+    BaseScene,
+    SceneEntry,
+    SceneLoader,
+    load_scene_from_file,
+    discover_scenes,
+    resolve_scene,
+)
+
+
+def test_cad_part_and_assembly():
+    """Verify CADPart and CADAssembly inheritance, materials, and hierarchy."""
+    part1 = CADPart(name="MountingPlate", material="Aluminum 6061")
+    box = BoxModel(length=100.0, width=50.0, height=10.0, origin_mode=OriginMode.GROUND)
+    part1.vertices = box.vertices
+    part1.faces = box.faces
+    part1.recompute_normals()
+
+    assert part1.name == "MountingPlate"
+    assert part1.material == "Aluminum 6061"
+    assert part1.vertex_count == 8
+    assert part1.face_count == 12
+
+    part2 = CADPart(name="ShaftPin", material="Steel 316L")
+    cyl = CylinderModel(radius=5.0, height=30.0, origin_mode=OriginMode.GROUND)
+    part2.vertices = cyl.vertices
+    part2.faces = cyl.faces
+    part2.recompute_normals()
+    part2.translate(0, 0, 10.0)
+
+    assembly = CADAssembly(name="MechanicalSubassembly", objects=[part1, part2])
+    assert len(assembly) == 2
+    assert assembly.name == "MechanicalSubassembly"
+
+    # Compound bounding box
+    min_xyz, max_xyz, size_xyz = assembly.bounding_box
+    assert size_xyz[0] >= 100.0
+    assert size_xyz[2] >= 40.0
+
+
+def test_scratchpad_decoupled_annotations():
+    """Verify SceneScratchpad produces pure 3D summary with normal, length, and bounds."""
+    scratchpad = SceneScratchpad()
+    stroke = DrawStroke(stroke_id=1)
+
+    # 3 collinear points on XY plane
+    stroke.add_point((100, 100), np.array([0.0, 0.0, 5.0], dtype=np.float32))
+    stroke.add_point((150, 100), np.array([10.0, 0.0, 5.0], dtype=np.float32))
+    stroke.add_point((200, 100), np.array([20.0, 0.0, 5.0], dtype=np.float32))
+    scratchpad.strokes.append(stroke)
+
+    summary = scratchpad.get_annotations_summary()
+    assert summary["stroke_count"] == 1
+    s0 = summary["strokes"][0]
+    assert s0["stroke_id"] == 1
+    assert s0["point_count"] == 3
+    assert s0["length_mm"] == 20.0
+    assert s0["bounds_3d"]["size_mm"] == [20.0, 0.0, 0.0]
+    assert s0["centroid_3d"] == [10.0, 0.0, 5.0]
+    assert "normal_3d" in s0
+    # No floor_uv should be present since no scene with room dimensions was attached
+    assert "floor_uv" not in s0
+
+
+def test_scene_loader_from_arbitrary_temp_file():
+    """Verify loading a scene from an arbitrary standalone file outside the repository."""
+    scene_code = """
+from scene import BaseScene
+from core.primitives import CylinderModel
+
+class DynamicExternalScene(BaseScene):
+    name = "External Flange Part"
+    def __init__(self):
+        super().__init__()
+        self.cyl = CylinderModel(radius=12.0, height=25.0)
+    def get_model(self):
+        return self.cyl
+"""
+    with tempfile.NamedTemporaryFile(suffix=".py", delete=False, mode="w", encoding="utf-8") as f:
+        f.write(scene_code)
+        temp_path = Path(f.name)
+
+    try:
+        entry = load_scene_from_file(temp_path)
+        assert entry.display_name == "External Flange Part"
+        assert entry.stem == temp_path.stem
+
+        inst = entry.factory()
+        assert isinstance(inst, BaseScene)
+        model = inst.get_model()
+        assert model.vertex_count > 0
+
+        # Test reload capability
+        reloaded = entry.reload()
+        assert isinstance(reloaded, BaseScene)
+    finally:
+        try:
+            temp_path.unlink()
+        except Exception:
+            pass
+
+
+def test_scene_resolver_flexible_matching():
+    """Verify resolving scenes by direct file path, name, or stem."""
+    scenes_dir = CAD_DIR / "scenes"
+    discovered = discover_scenes([scenes_dir])
+    assert len(discovered) >= 1
+
+    # Match by stem
+    name, entry = resolve_scene(discovered, "test")
+    assert entry.stem == "test"
+
+    # Default fallback (first available)
+    first_name, first_entry = resolve_scene(discovered, None)
+    assert first_entry is not None
+
+
+def test_backwards_compatibility_utils_shim():
+    """Verify legacy utils import paths still work without errors."""
+    from utils.object import MeshObject, ObjectGroup
+    from utils.primitives import BoxModel, SphereModel
+    from utils.scene import BaseScene
+    from utils.bridge import CollabBridge
+    from utils.scratchpad import SceneScratchpad
+
+    assert MeshObject is not None
+    assert BoxModel is not None
+    assert BaseScene is not None
+
