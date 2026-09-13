@@ -1122,6 +1122,11 @@ class CADPart(MeshObject):
         if base_mesh is not None:
             from ..modeling.features import BaseBodyFeature
             self.feature_tree.add(BaseBodyFeature(name="BaseBody", body=base_mesh))
+        elif vertices is not None and len(vertices) > 0 and faces is not None and len(faces) > 0:
+            from ..modeling.features import BaseBodyFeature
+            base = MeshObject(name=f"{name}_Base", vertices=vertices, faces=faces, color=color)
+            self._base_mesh = base
+            self.feature_tree.add(BaseBodyFeature(name="BaseBody", body=base))
 
     @property
     def base_mesh(self) -> Optional[MeshObject]:
@@ -1163,6 +1168,9 @@ class CADPart(MeshObject):
             return self._object_group.signed_distance(point)
         if self._base_mesh is not None:
             return self._base_mesh.signed_distance(point)
+        pts = np.asarray(point, dtype=np.float32)
+        if pts.ndim > 1:
+            return np.zeros(pts.shape[0], dtype=np.float32)
         return 0.0
 
     def signed_distance_gradient_local(self, point: np.ndarray, eps: float = DEFAULT_GRADIENT_EPS) -> np.ndarray:
@@ -1190,6 +1198,44 @@ class CADPart(MeshObject):
         self.feature_tree.add(feature)
         self.rebuild()
         return self
+
+    def add_hole(
+        self,
+        size: str = "M3",
+        hole_type: str = "clearance",
+        depth: float = 10.0,
+        position: Sequence[float] = (0.0, 0.0, 0.0),
+        direction: Sequence[float] = (0.0, 0.0, -1.0),
+        fit: str = "normal",
+        **kwargs: Any,
+    ) -> CADPart:
+        """Carve a parametric fastener hole into this CADPart."""
+        from ..modeling.engineering import HoleFeature
+        feat = HoleFeature(
+            name=f"{size}_{hole_type}_Hole",
+            size=size,
+            hole_type=hole_type,
+            depth=depth,
+            position=position,
+            direction=direction,
+            fit=fit,
+            **kwargs,
+        )
+        return self.add_feature(feat)
+
+    def shell(
+        self,
+        thickness: float = 2.0,
+        open_face_dir: Optional[Sequence[float]] = None,
+    ) -> CADPart:
+        """Hollow out this CADPart inward by thickness mm."""
+        from ..modeling.engineering import ShellFeature
+        feat = ShellFeature(
+            name="InwardShell",
+            thickness=thickness,
+            open_face_dir=open_face_dir,
+        )
+        return self.add_feature(feat)
 
     def set_feature_param(self, feature_name: str, param_name: str, value: Any, rebuild: bool = True) -> bool:
         """Set a parameter on a feature in this part's history."""

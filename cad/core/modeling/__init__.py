@@ -43,6 +43,25 @@ from .features import (
     AddFeature,
     FeatureTree,
 )
+from .engineering import (
+    HoleType,
+    FastenerFit,
+    METRIC_FASTENERS,
+    create_hole_tool,
+    HoleFeature,
+    create_shell,
+    ShellFeature,
+    create_metric_thread,
+)
+from .assembly import (
+    AssemblyMate,
+    CoincidentMate,
+    ConcentricMate,
+    ParallelMate,
+    DistanceMate,
+    Assembly,
+    CADAssembly,
+)
 
 __all__ = [
     # Remeshing & decimation
@@ -76,4 +95,21 @@ __all__ = [
     "CutFeature",
     "AddFeature",
     "FeatureTree",
+    # Engineering & Fasteners
+    "HoleType",
+    "FastenerFit",
+    "METRIC_FASTENERS",
+    "create_hole_tool",
+    "HoleFeature",
+    "create_shell",
+    "ShellFeature",
+    "create_metric_thread",
+    # Multi-Part Assembly & Mates
+    "AssemblyMate",
+    "CoincidentMate",
+    "ConcentricMate",
+    "ParallelMate",
+    "DistanceMate",
+    "Assembly",
+    "CADAssembly",
 ]

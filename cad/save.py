@@ -48,6 +48,8 @@ from core.rendering import (
     parse_orientation,
     compute_camera_fit,
 )
+from core.io import CADExporter
+from core.analysis import analyze_printability, find_optimal_print_orientation, PrinterBedSpec
 
 
 def parse_resolution(res_str: str) -> Tuple[int, int]:
@@ -156,7 +158,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="List all discovered scenes and exit."
     )
 
-    # 2. STL Export
+    # 2. STL & Multi-Format CAD Export
     parser.add_argument(
         "-o", "--stl", "--save-stl",
         dest="stl_path",
@@ -168,6 +170,44 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--ascii-stl",
         action="store_true",
         help="Export STL in ASCII format instead of default binary."
+    )
+    parser.add_argument(
+        "-e", "--export",
+        dest="export_path",
+        type=str,
+        default=None,
+        help="Export scene model to CAD format (STL, OBJ, PLY, GLB, DXF) auto-detected from file extension."
+    )
+    parser.add_argument(
+        "--format",
+        type=str,
+        default=None,
+        help="Target format override for export (e.g. 'obj', 'ply', 'glb', 'stl', 'dxf')."
+    )
+
+    # 3. 3D Printability Analysis & Auto-Orientation
+    parser.add_argument(
+        "--analyze-print", "--print-check",
+        action="store_true",
+        help="Run comprehensive 3D printability analysis (watertight, overhang support volume, bed envelope)."
+    )
+    parser.add_argument(
+        "--printer-bed",
+        type=str,
+        default="bambu",
+        help="Target 3D printer bed preset or dimensions ('bambu', 'prusa', 'ender3', 'voron350', or '250x210x220'). Default: bambu."
+    )
+    parser.add_argument(
+        "--auto-orient",
+        action="store_true",
+        help="Optimize 3D print orientation to minimize support volume and maximize bed contact before export."
+    )
+    parser.add_argument(
+        "--exploded", "--explode-ratio",
+        dest="explode_ratio",
+        type=float,
+        default=None,
+        help="Set assembly exploded view ratio between 0.0 (fully assembled) and 1.0 (fully exploded)."
     )
 
     # 3. Snapshot / Preview Image Export
@@ -528,6 +568,24 @@ def main():
 
         did_save_action = False
 
+        # Handle Assembly Exploded View
+        if args.explode_ratio is not None and hasattr(model, "set_exploded_ratio"):
+            ratio = float(args.explode_ratio)
+            print(f"[INFO] Applying assembly exploded-view ratio: {ratio:.2f}")
+            model.set_exploded_ratio(ratio)
+
+        # Handle 3D Print Auto-Orientation
+        if args.auto_orient:
+            print(f"[INFO] Optimizing build plate orientation for printer bed '{args.printer_bed}'...")
+            _, model, orient_report = find_optimal_print_orientation(model, bed_spec=args.printer_bed)
+            print(f"[INFO] Optimal orientation selected. Overhang area: {orient_report.overhang_area_mm2:.1f} mm²")
+
+        # Handle 3D Printability Diagnostics
+        if args.analyze_print:
+            report = analyze_printability(model, bed_spec=args.printer_bed)
+            print("\n" + report.summary_text() + "\n")
+            did_save_action = True
+
         # 1. Save STL file
         if args.stl_path:
             stl_target = Path(args.stl_path).resolve()
@@ -543,6 +601,22 @@ def main():
                 did_save_action = True
             except Exception as e:
                 print(f"[ERROR] Failed to save STL file: {e}")
+                sys.exit(1)
+
+        # 2. Universal CAD Exporter (OBJ, PLY, GLB, DXF, STL)
+        if args.export_path:
+            export_target = Path(args.export_path).resolve()
+            try:
+                fmt = args.format or export_target.suffix.lower().lstrip(".") or "stl"
+                pm.set_stage(f"Exporting CAD ({fmt.upper()})", total=1, unit="files")
+                print(f"[INFO] Exporting CAD to: {export_target} ({fmt.upper()})...")
+                CADExporter.export(model, export_target, file_format=args.format, ascii=args.ascii_stl)
+                pm.update(completed=1, message="Exported CAD file", unit="files")
+                size_kb = os.path.getsize(export_target) / 1024.0
+                print(f"[SUCCESS] Exported CAD file: {export_target} ({size_kb:.1f} KB)")
+                did_save_action = True
+            except Exception as e:
+                print(f"[ERROR] Failed to export CAD file: {e}")
                 sys.exit(1)
 
         # 2. Save preview image snapshot

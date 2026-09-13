@@ -1,0 +1,195 @@
+"""
+Multi-Format CAD Export Engine.
+Supports exporting 3D CAD solids and assemblies to STL, OBJ, PLY, GLB/GLTF,
+and 2D sketches / cross sections to DXF.
+"""
+
+from __future__ import annotations
+import io
+import os
+from pathlib import Path
+from typing import Union, Optional, List, Dict, Any, Sequence
+import numpy as np
+import trimesh
+
+try:
+    from ..geometry.object import MeshObject, ObjectGroup, CADPart
+    from ..modeling.sketch import Sketch2D
+except ImportError:
+    from core.geometry.object import MeshObject, ObjectGroup, CADPart
+    from core.modeling.sketch import Sketch2D
+
+
+class CADExporter:
+    """
+    Universal CAD File Exporter for 3D models and 2D sketches.
+    Supported formats: STL, OBJ, PLY, GLB, GLTF, DXF.
+    """
+
+    SUPPORTED_3D_FORMATS = ["stl", "obj", "ply", "glb", "gltf"]
+    SUPPORTED_2D_FORMATS = ["dxf", "svg"]
+
+    @classmethod
+    def supported_formats(cls) -> List[str]:
+        """Return list of all supported export formats."""
+        return cls.SUPPORTED_3D_FORMATS + cls.SUPPORTED_2D_FORMATS
+
+    @classmethod
+    def export(
+        cls,
+        model: Union[MeshObject, Sketch2D, trimesh.Trimesh],
+        file_path: Union[str, Path],
+        file_format: Optional[str] = None,
+        **kwargs: Any,
+    ) -> Path:
+        """
+        Export a 3D CAD model or 2D sketch to disk.
+        
+        Args:
+            model: MeshObject, CADPart, ObjectGroup, Sketch2D, or trimesh.Trimesh.
+            file_path: Target output file path.
+            file_format: Optional format string override (e.g. 'stl', 'obj', 'glb', 'dxf').
+            **kwargs: Format-specific export options (e.g. ascii=True for ASCII STL).
+            
+        Returns:
+            Path to the successfully exported file.
+        """
+        path = Path(file_path).resolve()
+        path.parent.mkdir(parents=True, exist_ok=True)
+
+        fmt = file_format.lower().strip().lstrip(".") if file_format else path.suffix.lower().lstrip(".")
+        if not fmt:
+            fmt = "stl"
+
+        # 1. 2D Sketch / DXF Export
+        if fmt in ("dxf", "svg") or isinstance(model, Sketch2D):
+            data = cls._export_2d(model, fmt=fmt, **kwargs)
+            if isinstance(data, str):
+                path.write_text(data, encoding="utf-8")
+            else:
+                path.write_bytes(data)
+            return path
+
+        # 2. 3D Model Export
+        tm = cls._to_trimesh(model)
+        if fmt in ("stl", "stl_ascii", "stla"):
+            # Handle STL ascii flag
+            is_ascii = kwargs.get("ascii", False) or fmt in ("stl_ascii", "stla")
+            data = tm.export(file_type="stl_ascii" if is_ascii else "stl")
+        elif fmt == "obj":
+            data = tm.export(file_type="obj")
+        elif fmt == "ply":
+            data = tm.export(file_type="ply")
+        elif fmt in ("glb", "gltf"):
+            data = tm.export(file_type=fmt)
+        else:
+            data = tm.export(file_type=fmt)
+
+        if isinstance(data, str):
+            path.write_text(data, encoding="utf-8")
+        elif isinstance(data, (bytes, bytearray)):
+            path.write_bytes(bytes(data))
+        else:
+            # File-like object
+            with open(path, "wb") as f:
+                f.write(data.read() if hasattr(data, "read") else bytes(data))
+
+        return path
+
+    @classmethod
+    def export_to_bytes(
+        cls,
+        model: Union[MeshObject, Sketch2D, trimesh.Trimesh],
+        file_format: str,
+        **kwargs: Any,
+    ) -> bytes:
+        """Export model directly to in-memory bytes."""
+        fmt = file_format.lower().strip().lstrip(".")
+        if fmt in ("dxf", "svg") or isinstance(model, Sketch2D):
+            data = cls._export_2d(model, fmt=fmt, **kwargs)
+            return data.encode("utf-8") if isinstance(data, str) else bytes(data)
+
+        tm = cls._to_trimesh(model)
+        if fmt in ("stl", "stl_ascii", "stla"):
+            is_ascii = kwargs.get("ascii", False) or fmt in ("stl_ascii", "stla")
+            res = tm.export(file_type="stl_ascii" if is_ascii else "stl")
+        else:
+            res = tm.export(file_type=fmt)
+
+        if isinstance(res, str):
+            return res.encode("utf-8")
+        elif isinstance(res, (bytes, bytearray)):
+            return bytes(res)
+        elif hasattr(res, "getvalue"):
+            return res.getvalue()
+        elif hasattr(res, "read"):
+            return res.read()
+        return bytes(res)
+
+    @classmethod
+    def _to_trimesh(cls, model: Union[MeshObject, trimesh.Trimesh]) -> trimesh.Trimesh:
+        """Convert any MeshObject, CADPart, or ObjectGroup into a merged Trimesh."""
+        if isinstance(model, trimesh.Trimesh):
+            return model
+
+        if isinstance(model, ObjectGroup):
+            # Merge all meshes from group
+            meshes = []
+            for child in model.children:
+                verts = child.get_vertices()
+                faces = child.get_faces()
+                if len(verts) > 0 and len(faces) > 0:
+                    child_tm = trimesh.Trimesh(vertices=verts, faces=faces, process=False)
+                    if hasattr(child, "color") and child.color is not None:
+                        child_tm.visual.vertex_colors = child.color
+                    meshes.append(child_tm)
+            if meshes:
+                return trimesh.util.concatenate(meshes)
+            return trimesh.Trimesh()
+
+        verts = model.get_vertices()
+        faces = model.get_faces()
+        if len(verts) == 0 or len(faces) == 0:
+            return trimesh.Trimesh()
+
+        tm = trimesh.Trimesh(vertices=verts, faces=faces, process=False)
+        if hasattr(model, "color") and model.color is not None:
+            tm.visual.vertex_colors = model.color
+        return tm
+
+    @classmethod
+    def _export_2d(
+        cls,
+        model: Union[MeshObject, Sketch2D, trimesh.Trimesh],
+        fmt: str = "dxf",
+        slice_z: float = 0.0,
+        **kwargs: Any,
+    ) -> Union[str, bytes]:
+        """Export 2D representation to DXF or SVG."""
+        if isinstance(model, Sketch2D):
+            poly = model.polygon
+            path2d = trimesh.load_path(poly)
+            return path2d.export(file_type=fmt)
+
+        # If a 3D model was passed for DXF, slice it at Z plane
+        tm = cls._to_trimesh(model)
+        section = tm.section(plane_origin=[0, 0, slice_z], plane_normal=[0, 0, 1])
+        if section is None:
+            # Empty dummy path
+            from shapely.geometry import Point
+            p2d = trimesh.load_path(Point(0, 0).buffer(1.0))
+            return p2d.export(file_type=fmt)
+        
+        if hasattr(section, "to_2D"):
+            res = section.to_2D()
+            slice_2d = res[0] if isinstance(res, tuple) else res
+        elif hasattr(section, "to_planar"):
+            slice_2d, _ = section.to_planar()
+        else:
+            slice_2d = section
+        return slice_2d.export(file_type=fmt)
+
+
+__all__ = [
+    "CADExporter",
+]

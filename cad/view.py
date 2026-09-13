@@ -33,6 +33,8 @@ from core.sdf import SDFGroup
 from core.rendering import PreviewRenderer, GizmoMode, GizmoSpace, GridPlane
 from core.primitives import get_system_fonts_map, resolve_font_path, get_available_fonts
 from core.bridge import CollabBridge
+from core.io import CADExporter
+from core.analysis import analyze_printability, find_optimal_print_orientation, PrinterBedSpec
 
 
 
@@ -1202,6 +1204,75 @@ class SceneViewerApp:
         except Exception as e:
             self._set_stl_status(f"Error loading STL: {e}", color=(255, 90, 90, 255))
 
+    def export_cad_callback(self, sender: Optional[str] = None, app_data: Optional[Any] = None, user_data: Optional[Any] = None) -> None:
+        """Export model to chosen CAD format (STL, OBJ, PLY, GLB, DXF)."""
+        model = self.active_scene.get_model()
+        if model is None or getattr(model, "face_count", 0) == 0:
+            self._set_stl_status("Error: No 3D model geometry to export!", color=(255, 90, 90, 255))
+            return
+
+        fmt = dpg.get_value("combo_export_format") if dpg.does_item_exist("combo_export_format") else "GLB"
+        fmt_clean = str(fmt).lower().strip()
+        raw_path = dpg.get_value("input_cad_export_path") if dpg.does_item_exist("input_cad_export_path") else ""
+        raw_path = raw_path.strip(' \t\r\n"\'') if raw_path else ""
+        if not raw_path:
+            raw_path = f"export.{fmt_clean}"
+
+        dest = Path(raw_path).with_suffix(f".{fmt_clean}")
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            out_path = CADExporter.export(model, dest, file_format=fmt_clean)
+            kb = os.path.getsize(out_path) / 1024.0
+            msg = f"Exported {fmt.upper()}: {out_path.name} ({kb:.1f} KB)"
+            self._set_stl_status(msg, color=(120, 230, 150, 255))
+        except Exception as e:
+            self._set_stl_status(f"Export error: {e}", color=(255, 90, 90, 255))
+
+    def on_exploded_ratio_changed(self, sender: Optional[str] = None, val: Optional[float] = None) -> None:
+        """Handle real-time exploded view slider changes."""
+        ratio = float(val if val is not None else dpg.get_value("slider_exploded_ratio"))
+        model = self.active_scene.get_model()
+        if model is not None and hasattr(model, "set_exploded_ratio"):
+            model.set_exploded_ratio(ratio)
+        elif hasattr(self.active_scene, "set_exploded_ratio"):
+            self.active_scene.set_exploded_ratio(ratio)
+        self.renderer.mark_dirty(reload_geometry=True)
+        self.update_stats_ui()
+
+    def run_printability_check(self, sender: Optional[str] = None, app_data: Optional[Any] = None) -> None:
+        """Analyze active model for 3D printability and update diagnostics UI."""
+        model = self.active_scene.get_model()
+        if model is None:
+            return
+        bed_choice = dpg.get_value("combo_printer_bed") if dpg.does_item_exist("combo_printer_bed") else "bambu"
+        report = analyze_printability(model, bed_spec=bed_choice)
+        if dpg.does_item_exist("text_print_watertight"):
+            dpg.set_value("text_print_watertight", f"{'PASS (Watertight)' if report.is_watertight else 'FAIL (Open Edges)'}")
+            dpg.configure_item("text_print_watertight", color=(120, 230, 150, 255) if report.is_watertight else (255, 90, 90, 255))
+        if dpg.does_item_exist("text_print_bed_fit"):
+            dpg.set_value("text_print_bed_fit", f"{'FITS BED' if report.fits_bed else 'EXCEEDS BED'}")
+            dpg.configure_item("text_print_bed_fit", color=(120, 230, 150, 255) if report.fits_bed else (255, 90, 90, 255))
+        if dpg.does_item_exist("text_print_overhang"):
+            dpg.set_value("text_print_overhang", f"{report.overhang_area_mm2:.1f} mm² ({report.overhang_percentage:.1f}%)")
+        if dpg.does_item_exist("text_print_support_vol"):
+            dpg.set_value("text_print_support_vol", f"{report.estimated_support_volume_mm3:.1f} mm³")
+        if dpg.does_item_exist("text_print_contact"):
+            dpg.set_value("text_print_contact", f"{report.bed_contact_area_mm2:.1f} mm²")
+        print("\n" + report.summary_text() + "\n")
+
+    def run_auto_orient(self, sender: Optional[str] = None, app_data: Optional[Any] = None) -> None:
+        """Find optimal print orientation and apply to model."""
+        model = self.active_scene.get_model()
+        if model is None:
+            return
+        bed_choice = dpg.get_value("combo_printer_bed") if dpg.does_item_exist("combo_printer_bed") else "bambu"
+        _, new_model, report = find_optimal_print_orientation(model, bed_spec=bed_choice)
+        if self.active_scene:
+            self.active_scene.model = new_model
+        self.rebuild_scene_objects_tree(new_model)
+        self.renderer.mark_dirty(reload_geometry=True)
+        self.run_printability_check()
+
     def reset_camera_callback(self, sender: Optional[str] = None, app_data: Optional[Any] = None, user_data: Optional[Any] = None) -> None:
         """Reset camera view to frame the model nicely."""
         model = self.active_scene.get_model()
@@ -1510,6 +1581,25 @@ class SceneViewerApp:
                             callback=self.load_stl_callback
                         )
                     dpg.add_text("", tag="text_stl_status", wrap=360, color=(120, 230, 150, 255))
+                    with dpg.group(horizontal=True):
+                        dpg.add_input_text(
+                            tag="input_cad_export_path",
+                            default_value="export.glb",
+                            width=240,
+                            hint="Path e.g. export.glb"
+                        )
+                        dpg.add_combo(
+                            items=["GLB", "STL", "OBJ", "PLY", "DXF"],
+                            default_value="GLB",
+                            width=110,
+                            tag="combo_export_format"
+                        )
+                    dpg.add_button(
+                        label="Universal CAD Export",
+                        width=355,
+                        height=26,
+                        callback=self.export_cad_callback
+                    )
                     dpg.add_separator()
 
                     # 4. Camera & Viewport Display Options
@@ -1587,6 +1677,50 @@ class SceneViewerApp:
                             default_value=True,
                             callback=lambda s, v: (setattr(self.renderer.scratchpad, "is_enabled", v), self.renderer.mark_dirty(False))
                         )
+                    dpg.add_separator()
+
+                    # 6. Assembly & Exploded View Header
+                    with dpg.collapsing_header(label="📦  Multi-Part Assembly & Exploded View", tag="header_assembly_ui", default_open=True):
+                        dpg.add_text("Exploded View Slider:", color=(180, 210, 255, 255))
+                        dpg.add_slider_float(
+                            tag="slider_exploded_ratio",
+                            default_value=0.0,
+                            min_value=0.0,
+                            max_value=1.0,
+                            format="Explosion: %.2f",
+                            width=355,
+                            callback=self.on_exploded_ratio_changed
+                        )
+                    dpg.add_separator()
+
+                    # 7. 3D Printability Diagnostics & Auto-Orientation Header
+                    with dpg.collapsing_header(label="🖨  3D Printability & Auto-Orientation", tag="header_printability_ui", default_open=True):
+                        with dpg.group(horizontal=True):
+                            dpg.add_text("Printer Bed:")
+                            dpg.add_combo(
+                                items=["Bambu Lab X1/P1/A1", "Prusa MK3/MK4", "Prusa Mini", "Creality Ender-3", "Voron 2.4 (350)"],
+                                default_value="Bambu Lab X1/P1/A1",
+                                width=220,
+                                tag="combo_printer_bed"
+                            )
+                        with dpg.group(horizontal=True):
+                            dpg.add_button(label="Print Check", width=175, callback=self.run_printability_check)
+                            dpg.add_button(label="Auto-Orient", width=175, callback=self.run_auto_orient)
+                        with dpg.group(horizontal=True):
+                            dpg.add_text("Watertight: ")
+                            dpg.add_text("-", tag="text_print_watertight", color=(180, 180, 180, 255))
+                        with dpg.group(horizontal=True):
+                            dpg.add_text("Bed Fit: ")
+                            dpg.add_text("-", tag="text_print_bed_fit", color=(180, 180, 180, 255))
+                        with dpg.group(horizontal=True):
+                            dpg.add_text("Overhang Area: ")
+                            dpg.add_text("-", tag="text_print_overhang", color=(255, 200, 100, 255))
+                        with dpg.group(horizontal=True):
+                            dpg.add_text("Support Vol: ")
+                            dpg.add_text("-", tag="text_print_support_vol", color=(255, 180, 120, 255))
+                        with dpg.group(horizontal=True):
+                            dpg.add_text("Bed Contact: ")
+                            dpg.add_text("-", tag="text_print_contact", color=(120, 230, 150, 255))
                     dpg.add_separator()
 
                     # 6. Model Statistics

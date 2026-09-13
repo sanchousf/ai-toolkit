@@ -112,6 +112,18 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 "gizmo": snapshot.get("gizmo", {}),
                 "grid": snapshot.get("grid", {})
             })
+        elif path in ("/analysis/print_check", "/print_check", "/printability"):
+            model = bridge.get_active_model()
+            from core.analysis import analyze_printability
+            bed = query.get("bed", ["bambu"])[0]
+            if model is not None:
+                report = analyze_printability(model, bed_spec=bed)
+                self._send_json_response(200, report.to_dict())
+            else:
+                self._send_json_response(404, {"error": "No model active"})
+        elif path in ("/assembly/status", "/assembly"):
+            snapshot = bridge.get_snapshot()
+            self._send_json_response(200, snapshot.get("assembly", {}))
         elif path == "/object" or path.startswith("/object/"):
             target_name = query.get("name", [""])[0] if path == "/object" else urllib.parse.unquote(path[len("/object/"):].strip())
             if not target_name:
@@ -274,6 +286,19 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 "stroke_index": idx,
                 "thickness": thickness
             })
+        elif path in ("/assembly/explode", "/explode"):
+            ratio = float(post_data.get("ratio", 0.0))
+            bridge.queue_action({"type": "set_exploded_ratio", "ratio": ratio})
+            self._send_json_response(200, {"status": "queued", "action": "set_exploded_ratio", "ratio": ratio})
+        elif path in ("/analysis/auto_orient", "/auto_orient"):
+            bed = post_data.get("bed_spec", "bambu")
+            bridge.queue_action({"type": "auto_orient", "bed_spec": bed})
+            self._send_json_response(200, {"status": "queued", "action": "auto_orient", "bed_spec": bed})
+        elif path in ("/export", "/export_cad"):
+            file_path = post_data.get("file_path", "export.stl")
+            fmt = post_data.get("format")
+            bridge.queue_action({"type": "export_cad", "file_path": file_path, "format": fmt})
+            self._send_json_response(200, {"status": "queued", "action": "export_cad", "file_path": file_path, "format": fmt})
         elif path in ("/object", "/get_object", "/inspect"):
             target_name = post_data.get("name") or post_data.get("target")
             if not target_name:
@@ -572,7 +597,23 @@ class CollabBridge:
                         }
                         for m in rend.measure_tool.measurements
                     ]
+            if self.app and getattr(self.app, "active_scene", None):
+                try:
+                    m = self.app.active_scene.get_model()
+                    if m is not None and hasattr(m, "to_dict"):
+                        snap["assembly"] = m.to_dict()
+                except Exception:
+                    pass
             return snap
+
+    def get_active_model(self) -> Optional[Any]:
+        """Return the active scene 3D model entity, if available."""
+        if self.app and getattr(self.app, "active_scene", None):
+            try:
+                return self.app.active_scene.get_model()
+            except Exception:
+                pass
+        return None
 
     def get_object_info(self, name: str) -> Optional[Dict[str, Any]]:
         """
@@ -887,6 +928,40 @@ class CollabBridge:
                                 self.app.update_stats_ui()
                             print(f"[CollabBridge] Converted stroke {idx} to PolylineModel '{poly.name}'")
 
+                elif atype == "set_exploded_ratio":
+                    ratio = float(action.get("ratio", 0.0))
+                    model = self.app.active_scene.get_model() if self.app and self.app.active_scene else None
+                    if model is not None and hasattr(model, "set_exploded_ratio"):
+                        model.set_exploded_ratio(ratio)
+                    elif hasattr(self.app.active_scene, "set_exploded_ratio"):
+                        self.app.active_scene.set_exploded_ratio(ratio)
+                    if hasattr(self.app, "renderer"):
+                        self.app.renderer.mark_dirty(reload_geometry=True)
+                    print(f"[CollabBridge] Updated assembly exploded ratio: {ratio:.2f}")
+
+                elif atype == "auto_orient":
+                    bed = action.get("bed_spec", "bambu")
+                    model = self.app.active_scene.get_model() if self.app and self.app.active_scene else None
+                    if model is not None:
+                        from core.analysis import find_optimal_print_orientation
+                        _, new_model, report = find_optimal_print_orientation(model, bed_spec=bed)
+                        if self.app and self.app.active_scene:
+                            self.app.active_scene.model = new_model
+                        if hasattr(self.app, "renderer"):
+                            self.app.renderer.mark_dirty(reload_geometry=True)
+                        if hasattr(self.app, "rebuild_scene_objects_tree"):
+                            self.app.rebuild_scene_objects_tree(new_model)
+                        print(f"[CollabBridge] Auto-oriented model. Overhang area: {report.overhang_area_mm2:.1f} mm²")
+
+                elif atype == "export_cad":
+                    fpath = action.get("file_path", "export.stl")
+                    fmt = action.get("format")
+                    model = self.app.active_scene.get_model() if self.app and self.app.active_scene else None
+                    if model is not None:
+                        from core.io import CADExporter
+                        out_path = CADExporter.export(model, fpath, file_format=fmt)
+                        print(f"[CollabBridge] Exported CAD file: {out_path}")
+
                 executed.append(action)
             except Exception as e:
                 print(f"[WARN] [CollabBridge] Error executing action {action}: {e}")
@@ -984,7 +1059,8 @@ def main():
         choices=[
             "status", "scenes", "selected", "tweaks", "scene", "select", "deselect",
             "reload", "camera", "drawings", "clear-drawings", "get", "inspect",
-            "tool", "measure", "translate", "rotate", "scale", "sweep", "polyline"
+            "tool", "measure", "translate", "rotate", "scale", "sweep", "polyline",
+            "explode", "print-check", "auto-orient", "export"
         ],
         help="Action to perform"
     )
@@ -1153,6 +1229,54 @@ def main():
         elif args.command == "polyline":
             thickness = float(args.target) if args.target else 1.5
             res = send_command("scratchpad/to_polyline", {"thickness": thickness}, port=args.port)
+            print(f"Result: {res}")
+        elif args.command == "explode":
+            if args.target is None:
+                print("Error: Specify exploded ratio (0.0 to 1.0), e.g.: bridge.bat explode 0.5")
+                sys.exit(1)
+            ratio = float(args.target)
+            res = send_command("assembly/explode", {"ratio": ratio}, port=args.port)
+            print(f"Result: {res}")
+        elif args.command == "print-check":
+            bed = args.target or "bambu"
+            url = f"http://127.0.0.1:{args.port}/analysis/print_check?bed={bed}"
+            req = urllib.request.Request(url, headers={"User-Agent": "CollabBridgeClient/1.0"})
+            with urllib.request.urlopen(req, timeout=10.0) as resp:
+                res = json.loads(resp.read().decode("utf-8"))
+            if getattr(args, "json", False):
+                print(json.dumps(res, indent=2))
+            else:
+                from core.analysis import PrintabilityReport, PrinterBedSpec
+                spec = PrinterBedSpec(name=res["bed_spec"]["name"], size_x=res["bed_spec"]["dimensions"][0], size_y=res["bed_spec"]["dimensions"][1], size_z=res["bed_spec"]["dimensions"][2])
+                rep = PrintabilityReport(
+                    part_name=res["part_name"],
+                    is_watertight=res["is_watertight"],
+                    is_manifold=res["is_manifold"],
+                    euler_number=res["euler_number"],
+                    dimensions_mm=tuple(res["dimensions_mm"]),
+                    bed_spec=spec,
+                    fits_bed=res["fits_bed"],
+                    total_surface_area_mm2=res["total_surface_area_mm2"],
+                    overhang_angle_threshold_deg=res["overhang_angle_threshold_deg"],
+                    overhang_area_mm2=res["overhang_area_mm2"],
+                    overhang_percentage=res["overhang_percentage"],
+                    overhang_faces_count=res["overhang_faces_count"],
+                    estimated_support_volume_mm3=res["estimated_support_volume_mm3"],
+                    bed_contact_area_mm2=res["bed_contact_area_mm2"],
+                    min_wall_thickness_mm=res["min_wall_thickness_mm"],
+                    has_thin_walls=res["has_thin_walls"],
+                    warnings=res.get("warnings", []),
+                )
+                print("\n" + rep.summary_text() + "\n")
+        elif args.command == "auto-orient":
+            bed = args.target or "bambu"
+            res = send_command("analysis/auto_orient", {"bed_spec": bed}, port=args.port)
+            print(f"Result: {res}")
+        elif args.command == "export":
+            if not args.target:
+                print("Error: Specify output file path, e.g.: bridge.bat export model.glb")
+                sys.exit(1)
+            res = send_command("export", {"file_path": args.target, "format": args.value}, port=args.port)
             print(f"Result: {res}")
 
     except urllib.error.URLError as e:
