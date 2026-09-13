@@ -8,7 +8,7 @@ and automatic fallback to CPU Painter's algorithm.
 from __future__ import annotations
 import math
 import time
-from typing import Optional, Tuple, List, Dict, Any
+from typing import Optional, Tuple, List, Dict, Any, Callable
 import numpy as np
 import dearpygui.dearpygui as dpg
 
@@ -42,6 +42,14 @@ except ImportError:
     )
 
 
+def get_object_name(obj: Any) -> str:
+    """Return the display name of a CAD/Mesh object with fallback to class name."""
+    if obj is None:
+        return "None"
+    name = getattr(obj, "name", None)
+    if name:
+        return str(name)
+    return obj.__class__.__name__
 
 
 def find_object_parent_transform(

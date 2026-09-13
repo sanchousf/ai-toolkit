@@ -367,3 +367,24 @@ def test_bridge_cad_tools_and_transforms():
     swept = app.active_scene.group.children[1]
     assert isinstance(swept, CADPart)
     assert swept.is_watertight is True
+
+
+def test_pick_at_screen_object_selection():
+    """Verify cursor picking and selecting object in assembly does not raise NameError or crash."""
+    from scenes.assembly_demo import AssemblyDemoScene
+    from core.rendering.preview import PreviewRenderer
+
+    scene = AssemblyDemoScene()
+    model = scene.get_model()
+
+    renderer = PreviewRenderer(width=800, height=600)
+    renderer._current_model = model
+    renderer._cached_model_ref = model
+    renderer.camera.reset_view(model.centroid, extent=80.0)
+
+    # Click center of screen
+    picked = renderer.pick_at_screen(400.0, 300.0)
+    assert picked is not None
+    assert renderer.selected_object is not None
+    assert renderer.selected_object_name is not None
+    assert len(renderer.selected_object_name) > 0
