@@ -15,11 +15,11 @@ import dearpygui.dearpygui as dpg
 from .camera import FlyingCamera
 try:
     from ..geometry.object import MeshObject
-    from ..geometry.transform import quat_to_matrix, euler_to_matrix
+    from ..geometry.transform import quat_to_matrix, euler_to_matrix, axis_angle_to_matrix
     from ..common.constants import GEOMETRIC_TOLERANCE
 except ImportError:
     from core.geometry.object import MeshObject
-    from core.geometry.transform import quat_to_matrix, euler_to_matrix
+    from core.geometry.transform import quat_to_matrix, euler_to_matrix, axis_angle_to_matrix
     from core.common.constants import GEOMETRIC_TOLERANCE
 
 
@@ -92,6 +92,15 @@ class TransformGizmo:
         self.color_center = (240, 240, 240, 230)# White/Grey
         self.color_hover = (255, 235, 60, 255)  # Bright Yellow
         self.color_active = (255, 255, 255, 255)# Pure White
+
+    @property
+    def snap_step_rotate_deg(self) -> float:
+        """Alias for snap_step_rotate in degrees."""
+        return self.snap_step_rotate
+
+    @snap_step_rotate_deg.setter
+    def snap_step_rotate_deg(self, val: float) -> None:
+        self.snap_step_rotate = float(val)
 
     def get_axes(self, target: Optional[MeshObject] = None) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
@@ -210,7 +219,7 @@ class TransformGizmo:
             num_segs = 32
             for handle, (ax1, ax2) in [
                 ("rot_z", (ux, uy)),
-                ("rot_y", (ux, uz)),
+                ("rot_y", (uz, ux)),
                 ("rot_x", (uy, uz)),
             ]:
                 angles = np.linspace(0, 2 * math.pi, num_segs, endpoint=True)
@@ -290,7 +299,7 @@ class TransformGizmo:
             normal = ux if handle == "rot_x" else (uy if handle == "rot_y" else uz)
             hit = self._ray_plane_intersection(ray_orig, ray_dir, center, normal)
             if hit is not None:
-                ax1, ax2 = (uy, uz) if handle == "rot_x" else ((ux, uz) if handle == "rot_y" else (ux, uy))
+                ax1, ax2 = (uy, uz) if handle == "rot_x" else ((uz, ux) if handle == "rot_y" else (ux, uy))
                 rel = hit - center
                 self.initial_angle = math.atan2(float(np.dot(rel, ax2)), float(np.dot(rel, ax1)))
 
@@ -352,7 +361,7 @@ class TransformGizmo:
                 normal = ux if handle == "rot_x" else (uy if handle == "rot_y" else uz)
                 curr_pt = self._ray_plane_intersection(ray_orig, ray_dir, center, normal)
                 if curr_pt is not None:
-                    ax1, ax2 = (uy, uz) if handle == "rot_x" else ((ux, uz) if handle == "rot_y" else (ux, uy))
+                    ax1, ax2 = (uy, uz) if handle == "rot_x" else ((uz, ux) if handle == "rot_y" else (ux, uy))
                     rel = curr_pt - center
                     curr_angle = math.atan2(float(np.dot(rel, ax2)), float(np.dot(rel, ax1)))
                     d_angle_deg = math.degrees(curr_angle - self.initial_angle)
@@ -360,11 +369,13 @@ class TransformGizmo:
                     if self.snap_enabled and self.snap_step_rotate > 0:
                         d_angle_deg = round(d_angle_deg / self.snap_step_rotate) * self.snap_step_rotate
 
-                    new_rot = self.initial_obj_rot.copy()
-                    axis_idx = 0 if handle == "rot_x" else (1 if handle == "rot_y" else 2)
-                    new_rot[axis_idx] = (self.initial_obj_rot[axis_idx] + d_angle_deg) % 360.0
+                    rot_delta = axis_angle_to_matrix(normal, d_angle_deg)
+                    new_rot = (rot_delta @ self.initial_obj_rot).astype(np.float32)
                     target.rotation = new_rot
-                    feedback.update({"delta_deg": d_angle_deg, "rotation": [float(r) for r in new_rot]})
+                    feedback.update({
+                        "delta_deg": float(d_angle_deg),
+                        "rotation": [float(r) for r in target.rotation_euler],
+                    })
 
         # ---------------- 3. SCALE ----------------
         elif self.mode == GizmoMode.SCALE:
@@ -477,7 +488,7 @@ class TransformGizmo:
             num_segs = 36
             for handle, (ax1, ax2), col in [
                 ("rot_z", (ux, uy), self.color_z),
-                ("rot_y", (ux, uz), self.color_y),
+                ("rot_y", (uz, ux), self.color_y),
                 ("rot_x", (uy, uz), self.color_x),
             ]:
                 angles = np.linspace(0, 2 * math.pi, num_segs, endpoint=True)

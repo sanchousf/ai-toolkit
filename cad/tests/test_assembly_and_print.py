@@ -13,10 +13,15 @@ from __future__ import annotations
 import math
 import shutil
 from pathlib import Path
+import sys
 import numpy as np
 import pytest
 import trimesh
 from scipy.spatial.transform import Rotation
+
+WORKSPACE_ROOT = Path(__file__).resolve().parent.parent
+if str(WORKSPACE_ROOT) not in sys.path:
+    sys.path.insert(0, str(WORKSPACE_ROOT))
 
 from core.geometry import CADPart, MeshObject, ObjectGroup
 from core.modeling.engineering import (

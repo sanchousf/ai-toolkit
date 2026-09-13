@@ -151,6 +151,66 @@ def test_gizmo_drag_translation_and_snapping():
     assert gizmo.active_handle is None
 
 
+def test_gizmo_drag_rotation_and_snapping():
+    """Verify gizmo mouse drag rotates target orientation with 3x3 matrix math and snapping."""
+    gizmo = TransformGizmo(mode=GizmoMode.ROTATE)
+    cam = FlyingCamera(
+        eye=np.array([0.0, -150.0, 50.0], dtype=np.float32),
+        target=np.array([0.0, 0.0, 0.0], dtype=np.float32),
+    )
+    box = BoxModel(10.0, 10.0, 10.0)
+    box.position = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+
+    world_scale = gizmo.compute_world_scale(box.position, cam, 800, 600)
+    ring_r = world_scale * 0.85
+    # Point on rot_z ring (in XY plane, along +X axis)
+    hit_pt = np.array([ring_r, 0.0, 0.0], dtype=np.float32)
+    s_pts, _, _ = cam.project_points(hit_pt[np.newaxis, :], 800, 600)
+    sx, sy = float(s_pts[0, 0]), float(s_pts[0, 1])
+
+    gizmo.active_handle = "rot_z"
+    gizmo.snap_enabled = True
+    gizmo.snap_step_rotate = 15.0
+
+    # Start drag at sx, sy
+    res = gizmo.on_mouse_down((sx, sy), box, cam, 800, 600)
+    assert res is True
+    assert gizmo.is_dragging is True
+
+    # Drag cursor to a point corresponding to +Y axis on the rot_z ring
+    hit_pt_drag = np.array([0.0, ring_r, 0.0], dtype=np.float32)
+    s_pts_drag, _, _ = cam.project_points(hit_pt_drag[np.newaxis, :], 800, 600)
+    sx_drag, sy_drag = float(s_pts_drag[0, 0]), float(s_pts_drag[0, 1])
+
+    feedback = gizmo.on_mouse_drag((sx_drag, sy_drag), box, cam, 800, 600)
+    assert feedback is not None
+    assert "delta_deg" in feedback
+    assert "rotation" in feedback
+    assert len(feedback["rotation"]) == 3
+    # Check that rotation matrix is (3, 3) orthogonal matrix
+    assert box.rotation.shape == (3, 3)
+    np.testing.assert_allclose(box.rotation @ box.rotation.T, np.eye(3), atol=1e-5)
+    # The Z angle should be ~90 degrees snapped to 15 deg multiple
+    assert math.isclose(feedback["delta_deg"] % 15.0, 0.0, abs_tol=1e-3)
+    assert math.isclose(feedback["delta_deg"], 90.0, abs_tol=1.0)
+
+    gizmo.on_mouse_up()
+    assert gizmo.is_dragging is False
+    assert gizmo.active_handle is None
+
+    # Test CADPart entity rotation
+    part = CADPart(name="TestScrew", base_mesh=box)
+    gizmo.active_handle = "rot_z"
+    gizmo.snap_enabled = False
+    res2 = gizmo.on_mouse_down((sx, sy), part, cam, 800, 600)
+    assert res2 is True
+    fb2 = gizmo.on_mouse_drag((sx_drag, sy_drag), part, cam, 800, 600)
+    assert fb2 is not None
+    assert len(fb2["rotation"]) == 3
+    assert part.rotation.shape == (3, 3)
+    gizmo.on_mouse_up()
+
+
 def test_viewport_grid_snapping():
     """Verify multi-plane grid point snapping for XY, XZ, and YZ orientations."""
     # 1. XY Ground Plane at elevation Z = 0 (subdivisions=1)
