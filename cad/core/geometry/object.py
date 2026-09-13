@@ -89,6 +89,20 @@ class MeshObject(ABC):
         self._user_data = val
 
     @property
+    def is_watertight(self) -> bool:
+        """Check if 3D surface mesh is watertight (manifold with no open boundary edges)."""
+        verts = self.get_vertices()
+        faces = self.get_faces()
+        if len(verts) == 0 or len(faces) == 0:
+            return False
+        try:
+            import trimesh
+            tm = trimesh.Trimesh(vertices=verts, faces=faces, process=False)
+            return bool(tm.is_watertight)
+        except Exception:
+            return False
+
+    @property
     def object_type(self) -> str:
         """Return the clean, human-readable object type (e.g. 'BoxModel', 'SphereModel', 'ObjectGroup')."""
         if isinstance(self._user_data, dict) and "type" in self._user_data:

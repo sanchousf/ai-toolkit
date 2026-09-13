@@ -30,9 +30,10 @@ from scene import (
 )
 from core.geometry import MeshObject, ObjectGroup, STLHelper
 from core.sdf import SDFGroup
-from core.rendering import PreviewRenderer
+from core.rendering import PreviewRenderer, GizmoMode, GizmoSpace, GridPlane
 from core.primitives import get_system_fonts_map, resolve_font_path, get_available_fonts
 from core.bridge import CollabBridge
+
 
 
 def get_object_icon(obj: Any) -> str:
@@ -953,6 +954,68 @@ class SceneViewerApp:
             self.renderer.mark_dirty(False)
             self._sync_scratchpad_ui()
 
+    def _on_sweep_stroke_to_solid(self) -> None:
+        """Convert the last drawn scratchpad stroke into a 3D CAD sweep solid."""
+        if not hasattr(self.renderer, "scratchpad") or not self.renderer.scratchpad.strokes:
+            self.status_message = "No scratchpad strokes to convert."
+            if dpg.does_item_exist("text_status"):
+                dpg.set_value("text_status", self.status_message)
+            return
+
+        try:
+            solid = self.renderer.scratchpad.stroke_to_sweep(-1, radius=2.5, segments=16)
+            if solid is not None:
+                model = self.active_scene.get_model()
+                if isinstance(model, ObjectGroup) or hasattr(model, "add"):
+                    model.add(solid)
+                self.renderer.mark_dirty(reload_geometry=True)
+                self.rebuild_scene_objects_tree(model)
+                self.update_stats_ui()
+                self.status_message = f"Created swept CADPart '{solid.name}' from stroke."
+                if dpg.does_item_exist("text_status"):
+                    dpg.set_value("text_status", self.status_message)
+        except Exception as e:
+            self.status_message = f"Error sweeping stroke: {e}"
+            if dpg.does_item_exist("text_status"):
+                dpg.set_value("text_status", self.status_message)
+
+    def _on_stroke_to_polyline(self) -> None:
+        """Convert the last drawn scratchpad stroke into a PolylineModel."""
+        if not hasattr(self.renderer, "scratchpad") or not self.renderer.scratchpad.strokes:
+            return
+        try:
+            poly = self.renderer.scratchpad.stroke_to_polyline(-1, thickness=1.5)
+            if poly is not None:
+                model = self.active_scene.get_model()
+                if isinstance(model, ObjectGroup) or hasattr(model, "add"):
+                    model.add(poly)
+                self.renderer.mark_dirty(reload_geometry=True)
+                self.rebuild_scene_objects_tree(model)
+                self.update_stats_ui()
+                self.status_message = f"Created PolylineModel '{poly.name}' from stroke."
+                if dpg.does_item_exist("text_status"):
+                    dpg.set_value("text_status", self.status_message)
+        except Exception as e:
+            self.status_message = f"Error creating polyline: {e}"
+            if dpg.does_item_exist("text_status"):
+                dpg.set_value("text_status", self.status_message)
+
+    def _on_tool_mode_button(self, sender: Any, app_data: Any, user_data: str) -> None:
+        """Switch active interactive CAD tool mode."""
+        self.renderer.set_tool_mode(user_data)
+        self.status_message = f"Tool Mode: {user_data.capitalize()}"
+        if dpg.does_item_exist("text_status"):
+            dpg.set_value("text_status", self.status_message)
+
+    def _on_clear_measurements_clicked(self) -> None:
+        """Clear all caliper measurements."""
+        if hasattr(self.renderer, "measure_tool"):
+            self.renderer.measure_tool.clear()
+            self.renderer.mark_dirty(False)
+            self.status_message = "Cleared all measurements."
+            if dpg.does_item_exist("text_status"):
+                dpg.set_value("text_status", self.status_message)
+
     def _on_key_z_pressed(self) -> None:
         """Handler for Ctrl+Z shortcut to undo scratchpad stroke."""
         try:
@@ -961,11 +1024,85 @@ class SceneViewerApp:
         except Exception:
             pass
 
+    def _on_grid_plane_changed(self, sender: Any, app_data: str) -> None:
+        """Switch active grid plane (XY, XZ, YZ)."""
+        if "XY" in app_data:
+            self.renderer.grid.plane = GridPlane.XY
+        elif "XZ" in app_data:
+            self.renderer.grid.plane = GridPlane.XZ
+        elif "YZ" in app_data:
+            self.renderer.grid.plane = GridPlane.YZ
+        self.renderer.mark_dirty(False)
+
+    def _is_text_input_or_modifier(self) -> bool:
+        """Check if an input field is focused or Ctrl/Alt modifier is active."""
+        try:
+            if dpg.is_key_down(dpg.mvKey_Control) or dpg.is_key_down(dpg.mvKey_Alt):
+                return True
+            focused = dpg.get_focused_item()
+            if focused:
+                info = dpg.get_item_info(focused)
+                if info and "Input" in str(info.get("type", "")):
+                    return True
+        except Exception:
+            pass
+        return False
+
+    def _on_key_w_pressed(self) -> None:
+        if self._is_text_input_or_modifier():
+            return
+        self.renderer.set_tool_mode("translate")
+        self.status_message = "Tool Mode: Move / Translate (W)"
+        if dpg.does_item_exist("text_status"):
+            dpg.set_value("text_status", self.status_message)
+
+    def _on_key_e_pressed(self) -> None:
+        if self._is_text_input_or_modifier():
+            return
+        self.renderer.set_tool_mode("rotate")
+        self.status_message = "Tool Mode: Rotate (E)"
+        if dpg.does_item_exist("text_status"):
+            dpg.set_value("text_status", self.status_message)
+
+    def _on_key_r_pressed(self) -> None:
+        if self._is_text_input_or_modifier():
+            return
+        self.renderer.set_tool_mode("scale")
+        self.status_message = "Tool Mode: Scale (R)"
+        if dpg.does_item_exist("text_status"):
+            dpg.set_value("text_status", self.status_message)
+
+    def _on_key_q_pressed(self) -> None:
+        if self._is_text_input_or_modifier():
+            return
+        self.renderer.set_tool_mode("select")
+        self.status_message = "Tool Mode: Select (Q)"
+        if dpg.does_item_exist("text_status"):
+            dpg.set_value("text_status", self.status_message)
+
+    def _on_key_m_pressed(self) -> None:
+        if self._is_text_input_or_modifier():
+            return
+        self.renderer.set_tool_mode("measure")
+        self.status_message = "Tool Mode: Caliper Measure (M)"
+        if dpg.does_item_exist("text_status"):
+            dpg.set_value("text_status", self.status_message)
+
+    def _on_key_g_pressed(self) -> None:
+        if self._is_text_input_or_modifier():
+            return
+        self.renderer.show_grid = not self.renderer.show_grid
+        self.renderer.grid.visible = self.renderer.show_grid
+        if dpg.does_item_exist("chk_show_grid"):
+            dpg.set_value("chk_show_grid", self.renderer.show_grid)
+        self.renderer.mark_dirty(False)
+
     def _sync_scratchpad_ui(self) -> None:
         """Synchronize UI label for scratchpad stroke counter."""
         if dpg.does_item_exist("text_scratchpad_count") and hasattr(self.renderer, "scratchpad"):
             count = len(self.renderer.scratchpad.strokes)
             dpg.set_value("text_scratchpad_count", f"Strokes: {count}")
+
 
     def _set_stl_status(self, msg: str, color: Tuple[int, int, int, int] = (120, 230, 150, 255)) -> None:
         """Update STL status label and global status label."""
@@ -1242,6 +1379,102 @@ class SceneViewerApp:
                     dpg.add_spacer(height=6)
                     dpg.add_separator()
 
+                    # ---------------- INTERACTIVE CAD TOOLS & GIZMOS ----------------
+                    with dpg.collapsing_header(label="🛠  CAD Tools & 3D Transform Gizmo", default_open=True, tag="header_cad_tools"):
+                        dpg.add_text("Active Tool:", color=(180, 200, 220, 255))
+                        with dpg.group(horizontal=True):
+                            dpg.add_button(label="Select (Q)", width=66, callback=self._on_tool_mode_button, user_data="select")
+                            dpg.add_button(label="Move (W)", width=66, callback=self._on_tool_mode_button, user_data="translate")
+                            dpg.add_button(label="Rotate (E)", width=66, callback=self._on_tool_mode_button, user_data="rotate")
+                            dpg.add_button(label="Scale (R)", width=66, callback=self._on_tool_mode_button, user_data="scale")
+                            dpg.add_button(label="Measure (M)", width=76, callback=self._on_tool_mode_button, user_data="measure")
+
+                        with dpg.group(horizontal=True):
+                            dpg.add_text("Gizmo Space:", color=(180, 200, 220, 255))
+                            dpg.add_combo(
+                                items=["WORLD", "LOCAL"],
+                                default_value="WORLD",
+                                width=90,
+                                callback=lambda s, v: setattr(self.renderer.gizmo, "space", GizmoSpace.WORLD if v == "WORLD" else GizmoSpace.LOCAL)
+                            )
+                            dpg.add_checkbox(
+                                label="Snap",
+                                default_value=True,
+                                callback=lambda s, v: setattr(self.renderer.gizmo, "snap_enabled", v)
+                            )
+
+                        with dpg.group(horizontal=True):
+                            dpg.add_text("Snap Step:", color=(180, 200, 220, 255))
+                            dpg.add_drag_float(
+                                default_value=5.0,
+                                min_value=0.1,
+                                max_value=100.0,
+                                format="%.1f mm",
+                                width=95,
+                                callback=lambda s, v: (setattr(self.renderer.gizmo, "snap_step_translate", v), setattr(self.renderer.grid, "grid_step", v))
+                            )
+                            dpg.add_drag_float(
+                                default_value=15.0,
+                                min_value=1.0,
+                                max_value=90.0,
+                                format="%.1f deg",
+                                width=90,
+                                callback=lambda s, v: setattr(self.renderer.gizmo, "snap_step_rotate_deg", v)
+                            )
+
+                    # ---------------- MULTI-PLANE GRID & SNAPPING ----------------
+                    with dpg.collapsing_header(label="📐  Multi-Plane Grid & Snapping", tag="header_grid_snapping", default_open=False):
+                        with dpg.group(horizontal=True):
+                            dpg.add_checkbox(
+                                label="Show Grid",
+                                tag="chk_show_grid",
+                                default_value=True,
+                                callback=lambda s, v: (setattr(self.renderer, "show_grid", v), setattr(self.renderer.grid, "visible", v), self.renderer.mark_dirty(False))
+                            )
+                            dpg.add_checkbox(
+                                label="Snap to Grid",
+                                tag="chk_snap_to_grid",
+                                default_value=True,
+                                callback=lambda s, v: setattr(self.renderer.grid, "snap_enabled", v)
+                            )
+                        with dpg.group(horizontal=True):
+                            dpg.add_text("Grid Plane:", color=(180, 200, 220, 255))
+                            dpg.add_combo(
+                                items=["XY (Ground)", "XZ (Front)", "YZ (Side)"],
+                                default_value="XY (Ground)",
+                                width=150,
+                                callback=self._on_grid_plane_changed
+                            )
+                        with dpg.group(horizontal=True):
+                            dpg.add_text("Elevation:", color=(180, 200, 220, 255))
+                            dpg.add_drag_float(
+                                default_value=0.0,
+                                min_value=-500.0,
+                                max_value=500.0,
+                                format="%.1f mm",
+                                width=120,
+                                callback=lambda s, v: (setattr(self.renderer.grid, "elevation", v), self.renderer.mark_dirty(False))
+                            )
+
+                    # ---------------- CALIPER & DIMENSIONS ----------------
+                    with dpg.collapsing_header(label="📏  Caliper & Dimensions", tag="header_measurements", default_open=False):
+                        with dpg.group(horizontal=True):
+                            dpg.add_checkbox(
+                                label="Vertex Snapping",
+                                default_value=True,
+                                callback=lambda s, v: setattr(self.renderer.measure_tool, "snap_to_vertices", v)
+                            )
+                            dpg.add_checkbox(
+                                label="Show Bounding Box Dim",
+                                default_value=False,
+                                callback=lambda s, v: (setattr(self.renderer.measure_tool, "show_bounding_box_dims", v), self.renderer.mark_dirty(False))
+                            )
+                        with dpg.group(horizontal=True):
+                            dpg.add_button(label="Clear Measurements", width=160, callback=self._on_clear_measurements_clicked)
+
+                    dpg.add_spacer(height=6)
+                    dpg.add_separator()
+
                     # 2. Dynamic Scene Parameters Container
                     with dpg.group(tag="group_scene_controls"):
                         self.active_scene.setup_ui("group_scene_controls", self.on_model_modified)
@@ -1346,6 +1579,9 @@ class SceneViewerApp:
                             dpg.add_text("Strokes: 0", tag="text_scratchpad_count", color=(255, 220, 100, 255))
                             dpg.add_button(label="Clear All", callback=self._on_clear_scratchpad_clicked)
                             dpg.add_button(label="Undo (Ctrl+Z)", callback=self._on_undo_scratchpad_clicked)
+                        with dpg.group(horizontal=True):
+                            dpg.add_button(label="Sweep to Solid", width=160, callback=self._on_sweep_stroke_to_solid)
+                            dpg.add_button(label="Stroke to Polyline", width=160, callback=self._on_stroke_to_polyline)
                         dpg.add_checkbox(
                             label="Show Drawings",
                             default_value=True,
@@ -1390,11 +1626,17 @@ class SceneViewerApp:
                 dpg.add_theme_style(dpg.mvStyleVar_ItemSpacing, 0, 0)
         dpg.bind_item_theme("viewport_container", viewport_theme)
 
-        # Mouse wheel handler for zoom, F5 for reload, Ctrl+Z for undo scratchpad
+        # Mouse wheel handler for zoom, F5 for reload, Ctrl+Z for undo scratchpad, W/E/R/Q/M/G for CAD tools
         with dpg.handler_registry():
             dpg.add_mouse_wheel_handler(callback=lambda s, a: self.renderer.on_mouse_wheel(a))
             dpg.add_key_press_handler(key=dpg.mvKey_F5, callback=lambda: self.reload_active_scene(force_file_reload=True, reset_camera=False))
             dpg.add_key_press_handler(key=dpg.mvKey_Z, callback=self._on_key_z_pressed)
+            dpg.add_key_press_handler(key=dpg.mvKey_W, callback=self._on_key_w_pressed)
+            dpg.add_key_press_handler(key=dpg.mvKey_E, callback=self._on_key_e_pressed)
+            dpg.add_key_press_handler(key=dpg.mvKey_R, callback=self._on_key_r_pressed)
+            dpg.add_key_press_handler(key=dpg.mvKey_Q, callback=self._on_key_q_pressed)
+            dpg.add_key_press_handler(key=dpg.mvKey_M, callback=self._on_key_m_pressed)
+            dpg.add_key_press_handler(key=dpg.mvKey_G, callback=self._on_key_g_pressed)
 
         # Real-time smooth live window resizing callback
         dpg.set_viewport_resize_callback(self.on_viewport_resize)

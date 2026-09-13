@@ -14,6 +14,9 @@ import dearpygui.dearpygui as dpg
 
 from .camera import FlyingCamera
 from .gl_preview import OpenGLOffscreenRenderer, HAS_OPENGL
+from .gizmo import TransformGizmo, GizmoMode, GizmoSpace
+from .grid import ViewportGrid, GridPlane
+from .measure import MeasurementTool, Measurement
 
 try:
     from ..geometry.object import MeshObject, ObjectGroup
@@ -37,6 +40,7 @@ except ImportError:
         raycast_scene_geometry,
         raycast_camera_plane,
     )
+
 
 
 
@@ -153,6 +157,40 @@ class PreviewRenderer:
         self._click_max_drag: float = 0.0
         self._was_left_down: bool = False
         self._current_model: Optional[MeshObject] = None
+
+        # Interactive 3D CAD Tools (Gizmo, Multi-Plane Grid, Caliper Measurement)
+        self.gizmo: TransformGizmo = TransformGizmo(mode=GizmoMode.TRANSLATE)
+        self.grid: ViewportGrid = ViewportGrid(plane=GridPlane.XY, grid_size=300.0, grid_step=20.0)
+        self.measure_tool: MeasurementTool = MeasurementTool()
+        self.tool_mode: str = "select"  # "select", "translate", "rotate", "scale", "measure", "scratchpad"
+        self._gizmo_feedback_msg: str = ""
+
+    def set_tool_mode(self, mode: str) -> None:
+        """Set active viewport tool mode: select, translate, rotate, scale, measure, scratchpad."""
+        m = str(mode).lower().strip()
+        self.tool_mode = m
+        if m in ("translate", "move"):
+            self.gizmo.mode = GizmoMode.TRANSLATE
+            self.gizmo.enabled = True
+            self.measure_tool.active = False
+        elif m in ("rotate", "rot"):
+            self.gizmo.mode = GizmoMode.ROTATE
+            self.gizmo.enabled = True
+            self.measure_tool.active = False
+        elif m in ("scale", "size"):
+            self.gizmo.mode = GizmoMode.SCALE
+            self.gizmo.enabled = True
+            self.measure_tool.active = False
+        elif m in ("measure", "caliper"):
+            self.gizmo.mode = GizmoMode.NONE
+            self.gizmo.enabled = False
+            self.measure_tool.active = True
+        else:
+            self.gizmo.mode = GizmoMode.NONE
+            self.gizmo.enabled = False
+            self.measure_tool.active = False
+        self.mark_dirty(reload_geometry=False)
+
 
     def set_use_opengl(self, enabled: bool) -> None:
         """Toggle between hardware-accelerated OpenGL Z-buffer and CPU Painter's algorithm."""
@@ -837,22 +875,32 @@ class PreviewRenderer:
             parent=self.drawlist_tag
         )
 
+        tool_status = ""
+        if hasattr(self, "measure_tool") and self.measure_tool.active:
+            tool_status = " | 📐 CALIPER (Click 2 Points)"
+        elif hasattr(self, "gizmo") and self.gizmo.enabled and self.gizmo.mode != GizmoMode.NONE:
+            mode_name = self.gizmo.mode.value.capitalize()
+            snap_str = " [Snap ON]" if self.gizmo.snap_enabled else ""
+            tool_status = f" | 🕹️ Gizmo: {mode_name}{snap_str}"
+
         dpg.draw_text(
             (origin_x + 22, origin_y + 58),
-            "Left-Click: Select | Left-Drag: Orbit | Ctrl+LMouse: Draw Polyline\nRight-Drag: Pan | Scroll: Zoom | WASD: Fly | Q,E: Elevate",
+            f"Left-Click: Select | Left-Drag: Orbit | Ctrl+LMouse: Draw Polyline{tool_status}\nRight-Drag: Pan | Scroll: Zoom | W: Move | E: Rotate | R: Scale | M: Measure",
             color=(165, 180, 200, 255),
             size=11,
             parent=self.drawlist_tag
         )
 
         if self.selected_object is not None:
+            sel_pos = self.selected_object.position
             dpg.draw_text(
                 (origin_x + 22, origin_y + 92),
-                f"Selected: {self.selected_object_name}",
+                f"Selected: {self.selected_object_name}  Pos: [{sel_pos[0]:.1f}, {sel_pos[1]:.1f}, {sel_pos[2]:.1f}]",
                 color=(0, 240, 255, 255),
                 size=12,
                 parent=self.drawlist_tag
             )
+
 
         # Highlight scratchpad mode when Ctrl is held down or actively drawing
         if getattr(self, "is_ctrl_down", False) or getattr(self.scratchpad, "is_drawing", False):
@@ -998,15 +1046,48 @@ class PreviewRenderer:
                 drawlist_tag=self.drawlist_tag
             )
 
-        # 6. On-screen HUD
+        # 6. Multi-Plane Viewport Grid (when plane is not default XY or during CPU fallback)
+        if self.show_grid and hasattr(self, "grid") and self.grid.visible:
+            if not self.use_opengl or self.grid.plane != GridPlane.XY or self.grid.elevation != 0.0:
+                self.grid.render(self.camera, self.width, self.height, self.drawlist_tag, origin_x, origin_y)
+
+        # 7. Measurement Tool (Point-to-Point Caliper & Bounding Box Dimensions)
+        if hasattr(self, "measure_tool"):
+            mouse_p = dpg.get_mouse_pos(local=False)
+            local_m = (mouse_p[0] - origin_x, mouse_p[1] - origin_y)
+            self.measure_tool.render(
+                self.camera, self.width, self.height, self.drawlist_tag,
+                current_mouse_pos=local_m, model=model, origin_x=origin_x, origin_y=origin_y
+            )
+
+        # 8. Interactive 3D Transform Gizmo (Translate / Rotate / Scale)
+        if (
+            hasattr(self, "gizmo")
+            and self.gizmo.enabled
+            and self.gizmo.mode != GizmoMode.NONE
+            and self.selected_object is not None
+        ):
+            self.gizmo.render(
+                self.selected_object, self.camera, self.width, self.height,
+                self.drawlist_tag, origin_x, origin_y
+            )
+
+        # 9. On-screen HUD
         if self.show_hud:
             self.draw_hud(origin_x, origin_y, model)
+
 
         self._current_model = model
         self.is_dirty = False
 
     def handle_flight_input(self, dt: float) -> None:
-        """Poll keyboard for flying camera movement."""
+        """Poll keyboard for flying camera movement (active when holding right mouse button)."""
+        try:
+            if not dpg.is_mouse_button_down(1):
+                return
+        except Exception:
+            return
+
         fwd = 0.0
         right = 0.0
         up = 0.0
@@ -1106,11 +1187,68 @@ class PreviewRenderer:
             self.last_mouse_pos = mouse_pos
             return
 
+        # ---------------- GIZMO DRAGGING INTERACTION ----------------
+        if hasattr(self, "gizmo") and self.gizmo.is_dragging:
+            if left_down:
+                local_pos = (mouse_pos[0] - vx, mouse_pos[1] - vy)
+                feedback = self.gizmo.on_mouse_drag(
+                    local_pos, self.selected_object, self.camera, self.width, self.height
+                )
+                if feedback:
+                    self._gizmo_feedback_msg = str(feedback)
+                self.refresh_selected_object_transform()
+                self.mark_dirty(reload_geometry=True)
+                self.last_mouse_pos = mouse_pos
+                return
+            else:
+                self.gizmo.on_mouse_up()
+                self.is_dragging = False
+                self._was_left_down = False
+                self.mark_dirty(reload_geometry=True)
+                return
+
+        # ---------------- GIZMO HOVER DETECTION ----------------
+        if (
+            is_in_viewport
+            and hasattr(self, "gizmo")
+            and self.gizmo.enabled
+            and self.gizmo.mode != GizmoMode.NONE
+            and self.selected_object is not None
+            and not self.is_dragging
+            and not any_down
+        ):
+            local_pos = (mouse_pos[0] - vx, mouse_pos[1] - vy)
+            new_hover = self.gizmo.hit_test(
+                local_pos, self.selected_object, self.camera, self.width, self.height
+            )
+            if new_hover != self.gizmo.hover_handle:
+                self.gizmo.hover_handle = new_hover
+                self.is_dirty = True
+
         # 1. Left Mouse Down - Record click origin
         if left_down and not self._was_left_down:
             if is_in_viewport:
                 self._click_start_pos = mouse_pos
                 self._click_max_drag = 0.0
+
+                # Check if clicking directly on a gizmo handle
+                if (
+                    hasattr(self, "gizmo")
+                    and self.gizmo.enabled
+                    and self.gizmo.mode != GizmoMode.NONE
+                    and self.selected_object is not None
+                ):
+                    local_pos = (mouse_pos[0] - vx, mouse_pos[1] - vy)
+                    if self.gizmo.on_mouse_down(
+                        local_pos, self.selected_object, self.camera, self.width, self.height
+                    ):
+                        self.is_dragging = True
+                        self.drag_button = 0
+                        self._was_left_down = True
+                        self.last_mouse_pos = mouse_pos
+                        self.is_dirty = True
+                        return
+
             self._was_left_down = True
 
         # 2. Track drag distance while mouse is held down
@@ -1144,10 +1282,18 @@ class PreviewRenderer:
             if self._was_left_down:
                 self._was_left_down = False
                 if self._click_start_pos is not None and self._click_max_drag < 5.0 and is_in_viewport:
-                    # Cursor click on 3D viewport! Perform object picking!
                     local_x = self._click_start_pos[0] - vx
                     local_y = self._click_start_pos[1] - vy
-                    self.pick_at_screen(local_x, local_y)
+
+                    if hasattr(self, "measure_tool") and self.measure_tool.active:
+                        active_model = getattr(self, "_current_model", None) or self._cached_model_ref
+                        if self.measure_tool.on_click(
+                            (local_x, local_y), self.camera, self.width, self.height, model=active_model
+                        ):
+                            self.is_dirty = True
+                    else:
+                        # Cursor click on 3D viewport! Perform object picking!
+                        self.pick_at_screen(local_x, local_y)
 
                 self._click_start_pos = None
                 self._click_max_drag = 0.0
@@ -1155,6 +1301,7 @@ class PreviewRenderer:
             self.is_dragging = False
             self.drag_button = -1
             self.last_mouse_pos = mouse_pos
+
 
     def on_mouse_wheel(self, delta: float) -> None:
         """Handle mouse wheel zoom when viewport region is hovered."""

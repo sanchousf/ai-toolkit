@@ -69,6 +69,60 @@ class DrawStroke:
             return np.zeros(3, dtype=np.float32)
         return np.mean(np.array(self.points_3d), axis=0)
 
+    def to_polyline(self, thickness: Optional[float] = None, closed: Optional[bool] = None, name: Optional[str] = None) -> Any:
+        """
+        Convert this 3D stroke into a parametric PolylineModel.
+        """
+        try:
+            from ..primitives.polyline import PolylineModel
+        except ImportError:
+            from core.primitives.polyline import PolylineModel
+
+        stroke_name = name or f"Polyline_Stroke_{self.stroke_id}"
+        th = float(thickness if thickness is not None else self.thickness)
+        cl = bool(closed if closed is not None else self.closed)
+        pts = np.asarray(self.points_3d, dtype=np.float32)
+        return PolylineModel(
+            points=pts,
+            thickness=th,
+            closed=cl,
+            name=stroke_name,
+            color=self.color,
+        )
+
+    def to_sweep(
+        self,
+        radius: float = 2.0,
+        segments: int = 16,
+        name: Optional[str] = None
+    ) -> Any:
+        """
+        Sweep a circular cross-section along this 3D stroke into a watertight 3D CADPart.
+        """
+        if len(self.points_3d) < 2:
+            raise ValueError(f"Stroke {self.stroke_id} has fewer than 2 points, cannot sweep solid.")
+
+        try:
+            from ..modeling.sketch import Sketch2D
+            from ..modeling.operations import SweepModel
+            from ..geometry.object import CADPart
+        except ImportError:
+            from core.modeling.sketch import Sketch2D
+            from core.modeling.operations import SweepModel
+            from core.geometry.object import CADPart
+
+        stroke_name = name or f"SweptSolid_Stroke_{self.stroke_id}"
+        profile = Sketch2D.circle(radius=float(radius), segments=int(segments))
+        sweep = SweepModel(sketch=profile, path=self.points_3d, name=f"Sweep_{stroke_name}")
+        return CADPart(
+            name=stroke_name,
+            vertices=sweep.vertices,
+            faces=sweep.faces,
+            color=self.color,
+            base_mesh=sweep,
+        )
+
+
 
 class SceneScratchpad:
     """
@@ -481,3 +535,34 @@ class SceneScratchpad:
             "strokes": stroke_summaries,
             "last_updated": time.time(),
         }
+
+    def stroke_to_polyline(
+        self,
+        stroke_idx: int = -1,
+        thickness: Optional[float] = None,
+        closed: Optional[bool] = None,
+        name: Optional[str] = None
+    ) -> Optional[Any]:
+        """Convert a drawn stroke by index into a PolylineModel."""
+        if not self.strokes:
+            return None
+        idx = stroke_idx if stroke_idx >= 0 else (len(self.strokes) + stroke_idx)
+        if 0 <= idx < len(self.strokes):
+            return self.strokes[idx].to_polyline(thickness=thickness, closed=closed, name=name)
+        return None
+
+    def stroke_to_sweep(
+        self,
+        stroke_idx: int = -1,
+        radius: float = 2.0,
+        segments: int = 16,
+        name: Optional[str] = None
+    ) -> Optional[Any]:
+        """Sweep a circular cross-section along a drawn stroke into a watertight CADPart."""
+        if not self.strokes:
+            return None
+        idx = stroke_idx if stroke_idx >= 0 else (len(self.strokes) + stroke_idx)
+        if 0 <= idx < len(self.strokes):
+            return self.strokes[idx].to_sweep(radius=radius, segments=segments, name=name)
+        return None
+

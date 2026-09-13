@@ -99,6 +99,19 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         elif path in ("/drawings", "/annotations", "/scratchpad"):
             snapshot = bridge.get_snapshot()
             self._send_json_response(200, snapshot.get("drawings", {"stroke_count": 0, "strokes": []}))
+        elif path in ("/measurements", "/measures"):
+            snapshot = bridge.get_snapshot()
+            self._send_json_response(200, {
+                "measurements": snapshot.get("measurements", []),
+                "count": len(snapshot.get("measurements", []))
+            })
+        elif path in ("/tools", "/tool"):
+            snapshot = bridge.get_snapshot()
+            self._send_json_response(200, {
+                "tool_mode": snapshot.get("tool_mode", "select"),
+                "gizmo": snapshot.get("gizmo", {}),
+                "grid": snapshot.get("grid", {})
+            })
         elif path == "/object" or path.startswith("/object/"):
             target_name = query.get("name", [""])[0] if path == "/object" else urllib.parse.unquote(path[len("/object/"):].strip())
             if not target_name:
@@ -182,6 +195,84 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             self._send_json_response(200, {
                 "status": "queued",
                 "action": "clear_drawings"
+            })
+        elif path in ("/gizmo/mode", "/tool"):
+            mode = post_data.get("mode") or post_data.get("tool_mode") or "select"
+            bridge.queue_action({"type": "set_tool_mode", "mode": str(mode)})
+            self._send_json_response(200, {
+                "status": "queued",
+                "action": "set_tool_mode",
+                "mode": mode
+            })
+        elif path in ("/object/translate", "/translate"):
+            target_name = post_data.get("name")
+            delta = post_data.get("delta", [0, 0, 0])
+            bridge.queue_action({"type": "translate_object", "name": target_name, "delta": delta})
+            self._send_json_response(200, {
+                "status": "queued",
+                "action": "translate_object",
+                "name": target_name,
+                "delta": delta
+            })
+        elif path in ("/object/rotate", "/rotate"):
+            target_name = post_data.get("name")
+            delta = post_data.get("delta", [0, 0, 0])
+            bridge.queue_action({"type": "rotate_object", "name": target_name, "delta": delta})
+            self._send_json_response(200, {
+                "status": "queued",
+                "action": "rotate_object",
+                "name": target_name,
+                "delta": delta
+            })
+        elif path in ("/object/scale", "/scale"):
+            target_name = post_data.get("name")
+            factor = post_data.get("factor") or post_data.get("scale", [1, 1, 1])
+            bridge.queue_action({"type": "scale_object", "name": target_name, "scale": factor})
+            self._send_json_response(200, {
+                "status": "queued",
+                "action": "scale_object",
+                "name": target_name,
+                "scale": factor
+            })
+        elif path in ("/measure", "/measurement"):
+            action_type = post_data.get("action", "add")
+            if action_type == "clear":
+                bridge.queue_action({"type": "clear_measurements"})
+                self._send_json_response(200, {"status": "queued", "action": "clear_measurements"})
+            else:
+                p1 = post_data.get("point1", [0, 0, 0])
+                p2 = post_data.get("point2", [0, 0, 0])
+                bridge.queue_action({"type": "add_measurement", "point1": p1, "point2": p2})
+                import math
+                dist = math.dist(p1, p2)
+                self._send_json_response(200, {
+                    "status": "queued",
+                    "action": "add_measurement",
+                    "point1": p1,
+                    "point2": p2,
+                    "distance_mm": round(dist, 3)
+                })
+        elif path in ("/scratchpad/to_solid", "/scratchpad/sweep"):
+            idx = int(post_data.get("stroke_index", -1))
+            radius = float(post_data.get("radius", 2.5))
+            segments = int(post_data.get("segments", 16))
+            bridge.queue_action({"type": "stroke_to_solid", "stroke_index": idx, "radius": radius, "segments": segments})
+            self._send_json_response(200, {
+                "status": "queued",
+                "action": "stroke_to_solid",
+                "stroke_index": idx,
+                "radius": radius,
+                "segments": segments
+            })
+        elif path in ("/scratchpad/to_polyline", "/scratchpad/polyline"):
+            idx = int(post_data.get("stroke_index", -1))
+            thickness = float(post_data.get("thickness", 1.5))
+            bridge.queue_action({"type": "stroke_to_polyline", "stroke_index": idx, "thickness": thickness})
+            self._send_json_response(200, {
+                "status": "queued",
+                "action": "stroke_to_polyline",
+                "stroke_index": idx,
+                "thickness": thickness
             })
         elif path in ("/object", "/get_object", "/inspect"):
             target_name = post_data.get("name") or post_data.get("target")
@@ -452,6 +543,35 @@ class CollabBridge:
                 snap["drawings"] = self.app.renderer.scratchpad.get_annotations_summary(
                     getattr(self.app, "active_scene", None)
                 )
+            if self.app and hasattr(self.app, "renderer"):
+                rend = self.app.renderer
+                if hasattr(rend, "tool_mode"):
+                    snap["tool_mode"] = rend.tool_mode
+                if hasattr(rend, "gizmo"):
+                    snap["gizmo"] = {
+                        "mode": getattr(rend.gizmo.mode, "value", str(rend.gizmo.mode)),
+                        "space": getattr(rend.gizmo.space, "value", str(rend.gizmo.space)),
+                        "snap_enabled": rend.gizmo.snap_enabled,
+                        "snap_step_translate": rend.gizmo.snap_step_translate,
+                        "snap_step_rotate_deg": rend.gizmo.snap_step_rotate_deg,
+                    }
+                if hasattr(rend, "grid"):
+                    snap["grid"] = {
+                        "plane": getattr(rend.grid.plane, "value", str(rend.grid.plane)),
+                        "grid_step": rend.grid.grid_step,
+                        "elevation": rend.grid.elevation,
+                        "visible": rend.grid.visible,
+                        "snap_enabled": rend.grid.snap_enabled,
+                    }
+                if hasattr(rend, "measure_tool"):
+                    snap["measurements"] = [
+                        {
+                            "point1": [float(c) for c in m.point1],
+                            "point2": [float(c) for c in m.point2],
+                            "distance_mm": float(m.distance_mm),
+                        }
+                        for m in rend.measure_tool.measurements
+                    ]
             return snap
 
     def get_object_info(self, name: str) -> Optional[Dict[str, Any]]:
@@ -656,6 +776,117 @@ class CollabBridge:
                             self.app._sync_scratchpad_ui()
                         print("[CollabBridge] Cleared all scratchpad drawings")
 
+                elif atype == "set_tool_mode":
+                    mode = action.get("mode", "select")
+                    if hasattr(self.app, "renderer"):
+                        self.app.renderer.set_tool_mode(mode)
+                        self.app.status_message = f"Tool Mode: {mode.capitalize()}"
+                        print(f"[CollabBridge] Tool mode set to '{mode}'")
+
+                elif atype == "translate_object":
+                    import numpy as np
+                    target_name = action.get("name")
+                    target_obj = self.app.renderer.selected_object if hasattr(self.app, "renderer") else None
+                    model = self.app.active_scene.get_model() if self.app and self.app.active_scene else None
+                    if target_name and model:
+                        found = self._find_object_by_name(model, target_name)
+                        if found:
+                            target_obj = found
+                    if target_obj is not None:
+                        delta = np.array(action.get("delta", [0, 0, 0]), dtype=np.float32)
+                        target_obj.position = np.array(target_obj.position, dtype=np.float32) + delta
+                        if hasattr(self.app, "renderer"):
+                            self.app.renderer.refresh_selected_object_transform()
+                            self.app.renderer.mark_dirty(reload_geometry=True)
+                        print(f"[CollabBridge] Translated '{getattr(target_obj, 'name', '')}' by {delta}")
+
+                elif atype == "rotate_object":
+                    import numpy as np
+                    target_name = action.get("name")
+                    target_obj = self.app.renderer.selected_object if hasattr(self.app, "renderer") else None
+                    model = self.app.active_scene.get_model() if self.app and self.app.active_scene else None
+                    if target_name and model:
+                        found = self._find_object_by_name(model, target_name)
+                        if found:
+                            target_obj = found
+                    if target_obj is not None:
+                        delta = np.array(action.get("delta", [0, 0, 0]), dtype=np.float32)
+                        target_obj.rotation = np.array(target_obj.rotation, dtype=np.float32) + delta
+                        if hasattr(self.app, "renderer"):
+                            self.app.renderer.refresh_selected_object_transform()
+                            self.app.renderer.mark_dirty(reload_geometry=True)
+                        print(f"[CollabBridge] Rotated '{getattr(target_obj, 'name', '')}' by {delta}")
+
+                elif atype == "scale_object":
+                    import numpy as np
+                    target_name = action.get("name")
+                    target_obj = self.app.renderer.selected_object if hasattr(self.app, "renderer") else None
+                    model = self.app.active_scene.get_model() if self.app and self.app.active_scene else None
+                    if target_name and model:
+                        found = self._find_object_by_name(model, target_name)
+                        if found:
+                            target_obj = found
+                    if target_obj is not None:
+                        factor = action.get("scale", [1, 1, 1])
+                        if isinstance(factor, (int, float)):
+                            factor = [factor, factor, factor]
+                        scale_vec = np.array(factor, dtype=np.float32)
+                        target_obj.scale = np.array(target_obj.scale, dtype=np.float32) * scale_vec
+                        if hasattr(self.app, "renderer"):
+                            self.app.renderer.refresh_selected_object_transform()
+                            self.app.renderer.mark_dirty(reload_geometry=True)
+                        print(f"[CollabBridge] Scaled '{getattr(target_obj, 'name', '')}' by {scale_vec}")
+
+                elif atype == "clear_measurements":
+                    if hasattr(self.app, "renderer") and hasattr(self.app.renderer, "measure_tool"):
+                        self.app.renderer.measure_tool.clear()
+                        self.app.renderer.mark_dirty(False)
+                        print("[CollabBridge] Cleared all measurements")
+
+                elif atype == "add_measurement":
+                    import numpy as np
+                    if hasattr(self.app, "renderer") and hasattr(self.app.renderer, "measure_tool"):
+                        p1 = np.array(action.get("point1", [0, 0, 0]), dtype=np.float32)
+                        p2 = np.array(action.get("point2", [0, 0, 0]), dtype=np.float32)
+                        self.app.renderer.measure_tool.add_measurement(p1, p2)
+                        self.app.renderer.mark_dirty(False)
+                        print(f"[CollabBridge] Added measurement between {p1} and {p2}")
+
+                elif atype == "stroke_to_solid":
+                    idx = action.get("stroke_index", -1)
+                    radius = action.get("radius", 2.5)
+                    segments = action.get("segments", 16)
+                    if hasattr(self.app, "renderer") and hasattr(self.app.renderer, "scratchpad"):
+                        solid = self.app.renderer.scratchpad.stroke_to_sweep(idx, radius=radius, segments=segments)
+                        if solid:
+                            model = self.app.active_scene.get_model() if self.app and self.app.active_scene else None
+                            if model is not None and hasattr(model, "add"):
+                                model.add(solid)
+                            if hasattr(self.app, "renderer"):
+                                self.app.renderer.mark_dirty(reload_geometry=True)
+                            if hasattr(self.app, "rebuild_scene_objects_tree"):
+                                self.app.rebuild_scene_objects_tree(model)
+                            if hasattr(self.app, "update_stats_ui"):
+                                self.app.update_stats_ui()
+                            print(f"[CollabBridge] Swept stroke {idx} to solid CADPart '{solid.name}'")
+
+                elif atype == "stroke_to_polyline":
+                    idx = action.get("stroke_index", -1)
+                    thickness = action.get("thickness", 1.5)
+                    if hasattr(self.app, "renderer") and hasattr(self.app.renderer, "scratchpad"):
+                        poly = self.app.renderer.scratchpad.stroke_to_polyline(idx, thickness=thickness)
+                        if poly:
+                            model = self.app.active_scene.get_model() if self.app and self.app.active_scene else None
+                            if model is not None and hasattr(model, "add"):
+                                model.add(poly)
+                            if hasattr(self.app, "renderer"):
+                                self.app.renderer.mark_dirty(reload_geometry=True)
+                            if hasattr(self.app, "rebuild_scene_objects_tree"):
+                                self.app.rebuild_scene_objects_tree(model)
+                            if hasattr(self.app, "update_stats_ui"):
+                                self.app.update_stats_ui()
+                            print(f"[CollabBridge] Converted stroke {idx} to PolylineModel '{poly.name}'")
+
                 executed.append(action)
             except Exception as e:
                 print(f"[WARN] [CollabBridge] Error executing action {action}: {e}")
@@ -748,8 +979,17 @@ def query_object(name: str, port: int = DEFAULT_PORT) -> Dict[str, Any]:
 def main():
     import argparse
     parser = argparse.ArgumentParser(description="CollabBridge CLI: Query & Control Running 3D CAD Viewer")
-    parser.add_argument("command", choices=["status", "scenes", "selected", "tweaks", "scene", "select", "deselect", "reload", "camera", "drawings", "clear-drawings", "get", "inspect"], help="Action to perform")
-    parser.add_argument("target", nargs="?", default=None, help="Target scene name, object name, or 'clear' (for drawings)")
+    parser.add_argument(
+        "command",
+        choices=[
+            "status", "scenes", "selected", "tweaks", "scene", "select", "deselect",
+            "reload", "camera", "drawings", "clear-drawings", "get", "inspect",
+            "tool", "measure", "translate", "rotate", "scale", "sweep", "polyline"
+        ],
+        help="Action to perform"
+    )
+    parser.add_argument("target", nargs="?", default=None, help="Target scene name, object name, tool mode, or command parameter")
+    parser.add_argument("value", nargs="?", default=None, help="Secondary parameter (e.g. delta [x,y,z], factor, or radius)")
     parser.add_argument("--json", action="store_true", help="Output raw JSON response")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="Bridge HTTP port (default: 8765)")
     args = parser.parse_args()
@@ -858,6 +1098,61 @@ def main():
                         print()
         elif args.command == "clear-drawings":
             res = send_command("drawings/clear", {}, port=args.port)
+            print(f"Result: {res}")
+        elif args.command == "tool":
+            mode = args.target or "select"
+            res = send_command("tool", {"mode": mode}, port=args.port)
+            print(f"Tool mode: {res}")
+        elif args.command == "measure":
+            if args.target == "clear":
+                res = send_command("measure", {"action": "clear"}, port=args.port)
+                print(f"Result: {res}")
+            else:
+                res = query_status(args.port)
+                measures = res.get("measurements", [])
+                if not measures:
+                    print("(No active measurements on scene. Switch to Measure tool [M] and click two points.)")
+                else:
+                    print(f"=== Active Measurements ({len(measures)}) ===")
+                    for i, m in enumerate(measures, 1):
+                        p1 = m.get("point1", [0, 0, 0])
+                        p2 = m.get("point2", [0, 0, 0])
+                        dist = m.get("distance_mm", 0.0)
+                        print(f"  #{i}: [{p1[0]:.1f}, {p1[1]:.1f}, {p1[2]:.1f}] -> [{p2[0]:.1f}, {p2[1]:.1f}, {p2[2]:.1f}] = {dist:.2f} mm")
+        elif args.command == "translate":
+            target_obj = args.target if args.value is not None else None
+            vec_str = args.value if args.value is not None else args.target
+            if not vec_str:
+                print("Error: Specify translation delta, e.g.: python bridge.py translate 10,0,0")
+                sys.exit(1)
+            delta = [float(x.strip()) for x in vec_str.split(",")]
+            res = send_command("object/translate", {"name": target_obj, "delta": delta}, port=args.port)
+            print(f"Result: {res}")
+        elif args.command == "rotate":
+            target_obj = args.target if args.value is not None else None
+            vec_str = args.value if args.value is not None else args.target
+            if not vec_str:
+                print("Error: Specify rotation delta degrees, e.g.: python bridge.py rotate 0,0,45")
+                sys.exit(1)
+            delta = [float(x.strip()) for x in vec_str.split(",")]
+            res = send_command("object/rotate", {"name": target_obj, "delta": delta}, port=args.port)
+            print(f"Result: {res}")
+        elif args.command == "scale":
+            target_obj = args.target if args.value is not None else None
+            val_str = args.value if args.value is not None else args.target
+            if not val_str:
+                print("Error: Specify scale factor, e.g.: python bridge.py scale 1.5")
+                sys.exit(1)
+            factor = [float(x.strip()) for x in val_str.split(",")] if "," in val_str else float(val_str)
+            res = send_command("object/scale", {"name": target_obj, "scale": factor}, port=args.port)
+            print(f"Result: {res}")
+        elif args.command == "sweep":
+            radius = float(args.target) if args.target else 2.5
+            res = send_command("scratchpad/to_solid", {"radius": radius}, port=args.port)
+            print(f"Result: {res}")
+        elif args.command == "polyline":
+            thickness = float(args.target) if args.target else 1.5
+            res = send_command("scratchpad/to_polyline", {"thickness": thickness}, port=args.port)
             print(f"Result: {res}")
 
     except urllib.error.URLError as e:

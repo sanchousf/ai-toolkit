@@ -42,9 +42,10 @@ class PolylineModel(MeshObject):
         simplify: bool = True,
         origin_mode: Union[OriginMode, str] = OriginMode.CENTER,
         color: Tuple[int, int, int, int] = (64, 180, 240, 255),
+        name: Optional[str] = None,
         user_data: Any = None,
     ):
-        super().__init__(name="Polyline", color=color, user_data=user_data)
+        super().__init__(name=name or "Polyline", color=color, user_data=user_data)
 
         # Parse and sanitize input points
         pts = np.asarray(points, dtype=np.float32)

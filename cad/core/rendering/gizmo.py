@@ -1,0 +1,562 @@
+"""
+Interactive 3D Transform Gizmo (Manipulators) Subsystem.
+Provides direct viewport translation arrows (X/Y/Z), plane sliders (XY/XZ/YZ),
+rotation rings (pitch/yaw/roll), and scale handles with mouse hit-testing,
+raycasting constraints, grid snapping, and DearPyGui rendering.
+"""
+
+from __future__ import annotations
+import math
+from enum import Enum
+from typing import Optional, Tuple, Dict, Any, List, Union
+import numpy as np
+import dearpygui.dearpygui as dpg
+
+from .camera import FlyingCamera
+try:
+    from ..geometry.object import MeshObject
+    from ..geometry.transform import quat_to_matrix, euler_to_matrix
+    from ..common.constants import GEOMETRIC_TOLERANCE
+except ImportError:
+    from core.geometry.object import MeshObject
+    from core.geometry.transform import quat_to_matrix, euler_to_matrix
+    from core.common.constants import GEOMETRIC_TOLERANCE
+
+
+class GizmoMode(str, Enum):
+    """Active interactive manipulator tool mode."""
+    TRANSLATE = "translate"
+    ROTATE = "rotate"
+    SCALE = "scale"
+    NONE = "none"
+
+    @classmethod
+    def from_str(cls, val: str) -> GizmoMode:
+        v = str(val).lower().strip()
+        if v in ("t", "translate", "translation", "move", "pos"):
+            return cls.TRANSLATE
+        elif v in ("r", "rotate", "rotation", "rot"):
+            return cls.ROTATE
+        elif v in ("s", "scale", "rescaling", "size"):
+            return cls.SCALE
+        return cls.NONE
+
+
+class GizmoSpace(str, Enum):
+    """Coordinate frame for gizmo orientation."""
+    WORLD = "world"
+    LOCAL = "local"
+
+
+class TransformGizmo:
+    """
+    3D Viewport Transform Manipulator.
+    Attaches to the active/selected MeshObject and provides interactive 3D handles
+    for Translation (W), Rotation (E), and Scale (R).
+    """
+
+    def __init__(
+        self,
+        mode: Union[GizmoMode, str] = GizmoMode.TRANSLATE,
+        space: Union[GizmoSpace, str] = GizmoSpace.WORLD,
+        size_px: float = 85.0,
+    ):
+        self.mode: GizmoMode = GizmoMode.from_str(str(mode)) if not isinstance(mode, GizmoMode) else mode
+        self.space: GizmoSpace = GizmoSpace(space) if not isinstance(space, GizmoSpace) else space
+        self.size_px: float = float(size_px)
+        self.enabled: bool = True
+
+        # State tracking
+        self.hover_handle: Optional[str] = None
+        self.active_handle: Optional[str] = None
+        self.is_dragging: bool = False
+
+        # Drag start snapshot
+        self.drag_start_screen: Optional[Tuple[float, float]] = None
+        self.initial_obj_pos: Optional[np.ndarray] = None
+        self.initial_obj_rot: Optional[np.ndarray] = None
+        self.initial_obj_scale: Optional[np.ndarray] = None
+        self.initial_hit_point: Optional[np.ndarray] = None
+        self.initial_angle: float = 0.0
+
+        # Snapping configuration
+        self.snap_enabled: bool = False
+        self.snap_step_translate: float = 5.0    # mm
+        self.snap_step_rotate: float = 15.0      # degrees
+        self.snap_step_scale: float = 0.1        # factor
+
+        # Color palette (RGBA)
+        self.color_x = (235, 65, 65, 255)       # Red
+        self.color_y = (65, 215, 80, 255)       # Green
+        self.color_z = (50, 140, 255, 255)      # Blue
+        self.color_center = (240, 240, 240, 230)# White/Grey
+        self.color_hover = (255, 235, 60, 255)  # Bright Yellow
+        self.color_active = (255, 255, 255, 255)# Pure White
+
+    def get_axes(self, target: Optional[MeshObject] = None) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """
+        Return the 3 unit axis vectors (X, Y, Z) in world space based on active GizmoSpace.
+        """
+        if self.space == GizmoSpace.LOCAL and target is not None:
+            # Derive orientation matrix from object rotation/quaternion
+            R = target.transform_matrix[:3, :3]
+            # Normalize column vectors
+            ux = R[:, 0] / max(1e-6, float(np.linalg.norm(R[:, 0])))
+            uy = R[:, 1] / max(1e-6, float(np.linalg.norm(R[:, 1])))
+            uz = R[:, 2] / max(1e-6, float(np.linalg.norm(R[:, 2])))
+            return ux.astype(np.float32), uy.astype(np.float32), uz.astype(np.float32)
+        return (
+            np.array([1.0, 0.0, 0.0], dtype=np.float32),
+            np.array([0.0, 1.0, 0.0], dtype=np.float32),
+            np.array([0.0, 0.0, 1.0], dtype=np.float32),
+        )
+
+    def compute_world_scale(
+        self,
+        center: np.ndarray,
+        camera: FlyingCamera,
+        view_width: float,
+        view_height: float,
+        origin_x: float = 0.0,
+        origin_y: float = 0.0,
+    ) -> float:
+        """
+        Compute the world-space length needed for the gizmo handles to appear
+        at a constant screen pixel size regardless of camera zoom distance.
+        """
+        pts = np.vstack([center, center + camera.right])
+        screen_pts, _, valid = camera.project_points(
+            pts, view_width, view_height, origin_x, origin_y
+        )
+        if len(screen_pts) == 2 and valid[0] and valid[1]:
+            px_per_unit = float(np.linalg.norm(screen_pts[1] - screen_pts[0]))
+            if px_per_unit > 1e-4:
+                return float(self.size_px / px_per_unit)
+        # Fallback based on eye distance
+        dist = float(np.linalg.norm(center - camera.eye))
+        fov_rad = math.radians(camera.fov_degrees)
+        return float(max(5.0, dist * math.tan(fov_rad / 2.0) * (self.size_px / max(1.0, view_height * 0.5))))
+
+    def hit_test(
+        self,
+        screen_pos: Tuple[float, float],
+        target: MeshObject,
+        camera: FlyingCamera,
+        view_width: float,
+        view_height: float,
+        origin_x: float = 0.0,
+        origin_y: float = 0.0,
+        threshold_px: float = 12.0,
+    ) -> Optional[str]:
+        """
+        Determine if screen_pos is hovering over any gizmo handle.
+        Returns handle name or None.
+        """
+        if not self.enabled or self.mode == GizmoMode.NONE or target is None:
+            return None
+
+        center = target.position.copy().astype(np.float32)
+        world_len = self.compute_world_scale(center, camera, view_width, view_height, origin_x, origin_y)
+        ux, uy, uz = self.get_axes(target)
+
+        px, py = screen_pos
+        closest_handle = None
+        min_dist = float("inf")
+
+        def dist_to_segment(p: np.ndarray, a: np.ndarray, b: np.ndarray) -> float:
+            ab = b - a
+            ab_len_sq = float(np.dot(ab, ab))
+            if ab_len_sq < 1e-6:
+                return float(np.linalg.norm(p - a))
+            t = np.clip(np.dot(p - a, ab) / ab_len_sq, 0.0, 1.0)
+            proj = a + t * ab
+            return float(np.linalg.norm(p - proj))
+
+        if self.mode == GizmoMode.TRANSLATE:
+            # 1. Plane Quads (XY, XZ, YZ)
+            plane_dist = world_len * 0.35
+            for handle, (ax1, ax2) in [
+                ("xy", (ux, uy)),
+                ("xz", (ux, uz)),
+                ("yz", (uy, uz)),
+            ]:
+                poly_3d = np.array([
+                    center + ax1 * (plane_dist * 0.2) + ax2 * (plane_dist * 0.2),
+                    center + ax1 * plane_dist + ax2 * (plane_dist * 0.2),
+                    center + ax1 * plane_dist + ax2 * plane_dist,
+                    center + ax1 * (plane_dist * 0.2) + ax2 * plane_dist,
+                ], dtype=np.float32)
+                sc_poly, _, val = camera.project_points(poly_3d, view_width, view_height, origin_x, origin_y)
+                if np.all(val):
+                    c_pt = np.mean(sc_poly, axis=0)
+                    d = float(np.linalg.norm(np.array([px, py]) - c_pt))
+                    if d < min_dist and d <= threshold_px * 1.5:
+                        min_dist = d
+                        closest_handle = handle
+
+            # 2. Axis Arrows (X, Y, Z)
+            for handle, ax in [("x", ux), ("y", uy), ("z", uz)]:
+                p_end = center + ax * world_len
+                sc, _, val = camera.project_points(np.vstack([center, p_end]), view_width, view_height, origin_x, origin_y)
+                if np.all(val):
+                    d = dist_to_segment(np.array([px, py]), sc[0], sc[1])
+                    if d < min_dist and d <= threshold_px:
+                        min_dist = d
+                        closest_handle = handle
+
+        elif self.mode == GizmoMode.ROTATE:
+            # 3. Rotation Rings (yaw Z, pitch Y, roll X)
+            ring_r = world_len * 0.85
+            num_segs = 32
+            for handle, (ax1, ax2) in [
+                ("rot_z", (ux, uy)),
+                ("rot_y", (ux, uz)),
+                ("rot_x", (uy, uz)),
+            ]:
+                angles = np.linspace(0, 2 * math.pi, num_segs, endpoint=True)
+                ring_3d = np.array([
+                    center + (ax1 * math.cos(a) + ax2 * math.sin(a)) * ring_r
+                    for a in angles
+                ], dtype=np.float32)
+                sc_ring, _, val = camera.project_points(ring_3d, view_width, view_height, origin_x, origin_y)
+                if np.any(val):
+                    for i in range(len(sc_ring) - 1):
+                        if val[i] and val[i + 1]:
+                            d = dist_to_segment(np.array([px, py]), sc_ring[i], sc_ring[i + 1])
+                            if d < min_dist and d <= threshold_px:
+                                min_dist = d
+                                closest_handle = handle
+
+        elif self.mode == GizmoMode.SCALE:
+            # 4. Central uniform scale box
+            sc_c, _, val = camera.project_points(np.array([center]), view_width, view_height, origin_x, origin_y)
+            if val[0]:
+                d = float(np.linalg.norm(np.array([px, py]) - sc_c[0]))
+                if d <= threshold_px:
+                    return "scale_uniform"
+
+            # 5. Axis Scale handles
+            for handle, ax in [("scale_x", ux), ("scale_y", uy), ("scale_z", uz)]:
+                p_end = center + ax * world_len
+                sc, _, val = camera.project_points(np.vstack([center, p_end]), view_width, view_height, origin_x, origin_y)
+                if np.all(val):
+                    d = dist_to_segment(np.array([px, py]), sc[0], sc[1])
+                    if d < min_dist and d <= threshold_px:
+                        min_dist = d
+                        closest_handle = handle
+
+        return closest_handle
+
+    def on_mouse_down(
+        self,
+        screen_pos: Tuple[float, float],
+        target: MeshObject,
+        camera: FlyingCamera,
+        view_width: float,
+        view_height: float,
+        origin_x: float = 0.0,
+        origin_y: float = 0.0,
+    ) -> bool:
+        """
+        Handle mouse click on gizmo. Returns True if a gizmo handle was grabbed.
+        """
+        handle = self.hit_test(screen_pos, target, camera, view_width, view_height, origin_x, origin_y)
+        if handle is None:
+            self.active_handle = None
+            self.is_dragging = False
+            return False
+
+        self.active_handle = handle
+        self.is_dragging = True
+        self.drag_start_screen = screen_pos
+        self.initial_obj_pos = target.position.copy().astype(np.float32)
+        self.initial_obj_rot = target.rotation.copy().astype(np.float32)
+        self.initial_obj_scale = target.scale.copy().astype(np.float32)
+
+        ray_orig, ray_dir = camera.screen_point_to_ray(
+            screen_pos[0], screen_pos[1], view_width, view_height, origin_x, origin_y
+        )
+        center = self.initial_obj_pos
+        ux, uy, uz = self.get_axes(target)
+
+        # Record initial hit anchor
+        if handle in ("x", "y", "z"):
+            axis = ux if handle == "x" else (uy if handle == "y" else uz)
+            self.initial_hit_point = self._closest_point_on_axis(ray_orig, ray_dir, center, axis)
+        elif handle in ("xy", "xz", "yz"):
+            normal = uz if handle == "xy" else (uy if handle == "xz" else ux)
+            self.initial_hit_point = self._ray_plane_intersection(ray_orig, ray_dir, center, normal)
+        elif handle in ("rot_x", "rot_y", "rot_z"):
+            normal = ux if handle == "rot_x" else (uy if handle == "rot_y" else uz)
+            hit = self._ray_plane_intersection(ray_orig, ray_dir, center, normal)
+            if hit is not None:
+                ax1, ax2 = (uy, uz) if handle == "rot_x" else ((ux, uz) if handle == "rot_y" else (ux, uy))
+                rel = hit - center
+                self.initial_angle = math.atan2(float(np.dot(rel, ax2)), float(np.dot(rel, ax1)))
+
+        return True
+
+    def on_mouse_drag(
+        self,
+        screen_pos: Tuple[float, float],
+        target: MeshObject,
+        camera: FlyingCamera,
+        view_width: float,
+        view_height: float,
+        origin_x: float = 0.0,
+        origin_y: float = 0.0,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Handle mouse dragging on active handle. Mutates target object transforms in real time.
+        Returns dictionary with delta feedback or None.
+        """
+        if not self.is_dragging or self.active_handle is None or target is None:
+            return None
+
+        ray_orig, ray_dir = camera.screen_point_to_ray(
+            screen_pos[0], screen_pos[1], view_width, view_height, origin_x, origin_y
+        )
+        center = self.initial_obj_pos
+        ux, uy, uz = self.get_axes(target)
+        handle = self.active_handle
+
+        feedback: Dict[str, Any] = {"handle": handle, "mode": self.mode.value}
+
+        # ---------------- 1. TRANSLATION ----------------
+        if self.mode == GizmoMode.TRANSLATE:
+            if handle in ("x", "y", "z"):
+                axis = ux if handle == "x" else (uy if handle == "y" else uz)
+                curr_pt = self._closest_point_on_axis(ray_orig, ray_dir, center, axis)
+                if curr_pt is not None and self.initial_hit_point is not None:
+                    delta_scalar = float(np.dot(curr_pt - self.initial_hit_point, axis))
+                    if self.snap_enabled and self.snap_step_translate > 0:
+                        delta_scalar = round(delta_scalar / self.snap_step_translate) * self.snap_step_translate
+                    new_pos = self.initial_obj_pos + axis * delta_scalar
+                    target.position = new_pos
+                    feedback.update({"delta": delta_scalar, "position": [float(x) for x in new_pos]})
+
+            elif handle in ("xy", "xz", "yz"):
+                normal = uz if handle == "xy" else (uy if handle == "xz" else ux)
+                curr_pt = self._ray_plane_intersection(ray_orig, ray_dir, center, normal)
+                if curr_pt is not None and self.initial_hit_point is not None:
+                    delta_vec = curr_pt - self.initial_hit_point
+                    if self.snap_enabled and self.snap_step_translate > 0:
+                        delta_vec = np.round(delta_vec / self.snap_step_translate) * self.snap_step_translate
+                    new_pos = self.initial_obj_pos + delta_vec
+                    target.position = new_pos
+                    feedback.update({"delta": delta_vec.tolist(), "position": [float(x) for x in new_pos]})
+
+        # ---------------- 2. ROTATION ----------------
+        elif self.mode == GizmoMode.ROTATE:
+            if handle in ("rot_x", "rot_y", "rot_z"):
+                normal = ux if handle == "rot_x" else (uy if handle == "rot_y" else uz)
+                curr_pt = self._ray_plane_intersection(ray_orig, ray_dir, center, normal)
+                if curr_pt is not None:
+                    ax1, ax2 = (uy, uz) if handle == "rot_x" else ((ux, uz) if handle == "rot_y" else (ux, uy))
+                    rel = curr_pt - center
+                    curr_angle = math.atan2(float(np.dot(rel, ax2)), float(np.dot(rel, ax1)))
+                    d_angle_deg = math.degrees(curr_angle - self.initial_angle)
+
+                    if self.snap_enabled and self.snap_step_rotate > 0:
+                        d_angle_deg = round(d_angle_deg / self.snap_step_rotate) * self.snap_step_rotate
+
+                    new_rot = self.initial_obj_rot.copy()
+                    axis_idx = 0 if handle == "rot_x" else (1 if handle == "rot_y" else 2)
+                    new_rot[axis_idx] = (self.initial_obj_rot[axis_idx] + d_angle_deg) % 360.0
+                    target.rotation = new_rot
+                    feedback.update({"delta_deg": d_angle_deg, "rotation": [float(r) for r in new_rot]})
+
+        # ---------------- 3. SCALE ----------------
+        elif self.mode == GizmoMode.SCALE:
+            if handle == "scale_uniform":
+                if self.drag_start_screen is not None:
+                    dy = float(self.drag_start_screen[1] - screen_pos[1])
+                    factor = max(0.01, 1.0 + dy * 0.01)
+                    if self.snap_enabled and self.snap_step_scale > 0:
+                        factor = max(0.01, round(factor / self.snap_step_scale) * self.snap_step_scale)
+                    new_scale = self.initial_obj_scale * factor
+                    target.scale = new_scale
+                    feedback.update({"factor": factor, "scale": [float(s) for s in new_scale]})
+            elif handle in ("scale_x", "scale_y", "scale_z"):
+                axis = ux if handle == "scale_x" else (uy if handle == "scale_y" else uz)
+                curr_pt = self._closest_point_on_axis(ray_orig, ray_dir, center, axis)
+                if curr_pt is not None and self.initial_hit_point is not None:
+                    proj = float(np.dot(curr_pt - center, axis))
+                    orig_proj = float(np.dot(self.initial_hit_point - center, axis))
+                    if abs(orig_proj) > 1e-4:
+                        factor = max(0.01, proj / orig_proj)
+                        if self.snap_enabled and self.snap_step_scale > 0:
+                            factor = max(0.01, round(factor / self.snap_step_scale) * self.snap_step_scale)
+                        axis_idx = 0 if handle == "scale_x" else (1 if handle == "scale_y" else 2)
+                        new_scale = self.initial_obj_scale.copy()
+                        new_scale[axis_idx] = max(0.01, self.initial_obj_scale[axis_idx] * factor)
+                        target.scale = new_scale
+                        feedback.update({"axis": handle, "factor": factor, "scale": [float(s) for s in new_scale]})
+
+        return feedback
+
+    def on_mouse_up(self) -> None:
+        """Release active dragging constraint."""
+        self.is_dragging = False
+        self.active_handle = None
+        self.drag_start_screen = None
+        self.initial_hit_point = None
+
+    def render(
+        self,
+        target: Optional[MeshObject],
+        camera: FlyingCamera,
+        view_width: float,
+        view_height: float,
+        drawlist_tag: str,
+        origin_x: float = 0.0,
+        origin_y: float = 0.0,
+    ) -> None:
+        """
+        Draw interactive 3D gizmo on DearPyGui viewport drawlist.
+        """
+        if not self.enabled or self.mode == GizmoMode.NONE or target is None:
+            return
+
+        center = target.position.copy().astype(np.float32)
+        world_len = self.compute_world_scale(center, camera, view_width, view_height, origin_x, origin_y)
+        ux, uy, uz = self.get_axes(target)
+
+        def get_color(handle_name: str, base_color: Tuple[int, int, int, int]) -> Tuple[int, int, int, int]:
+            if self.active_handle == handle_name:
+                return self.color_active
+            if self.hover_handle == handle_name:
+                return self.color_hover
+            return base_color
+
+        # ---------------- RENDER TRANSLATE GIZMO ----------------
+        if self.mode == GizmoMode.TRANSLATE:
+            # 1. Plane Quads (XY, XZ, YZ)
+            plane_dist = world_len * 0.35
+            for handle, (ax1, ax2), col in [
+                ("xy", (ux, uy), (50, 140, 255, 90)),
+                ("xz", (ux, uz), (65, 215, 80, 90)),
+                ("yz", (uy, uz), (235, 65, 65, 90)),
+            ]:
+                poly_3d = np.array([
+                    center + ax1 * (plane_dist * 0.2) + ax2 * (plane_dist * 0.2),
+                    center + ax1 * plane_dist + ax2 * (plane_dist * 0.2),
+                    center + ax1 * plane_dist + ax2 * plane_dist,
+                    center + ax1 * (plane_dist * 0.2) + ax2 * plane_dist,
+                ], dtype=np.float32)
+                sc_poly, _, val = camera.project_points(poly_3d, view_width, view_height, origin_x, origin_y)
+                if np.all(val):
+                    c = get_color(handle, col)
+                    fill_c = (c[0], c[1], c[2], 120 if c == self.color_hover or c == self.color_active else 65)
+                    dpg.draw_polygon(
+                        [tuple(pt) for pt in sc_poly],
+                        color=c,
+                        fill=fill_c,
+                        thickness=1.5,
+                        parent=drawlist_tag
+                    )
+
+            # 2. Axis Arrows (X, Y, Z)
+            for handle, ax, col in [
+                ("x", ux, self.color_x),
+                ("y", uy, self.color_y),
+                ("z", uz, self.color_z),
+            ]:
+                p_end = center + ax * world_len
+                sc, _, val = camera.project_points(np.vstack([center, p_end]), view_width, view_height, origin_x, origin_y)
+                if np.all(val):
+                    c = get_color(handle, col)
+                    thick = 3.0 if (handle in (self.hover_handle, self.active_handle)) else 2.0
+                    dpg.draw_line(sc[0], sc[1], color=c, thickness=thick, parent=drawlist_tag)
+                    # Arrow head
+                    dpg.draw_circle(sc[1], radius=thick * 2.2, color=c, fill=c, parent=drawlist_tag)
+
+        # ---------------- RENDER ROTATE GIZMO ----------------
+        elif self.mode == GizmoMode.ROTATE:
+            ring_r = world_len * 0.85
+            num_segs = 36
+            for handle, (ax1, ax2), col in [
+                ("rot_z", (ux, uy), self.color_z),
+                ("rot_y", (ux, uz), self.color_y),
+                ("rot_x", (uy, uz), self.color_x),
+            ]:
+                angles = np.linspace(0, 2 * math.pi, num_segs, endpoint=True)
+                ring_3d = np.array([
+                    center + (ax1 * math.cos(a) + ax2 * math.sin(a)) * ring_r
+                    for a in angles
+                ], dtype=np.float32)
+                sc_ring, _, val = camera.project_points(ring_3d, view_width, view_height, origin_x, origin_y)
+                c = get_color(handle, col)
+                thick = 3.0 if (handle in (self.hover_handle, self.active_handle)) else 1.8
+                for i in range(len(sc_ring) - 1):
+                    if val[i] and val[i + 1]:
+                        dpg.draw_line(sc_ring[i], sc_ring[i + 1], color=c, thickness=thick, parent=drawlist_tag)
+
+        # ---------------- RENDER SCALE GIZMO ----------------
+        elif self.mode == GizmoMode.SCALE:
+            # 1. Central uniform box
+            sc_c, _, val = camera.project_points(np.array([center]), view_width, view_height, origin_x, origin_y)
+            if val[0]:
+                c = get_color("scale_uniform", self.color_center)
+                sz = 8.0
+                dpg.draw_rectangle(
+                    (sc_c[0][0] - sz / 2, sc_c[0][1] - sz / 2),
+                    (sc_c[0][0] + sz / 2, sc_c[0][1] + sz / 2),
+                    color=c, fill=c, parent=drawlist_tag
+                )
+
+            # 2. Axis Scale Handles
+            for handle, ax, col in [
+                ("scale_x", ux, self.color_x),
+                ("scale_y", uy, self.color_y),
+                ("scale_z", uz, self.color_z),
+            ]:
+                p_end = center + ax * world_len
+                sc, _, val = camera.project_points(np.vstack([center, p_end]), view_width, view_height, origin_x, origin_y)
+                if np.all(val):
+                    c = get_color(handle, col)
+                    thick = 2.5 if (handle in (self.hover_handle, self.active_handle)) else 1.8
+                    dpg.draw_line(sc[0], sc[1], color=c, thickness=thick, parent=drawlist_tag)
+                    sz = 6.0
+                    dpg.draw_rectangle(
+                        (sc[1][0] - sz / 2, sc[1][1] - sz / 2),
+                        (sc[1][0] + sz / 2, sc[1][1] + sz / 2),
+                        color=c, fill=c, parent=drawlist_tag
+                    )
+
+    # ---------------- GEOMETRIC HELPER MATH ----------------
+    @staticmethod
+    def _closest_point_on_axis(
+        ray_origin: np.ndarray,
+        ray_dir: np.ndarray,
+        axis_pt: np.ndarray,
+        axis_dir: np.ndarray,
+    ) -> Optional[np.ndarray]:
+        """Find the point on the axis line closest to the camera ray."""
+        w0 = ray_origin - axis_pt
+        b = float(np.dot(ray_dir, axis_dir))
+        d = float(np.dot(ray_dir, w0))
+        e = float(np.dot(axis_dir, w0))
+        denom = 1.0 - b * b
+        if denom < 1e-6:
+            t = -e
+        else:
+            t = (e - b * d) / denom
+        return axis_pt + axis_dir * t
+
+    @staticmethod
+    def _ray_plane_intersection(
+        ray_origin: np.ndarray,
+        ray_dir: np.ndarray,
+        plane_pt: np.ndarray,
+        plane_normal: np.ndarray,
+    ) -> Optional[np.ndarray]:
+        """Find intersection of ray with plane."""
+        denom = float(np.dot(ray_dir, plane_normal))
+        if abs(denom) < 1e-6:
+            return None
+        t = float(np.dot(plane_pt - ray_origin, plane_normal)) / denom
+        if t <= 0.0:
+            return None
+        return ray_origin + ray_dir * t
+
