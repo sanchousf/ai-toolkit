@@ -1,10 +1,10 @@
 """
-Final Push Test Suite: targeted edge-case coverage for:
-- core/modeling/operations.py
-- core/modeling/features.py
-- core/geometry/object.py
-- core/rendering/gl_preview.py
-- core/modeling/remesh.py
+Boundary Conditions & Defensive Fallback Test Suite:
+Exhaustive verification of mathematical boundary conditions, zero-norm singularities,
+degenerate geometries, fallback error handling, and robust exception recovery across:
+- core/modeling (operations, features, remesh, engineering, modifiers, assembly)
+- core/geometry & primitives (object, polyline, text, primitives, stl_helper)
+- core/rendering & spatial (camera, grid, measure, exporter, gl_preview, raycast, sdf)
 All tests execute strictly headless without OpenGL contexts or GUI windows.
 """
 
