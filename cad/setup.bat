@@ -86,7 +86,7 @@ if errorlevel 1 (
 )
 
 echo.
-echo [4/5] Installing Python libraries from requirements.txt...
+echo [4/5] Installing application runtime libraries from requirements.txt...
 "%VENV_PYTHON%" -m pip install --progress-bar on -r "%REQUIREMENTS_FILE%"
 if errorlevel 1 (
     echo ERROR: Library installation failed.
@@ -94,8 +94,8 @@ if errorlevel 1 (
 )
 
 echo.
-echo [5/5] Verifying libraries needed by test.py...
-"%VENV_PYTHON%" -c "import dearpygui.dearpygui, numpy; print('Required libraries are ready.')"
+echo [5/5] Verifying application libraries...
+"%VENV_PYTHON%" -c "import dearpygui.dearpygui, numpy, manifold3d, shapely; print('Application libraries are ready.')"
 if errorlevel 1 (
     echo ERROR: Verification failed.
     goto :failed
@@ -104,7 +104,9 @@ if errorlevel 1 (
 echo.
 echo Setup complete.
 echo Run the application with:
-echo   ./run.bat
+echo   .\run.bat
+echo.
+echo Note: To install testing and development tools, run setup_dev.bat
 exit /b 0
 
 :failed
