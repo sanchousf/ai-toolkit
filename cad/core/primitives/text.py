@@ -538,7 +538,7 @@ class TextObject(MeshObject):
 
         if simplify and len(verts) > 0 and len(faces) > 0:
             try:
-                from .remesh import MeshSimplifier
+                from ..modeling.remesh import MeshSimplifier
                 s = simplifier if simplifier is not None else MeshSimplifier()
                 verts, faces = s.simplify(verts, faces)
             except Exception:

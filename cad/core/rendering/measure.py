@@ -189,11 +189,11 @@ class MeasurementTool:
         if hit is None:
             return False
 
-        hit_point = hit.hit_point
+        hit_dist, hit_point, hit_obj = hit
 
         # Optional: Snap to nearest vertex on the hit mesh if within screen pixel threshold
-        if self.snap_to_vertices and hit.obj is not None:
-            verts = hit.obj.get_vertices(hit.world_transform)
+        if self.snap_to_vertices and hit_obj is not None:
+            verts = hit_obj.get_vertices()
             if len(verts) > 0:
                 sc_verts, _, valid = camera.project_points(
                     verts, view_width, view_height, origin_x, origin_y

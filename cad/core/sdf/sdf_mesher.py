@@ -179,11 +179,17 @@ class SDFMesher:
             return empty_verts, empty_faces, empty_normals, empty_normals
 
         if HAS_SKIMAGE:
-            verts, faces, _, _ = _skimage_marching_cubes(
-                scalar_values, level=iso_level, spacing=spacing
-            )
-            verts = (verts + min_p).astype(np.float32)
-            faces = faces.astype(np.int32)
+            try:
+                verts, faces, _, _ = _skimage_marching_cubes(
+                    scalar_values, level=iso_level, spacing=spacing
+                )
+                verts = (verts + min_p).astype(np.float32)
+                faces = faces.astype(np.int32)
+            except (RuntimeError, ValueError):
+                empty_verts = np.empty((0, 3), dtype=np.float32)
+                empty_faces = np.empty((0, 3), dtype=np.int32)
+                empty_normals = np.empty((0, 3), dtype=np.float32)
+                return empty_verts, empty_faces, empty_normals, empty_normals
         else:
             verts, faces = self._fallback_marching_cubes(scalar_values, min_p, spacing, iso_level)
 

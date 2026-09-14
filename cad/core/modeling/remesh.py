@@ -497,8 +497,8 @@ class MeshSimplifier:
 
     def __getattr__(self, name: str) -> Any:
         """Delegate any unhandled attributes or internal geometric helpers to CustomMeshSimplifier."""
-        if hasattr(self, "_custom"):
-            return getattr(self._custom, name)
+        if "_custom" in self.__dict__:
+            return getattr(self.__dict__["_custom"], name)
         raise AttributeError(f"'{type(self).__name__}' object has no attribute '{name}'")
 
     @staticmethod

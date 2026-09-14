@@ -1,0 +1,510 @@
+"""
+Comprehensive Coverage Tests for CAD Exporter, 3D Printability Analyzer,
+CollabBridge Live REST API, and Progress Manager.
+Covers:
+  - core.io.exporter (CADExporter supported_formats, export 3D/2D, export_to_bytes, _to_trimesh, _export_2d)
+  - core.analysis.printability (PrinterBedSpec, PrintabilityReport, analyze_printability, find_optimal_print_orientation)
+  - core.bridge.bridge (_json_serializable, CollabBridge lifecycle, state management, HTTP REST endpoints, CLI client & main)
+  - core.common.progress (ProgressManager, ItemCountColumn, TaskMessageColumn, track generator, callback dispatch)
+"""
+
+from __future__ import annotations
+import sys
+import os
+import json
+import time
+import tempfile
+import urllib.request
+import urllib.parse
+import urllib.error
+from pathlib import Path
+from unittest.mock import patch, MagicMock
+
+import numpy as np
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from core.geometry.object import MeshObject, ObjectGroup, CADPart
+from core.primitives.primitives import BoxModel, SphereModel
+from core.modeling.sketch import Sketch2D
+from core.io.exporter import CADExporter
+from core.analysis.printability import (
+    PrinterBedSpec,
+    PrintabilityReport,
+    analyze_printability,
+    find_optimal_print_orientation,
+    PRINTER_PRESETS,
+)
+from core.bridge.bridge import (
+    CollabBridge,
+    _json_serializable,
+    query_status,
+    send_command,
+    query_object,
+    main as bridge_main,
+)
+from core.common.progress import (
+    ProgressManager,
+    ItemCountColumn,
+    TaskMessageColumn,
+    HAS_RICH,
+)
+
+
+# ==============================================================================
+# 1. Tests for CADExporter
+# ==============================================================================
+
+class TestCADExporter:
+    def test_supported_formats(self):
+        fmts = CADExporter.supported_formats()
+        for expected in ("stl", "obj", "ply", "glb", "dxf", "svg"):
+            assert expected in fmts
+
+    def test_export_3d_formats_and_bytes(self):
+        box = BoxModel(length=10.0, width=10.0, height=10.0)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # 1. STL Binary
+            p_stl = CADExporter.export(box, Path(tmpdir) / "box.stl")
+            assert p_stl.exists()
+            assert p_stl.stat().st_size > 0
+
+            # 2. STL ASCII
+            p_stla = CADExporter.export(box, Path(tmpdir) / "box_ascii.stl", ascii=True)
+            assert p_stla.exists()
+            assert p_stla.stat().st_size > 0
+
+            # 3. OBJ
+            p_obj = CADExporter.export(box, Path(tmpdir) / "box.obj")
+            assert p_obj.exists()
+            assert p_obj.stat().st_size > 0
+
+            # 4. PLY
+            p_ply = CADExporter.export(box, Path(tmpdir) / "box.ply")
+            assert p_ply.exists()
+            assert p_ply.stat().st_size > 0
+
+            # 5. GLB
+            p_glb = CADExporter.export(box, Path(tmpdir) / "box.glb")
+            assert p_glb.exists()
+            assert p_glb.stat().st_size > 0
+
+            # 6. ObjectGroup Export (concatenate children)
+            s = SphereModel(radius=4.0, rings=6, sectors=6)
+            grp = ObjectGroup("MergedGroup", objects=[box, s])
+            p_grp = CADExporter.export(grp, Path(tmpdir) / "group.obj")
+            assert p_grp.exists()
+
+        # In-memory bytes export
+        b_stl = CADExporter.export_to_bytes(box, "stl")
+        assert len(b_stl) > 0
+        b_stla = CADExporter.export_to_bytes(box, "stl", ascii=True)
+        assert len(b_stla) > 0
+        b_obj = CADExporter.export_to_bytes(box, "obj")
+        assert len(b_obj) > 0
+        b_ply = CADExporter.export_to_bytes(box, "ply")
+        assert len(b_ply) > 0
+        b_glb = CADExporter.export_to_bytes(box, "glb")
+        assert len(b_glb) > 0
+
+        from shapely.geometry import box as sg_box
+        sketch = Sketch2D(geometry=sg_box(0, 0, 10, 10))
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            p_dxf = CADExporter.export(sketch, Path(tmpdir) / "sketch.dxf")
+            assert p_dxf.exists()
+            assert p_dxf.stat().st_size > 0
+
+            p_svg = CADExporter.export(sketch, Path(tmpdir) / "sketch.svg")
+            assert p_svg.exists()
+
+            # 3D model cross-section sliced to DXF
+            box = BoxModel(length=20.0, width=20.0, height=20.0)
+            box.translate(0.0, 0.0, -10.0) # Straddles Z=0
+            p_slice = CADExporter.export(box, Path(tmpdir) / "slice.dxf", slice_z=0.0)
+            assert p_slice.exists()
+
+            # 3D model missing slice plane (Z=100.0) -> empty fallback path
+            p_miss = CADExporter.export(box, Path(tmpdir) / "slice_empty.dxf", slice_z=100.0)
+            assert p_miss.exists()
+
+        # In-memory bytes export
+        b_dxf = CADExporter.export_to_bytes(sketch, "dxf")
+        assert len(b_dxf) > 0
+        b_svg = CADExporter.export_to_bytes(sketch, "svg")
+        assert len(b_svg) > 0
+
+    def test_export_edge_cases(self):
+        """Test empty mesh, empty group, direct Trimesh passthrough, and BytesIO export streams."""
+        import io
+        import trimesh
+
+        # 1. Empty mesh export
+        empty = MeshObject("Empty")
+        empty._mesh_cached = True
+        empty._vertices = np.empty((0, 3), dtype=np.float32)
+        empty._faces = np.empty((0, 3), dtype=np.int32)
+        tm_empty = CADExporter._to_trimesh(empty)
+        assert len(tm_empty.vertices) == 0
+
+        # 2. Empty group export
+        grp_empty = ObjectGroup("EmptyGroup")
+        tm_grp_empty = CADExporter._to_trimesh(grp_empty)
+        assert len(tm_grp_empty.vertices) == 0
+
+        # 3. Direct Trimesh passthrough
+        box_tm = trimesh.creation.box((10, 10, 10))
+        assert CADExporter._to_trimesh(box_tm) is box_tm
+
+        # 4. export_to_bytes with stream-like objects (getvalue & read)
+        with patch.object(trimesh.Trimesh, "export") as mock_exp:
+            mock_exp.return_value = io.BytesIO(b"custom_bytes_data")
+            b1 = CADExporter.export_to_bytes(box_tm, "custom")
+            assert b1 == b"custom_bytes_data"
+
+            class ReadStream:
+                def read(self):
+                    return b"stream_bytes_data"
+
+            mock_exp.return_value = ReadStream()
+            b2 = CADExporter.export_to_bytes(box_tm, "custom_stream")
+            assert b2 == b"stream_bytes_data"
+
+
+# ==============================================================================
+# 2. Tests for 3D Printability Analyzer
+# ==============================================================================
+
+class TestPrintability:
+    def test_printer_bed_spec(self):
+        # Rectangular bed
+        bed_rect = PrinterBedSpec("RectBed", 200.0, 200.0, 200.0, shape="rect")
+        assert bed_rect.dimensions == (200.0, 200.0, 200.0)
+        assert bed_rect.fits((150.0, 150.0, 150.0))
+        assert not bed_rect.fits((250.0, 150.0, 150.0))
+        assert not bed_rect.fits((150.0, 150.0, 250.0))
+
+        # Round bed
+        bed_round = PrinterBedSpec("DeltaRound", 200.0, 200.0, 200.0, shape="round")
+        assert bed_round.fits((50.0, 50.0, 100.0))
+        assert not bed_round.fits((190.0, 190.0, 100.0)) # Diagonal exceeds diameter
+
+        # from_name_or_dimensions
+        assert PrinterBedSpec.from_name_or_dimensions(bed_rect) is bed_rect
+        assert PrinterBedSpec.from_name_or_dimensions((300, 300, 400)).size_z == 400.0
+        assert "Bambu" in PrinterBedSpec.from_name_or_dimensions("bambu").name
+        assert "Mini" in PrinterBedSpec.from_name_or_dimensions("prusa mini").name
+        assert "Prusa" in PrinterBedSpec.from_name_or_dimensions("prusa").name
+        assert "Ender" in PrinterBedSpec.from_name_or_dimensions("ender").name
+        assert "Voron" in PrinterBedSpec.from_name_or_dimensions("voron").name
+        assert PrinterBedSpec.from_name_or_dimensions("220x220x250").size_y == 220.0
+        assert PrinterBedSpec.from_name_or_dimensions("unknown_printer").size_x == 256.0
+
+    def test_analyze_printability_empty_mesh(self):
+        dummy = MeshObject("EmptyMesh")
+        dummy._mesh_cached = True
+        dummy._vertices = np.empty((0, 3), dtype=np.float32)
+        dummy._faces = np.empty((0, 3), dtype=np.int32)
+
+        report = analyze_printability(dummy)
+        assert not report.is_printable
+        assert not report.is_watertight
+        assert "0 vertices" in report.warnings[0]
+        assert "=== 3D Printability Diagnostics:" in report.summary_text()
+        assert "warnings" in report.to_dict()
+
+    def test_analyze_printability_solid_box(self):
+        box = BoxModel(length=30.0, width=30.0, height=30.0)
+        report = analyze_printability(box, bed_spec="bambu", max_overhang_angle_deg=45.0)
+
+        assert report.is_watertight
+        assert report.fits_bed
+        assert report.total_surface_area_mm2 > 0
+        assert report.bed_contact_area_mm2 > 0 # Bottom face rests on Z=0
+        assert report.dimensions_mm[0] >= 29.0
+        d = report.to_dict()
+        assert d["part_name"] == box.name
+        assert d["is_printable"] is True
+
+    def test_analyze_printability_exceeds_bed_and_overhangs(self):
+        # Oversized box exceeding 256mm
+        huge_box = BoxModel(length=300.0, width=300.0, height=300.0)
+        report = analyze_printability(huge_box, bed_spec="bambu")
+        assert not report.fits_bed
+        assert not report.is_printable
+        assert any("exceed build bed limits" in w for w in report.warnings)
+
+        # Sphere has downward overhangs
+        sphere = SphereModel(radius=15.0, rings=8, sectors=8)
+        rep_sphere = analyze_printability(sphere, max_overhang_angle_deg=45.0)
+        assert rep_sphere.overhang_area_mm2 >= 0.0
+
+    def test_find_optimal_print_orientation(self):
+        # Empty mesh fallback
+        dummy = MeshObject("EmptyPart")
+        dummy._mesh_cached = True
+        dummy._vertices = np.empty((0, 3), dtype=np.float32)
+        dummy._faces = np.empty((0, 3), dtype=np.int32)
+        rot_empty, part_empty, rep_empty = find_optimal_print_orientation(dummy)
+        assert np.allclose(rot_empty, np.eye(3))
+
+        # Solid box
+        box = BoxModel(length=10.0, width=20.0, height=50.0)
+        rot, oriented_part, report = find_optimal_print_orientation(box, bed_spec="bambu")
+        assert rot.shape == (3, 3)
+        assert isinstance(oriented_part, CADPart)
+        assert oriented_part.vertex_count > 0
+        assert report.fits_bed
+
+
+# ==============================================================================
+# 3. Tests for CollabBridge & REST API
+# ==============================================================================
+
+class TestCollabBridge:
+    def test_json_serializable(self):
+        assert _json_serializable(np.array([1, 2, 3])) == [1, 2, 3]
+        assert _json_serializable((1, "a")) == [1, "a"]
+        assert _json_serializable({"k": np.float32(2.5)}) == {"k": 2.5}
+        assert _json_serializable(None) is None
+        assert _json_serializable(True) is True
+
+    def test_bridge_lifecycle_and_state(self):
+        bridge = CollabBridge(port=18765)
+        assert bridge.start()
+        assert bridge.start() # Idempotent
+
+        try:
+            # Update scene and objects
+            box = BoxModel(length=20.0, width=20.0, height=20.0, name="TargetBox")
+            mock_app = MagicMock()
+            mock_app.active_scene.get_model.return_value = box
+            bridge.app = mock_app
+            bridge.update_scene("SceneTest", file_path="scenes/test.py", available_scenes=["SceneTest", "SceneOther"], model=box)
+            bridge.update_selection(box, name="TargetBox", info={"name": "TargetBox", "type": "BoxModel"})
+            bridge.record_tweak("TargetBox", "length", 25.0)
+            bridge.update_status_message("Ready")
+
+            snapshot = bridge.get_snapshot()
+            assert snapshot["active_scene"] == "SceneTest"
+            assert snapshot["selected_object"]["name"] == "TargetBox"
+            assert snapshot["ui_tweaks"]["TargetBox"]["length"] == 25.0
+            assert snapshot["status_message"] == "Ready"
+
+            # Object query
+            obj_info = bridge.get_object_info("TargetBox")
+            assert obj_info is not None
+            assert obj_info["name"] == "TargetBox"
+
+            # Substring match
+            obj_sub = bridge.get_object_info("target")
+            assert obj_sub is not None
+
+            # Nonexistent object
+            assert bridge.get_object_info("NonExistentXYZ") is None
+
+            # Clear tweaks & selection
+            bridge.clear_tweaks()
+            assert bridge.get_snapshot()["ui_tweaks"] == {}
+            bridge.update_selection(None, "")
+            assert bridge.get_snapshot()["selected_object"] is None
+
+        finally:
+            bridge.stop()
+
+    def test_bridge_http_endpoints_and_client(self):
+        # Spin up bridge on test port
+        bridge = CollabBridge(port=18766)
+        box = BoxModel(length=15.0, width=15.0, height=15.0, name="ActiveBox")
+        bridge.update_scene("Scene1", None, ["Scene1"], model=box)
+        bridge.update_selection(box, "ActiveBox", {"name": "ActiveBox", "type": "BoxModel"})
+        assert bridge.start()
+        port = bridge.port
+
+        try:
+            # 1. GET /status via client
+            st = query_status(port)
+            assert st["active_scene"] == "Scene1"
+
+            # 2. GET /scenes, /selected, /tweaks, /objects, /drawings, /measurements, /tools, /assembly/status
+            for ep in ("scenes", "selected", "tweaks", "objects", "drawings", "measurements", "tools", "assembly/status"):
+                url = f"http://127.0.0.1:{port}/{ep}"
+                with urllib.request.urlopen(url) as resp:
+                    assert resp.status == 200
+
+            # 3. GET /object query
+            obj_res = query_object("ActiveBox", port=port)
+            assert obj_res["status"] == "ok"
+
+            # Missing name on /object -> 400
+            req_bad = urllib.request.Request(f"http://127.0.0.1:{port}/object")
+            with pytest.raises(urllib.error.HTTPError) as exc_info:
+                urllib.request.urlopen(req_bad)
+            assert exc_info.value.code == 400
+
+            # Nonexistent object on /object -> 404
+            req_404 = urllib.request.Request(f"http://127.0.0.1:{port}/object?name=Ghost")
+            with pytest.raises(urllib.error.HTTPError) as exc_info:
+                urllib.request.urlopen(req_404)
+            assert exc_info.value.code == 404
+
+            # 4. GET /analysis/print_check
+            # Mock get_active_model on bridge
+            bridge.get_active_model = lambda: box
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/analysis/print_check") as resp:
+                assert resp.status == 200
+
+            # 5. OPTIONS request
+            req_opt = urllib.request.Request(f"http://127.0.0.1:{port}/status", method="OPTIONS")
+            with urllib.request.urlopen(req_opt) as resp:
+                assert resp.status == 204
+
+            # 6. POST commands via send_command
+            assert send_command("scene", {"scene": "Scene1"}, port=port)["status"] == "queued"
+            assert send_command("select", {"name": "ActiveBox"}, port=port)["status"] == "queued"
+            assert send_command("deselect", {}, port=port)["status"] == "queued"
+            assert send_command("reload", {"force": True}, port=port)["status"] == "queued"
+            assert send_command("camera", {"action": "fit"}, port=port)["status"] == "queued"
+            assert send_command("drawings/clear", {}, port=port)["status"] == "queued"
+            assert send_command("gizmo/mode", {"mode": "translate"}, port=port)["status"] == "queued"
+            assert send_command("object/translate", {"name": "ActiveBox", "delta": [1, 2, 3]}, port=port)["status"] == "queued"
+            assert send_command("object/rotate", {"name": "ActiveBox", "delta": [0, 90, 0]}, port=port)["status"] == "queued"
+            assert send_command("object/scale", {"name": "ActiveBox", "factor": 1.5}, port=port)["status"] == "queued"
+            assert send_command("measure", {"point1": [0,0,0], "point2": [3,4,0]}, port=port)["distance_mm"] == 5.0
+            assert send_command("measure", {"action": "clear"}, port=port)["status"] == "queued"
+            assert send_command("scratchpad/to_solid", {"stroke_index": 0}, port=port)["status"] == "queued"
+            assert send_command("scratchpad/to_polyline", {"stroke_index": 0}, port=port)["status"] == "queued"
+            assert send_command("assembly/explode", {"ratio": 0.5}, port=port)["status"] == "queued"
+            assert send_command("analysis/auto_orient", {"bed_spec": "bambu"}, port=port)["status"] == "queued"
+            assert send_command("export", {"file_path": "test.stl"}, port=port)["status"] == "queued"
+            assert send_command("get_object", {"name": "ActiveBox"}, port=port)["status"] == "ok"
+
+            # 7. Action Queue Processing
+            assert bridge._action_queue.qsize() >= 10
+
+            # Mock mock app to process actions
+            mock_app = MagicMock()
+            mock_app.scene_names = ["Scene1"]
+            mock_app.active_scene = MagicMock()
+            mock_app.active_scene.get_model.return_value = box
+            bridge.app = mock_app
+            executed = bridge.process_pending_actions()
+            assert len(executed) >= 1
+
+        finally:
+            bridge.stop()
+
+    def test_bridge_cli_main(self):
+        # Mock query_status, send_command, query_object
+        with patch("core.bridge.bridge.query_status", return_value={"active_scene": "Demo", "available_scenes": ["Demo"]}):
+            with patch("sys.argv", ["bridge.py", "status", "--port", "8765"]):
+                bridge_main()
+            with patch("sys.argv", ["bridge.py", "scenes", "--port", "8765"]):
+                bridge_main()
+            with patch("sys.argv", ["bridge.py", "selected", "--port", "8765"]):
+                bridge_main()
+            with patch("sys.argv", ["bridge.py", "tweaks", "--port", "8765"]):
+                bridge_main()
+
+        with patch("core.bridge.bridge.send_command", return_value={"status": "queued"}):
+            with patch("sys.argv", ["bridge.py", "select", "Box"]):
+                bridge_main()
+            with patch("sys.argv", ["bridge.py", "deselect"]):
+                bridge_main()
+            with patch("sys.argv", ["bridge.py", "scene", "Demo"]):
+                bridge_main()
+            with patch("sys.argv", ["bridge.py", "reload"]):
+                bridge_main()
+            with patch("sys.argv", ["bridge.py", "camera", "fit"]):
+                bridge_main()
+            with patch("sys.argv", ["bridge.py", "drawings", "clear"]):
+                bridge_main()
+
+        with patch("core.bridge.bridge.query_object", return_value={"status": "ok", "object": {"name": "Box", "type": "BoxModel"}}):
+            with patch("sys.argv", ["bridge.py", "inspect", "Box"]):
+                bridge_main()
+
+
+# ==============================================================================
+# 4. Tests for ProgressManager
+# ==============================================================================
+
+class TestProgressManager:
+    def test_progress_columns(self):
+        if HAS_RICH:
+            task = MagicMock()
+            task.completed = 5
+            task.total = 10
+            task.fields = {"unit": "items", "message": "processing"}
+
+            ic = ItemCountColumn()
+            rendered_ic = ic.render(task)
+            assert "5/10 items" in rendered_ic.plain
+
+            tm = TaskMessageColumn()
+            rendered_tm = tm.render(task)
+            assert "processing" in rendered_tm.plain
+
+    def test_progress_manager_ascii_and_callback(self):
+        calls = []
+
+        def my_cb(cur, tot, stage, msg):
+            calls.append((cur, tot, stage, msg))
+
+        # Test ASCII/fallback mode without Rich
+        with ProgressManager(description="TestTask", total=10, unit="steps", use_rich=False, callback=my_cb) as pm:
+            assert ProgressManager.get_current() is pm
+            pm.update(advance=2, message="step 2")
+            pm.update(completed=5, message="step 5")
+            pm.set_stage("Phase 2", total=20, unit="substeps")
+            pm.update(advance=1, message="phase 2 step 1")
+
+        assert len(calls) >= 3
+        assert ProgressManager.get_current() is None
+
+    def test_progress_manager_track_generator(self):
+        items = [1, 2, 3, 4]
+        collected = []
+        pm = ProgressManager(description="TrackTest", enabled=False)
+        for x in pm.track(items, description="TrackingItems"):
+            collected.append(x)
+        assert collected == items
+
+        from core.common.progress import NullProgress
+        null_pm = NullProgress()
+        assert null_pm.start_task("test") == 0
+        null_pm.update()
+        null_pm.set_stage("test")
+        null_pm.finish_task()
+        null_pm.close()
+        assert list(null_pm.track([1, 2])) == [1, 2]
+
+    def test_progress_rich_and_subtasks(self):
+        """Test Rich progress columns with None total, subtasks, and phase completion."""
+        if HAS_RICH:
+            # 1. ItemCountColumn with unknown total
+            task_notot = MagicMock()
+            task_notot.completed = 42
+            task_notot.total = None
+            task_notot.fields = {"unit": "MB"}
+            ic = ItemCountColumn()
+            rendered = ic.render(task_notot)
+            assert "42 MB" in rendered.plain
+
+            # 2. ProgressManager with rich enabled
+            with patch("sys.stdout.isatty", return_value=True):
+                pm = ProgressManager(description="RichMain", total=100, unit="items", use_rich=True, enabled=True)
+                assert pm.use_rich is True
+                sub_id = pm.start_task("SubPhase", total=50, unit="subitems")
+                pm.update(task_id=sub_id, advance=10, message="doing subtask")
+                pm.update(task_id=sub_id, completed=50, message="done subtask")
+                pm.finish_task(task_id=sub_id, message="subtask complete")
+                pm.set_stage("Stage2", total=200, unit="iters")
+                pm.update(advance=20, message="stage 2 advance")
+                pm.finish_task()
+                pm.close()
+

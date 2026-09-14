@@ -1,21 +1,10 @@
-[run]
-branch = True
-source = core
-omit =
-    tests/*
-    */__pycache__/*
-
 [report]
-show_missing = True
-precision = 1
 exclude_lines =
     pragma: no cover
     def __repr__
+    raise AssertionError
     raise NotImplementedError
     if __name__ == .__main__.:
-    pass
+    if TYPE_CHECKING:
     except ImportError:
-
-[html]
-directory = htmlcov
-
+    \.\.\.

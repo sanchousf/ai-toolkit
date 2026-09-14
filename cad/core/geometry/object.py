@@ -7,6 +7,7 @@ and the ObjectGroup container.
 from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import Tuple, Optional, List, Union, Iterator, Callable, Sequence, Any
+import math
 import numpy as np
 
 try:
@@ -612,6 +613,9 @@ class MeshObject(ABC):
         Signed distance evaluation in object local space.
         Must be overridden by leaf primitives.
         """
+        pts = np.asarray(point, dtype=np.float32)
+        if pts.ndim > 1:
+            return np.zeros(pts.shape[0], dtype=np.float32)
         return 0.0
 
     def signed_distance(self, point: np.ndarray) -> Union[float, np.ndarray]:

@@ -653,6 +653,15 @@ class SDFGroup(ObjectGroup):
 
         mesher = SDFMesher(default_resolution=res, chunk_size=chunk_size, workers=workers)
 
+        if not self.children:
+            self._vertices = np.empty((0, 3), dtype=np.float32)
+            self._faces = np.empty((0, 3), dtype=np.int32)
+            self._vertex_normals = np.empty((0, 3), dtype=np.float32)
+            self._normals = np.empty((0, 3), dtype=np.float32)
+            self._mesh_cached = True
+            self.invalidate_transform_cache()
+            return
+
         # Local bounding box covering all children in SDFGroup's local frame
         child_verts = [child.get_vertices(None) for child in self.children if child.vertex_count > 0]
         if child_verts:
@@ -696,6 +705,8 @@ class SDFGroup(ObjectGroup):
 
             def __call__(self, p, chunk_bbox=None):
                 p_arr = np.asarray(p, dtype=np.float32)
+                if not self.children:
+                    return np.full(len(p_arr), float("inf"), dtype=np.float32)
                 if chunk_bbox is not None and len(self.children) > 4:
                     c_min, c_max = chunk_bbox
                     delta = np.maximum(0.0, np.maximum(c_min - self.c_maxs, self.c_mins - c_max))

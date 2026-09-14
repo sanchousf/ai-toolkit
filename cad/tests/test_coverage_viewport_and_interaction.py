@@ -1,0 +1,569 @@
+"""
+High-coverage test suite for Viewport, Interaction, Scratchpad, Gizmo, Camera, ImageRenderer, and Progress.
+Provides 100% headless execution with DearPyGui fully mocked to prevent any native GUI or context calls.
+"""
+
+from __future__ import annotations
+import math
+import os
+import sys
+import tempfile
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+import numpy as np
+import pytest
+
+CAD_DIR = Path(__file__).resolve().parent.parent
+if str(CAD_DIR) not in sys.path:
+    sys.path.insert(0, str(CAD_DIR))
+
+from core.geometry.object import MeshObject, CADPart, ObjectGroup
+from core.primitives.primitives import BoxModel
+from core.rendering.camera import FlyingCamera
+from core.rendering.gizmo import TransformGizmo, GizmoMode
+from core.rendering.grid import GridPlane
+from core.rendering.preview import PreviewRenderer
+from core.rendering.image_renderer import (
+    parse_orientation,
+    setup_camera_for_scene,
+    render_scene_to_file,
+)
+from core.scratchpad.scratchpad import DrawStroke, SceneScratchpad
+from core.common.progress import ProgressManager, NullProgress
+
+
+def create_dpg_mock():
+    return {
+        "does_item_exist": MagicMock(return_value=True),
+        "get_item_rect_size": MagicMock(return_value=(800, 600)),
+        "get_item_pos": MagicMock(return_value=(0, 0)),
+        "get_mouse_pos": MagicMock(return_value=(400, 300)),
+        "is_mouse_button_down": MagicMock(return_value=False),
+        "is_key_down": MagicMock(return_value=False),
+        "configure_item": MagicMock(),
+        "delete_item": MagicMock(),
+        "add_raw_texture": MagicMock(),
+        "add_texture_registry": MagicMock(),
+        "add_drawlist": MagicMock(),
+        "set_value": MagicMock(),
+        "draw_line": MagicMock(),
+        "draw_polygon": MagicMock(),
+        "draw_polyline": MagicMock(),
+        "draw_text": MagicMock(),
+        "draw_circle": MagicMock(),
+        "draw_rectangle": MagicMock(),
+        "draw_triangle": MagicMock(),
+        "draw_arrow": MagicMock(),
+        "draw_image": MagicMock(),
+        "mvKey_W": 1,
+        "mvKey_S": 2,
+        "mvKey_A": 3,
+        "mvKey_D": 4,
+        "mvKey_E": 5,
+        "mvKey_Q": 6,
+        "mvKey_Spacebar": 7,
+        "mvKey_LShift": 8,
+        "mvKey_LControl": 9,
+        "mvKey_RControl": 10,
+        "mvFormat_Float_rgba": 0,
+    }
+
+
+# ==============================================================================
+# 1. Scratchpad Tests
+# ==============================================================================
+
+def test_draw_stroke_properties():
+    stroke = DrawStroke(stroke_id=42, color=(255, 0, 0, 255), thickness=4.0)
+    assert stroke.stroke_id == 42
+    assert stroke.point_count == 0
+    assert stroke.total_length_mm() == 0.0
+
+    min_b, max_b = stroke.get_bounds_3d()
+    assert np.all(min_b == 0) and np.all(max_b == 0)
+    assert np.all(stroke.get_centroid_3d() == 0)
+
+    # < 2 points sweep raises ValueError
+    with pytest.raises(ValueError):
+        stroke.to_sweep()
+
+    # Add points
+    stroke.add_point((10.0, 20.0), np.array([0.0, 0.0, 0.0]))
+    stroke.add_point((30.0, 40.0), np.array([10.0, 0.0, 0.0]))
+    stroke.add_point((50.0, 60.0), np.array([10.0, 10.0, 0.0]))
+
+    assert stroke.point_count == 3
+    assert stroke.total_length_mm() == pytest.approx(20.0, abs=1e-3)
+
+    min_b, max_b = stroke.get_bounds_3d()
+    assert np.allclose(min_b, [0.0, 0.0, 0.0])
+    assert np.allclose(max_b, [10.0, 10.0, 0.0])
+
+    poly = stroke.to_polyline(thickness=2.0, closed=True, name="CustomPoly")
+    assert poly.name == "CustomPoly"
+    assert poly.thickness == 2.0
+    assert poly.closed is True
+
+    sweep = stroke.to_sweep(radius=1.5, segments=8)
+    assert sweep is not None
+    assert len(sweep.vertices) > 0
+
+
+def test_scene_scratchpad_interactions_and_rendering():
+    pad = SceneScratchpad(ground_z=0.0)
+    cam = FlyingCamera(eye=(0, -100, 50), target=(0, 0, 0))
+
+    mock_dpg = create_dpg_mock()
+    with patch.multiple("dearpygui.dearpygui", **mock_dpg):
+        # 1. Disabled mode
+        pad.is_enabled = False
+        pad.on_mouse_down((100, 100), cam, 800, 600)
+        assert not pad.is_drawing
+        pad.is_enabled = True
+
+        # 2. Camera without screen_point_to_ray fallback
+        class DumbCam:
+            target = np.array([5.0, 6.0, 7.0], dtype=np.float32)
+        dumb_pt = pad.raycast_screen_to_scene(DumbCam(), 100, 100, 800, 600)
+        assert np.allclose(dumb_pt, [5.0, 6.0, 7.0])
+
+        # 3. Model geometry hit vs plane fallback
+        box = BoxModel(length=50, width=50, height=50)
+        hit_pt = pad.raycast_screen_to_scene(cam, 400, 300, 800, 600, model=box)
+        assert hit_pt is not None
+
+        # Active scene ref with get_model
+        class MockScene:
+            def get_model(self):
+                return box
+        pad.set_active_scene(MockScene())
+        hit_pt2 = pad.raycast_screen_to_scene(cam, 400, 300, 800, 600)
+        assert hit_pt2 is not None
+
+        # Scene raising exception in get_model
+        class BadScene:
+            def get_model(self):
+                raise RuntimeError("Scene error")
+        pad.set_active_scene(BadScene())
+        pad.raycast_screen_to_scene(cam, 400, 300, 800, 600)
+
+        # 4. Multi-point stroke drawing
+        pad.set_active_scene(None)
+        pad.on_mouse_down((100, 100), cam, 800, 600)
+        assert pad.is_drawing
+        pad.on_mouse_drag((105, 105), cam, 800, 600)
+        pad.on_mouse_drag((110, 110), cam, 800, 600)
+        pad.on_mouse_up()
+        assert len(pad.strokes) == 1
+        assert not pad.is_drawing
+
+        # 5. Single point stroke (should add offset point)
+        pad.on_mouse_down((200, 200), cam, 800, 600)
+        pad.on_mouse_up()
+        assert len(pad.strokes) == 2
+        assert pad.strokes[1].point_count == 2
+
+        # 6. Closed loop stroke (< 18 px)
+        pad.on_mouse_down((300, 300), cam, 800, 600)
+        pad.on_mouse_drag((350, 300), cam, 800, 600)
+        pad.on_mouse_drag((350, 350), cam, 800, 600)
+        pad.on_mouse_drag((302, 302), cam, 800, 600)  # Close to start
+        pad.on_mouse_up()
+        assert len(pad.strokes) == 3
+        assert pad.strokes[2].closed is True
+
+        # 7. Render strokes
+        pad.render(cam, 800, 600, origin_x=0.0, origin_y=0.0, drawlist_tag="dl")
+        assert mock_dpg["draw_line"].call_count > 0
+        assert mock_dpg["draw_circle"].call_count > 0
+
+        # Render during active drawing
+        pad.on_mouse_down((50, 50), cam, 800, 600)
+        pad.render(cam, 800, 600, drawlist_tag="dl")
+        pad.on_mouse_up()
+
+        # 8. Undo and clear
+        assert pad.undo_last_stroke() is True
+        assert len(pad.strokes) == 3
+        pad.clear()
+        assert len(pad.strokes) == 0
+        assert pad.undo_last_stroke() is False
+
+        # 9. Serialization to_dict with custom annotations and architectural scene
+        stroke = DrawStroke(1)
+        stroke.add_point((0, 0), np.array([-10, -10, 0]))
+        stroke.add_point((10, 10), np.array([10, 10, 0]))
+        pad.strokes.append(stroke)
+
+        class ArchScene:
+            room_length = 100.0
+            room_width = 100.0
+            floor_zones = {"Living": [0.2, 0.2, 0.6, 0.6]}
+
+            def get_semantic_annotations(self, s):
+                return {"type": "furniture_zone"}
+
+        d1 = pad.get_annotations_summary(active_scene=ArchScene())
+        assert d1["stroke_count"] == 1
+        assert d1["strokes"][0]["type"] == "furniture_zone"
+
+        class ArchSceneOnlyUV:
+            room_length = 100.0
+            room_width = 100.0
+            floor_zones = {"Zone1": [0.4, 0.4, 0.3, 0.3]}
+
+        d2 = pad.get_annotations_summary(active_scene=ArchSceneOnlyUV())
+        assert "floor_uv" in d2["strokes"][0]
+
+        # 10. Stroke conversions
+        poly_mod = pad.stroke_to_polyline(0)
+        assert poly_mod is not None
+        assert pad.stroke_to_polyline(99) is None
+
+        sweep_mod = pad.stroke_to_sweep(0)
+        assert sweep_mod is not None
+        assert pad.stroke_to_sweep(99) is None
+
+        pad.clear()
+        assert pad.stroke_to_polyline() is None
+        assert pad.stroke_to_sweep() is None
+
+
+# ==============================================================================
+# 2. Camera Tests
+# ==============================================================================
+
+def test_camera_edge_cases():
+    cam = FlyingCamera(eye=(0, 0, 0.05), target=(0, 0, 0))
+    # Distance < 0.1 trigger
+    cam.recompute_angles_from_eye_target()
+    assert cam.distance >= 0.1
+
+    # Zero norm vectors
+    cam.eye = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+    cam.target = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+    assert cam.forward is not None
+    assert cam.right is not None
+    assert cam.up is not None
+
+    # Orbit, pan, zoom, fly, reset_view
+    cam.reset_view(center=[10, 20, 30], extent=100.0)
+    assert np.allclose(cam.target, [10, 20, 30])
+    assert cam.distance > 100
+
+    cam.orbit(10.0, 15.0)
+    cam.pan(5.0, -5.0, viewport_height=600.0)
+    cam.zoom(1.0)
+    cam.zoom(-1.0)
+    cam.fly(1.0, -1.0, 1.0, dt=0.016)
+
+    # Empty points projection
+    sc, depths, val = cam.project_points(np.empty((0, 3)), 800, 600)
+    assert len(sc) == 0
+
+    # Screen point to ray
+    orig, r_dir = cam.screen_point_to_ray(400, 300, 800, 600)
+    assert orig.shape == (3,)
+    assert r_dir.shape == (3,)
+    assert pytest.approx(np.linalg.norm(r_dir), abs=1e-4) == 1.0
+
+
+# ==============================================================================
+# 3. Gizmo Tests
+# ==============================================================================
+
+def test_transform_gizmo_full_interaction():
+    gizmo = TransformGizmo()
+    gizmo.enabled = True
+    box = BoxModel(length=20, width=20, height=20)
+    cam = FlyingCamera(eye=(0, -100, 50), target=(0, 0, 0))
+
+    mock_dpg = create_dpg_mock()
+    with patch.multiple("dearpygui.dearpygui", **mock_dpg):
+        # 1. Translate mode
+        gizmo.mode = GizmoMode.TRANSLATE
+        gizmo.render(box, cam, 800, 600, drawlist_tag="dl")
+        assert mock_dpg["draw_arrow"].call_count > 0 or mock_dpg["draw_line"].call_count > 0
+
+        # Hit tests
+        center_screen, _, _ = cam.project_points(np.array([[0, 0, 0]]), 800, 600)
+        px, py = float(center_screen[0, 0]), float(center_screen[0, 1])
+
+        # Drag translation plane handle
+        gizmo.active_handle = "xy"
+        gizmo.is_dragging = True
+        gizmo.initial_obj_pos = box.position.copy()
+        gizmo.initial_hit_point = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+        fb = gizmo.on_mouse_drag((px + 20, py - 20), box, cam, 800, 600)
+        assert fb is not None
+        assert "delta" in fb
+
+        # With snap enabled
+        gizmo.snap_enabled = True
+        gizmo.snap_step_translate = 5.0
+        gizmo.active_handle = "x"
+        gizmo.initial_hit_point = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+        fb_x = gizmo.on_mouse_drag((px + 50, py), box, cam, 800, 600)
+        assert fb_x is not None
+
+        gizmo.on_mouse_up()
+        assert not gizmo.is_dragging
+
+        # 2. Rotate mode
+        gizmo.mode = GizmoMode.ROTATE
+        gizmo.render(box, cam, 800, 600, drawlist_tag="dl")
+
+        gizmo.active_handle = "rot_z"
+        gizmo.is_dragging = True
+        gizmo.initial_obj_pos = box.position.copy()
+        gizmo.initial_obj_rot = box.rotation.copy()
+        gizmo.initial_angle = 0.0
+        gizmo.snap_step_rotate = 15.0
+        fb_rot = gizmo.on_mouse_drag((px + 30, py + 30), box, cam, 800, 600)
+        assert fb_rot is not None
+        assert "delta_deg" in fb_rot
+        gizmo.on_mouse_up()
+
+        # 3. Scale mode
+        gizmo.mode = GizmoMode.SCALE
+        gizmo.render(box, cam, 800, 600, drawlist_tag="dl")
+
+        # Uniform scale
+        gizmo.active_handle = "scale_uniform"
+        gizmo.is_dragging = True
+        gizmo.drag_start_screen = (px, py)
+        gizmo.initial_obj_scale = box.scale.copy()
+        gizmo.snap_step_scale = 0.5
+        fb_sc = gizmo.on_mouse_drag((px, py - 40), box, cam, 800, 600)
+        assert fb_sc is not None
+        assert "factor" in fb_sc
+
+        # Axis scale
+        gizmo.active_handle = "scale_x"
+        gizmo.initial_hit_point = np.array([10.0, 0.0, 0.0], dtype=np.float32)
+        fb_scx = gizmo.on_mouse_drag((px + 50, py), box, cam, 800, 600)
+        assert fb_scx is not None
+
+        gizmo.on_mouse_up()
+
+        # Hit test returning None
+        res_none = gizmo.on_mouse_down((-9999, -9999), box, cam, 800, 600)
+        assert res_none is False
+
+
+# ==============================================================================
+# 4. Image Renderer & Camera Framing Tests
+# ==============================================================================
+
+def test_image_renderer_orientations_and_export():
+    # Presets
+    for key in ["top", "bottom", "front", "back", "left", "right", "iso", "isometric", "iso_nw", "iso_se", "iso_sw"]:
+        vec = parse_orientation(key)
+        assert len(vec) == 3
+        assert pytest.approx(np.linalg.norm(vec), abs=1e-4) == 1.0
+
+    # Float strings
+    v1 = parse_orientation("0, 0, -1")
+    assert np.allclose(v1, [0, 0, -1])
+    v2 = parse_orientation("45 30")
+    assert len(v2) == 3
+
+    # Fallbacks
+    v_bad = parse_orientation("invalid_orientation_preset")
+    assert np.allclose(v_bad, [0, 0, -1])
+
+    v_zero = parse_orientation([0.0, 0.0, 0.0])
+    assert np.allclose(v_zero, [0, 0, -1])
+
+    # setup_camera_for_scene scenarios
+    box = BoxModel(length=30, width=30, height=30)
+
+    # 1. pos None, ori None
+    c1 = setup_camera_for_scene(box)
+    assert c1 is not None
+
+    # 2. pos None, ori set
+    c2 = setup_camera_for_scene(box, orientation="iso")
+    assert c2 is not None
+
+    # 3. pos set, ori None
+    c3 = setup_camera_for_scene(box, position=[100, -100, 80])
+    assert c3 is not None
+
+    # 4. pos set, ori set
+    c4 = setup_camera_for_scene(box, position=[100, -100, 80], orientation="front")
+    assert c4 is not None
+
+    # 5. Empty model bounds fallback
+    empty_model = MeshObject(name="Empty")
+    c5 = setup_camera_for_scene(empty_model)
+    assert c5 is not None
+
+    # Render scene to file formats
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_path = Path(tmp_dir)
+
+        p_png = tmp_path / "test.png"
+        p_jpg = tmp_path / "test.jpg"
+        p_bmp = tmp_path / "test.bmp"
+        p_webp = tmp_path / "test.webp"
+
+        render_scene_to_file(p_png, box, camera=c1, width=64, height=64)
+        assert p_png.exists() and p_png.stat().st_size > 0
+
+        render_scene_to_file(p_jpg, box, camera=c1, width=64, height=64)
+        assert p_jpg.exists() and p_jpg.stat().st_size > 0
+
+        render_scene_to_file(p_bmp, box, camera=c1, width=64, height=64)
+        assert p_bmp.exists() and p_bmp.stat().st_size > 0
+
+        render_scene_to_file(p_webp, box, camera=c1, width=64, height=64)
+        assert p_webp.exists() and p_webp.stat().st_size > 0
+
+
+# ==============================================================================
+# 5. PreviewRenderer Interaction Tests
+# ==============================================================================
+
+def test_preview_renderer_inputs_and_cpu_render():
+    mock_dpg = create_dpg_mock()
+    with patch.multiple("dearpygui.dearpygui", **mock_dpg):
+        renderer = PreviewRenderer(width=800, height=600, drawlist_tag="viewport_drawlist")
+        box = BoxModel(length=20, width=20, height=20)
+
+        # 1. Flight input (right mouse down)
+        mock_dpg["is_mouse_button_down"].side_effect = lambda btn: btn == 1
+        mock_dpg["is_key_down"].side_effect = lambda k: k in (1, 3, 5)  # W, A, E
+        renderer.handle_flight_input(0.016)
+        assert renderer.fly_mode is True
+
+        # Flight input (right mouse not down)
+        mock_dpg["is_mouse_button_down"].side_effect = lambda btn: False
+        renderer.handle_flight_input(0.016)
+
+        # 2. Mouse input: Scratchpad mode (Ctrl + left down)
+        mock_dpg["is_key_down"].side_effect = lambda k: k == 9  # LControl
+        mock_dpg["is_mouse_button_down"].side_effect = lambda btn: btn == 0
+        mock_dpg["get_mouse_pos"].return_value = (400, 300)
+        renderer.handle_mouse_input()
+        assert renderer.scratchpad.is_drawing is True
+
+        # Continue drag in scratchpad
+        mock_dpg["get_mouse_pos"].return_value = (410, 310)
+        renderer.handle_mouse_input()
+
+        # Release mouse in scratchpad
+        mock_dpg["is_mouse_button_down"].side_effect = lambda btn: False
+        renderer.handle_mouse_input()
+        assert renderer.scratchpad.is_drawing is False
+
+        # 3. Gizmo dragging input
+        renderer.select_by_object(box)
+        renderer.gizmo.is_dragging = True
+        renderer.gizmo.active_handle = "x"
+        renderer.gizmo.initial_obj_pos = box.position.copy().astype(np.float32)
+        renderer.gizmo.initial_hit_point = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+        renderer.gizmo.initial_obj_rot = box.rotation.copy().astype(np.float32)
+        renderer.gizmo.initial_obj_scale = box.scale.copy().astype(np.float32)
+        mock_dpg["is_key_down"].side_effect = lambda k: False
+        mock_dpg["is_mouse_button_down"].side_effect = lambda btn: btn == 0
+        mock_dpg["get_mouse_pos"].return_value = (450, 300)
+        renderer.handle_mouse_input()
+
+        # Release gizmo drag
+        mock_dpg["is_mouse_button_down"].side_effect = lambda btn: False
+        renderer.handle_mouse_input()
+        assert not renderer.gizmo.is_dragging
+
+        # 4. Gizmo hover detection
+        renderer.gizmo.enabled = True
+        renderer.gizmo.mode = GizmoMode.TRANSLATE
+        mock_dpg["get_mouse_pos"].return_value = (400, 300)
+        renderer.handle_mouse_input()
+
+        # 5. Camera orbit drag (Left mouse down in viewport)
+        renderer._was_left_down = False
+        mock_dpg["is_mouse_button_down"].side_effect = lambda btn: btn == 0
+        mock_dpg["get_mouse_pos"].return_value = (400, 300)
+        renderer.handle_mouse_input()  # Mouse down
+        assert renderer.is_dragging is True
+
+        mock_dpg["get_mouse_pos"].return_value = (420, 310)
+        renderer.handle_mouse_input()  # Drag orbit
+
+        # 6. Stationary click (< 5px) -> object picking
+        renderer.last_mouse_pos = (401, 301)
+        renderer._click_start_pos = (400, 300)
+        renderer._click_max_drag = 1.0
+        renderer._was_left_down = True
+        mock_dpg["is_mouse_button_down"].side_effect = lambda btn: False
+        renderer.handle_mouse_input()
+        assert not renderer.is_dragging
+
+        # 7. Camera pan drag (Right mouse down)
+        mock_dpg["is_mouse_button_down"].side_effect = lambda btn: btn == 1
+        mock_dpg["get_mouse_pos"].return_value = (400, 300)
+        renderer.handle_mouse_input()
+        mock_dpg["get_mouse_pos"].return_value = (420, 320)
+        renderer.handle_mouse_input()
+        mock_dpg["is_mouse_button_down"].side_effect = lambda btn: False
+        renderer.handle_mouse_input()
+
+        # 8. Mouse wheel zoom
+        mock_dpg["get_mouse_pos"].return_value = (500, 300)
+        renderer.on_mouse_wheel(1.0)
+        renderer.on_mouse_wheel(-1.0)
+
+        # 9. CPU scene render modes
+        renderer.render_mode = "Shaded Wireframe"
+        renderer._render_cpu_scene(box, 0.0, 0.0)
+
+        renderer.render_mode = "Shaded"
+        renderer._render_cpu_scene(box, 0.0, 0.0)
+
+        renderer.render_mode = "Wireframe"
+        renderer.backface_culling = False
+        box.color = (100, 150, 200, 255)
+        renderer._render_cpu_scene(box, 0.0, 0.0)
+
+        # 10. Drawlist setup and cleanup
+        renderer.setup_drawlist("parent_container")
+        renderer.cleanup()
+
+
+# ==============================================================================
+# 6. ProgressManager Tests
+# ==============================================================================
+
+def test_progress_manager_branches():
+    # Rich vs non-rich
+    err_cb = MagicMock(side_effect=RuntimeError("Callback failure"))
+    pm = ProgressManager(total=10, description="TestTask", unit="items", use_rich=False, callback=err_cb)
+
+    with pm:
+        assert ProgressManager.get_current() is pm
+        sub_id = pm.start_task("SubTask", total=5)
+        pm.set_stage("Phase 1", total=5)
+        pm.update(advance=1.0, task_id=sub_id, message="Step 1")
+        pm.update(completed=5.0, task_id=sub_id)
+        pm.finish_task(sub_id, message="Done")
+
+        # Track generator without len
+        gen = (x * 2 for x in range(3))
+        results = list(pm.track(gen, description="GenTask"))
+        assert results == [0, 2, 4]
+
+    assert ProgressManager.get_current() is None
+    pm.close()  # Double close test
+
+    # NullProgress
+    np_prog = NullProgress()
+    with np_prog:
+        t_id = np_prog.start_task("Silent", 10)
+        assert t_id == 0
+        np_prog.set_stage("Stage")
+        np_prog.update(advance=1)
+        np_prog.finish_task(0)
+        items = list(np_prog.track([1, 2, 3]))
+        assert items == [1, 2, 3]
+        np_prog.close()

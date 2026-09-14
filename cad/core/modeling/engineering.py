@@ -388,7 +388,11 @@ def create_shell(
     verts = np.asarray(body.vertices, dtype=np.float64)
     faces = np.asarray(body.faces, dtype=np.int32)
     if len(verts) == 0 or len(faces) == 0:
-        return CADPart(name=part_name)
+        empty_res = CADPart(name=part_name)
+        empty_res._vertices = np.empty((0, 3), dtype=np.float32)
+        empty_res._faces = np.empty((0, 3), dtype=np.int32)
+        empty_res._mesh_cached = True
+        return empty_res
 
     tm_outer = trimesh.Trimesh(vertices=verts, faces=faces, process=False)
     v = tm_outer.vertices.copy()
