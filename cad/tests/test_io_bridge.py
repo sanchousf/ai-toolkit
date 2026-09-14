@@ -316,7 +316,7 @@ class TestCollabBridge:
         finally:
             bridge.stop()
 
-    def test_bridge_http_endpoints_and_client(self):
+    def test_bridge_http_endpoints_and_client(self, tmp_path):
         # Spin up bridge on test port
         bridge = CollabBridge(port=18766)
         box = BoxModel(length=15.0, width=15.0, height=15.0, name="ActiveBox")
@@ -380,7 +380,7 @@ class TestCollabBridge:
             assert send_command("scratchpad/to_polyline", {"stroke_index": 0}, port=port)["status"] == "queued"
             assert send_command("assembly/explode", {"ratio": 0.5}, port=port)["status"] == "queued"
             assert send_command("analysis/auto_orient", {"bed_spec": "bambu"}, port=port)["status"] == "queued"
-            assert send_command("export", {"file_path": "test.stl"}, port=port)["status"] == "queued"
+            assert send_command("export", {"file_path": str(tmp_path / "test.stl")}, port=port)["status"] == "queued"
             assert send_command("get_object", {"name": "ActiveBox"}, port=port)["status"] == "ok"
 
             # 7. Action Queue Processing
