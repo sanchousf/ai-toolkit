@@ -10,6 +10,42 @@ VENV_DIR="${CAD_VENV_DIR:-$CAD_ROOT_DIR/$VENV_NAME}"
 REQUIREMENTS_FILE="$CAD_ROOT_DIR/requirements.txt"
 DEV_REQUIREMENTS_FILE="$CAD_ROOT_DIR/requirements-dev.txt"
 
+# Direct script execution: delegate to check_gl.sh
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    exec "$CAD_ROOT_DIR/scripts/check_gl.sh" "$@"
+fi
+
+# Retest flag can be triggered by CAD_RETEST_GL=1, RETEST_GL=1, or check_gl.sh
+CHECK_GL_ARGS="--quiet"
+if [ "${CAD_RETEST_GL:-0}" = "1" ] || [ "${RETEST_GL:-0}" = "1" ]; then
+    CHECK_GL_ARGS="--retest"
+fi
+
+# Probe OpenGL compatibility if GALLIUM_DRIVER is unset or a retest was requested
+if [ -z "$GALLIUM_DRIVER" ] || [ "${CAD_RETEST_GL:-0}" = "1" ] || [ "${RETEST_GL:-0}" = "1" ]; then
+    if [ -x "$CAD_ROOT_DIR/scripts/check_gl.sh" ]; then
+        if ! "$CAD_ROOT_DIR/scripts/check_gl.sh" $CHECK_GL_ARGS; then
+            export GALLIUM_DRIVER="softpipe"
+        else
+            # Default driver passed test; ensure softpipe is not lingering if retested
+            [ "${CAD_RETEST_GL:-0}" = "1" ] || [ "${RETEST_GL:-0}" = "1" ] && unset GALLIUM_DRIVER
+        fi
+    fi
+fi
+
+# Helper function to manually re-probe OpenGL drivers from any shell session
+retest_gl() {
+    if [ -x "$CAD_ROOT_DIR/scripts/check_gl.sh" ]; then
+        if "$CAD_ROOT_DIR/scripts/check_gl.sh" --retest "$@"; then
+            unset GALLIUM_DRIVER
+            echo "[retest_gl] Default OpenGL driver passed. GALLIUM_DRIVER unset."
+        else
+            export GALLIUM_DRIVER="softpipe"
+            echo "[retest_gl] Default driver failed. Set GALLIUM_DRIVER=softpipe."
+        fi
+    fi
+}
+
 # Locate Python in the virtual environment (supports Unix bin/ and Windows/Git-Bash Scripts/)
 if [ -f "$VENV_DIR/bin/python" ]; then
     VENV_PYTHON="$VENV_DIR/bin/python"

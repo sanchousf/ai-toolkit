@@ -6,6 +6,14 @@ set -e
 
 MODE="${1:-runtime}"
 
+for arg in "$@"; do
+    case "$arg" in
+        --retest-gl|--retest-opengl)
+            export CAD_RETEST_GL=1
+            ;;
+    esac
+done
+
 SCRIPTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPTS_DIR/env.sh"
 
