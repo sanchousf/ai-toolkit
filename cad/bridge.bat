@@ -1,7 +1,10 @@
 @echo off
 setlocal
-if exist "%~dp0.venv\Scripts\python.exe" (
-    "%~dp0.venv\Scripts\python.exe" "%~dp0core\bridge\bridge.py" %*
+
+call "%~dp0scripts\env.bat"
+
+if exist "%VENV_PYTHON%" (
+    "%VENV_PYTHON%" "%CAD_ROOT_DIR%core\bridge\bridge.py" %*
 ) else (
-    python "%~dp0core\bridge\bridge.py" %*
+    python "%CAD_ROOT_DIR%core\bridge\bridge.py" %*
 )

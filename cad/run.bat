@@ -1,16 +1,14 @@
 @echo off
 setlocal EnableExtensions
 
-set "PROJECT_DIR=%~dp0"
-set "PYTHON=%PROJECT_DIR%.venv\Scripts\python.exe"
+call "%~dp0scripts\env.bat"
 
-cd /d "%PROJECT_DIR%"
-
-if not exist "%PYTHON%" (
+if not exist "%VENV_PYTHON%" (
     echo ERROR: Project virtual environment was not found.
     echo Run setup.bat first, then run this file again.
     exit /b 1
 )
 
-"%PYTHON%" view.py %*
+cd /d "%CAD_ROOT_DIR%"
+"%VENV_PYTHON%" view.py %*
 exit /b %errorlevel%

@@ -1,26 +1,23 @@
 @echo off
 setlocal EnableExtensions
 
-set "PROJECT_DIR=%~dp0"
-set "PYTEST=%PROJECT_DIR%.venv\Scripts\pytest.exe"
-set "PYTHON=%PROJECT_DIR%.venv\Scripts\python.exe"
+call "%~dp0scripts\env.bat"
 
-cd /d "%PROJECT_DIR%"
+cd /d "%CAD_ROOT_DIR%"
 
-if exist "%PYTEST%" (
-    "%PYTEST%" %*
-) else if exist "%PYTHON%" (
-    "%PYTHON%" -c "import pytest" >nul 2>&1
+if exist "%VENV_PYTEST%" (
+    "%VENV_PYTEST%" %*
+) else if exist "%VENV_PYTHON%" (
+    "%VENV_PYTHON%" -c "import pytest" >nul 2>&1
     if errorlevel 1 (
         echo [ERROR] pytest is not installed in the virtual environment.
         echo Please run setup_dev.bat to install testing and development dependencies.
         exit /b 1
     )
-    "%PYTHON%" -m pytest %*
+    "%VENV_PYTHON%" -m pytest %*
 ) else (
-    echo [WARNING] Project virtual environment not found at .venv. Trying system pytest...
+    echo [WARNING] Project virtual environment not found at %VENV_DIR%. Trying system pytest...
     pytest %*
 )
 
 exit /b %errorlevel%
-
