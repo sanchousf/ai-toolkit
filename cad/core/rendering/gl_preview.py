@@ -12,6 +12,15 @@ import threading
 from typing import Optional, Tuple, List, Dict, Any
 import numpy as np
 
+import os
+import platform
+import sys
+
+# On Linux ARM64 (e.g. Termux/PRoot/Android), Mesa's llvmpipe JIT can trigger SIGILL (Illegal Instruction)
+# due to unsupported vector extensions under PRoot ptrace. Default to softpipe reference rasterizer.
+if sys.platform.startswith("linux") and platform.machine() in ("aarch64", "arm64"):
+    os.environ.setdefault("GALLIUM_DRIVER", "softpipe")
+
 try:
     import glfw
     from OpenGL.GL import *
@@ -64,9 +73,9 @@ class OpenGLOffscreenRenderer:
 
         glfw.window_hint(glfw.VISIBLE, glfw.FALSE)
         glfw.window_hint(glfw.DEPTH_BITS, 24)
-        glfw.window_hint(glfw.DOUBLEBUFFER, glfw.FALSE)
+        # Note: Do not set DOUBLEBUFFER to FALSE as single-buffered visuals fail with BadMatch on X11/GLX
 
-        # Create a 1x1 dummy hidden window to host the WGL context
+        # Create a 1x1 dummy hidden window to host the WGL/GLX context
         self.window = glfw.create_window(1, 1, "OffscreenViewport", None, None)
         if not self.window:
             raise RuntimeError("Failed to create offscreen GLFW dummy window")
