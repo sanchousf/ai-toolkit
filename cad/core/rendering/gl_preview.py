@@ -327,8 +327,10 @@ class OpenGLOffscreenRenderer:
             return None
 
         with self._lock:
+            context_bound = False
             try:
                 glfw.make_context_current(self.window)
+                context_bound = True
                 glBindFramebuffer(GL_FRAMEBUFFER, self.fbo)
                 glViewport(0, 0, self.width, self.height)
 
@@ -429,10 +431,11 @@ class OpenGLOffscreenRenderer:
 
             except Exception as e:
                 print(f"[WARN] OpenGL render exception: {e}")
-                try:
-                    glBindFramebuffer(GL_FRAMEBUFFER, 0)
-                except Exception:
-                    pass
+                if context_bound:
+                    try:
+                        glBindFramebuffer(GL_FRAMEBUFFER, 0)
+                    except Exception:
+                        pass
                 return None
 
     def cleanup(self) -> None:
