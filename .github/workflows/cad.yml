@@ -1,0 +1,65 @@
+name: CAD CI
+
+'on':
+  push:
+    branches:
+      - main
+      - 'dev/**'
+      - 'release/**'
+    paths:
+      - 'cad/**'
+      - '.github/workflows/cad.yml'
+  pull_request:
+    branches:
+      - main
+      - 'dev/**'
+      - 'release/**'
+    paths:
+      - 'cad/**'
+      - '.github/workflows/cad.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: cad-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: CAD (${{ matrix.os }} - Py ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python-version: ['3.12']
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: 'pip'
+          cache-dependency-path: 'cad/requirements-dev.txt'
+
+      - name: Run CAD CI composite action
+        uses: ./cad/ci
+
+      - name: Upload HTML coverage report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report-cad-${{ matrix.os }}
+          path: cad/htmlcov/
+          retention-days: 14
+
+      - name: Upload coverage to Codecov
+        if: always()
+        uses: codecov/codecov-action@v4
+        with:
+          file: cad/coverage.xml
+          fail_ci_if_error: false
+          token: ${{ secrets.CODECOV_TOKEN }}

@@ -803,7 +803,8 @@ def test_gl_preview_full_edge_cases():
     gl.window = MagicMock()
     gl.fbo = 1
     with patch("core.rendering.gl_preview.glfw.make_context_current", side_effect=RuntimeError("Render boom")):
-        assert gl.render(camera=cam, model=None) is None
+        with patch("core.rendering.gl_preview.glBindFramebuffer"):
+            assert gl.render(camera=cam, model=None) is None
 
     # 6. cleanup with valid GL handles
     gl.window = MagicMock()
