@@ -91,7 +91,8 @@ class PreviewRenderer:
         camera: Optional[FlyingCamera] = None,
         drawlist_tag: str = "viewport_drawlist",
         width: int = 760,
-        height: int = 600
+        height: int = 600,
+        use_opengl: Optional[bool] = None
     ):
         self.camera: FlyingCamera = camera if camera is not None else FlyingCamera()
         self.drawlist_tag: str = drawlist_tag
@@ -139,7 +140,11 @@ class PreviewRenderer:
         self._cached_colors: Optional[np.ndarray] = None
 
         # Hardware acceleration (OpenGL Z-Buffer) settings
-        self.use_opengl: bool = HAS_OPENGL
+        if use_opengl is not None:
+            self.use_opengl: bool = bool(use_opengl and HAS_OPENGL)
+        else:
+            self.use_opengl: bool = HAS_OPENGL
+
         self.gl_renderer: Optional[OpenGLOffscreenRenderer] = None
         if self.use_opengl:
             try:

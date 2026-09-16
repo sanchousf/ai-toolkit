@@ -78,11 +78,7 @@ class OpenGLOffscreenRenderer:
         glDepthFunc(GL_LEQUAL)
         glEnable(GL_BLEND)
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
-        try:
-            glEnable(GL_LINE_SMOOTH)
-            glHint(GL_LINE_SMOOTH_HINT, GL_NICEST)
-        except Exception:
-            pass
+        # Note: GL_LINE_SMOOTH is omitted to maintain Vulkan/Zink compatibility (smoothLines unsupported)
 
         # Create Framebuffer Object (FBO)
         self.fbo = glGenFramebuffers(1)
@@ -328,9 +324,15 @@ class OpenGLOffscreenRenderer:
 
         with self._lock:
             context_bound = False
+            prev_context = None
             try:
-                glfw.make_context_current(self.window)
-                context_bound = True
+                if self.window:
+                    try:
+                        prev_context = glfw.get_current_context()
+                    except Exception:
+                        prev_context = None
+                    glfw.make_context_current(self.window)
+                    context_bound = True
                 glBindFramebuffer(GL_FRAMEBUFFER, self.fbo)
                 glViewport(0, 0, self.width, self.height)
 
@@ -437,6 +439,12 @@ class OpenGLOffscreenRenderer:
                     except Exception:
                         pass
                 return None
+            finally:
+                if context_bound and prev_context is not None and prev_context != self.window:
+                    try:
+                        glfw.make_context_current(prev_context)
+                    except Exception:
+                        pass
 
     def cleanup(self) -> None:
         """Free OpenGL FBO, textures, and GLFW resources."""

@@ -88,6 +88,7 @@ class SceneViewerApp:
         initial_scene: Optional[str] = None,
         scenes_dir: Optional[Union[str, Path]] = None,
         scene_file: Optional[Union[str, Path]] = None,
+        use_opengl: Optional[bool] = None,
     ):
         self.window_width: int = window_width
         self.window_height: int = window_height
@@ -110,7 +111,31 @@ class SceneViewerApp:
         }
         self.active_scene: BaseScene = entry.factory()
 
-        self.renderer: PreviewRenderer = PreviewRenderer(width=780, height=680)
+        # Resolve OpenGL vs CPU rendering mode
+        resolved_opengl = use_opengl
+        if resolved_opengl is None:
+            cad_gl_env = os.environ.get("CAD_USE_OPENGL", "").strip().lower()
+            if cad_gl_env in ("1", "true", "yes", "on"):
+                resolved_opengl = True
+            elif cad_gl_env in ("0", "false", "no", "off"):
+                resolved_opengl = False
+            else:
+                # Under PRoot / Termux / KGSL Turnip-Zink on Android ARM64, offscreen GLFW contexts
+                # conflict with Dear PyGui's main X11 event loop causing DRI3 sync file deadlocks.
+                # Default to native CPU drawlist rendering for rock-solid stability and zero latency.
+                is_proot_or_termux = bool(
+                    os.path.exists("/data/data/com.termux")
+                    or os.environ.get("TERMUX_VERSION")
+                    or os.environ.get("PROOT_TMP_DIR")
+                    or ("zink" in os.environ.get("GALLIUM_DRIVER", "").lower())
+                )
+                resolved_opengl = not is_proot_or_termux
+
+        self.renderer: PreviewRenderer = PreviewRenderer(
+            width=780,
+            height=680,
+            use_opengl=resolved_opengl
+        )
         self.renderer.on_object_selected = self.on_object_selected
         self.default_stl_path: str = str((WORKSPACE_ROOT / "export.stl").resolve())
         self.status_message: str = f"Loaded scene: {self.active_scene_name}"
@@ -1806,9 +1831,11 @@ class SceneViewerApp:
         self.renderer.mark_dirty(reload_geometry=False)
 
     def run(self) -> None:
-        """Main application render and event loop."""
+        """Main application render and event loop with 60 FPS frame pacing."""
         self.setup_ui()
+        target_frame_time = 1.0 / 60.0
         while dpg.is_dearpygui_running():
+            t_frame_start = time.perf_counter()
             if hasattr(self, "bridge"):
                 self.bridge.process_pending_actions()
             self.check_active_scene_file_changes()
@@ -1822,6 +1849,10 @@ class SceneViewerApp:
                     self._last_scratchpad_count = cnt
                     self._sync_scratchpad_ui()
             dpg.render_dearpygui_frame()
+            elapsed = time.perf_counter() - t_frame_start
+            sleep_time = target_frame_time - elapsed
+            if sleep_time > 0.001:
+                time.sleep(sleep_time)
         if hasattr(self, "bridge"):
             self.bridge.stop()
         self.renderer.cleanup()
@@ -1848,12 +1879,26 @@ def main():
         default=None,
         help="Direct path to a standalone scene file anywhere on disk"
     )
+    parser.add_argument(
+        "--opengl",
+        action="store_true",
+        default=None,
+        help="Force hardware OpenGL Z-buffer offscreen rendering"
+    )
+    parser.add_argument(
+        "--cpu",
+        action="store_true",
+        default=None,
+        help="Force CPU Painter's algorithm rendering (recommended for Termux/PRoot)"
+    )
     args = parser.parse_args()
 
+    use_gl = True if args.opengl else (False if args.cpu else None)
     app = SceneViewerApp(
         initial_scene=args.scene,
         scenes_dir=args.scenes_dir,
         scene_file=args.scene_file,
+        use_opengl=use_gl,
     )
     app.run()
 

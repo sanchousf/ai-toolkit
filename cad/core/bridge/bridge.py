@@ -586,7 +586,7 @@ class CollabBridge:
                         "grid_step": rend.grid.grid_step,
                         "elevation": rend.grid.elevation,
                         "visible": rend.grid.visible,
-                        "snap_enabled": rend.grid.snap_enabled,
+                        "snap_enabled": getattr(rend.grid, "snap_enabled", False),
                     }
                 if hasattr(rend, "measure_tool"):
                     snap["measurements"] = [

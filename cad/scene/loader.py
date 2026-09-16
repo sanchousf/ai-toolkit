@@ -111,10 +111,12 @@ def load_scene_from_file(file_path: Union[str, Path]) -> SceneEntry:
 
     # Check if this exact file is already imported in sys.modules
     existing_mod_name = None
+    p_resolved_str = str(p)
     for m_name, m_val in list(sys.modules.items()):
         if m_val and getattr(m_val, "__file__", None):
             try:
-                if os.path.samefile(m_val.__file__, p):
+                m_file = m_val.__file__
+                if m_file == p_resolved_str or os.path.abspath(m_file) == p_resolved_str:
                     existing_mod_name = m_name
                     break
             except Exception:
