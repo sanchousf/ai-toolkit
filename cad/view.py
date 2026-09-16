@@ -30,7 +30,7 @@ from scene import (
 )
 from core.geometry import MeshObject, ObjectGroup, STLHelper
 from core.sdf import SDFGroup
-from core.rendering import PreviewRenderer, GizmoMode, GizmoSpace, GridPlane
+from core.rendering import PreviewRenderer, GizmoMode, GizmoSpace, GridPlane, HAS_OPENGL
 from core.primitives import get_system_fonts_map, resolve_font_path, get_available_fonts
 from core.bridge import CollabBridge
 from core.io import CADExporter
@@ -120,16 +120,8 @@ class SceneViewerApp:
             elif cad_gl_env in ("0", "false", "no", "off"):
                 resolved_opengl = False
             else:
-                # Under PRoot / Termux / KGSL Turnip-Zink on Android ARM64, offscreen GLFW contexts
-                # conflict with Dear PyGui's main X11 event loop causing DRI3 sync file deadlocks.
-                # Default to native CPU drawlist rendering for rock-solid stability and zero latency.
-                is_proot_or_termux = bool(
-                    os.path.exists("/data/data/com.termux")
-                    or os.environ.get("TERMUX_VERSION")
-                    or os.environ.get("PROOT_TMP_DIR")
-                    or ("zink" in os.environ.get("GALLIUM_DRIVER", "").lower())
-                )
-                resolved_opengl = not is_proot_or_termux
+                # Default to hardware-accelerated OpenGL with Zink/Turnip GPU acceleration
+                resolved_opengl = HAS_OPENGL
 
         self.renderer: PreviewRenderer = PreviewRenderer(
             width=780,
