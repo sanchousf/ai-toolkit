@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 import time
 import threading
+import warnings
 from typing import Optional, Tuple, List, Dict, Any
 import numpy as np
 
@@ -24,6 +25,31 @@ try:
     from ..common.constants import GEOMETRIC_TOLERANCE
 except ImportError:
     from core.common.constants import GEOMETRIC_TOLERANCE
+
+
+def _safe_get_current_glfw_context() -> Optional[Any]:
+    """Safely query current GLFW context without raising uninitialized GLFW warnings."""
+    if not HAS_OPENGL:
+        return None
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return glfw.get_current_context()
+    except Exception:
+        return None
+
+
+def _safe_make_context_current(win: Optional[Any]) -> None:
+    """Safely set current GLFW context without raising uninitialized GLFW warnings."""
+    if not HAS_OPENGL:
+        return
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            glfw.make_context_current(win)
+    except Exception:
+        pass
+
 
 
 
@@ -63,11 +89,7 @@ def _get_current_native_context() -> Optional[Tuple[Any, ...]]:
 def _restore_native_context(saved: Optional[Tuple[Any, ...]], prev_glfw_win: Optional[Any] = None) -> None:
     """Restore previously active OpenGL context across GLX, WGL, EGL, and GLFW."""
     # Always unbind GLFW offscreen context first so the thread has no active context conflict
-    try:
-        if HAS_OPENGL:
-            glfw.make_context_current(None)
-    except Exception:
-        pass
+    _safe_make_context_current(None)
 
     if saved is not None:
         try:
@@ -87,10 +109,7 @@ def _restore_native_context(saved: Optional[Tuple[Any, ...]], prev_glfw_win: Opt
         except Exception:
             pass
     if prev_glfw_win is not None:
-        try:
-            glfw.make_context_current(prev_glfw_win)
-        except Exception:
-            pass
+        _safe_make_context_current(prev_glfw_win)
 
 
 class OpenGLOffscreenRenderer:
@@ -144,11 +163,7 @@ class OpenGLOffscreenRenderer:
             raise RuntimeError("Failed to initialize GLFW")
 
         saved_native = _get_current_native_context()
-        prev_glfw = None
-        try:
-            prev_glfw = glfw.get_current_context()
-        except Exception:
-            pass
+        prev_glfw = _safe_get_current_glfw_context()
 
         try:
             glfw.window_hint(glfw.VISIBLE, glfw.FALSE)
@@ -160,7 +175,7 @@ class OpenGLOffscreenRenderer:
             if not self.window:
                 raise RuntimeError("Failed to create offscreen GLFW dummy window")
 
-            glfw.make_context_current(self.window)
+            _safe_make_context_current(self.window)
 
             # Setup standard OpenGL state
             glEnable(GL_DEPTH_TEST)
@@ -195,14 +210,7 @@ class OpenGLOffscreenRenderer:
 
             glBindFramebuffer(GL_FRAMEBUFFER, 0)
         finally:
-            if saved_native is not None:
-                _restore_native_context(saved_native, prev_glfw)
-            else:
-                try:
-                    if HAS_OPENGL:
-                        glfw.make_context_current(None)
-                except Exception:
-                    pass
+            _restore_native_context(saved_native, prev_glfw)
 
     def resize(self, width: int, height: int) -> None:
         """Resize the offscreen Framebuffer Object (FBO) attachments."""
@@ -216,13 +224,9 @@ class OpenGLOffscreenRenderer:
             self.height = new_h
             if self.window and self.fbo:
                 saved_native = _get_current_native_context()
-                prev_glfw = None
+                prev_glfw = _safe_get_current_glfw_context()
                 try:
-                    prev_glfw = glfw.get_current_context()
-                except Exception:
-                    pass
-                try:
-                    glfw.make_context_current(self.window)
+                    _safe_make_context_current(self.window)
                     glBindFramebuffer(GL_FRAMEBUFFER, self.fbo)
 
                     # Resize color texture
@@ -238,14 +242,7 @@ class OpenGLOffscreenRenderer:
                 except Exception as e:
                     print(f"[WARN] OpenGL FBO resize error: {e}")
                 finally:
-                    if saved_native is not None:
-                        _restore_native_context(saved_native, prev_glfw)
-                    else:
-                        try:
-                            if HAS_OPENGL:
-                                glfw.make_context_current(None)
-                        except Exception:
-                            pass
+                    _restore_native_context(saved_native, prev_glfw)
 
     def _delete_vbos(self) -> None:
         """Delete OpenGL VBO buffers if allocated."""
@@ -478,15 +475,11 @@ class OpenGLOffscreenRenderer:
         with self._lock:
             context_bound = False
             saved_native = _get_current_native_context()
-            prev_glfw = None
-            try:
-                prev_glfw = glfw.get_current_context()
-            except Exception:
-                pass
+            prev_glfw = _safe_get_current_glfw_context()
 
             try:
                 if self.window:
-                    glfw.make_context_current(self.window)
+                    _safe_make_context_current(self.window)
                     context_bound = True
                 glBindFramebuffer(GL_FRAMEBUFFER, self.fbo)
                 glViewport(0, 0, self.width, self.height)
@@ -517,7 +510,7 @@ class OpenGLOffscreenRenderer:
 
                 if model is not None:
                     # Check if geometry cache needs update
-                    if self._cached_model_ref is not model or self._unrolled_verts is None or self._vbo_verts is None:
+                    if self._cached_model_ref is not model or self._unrolled_verts is None or (self._vbo_supported and self._vbo_verts is None):
                         ld = light_dir if light_dir is not None else np.array([0.5, -0.6, 0.8], dtype=np.float32)
                         ld_norm = ld / np.linalg.norm(ld)
                         self.update_geometry(model, ld_norm, ambient, diffuse)
@@ -636,13 +629,9 @@ class OpenGLOffscreenRenderer:
         with self._lock:
             if self.window:
                 saved_native = _get_current_native_context()
-                prev_glfw = None
+                prev_glfw = _safe_get_current_glfw_context()
                 try:
-                    prev_glfw = glfw.get_current_context()
-                except Exception:
-                    pass
-                try:
-                    glfw.make_context_current(self.window)
+                    _safe_make_context_current(self.window)
                     self._delete_vbos()
                     if self.fbo:
                         glDeleteFramebuffers(1, [self.fbo])

@@ -1012,6 +1012,7 @@ def test_gl_preview_vbo_and_context_restoration_edge_cases():
         "core.rendering.gl_preview.glEnd": MagicMock(),
         "core.rendering.gl_preview.glColor4f": MagicMock(),
         "core.rendering.gl_preview.glVertex3f": MagicMock(),
+        "core.rendering.gl_preview.glVertex3fv": MagicMock(),
     }
 
     render_cms = [patch(target, mock_obj) for target, mock_obj in render_patches.items()]
