@@ -91,10 +91,11 @@ class TestScene(BaseScene):
 
     def __init__(self):
         super().__init__()
-        try:
-            dpg.create_context()
-        except Exception:
-            pass
+        if not dpg.is_dearpygui_running():
+            try:
+                dpg.create_context()
+            except Exception:
+                pass
         self.available_fonts: List[str] = get_available_fonts()
         self.origin_mode: OriginMode = OriginMode.GROUND
 
@@ -139,11 +140,11 @@ class TestScene(BaseScene):
                 matched_type = p
                 break
         self.current_type: str = matched_type
+        self._on_change: Optional[Callable[[], None]] = None
         if self.primitives[self.current_type] is not None:
             self.model: MeshObject = self.primitives[self.current_type]
         else:
             self.construct_primitive_callback()
-        self._on_change: Optional[Callable[[], None]] = None
 
     def get_model(self) -> MeshObject:
         """Return the active 3D model."""

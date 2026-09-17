@@ -62,6 +62,13 @@ def _get_current_native_context() -> Optional[Tuple[Any, ...]]:
 
 def _restore_native_context(saved: Optional[Tuple[Any, ...]], prev_glfw_win: Optional[Any] = None) -> None:
     """Restore previously active OpenGL context across GLX, WGL, EGL, and GLFW."""
+    # Always unbind GLFW offscreen context first so the thread has no active context conflict
+    try:
+        if HAS_OPENGL:
+            glfw.make_context_current(None)
+    except Exception:
+        pass
+
     if saved is not None:
         try:
             flavor = saved[0]
@@ -99,6 +106,7 @@ class OpenGLOffscreenRenderer:
     _vbo_fill_colors: Optional[Any] = None
     _vbo_wire_colors: Optional[Any] = None
     _vbo_pure_wire_colors: Optional[Any] = None
+    _vbos_dirty: bool = False
 
     def __init__(self, width: int = 760, height: int = 600):
         if not HAS_OPENGL:
@@ -187,7 +195,14 @@ class OpenGLOffscreenRenderer:
 
             glBindFramebuffer(GL_FRAMEBUFFER, 0)
         finally:
-            _restore_native_context(saved_native, prev_glfw)
+            if saved_native is not None:
+                _restore_native_context(saved_native, prev_glfw)
+            else:
+                try:
+                    if HAS_OPENGL:
+                        glfw.make_context_current(None)
+                except Exception:
+                    pass
 
     def resize(self, width: int, height: int) -> None:
         """Resize the offscreen Framebuffer Object (FBO) attachments."""
@@ -223,7 +238,14 @@ class OpenGLOffscreenRenderer:
                 except Exception as e:
                     print(f"[WARN] OpenGL FBO resize error: {e}")
                 finally:
-                    _restore_native_context(saved_native, prev_glfw)
+                    if saved_native is not None:
+                        _restore_native_context(saved_native, prev_glfw)
+                    else:
+                        try:
+                            if HAS_OPENGL:
+                                glfw.make_context_current(None)
+                        except Exception:
+                            pass
 
     def _delete_vbos(self) -> None:
         """Delete OpenGL VBO buffers if allocated."""
@@ -237,27 +259,14 @@ class OpenGLOffscreenRenderer:
                 setattr(self, attr, None)
 
     def invalidate_geometry(self) -> None:
-        """Clear cached geometry and VBOs to force recomputation on next render without blocking."""
+        """Clear cached geometry and mark VBOs for lazy recreation on next render."""
         self._cached_model_ref = None
         self._unrolled_verts = None
         self._fill_colors = None
         self._wire_colors = None
         self._pure_wire_colors = None
         self._vertex_count = 0
-        if getattr(self, "_vbo_supported", False) and getattr(self, "window", None):
-            saved_native = _get_current_native_context()
-            prev_glfw = None
-            try:
-                prev_glfw = glfw.get_current_context()
-            except Exception:
-                pass
-            try:
-                glfw.make_context_current(self.window)
-                self._delete_vbos()
-            except Exception:
-                pass
-            finally:
-                _restore_native_context(saved_native, prev_glfw)
+        self._vbos_dirty = True
 
     def update_geometry(
         self,
@@ -502,9 +511,13 @@ class OpenGLOffscreenRenderer:
                 )
 
                 # 3. Render 3D Model with Z-Buffer
+                if getattr(self, "_vbos_dirty", False):
+                    self._delete_vbos()
+                    self._vbos_dirty = False
+
                 if model is not None:
                     # Check if geometry cache needs update
-                    if self._cached_model_ref is not model or self._unrolled_verts is None:
+                    if self._cached_model_ref is not model or self._unrolled_verts is None or self._vbo_verts is None:
                         ld = light_dir if light_dir is not None else np.array([0.5, -0.6, 0.8], dtype=np.float32)
                         ld_norm = ld / np.linalg.norm(ld)
                         self.update_geometry(model, ld_norm, ambient, diffuse)
