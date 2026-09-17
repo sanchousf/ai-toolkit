@@ -963,66 +963,97 @@ def test_gl_preview_vbo_and_context_restoration_edge_cases():
     with patch("core.rendering.gl_preview.glGenBuffers", side_effect=[1, 2, 3, 4]):
         with patch("core.rendering.gl_preview.glBindBuffer"):
             with patch("core.rendering.gl_preview.glBufferData"):
-                gl.update_geometry(box, np.array([0, 0, 1], dtype=np.float32))
-                assert gl._vbo_verts == 1
-                assert gl._vbo_fill_colors == 2
+                with patch("core.rendering.gl_preview.glDeleteBuffers"):
+                    gl.update_geometry(box, np.array([0, 0, 1], dtype=np.float32))
+                    assert gl._vbo_verts == 1
+                    assert gl._vbo_fill_colors == 2
 
-    # VBO upload exception fallback
+    # VBO upload exception fallback (mock glDeleteBuffers to prevent macOS segfault when context is absent)
     gl._vbo_verts = None
     with patch("core.rendering.gl_preview.glGenBuffers", return_value=1):
         with patch("core.rendering.gl_preview.glBindBuffer"):
             with patch("core.rendering.gl_preview.glBufferData", side_effect=Exception("Buffer err")):
-                gl.update_geometry(box, np.array([0, 0, 1], dtype=np.float32))
-                assert gl._vbo_supported is False
+                with patch("core.rendering.gl_preview.glDeleteBuffers") as mock_del_fallback:
+                    gl.update_geometry(box, np.array([0, 0, 1], dtype=np.float32))
+                    assert gl._vbo_supported is False
+                    assert mock_del_fallback.called
 
     # 5. render() passes: VBO vs client arrays across all modes
     cam = FlyingCamera()
-    with patch("core.rendering.gl_preview.glfw.make_context_current"):
-        with patch("core.rendering.gl_preview.glBindFramebuffer"):
-            with patch("core.rendering.gl_preview.glViewport"):
-                with patch("core.rendering.gl_preview.glClearColor"):
-                    with patch("core.rendering.gl_preview.glClear"):
-                        with patch("core.rendering.gl_preview.glMatrixMode"):
-                            with patch("core.rendering.gl_preview.glLoadMatrixf"):
-                                with patch("core.rendering.gl_preview.glEnableClientState"):
-                                    with patch("core.rendering.gl_preview.glDisableClientState"):
-                                        with patch("core.rendering.gl_preview.glBindBuffer"):
-                                            with patch("core.rendering.gl_preview.glVertexPointer"):
-                                                with patch("core.rendering.gl_preview.glColorPointer"):
-                                                    with patch("core.rendering.gl_preview.glDrawArrays"):
-                                                        with patch("core.rendering.gl_preview.glReadPixels"):
-                                                            # Test lazy dirty VBO deletion
-                                                            gl._vbos_dirty = True
-                                                            gl._vbo_verts = 99
-                                                            gl._vbo_fill_colors = 100
-                                                            gl._vbo_wire_colors = 101
-                                                            gl._vbo_pure_wire_colors = 102
-                                                            gl._vbo_supported = True
-                                                            gl.update_geometry(box, np.array([0, 0, 1], dtype=np.float32))
+    render_patches = {
+        "glfw.make_context_current": MagicMock(),
+        "core.rendering.gl_preview.glBindFramebuffer": MagicMock(),
+        "core.rendering.gl_preview.glViewport": MagicMock(),
+        "core.rendering.gl_preview.glClearColor": MagicMock(),
+        "core.rendering.gl_preview.glClear": MagicMock(),
+        "core.rendering.gl_preview.glMatrixMode": MagicMock(),
+        "core.rendering.gl_preview.glLoadIdentity": MagicMock(),
+        "core.rendering.gl_preview.gluPerspective": MagicMock(),
+        "core.rendering.gl_preview.gluLookAt": MagicMock(),
+        "core.rendering.gl_preview.glEnable": MagicMock(),
+        "core.rendering.gl_preview.glDisable": MagicMock(),
+        "core.rendering.gl_preview.glCullFace": MagicMock(),
+        "core.rendering.gl_preview.glFrontFace": MagicMock(),
+        "core.rendering.gl_preview.glEnableClientState": MagicMock(),
+        "core.rendering.gl_preview.glDisableClientState": MagicMock(),
+        "core.rendering.gl_preview.glBindBuffer": MagicMock(),
+        "core.rendering.gl_preview.glVertexPointer": MagicMock(),
+        "core.rendering.gl_preview.glColorPointer": MagicMock(),
+        "core.rendering.gl_preview.glPolygonOffset": MagicMock(),
+        "core.rendering.gl_preview.glPolygonMode": MagicMock(),
+        "core.rendering.gl_preview.glLineWidth": MagicMock(),
+        "core.rendering.gl_preview.glDrawArrays": MagicMock(),
+        "core.rendering.gl_preview.glReadPixels": MagicMock(),
+        "core.rendering.gl_preview.glDeleteBuffers": MagicMock(),
+        "core.rendering.gl_preview.glGenBuffers": MagicMock(side_effect=[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]),
+        "core.rendering.gl_preview.glBufferData": MagicMock(),
+        "core.rendering.gl_preview.glDepthMask": MagicMock(),
+        "core.rendering.gl_preview.glBegin": MagicMock(),
+        "core.rendering.gl_preview.glEnd": MagicMock(),
+        "core.rendering.gl_preview.glColor4f": MagicMock(),
+        "core.rendering.gl_preview.glVertex3f": MagicMock(),
+    }
 
-                                                            # Mode 1: Shaded + Wireframe with VBOs
-                                                            img = gl.render(camera=cam, model=box, render_mode="Shaded + Wireframe", backface_culling=True, light_dir=None, show_bbox=True, show_grid=True, show_axes=True)
-                                                            assert img is not None
-                                                            assert gl._vbos_dirty is False
+    render_cms = [patch(target, mock_obj) for target, mock_obj in render_patches.items()]
+    for cm in render_cms:
+        cm.__enter__()
 
-                                                            # Mode 2: Shaded only with VBOs
-                                                            img = gl.render(camera=cam, model=box, render_mode="Shaded", backface_culling=False)
-                                                            assert img is not None
+    try:
+        # Test lazy dirty VBO deletion
+        gl._vbos_dirty = True
+        gl._vbo_verts = 99
+        gl._vbo_fill_colors = 100
+        gl._vbo_wire_colors = 101
+        gl._vbo_pure_wire_colors = 102
+        gl._vbo_supported = True
+        gl.update_geometry(box, np.array([0, 0, 1], dtype=np.float32))
 
-                                                            # Mode 3: Pure Wireframe with VBOs
-                                                            img = gl.render(camera=cam, model=box, render_mode="Wireframe")
-                                                            assert img is not None
+        # Mode 1: Shaded + Wireframe with VBOs
+        img = gl.render(camera=cam, model=box, render_mode="Shaded + Wireframe", backface_culling=True, light_dir=None, show_bbox=True, show_grid=True, show_axes=True)
+        assert img is not None
+        assert gl._vbos_dirty is False
 
-                                                            # Non-VBO fallbacks (client arrays)
-                                                            gl._vbo_supported = False
-                                                            img = gl.render(camera=cam, model=box, render_mode="Shaded + Wireframe")
-                                                            assert img is not None
+        # Mode 2: Shaded only with VBOs
+        img = gl.render(camera=cam, model=box, render_mode="Shaded", backface_culling=False)
+        assert img is not None
 
-                                                            img = gl.render(camera=cam, model=box, render_mode="Shaded")
-                                                            assert img is not None
+        # Mode 3: Pure Wireframe with VBOs
+        img = gl.render(camera=cam, model=box, render_mode="Wireframe")
+        assert img is not None
 
-                                                            img = gl.render(camera=cam, model=box, render_mode="Wireframe")
-                                                            assert img is not None
+        # Non-VBO fallbacks (client arrays)
+        gl._vbo_supported = False
+        img = gl.render(camera=cam, model=box, render_mode="Shaded + Wireframe")
+        assert img is not None
+
+        img = gl.render(camera=cam, model=box, render_mode="Shaded")
+        assert img is not None
+
+        img = gl.render(camera=cam, model=box, render_mode="Wireframe")
+        assert img is not None
+    finally:
+        for cm in reversed(render_cms):
+            cm.__exit__(None, None, None)
 
     # 6. resize() context restoration branches
     gl.width, gl.height = 100, 100
@@ -1042,21 +1073,25 @@ def test_gl_preview_vbo_and_context_restoration_edge_cases():
         with patch("core.rendering.gl_preview.glfw.window_hint"):
             with patch("core.rendering.gl_preview.glfw.create_window", return_value=MagicMock()):
                 with patch("core.rendering.gl_preview.glfw.make_context_current"):
-                    with patch("core.rendering.gl_preview.glGenFramebuffers", return_value=1):
-                        with patch("core.rendering.gl_preview.glBindFramebuffer"):
-                            with patch("core.rendering.gl_preview.glGenTextures", return_value=2):
-                                with patch("core.rendering.gl_preview.glBindTexture"):
-                                    with patch("core.rendering.gl_preview.glTexParameteri"):
-                                        with patch("core.rendering.gl_preview.glTexImage2D"):
-                                            with patch("core.rendering.gl_preview.glFramebufferTexture2D"):
-                                                with patch("core.rendering.gl_preview.glGenRenderbuffers", return_value=3):
-                                                    with patch("core.rendering.gl_preview.glBindRenderbuffer"):
-                                                        with patch("core.rendering.gl_preview.glRenderbufferStorage"):
-                                                            with patch("core.rendering.gl_preview.glFramebufferRenderbuffer"):
-                                                                with patch("core.rendering.gl_preview.glCheckFramebufferStatus", return_value=0):
-                                                                    r = gl_mod.OpenGLOffscreenRenderer.__new__(gl_mod.OpenGLOffscreenRenderer)
-                                                                    r.width, r.height = 100, 100
-                                                                    with pytest.raises(RuntimeError, match="FBO initialization failed"):
-                                                                        r._init_gl()
+                    with patch("core.rendering.gl_preview.glEnable"):
+                        with patch("core.rendering.gl_preview.glDepthFunc"):
+                            with patch("core.rendering.gl_preview.glBlendFunc"):
+                                with patch("core.rendering.gl_preview.glGenFramebuffers", return_value=1):
+                                    with patch("core.rendering.gl_preview.glBindFramebuffer"):
+                                        with patch("core.rendering.gl_preview.glGenTextures", return_value=2):
+                                            with patch("core.rendering.gl_preview.glBindTexture"):
+                                                with patch("core.rendering.gl_preview.glTexParameteri"):
+                                                    with patch("core.rendering.gl_preview.glTexImage2D"):
+                                                        with patch("core.rendering.gl_preview.glFramebufferTexture2D"):
+                                                            with patch("core.rendering.gl_preview.glGenRenderbuffers", return_value=3):
+                                                                with patch("core.rendering.gl_preview.glBindRenderbuffer"):
+                                                                    with patch("core.rendering.gl_preview.glRenderbufferStorage"):
+                                                                        with patch("core.rendering.gl_preview.glFramebufferRenderbuffer"):
+                                                                            with patch("core.rendering.gl_preview.glCheckFramebufferStatus", return_value=0):
+                                                                                r = gl_mod.OpenGLOffscreenRenderer.__new__(gl_mod.OpenGLOffscreenRenderer)
+                                                                                r.width, r.height = 100, 100
+                                                                                with pytest.raises(RuntimeError, match="FBO initialization failed"):
+                                                                                    r._init_gl()
+
 
 
