@@ -1,0 +1,176 @@
+"""
+Unit Tests for CAD Scene Script Crash Guards & Resiliency.
+Verifies that scenes with syntax errors, initialization crashes, setup_ui failures,
+or get_model runtime exceptions do not crash the CAD application.
+"""
+
+import sys
+from pathlib import Path
+from unittest.mock import patch
+import pytest
+
+CAD_DIR = Path(__file__).resolve().parent.parent
+if str(CAD_DIR) not in sys.path:
+    sys.path.insert(0, str(CAD_DIR))
+
+from scene import (
+    BaseScene,
+    EmptyScene,
+    ErrorScene,
+    SceneEntry,
+    discover_scenes,
+    resolve_scene,
+)
+from core.geometry import MeshObject
+from view import SceneViewerApp
+
+
+class CrashingInitScene(BaseScene):
+    name = "Crashing Init Scene"
+
+    def __init__(self):
+        super().__init__()
+        raise RuntimeError("Forced crash inside __init__()")
+
+    def get_model(self):
+        return MeshObject("Test")
+
+
+class CrashingUIScene(BaseScene):
+    name = "Crashing UI Scene"
+
+    def __init__(self):
+        super().__init__()
+        self.model = MeshObject("UI_Mesh")
+
+    def setup_ui(self, parent_tag, on_change_callback):
+        raise TypeError("Forced crash inside setup_ui()")
+
+    def get_model(self):
+        return self.model
+
+
+class CrashingModelScene(BaseScene):
+    name = "Crashing Model Scene"
+
+    def __init__(self):
+        super().__init__()
+
+    def get_model(self):
+        raise ZeroDivisionError("Forced math explosion inside get_model()")
+
+
+def test_syntax_error_file_does_not_crash_viewer(tmp_path):
+    """Verify that launching a scene file with syntax errors displays ErrorScene without crashing."""
+    broken_file = tmp_path / "broken_syntax_scene.py"
+    broken_file.write_text("def broken_syntax(:\n    invalid python code here !!!")
+
+    app = SceneViewerApp(scene_file=str(broken_file))
+    try:
+        assert isinstance(app.active_scene, ErrorScene)
+        assert "broken_syntax_scene" in app.active_scene.target_scene_name
+        assert "SyntaxError" in app.active_scene.error_message or "syntax" in app.active_scene.error_message.lower()
+        assert "Script Error" in app.status_message
+        assert app.get_model_safe() is not None
+    finally:
+        if hasattr(app, "bridge"):
+            app.bridge.stop()
+
+
+def test_crashing_init_scene_does_not_crash_viewer():
+    """Verify that a scene raising an exception during __init__() falls back to ErrorScene."""
+    entry = SceneEntry(
+        key="Crashing Init",
+        display_name="Crashing Init",
+        stem="crash_init",
+        module_name="crash_init",
+        file_path=None,
+        factory=lambda: CrashingInitScene(),
+        scene_cls=CrashingInitScene,
+    )
+
+    app = SceneViewerApp()
+    try:
+        app.scene_entries["Crashing Init"] = entry
+        app.scene_names.append("Crashing Init")
+
+        # Switch to the crashing scene
+        app.on_scene_changed("combo", "Crashing Init", None)
+        assert isinstance(app.active_scene, ErrorScene)
+        assert "Forced crash inside __init__()" in app.active_scene.error_message
+    finally:
+        if hasattr(app, "bridge"):
+            app.bridge.stop()
+
+
+def test_crashing_setup_ui_does_not_crash_viewer():
+    """Verify that a scene raising an exception inside setup_ui() is caught cleanly."""
+    with patch("dearpygui.dearpygui.does_item_exist", return_value=True), \
+         patch("dearpygui.dearpygui.add_text") as mock_add_text, \
+         patch("dearpygui.dearpygui.collapsing_header"):
+
+        app = SceneViewerApp()
+        try:
+            crashing_ui_scene = CrashingUIScene()
+            app.active_scene = crashing_ui_scene
+
+            # Call safe setup_ui
+            app._safe_setup_ui(crashing_ui_scene, "group_scene_controls")
+
+            # Verify error text widget was added to inform user
+            assert mock_add_text.called
+            call_args = [str(call) for call in mock_add_text.call_args_list]
+            assert any("Scene UI Setup Failed" in arg for arg in call_args)
+        finally:
+            if hasattr(app, "bridge"):
+                app.bridge.stop()
+
+
+def test_crashing_get_model_does_not_crash_viewer():
+    """Verify that get_model() exceptions are caught, return a fallback model, and do not crash render loop."""
+    app = SceneViewerApp()
+    try:
+        crashing_model_scene = CrashingModelScene()
+        app.active_scene = crashing_model_scene
+
+        # Safe get_model should catch ZeroDivisionError and return fallback mesh
+        model = app.get_model_safe()
+        assert model is not None
+        assert "Model Error" in app.status_message
+        assert "ZeroDivisionError" in app.status_message or "division by zero" in app.status_message
+    finally:
+        if hasattr(app, "bridge"):
+            app.bridge.stop()
+
+
+def test_broken_scene_hot_reload_recovery(tmp_path):
+    """Verify that a broken scene file seamlessly recovers once the user fixes the code on disk."""
+    scene_file = tmp_path / "live_edit_scene.py"
+    # Initially broken
+    scene_file.write_text("raise ValueError('Syntax/Runtime bug on line 1')")
+
+    app = SceneViewerApp(scene_file=str(scene_file))
+    try:
+        assert isinstance(app.active_scene, ErrorScene)
+
+        # Now fix the file
+        working_code = """
+from scene import BaseScene
+from core.geometry import MeshObject
+
+class LiveWorkingScene(BaseScene):
+    name = "Live Working Scene"
+    def get_model(self):
+        return MeshObject("RecoveredMesh")
+"""
+        scene_file.write_text(working_code)
+
+        # Trigger reload
+        success = app.reload_active_scene(force_file_reload=True)
+        assert success is True
+        assert not isinstance(app.active_scene, ErrorScene)
+        assert app.active_scene.name == "Live Working Scene"
+        assert app.get_model_safe().name == "RecoveredMesh"
+    finally:
+        if hasattr(app, "bridge"):
+            app.bridge.stop()

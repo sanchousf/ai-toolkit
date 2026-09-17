@@ -240,22 +240,20 @@ class CustomHomeScene(BaseScene):
 def test_empty_scene_fallback_in_empty_dir(tmp_path):
     """Verify viewer handles directory with no scenes without crashing."""
     from view import SceneViewerApp, EmptyScene
-    from unittest.mock import patch
 
     empty_dir = tmp_path / "empty_scenes_dir"
     empty_dir.mkdir()
 
-    with patch("dearpygui.dearpygui.create_viewport"), \
-         patch("dearpygui.dearpygui.setup_dearpygui"), \
-         patch("dearpygui.dearpygui.show_viewport"), \
-         patch("dearpygui.dearpygui.render_dearpygui_frame"):
-
-        app = SceneViewerApp(scenes_dir=empty_dir)
+    app = SceneViewerApp(scenes_dir=empty_dir)
+    try:
         assert len(app.scene_entries) == 1
         entry = list(app.scene_entries.values())[0]
         assert issubclass(entry.cls, EmptyScene)
-        app.setup_ui()
         assert isinstance(app.active_scene, EmptyScene)
+        assert app.get_model_safe() is not None
+    finally:
+        if hasattr(app, "bridge"):
+            app.bridge.stop()
 
 
 def test_view_cli_argument_resolution(tmp_path):
