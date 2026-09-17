@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 import time
 import threading
+import warnings
 from typing import Optional, Tuple, List, Dict, Any
 import numpy as np
 
@@ -26,6 +27,90 @@ except ImportError:
     from core.common.constants import GEOMETRIC_TOLERANCE
 
 
+def _safe_get_current_glfw_context() -> Optional[Any]:
+    """Safely query current GLFW context without raising uninitialized GLFW warnings."""
+    if not HAS_OPENGL:
+        return None
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return glfw.get_current_context()
+    except Exception:
+        return None
+
+
+def _safe_make_context_current(win: Optional[Any]) -> None:
+    """Safely set current GLFW context without raising uninitialized GLFW warnings."""
+    if not HAS_OPENGL:
+        return
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        glfw.make_context_current(win)
+
+
+def _get_current_native_context() -> Optional[Tuple[Any, ...]]:
+    """Save the currently active platform OpenGL context (GLX, WGL, or EGL)."""
+    try:
+        from OpenGL import GLX
+        ctx = GLX.glXGetCurrentContext()
+        if ctx:
+            return ("GLX", GLX.glXGetCurrentDisplay(), GLX.glXGetCurrentDrawable(), ctx)
+    except Exception:
+        pass
+    try:
+        from OpenGL import WGL
+        ctx = WGL.wglGetCurrentContext()
+        if ctx:
+            return ("WGL", WGL.wglGetCurrentDC(), ctx)
+    except Exception:
+        pass
+    try:
+        from OpenGL import EGL
+        ctx = EGL.eglGetCurrentContext()
+        if ctx:
+            return (
+                "EGL",
+                EGL.eglGetCurrentDisplay(),
+                EGL.eglGetCurrentSurface(EGL.EGL_DRAW),
+                EGL.eglGetCurrentSurface(EGL.EGL_READ),
+                ctx,
+            )
+    except Exception:
+        pass
+    return None
+
+
+def _restore_native_context(saved: Optional[Tuple[Any, ...]], prev_glfw_win: Optional[Any] = None) -> None:
+    """Restore previously active OpenGL context across GLX, WGL, EGL, and GLFW."""
+    # Always unbind GLFW offscreen context first so the thread has no active context conflict
+    try:
+        _safe_make_context_current(None)
+    except Exception:
+        pass
+
+    if saved is not None:
+        try:
+            flavor = saved[0]
+            if flavor == "GLX":
+                from OpenGL import GLX
+                GLX.glXMakeCurrent(saved[1], saved[2], saved[3])
+                return
+            elif flavor == "WGL":
+                from OpenGL import WGL
+                WGL.wglMakeCurrent(saved[1], saved[2])
+                return
+            elif flavor == "EGL":
+                from OpenGL import EGL
+                EGL.eglMakeCurrent(saved[1], saved[2], saved[3], saved[4])
+                return
+        except Exception:
+            pass
+    if prev_glfw_win is not None:
+        try:
+            _safe_make_context_current(prev_glfw_win)
+        except Exception:
+            pass
+
 
 class OpenGLOffscreenRenderer:
     """
@@ -33,6 +118,14 @@ class OpenGLOffscreenRenderer:
     Renders 3D meshes with true per-pixel depth testing (Z-buffer),
     directional lighting, and CAD wireframe overlay.
     """
+
+    # Hardware VBO defaults for zero-copy high-poly rendering
+    _vbo_supported: bool = True
+    _vbo_verts: Optional[Any] = None
+    _vbo_fill_colors: Optional[Any] = None
+    _vbo_wire_colors: Optional[Any] = None
+    _vbo_pure_wire_colors: Optional[Any] = None
+    _vbos_dirty: bool = False
 
     def __init__(self, width: int = 760, height: int = 600):
         if not HAS_OPENGL:
@@ -45,6 +138,13 @@ class OpenGLOffscreenRenderer:
         self.color_tex = None
         self.depth_rbo = None
         self._lock = threading.Lock()
+
+        # Hardware VBO handles for zero-copy high-poly rendering
+        self._vbo_supported: bool = True
+        self._vbo_verts = None
+        self._vbo_fill_colors = None
+        self._vbo_wire_colors = None
+        self._vbo_pure_wire_colors = None
 
         self._init_gl()
 
@@ -62,53 +162,55 @@ class OpenGLOffscreenRenderer:
         if not glfw.init():
             raise RuntimeError("Failed to initialize GLFW")
 
-        glfw.window_hint(glfw.VISIBLE, glfw.FALSE)
-        glfw.window_hint(glfw.DEPTH_BITS, 24)
-        # Note: Do not set DOUBLEBUFFER to FALSE as single-buffered visuals fail with BadMatch on X11/GLX
+        saved_native = _get_current_native_context()
+        prev_glfw = _safe_get_current_glfw_context()
 
-        # Create a 1x1 dummy hidden window to host the WGL/GLX context
-        self.window = glfw.create_window(1, 1, "OffscreenViewport", None, None)
-        if not self.window:
-            raise RuntimeError("Failed to create offscreen GLFW dummy window")
-
-        glfw.make_context_current(self.window)
-
-        # Setup standard OpenGL state
-        glEnable(GL_DEPTH_TEST)
-        glDepthFunc(GL_LEQUAL)
-        glEnable(GL_BLEND)
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
         try:
-            glEnable(GL_LINE_SMOOTH)
-            glHint(GL_LINE_SMOOTH_HINT, GL_NICEST)
-        except Exception:
-            pass
+            glfw.window_hint(glfw.VISIBLE, glfw.FALSE)
+            glfw.window_hint(glfw.DEPTH_BITS, 24)
+            # Note: Do not set DOUBLEBUFFER to FALSE as single-buffered visuals fail with BadMatch on X11/GLX
 
-        # Create Framebuffer Object (FBO)
-        self.fbo = glGenFramebuffers(1)
-        glBindFramebuffer(GL_FRAMEBUFFER, self.fbo)
+            # Create a 1x1 dummy hidden window to host the WGL/GLX context
+            self.window = glfw.create_window(1, 1, "OffscreenViewport", None, None)
+            if not self.window:
+                raise RuntimeError("Failed to create offscreen GLFW dummy window")
 
-        # Create Color Texture
-        self.color_tex = glGenTextures(1)
-        glBindTexture(GL_TEXTURE_2D, self.color_tex)
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, self.width, self.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, None)
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, self.color_tex, 0)
+            _safe_make_context_current(self.window)
 
-        # Create Depth Renderbuffer (24-bit depth for accurate per-pixel Z-buffering)
-        self.depth_rbo = glGenRenderbuffers(1)
-        glBindRenderbuffer(GL_RENDERBUFFER, self.depth_rbo)
-        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, self.width, self.height)
-        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, self.depth_rbo)
+            # Setup standard OpenGL state
+            glEnable(GL_DEPTH_TEST)
+            glDepthFunc(GL_LEQUAL)
+            glEnable(GL_BLEND)
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+            # Note: GL_LINE_SMOOTH is omitted to maintain Vulkan/Zink compatibility (smoothLines unsupported)
 
-        status = glCheckFramebufferStatus(GL_FRAMEBUFFER)
-        if status != GL_FRAMEBUFFER_COMPLETE:
-            raise RuntimeError(f"FBO initialization failed with status: {status}")
+            # Create Framebuffer Object (FBO)
+            self.fbo = glGenFramebuffers(1)
+            glBindFramebuffer(GL_FRAMEBUFFER, self.fbo)
 
-        glBindFramebuffer(GL_FRAMEBUFFER, 0)
+            # Create Color Texture
+            self.color_tex = glGenTextures(1)
+            glBindTexture(GL_TEXTURE_2D, self.color_tex)
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, self.width, self.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, None)
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, self.color_tex, 0)
+
+            # Create Depth Renderbuffer (24-bit depth for accurate per-pixel Z-buffering)
+            self.depth_rbo = glGenRenderbuffers(1)
+            glBindRenderbuffer(GL_RENDERBUFFER, self.depth_rbo)
+            glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, self.width, self.height)
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, self.depth_rbo)
+
+            status = glCheckFramebufferStatus(GL_FRAMEBUFFER)
+            if status != GL_FRAMEBUFFER_COMPLETE:
+                raise RuntimeError(f"FBO initialization failed with status: {status}")
+
+            glBindFramebuffer(GL_FRAMEBUFFER, 0)
+        finally:
+            _restore_native_context(saved_native, prev_glfw)
 
     def resize(self, width: int, height: int) -> None:
         """Resize the offscreen Framebuffer Object (FBO) attachments."""
@@ -121,8 +223,10 @@ class OpenGLOffscreenRenderer:
             self.width = new_w
             self.height = new_h
             if self.window and self.fbo:
+                saved_native = _get_current_native_context()
+                prev_glfw = _safe_get_current_glfw_context()
                 try:
-                    glfw.make_context_current(self.window)
+                    _safe_make_context_current(self.window)
                     glBindFramebuffer(GL_FRAMEBUFFER, self.fbo)
 
                     # Resize color texture
@@ -137,15 +241,29 @@ class OpenGLOffscreenRenderer:
                     glBindFramebuffer(GL_FRAMEBUFFER, 0)
                 except Exception as e:
                     print(f"[WARN] OpenGL FBO resize error: {e}")
+                finally:
+                    _restore_native_context(saved_native, prev_glfw)
+
+    def _delete_vbos(self) -> None:
+        """Delete OpenGL VBO buffers if allocated."""
+        for attr in ("_vbo_verts", "_vbo_fill_colors", "_vbo_wire_colors", "_vbo_pure_wire_colors"):
+            vbo = getattr(self, attr, None)
+            if vbo is not None:
+                try:
+                    glDeleteBuffers(1, [vbo])
+                except Exception:
+                    pass
+                setattr(self, attr, None)
 
     def invalidate_geometry(self) -> None:
-        """Clear cached geometry to force recomputation on next render without blocking."""
+        """Clear cached geometry and mark VBOs for lazy recreation on next render."""
         self._cached_model_ref = None
         self._unrolled_verts = None
         self._fill_colors = None
         self._wire_colors = None
         self._pure_wire_colors = None
         self._vertex_count = 0
+        self._vbos_dirty = True
 
     def update_geometry(
         self,
@@ -220,6 +338,34 @@ class OpenGLOffscreenRenderer:
         pure_col = np.array([80.0 / 255.0, 200.0 / 255.0, 255.0 / 255.0, 1.0], dtype=np.float32)
         pure_cols = np.tile(pure_col, (self._vertex_count, 1))
         self._pure_wire_colors = np.ascontiguousarray(pure_cols)
+
+        # 7. Upload to GPU VBOs for high-poly performance
+        if getattr(self, "_vbo_supported", False) and getattr(self, "window", None) and getattr(self, "_vertex_count", 0) > 0:
+            try:
+                if not self._vbo_verts:
+                    self._vbo_verts = glGenBuffers(1)
+                glBindBuffer(GL_ARRAY_BUFFER, self._vbo_verts)
+                glBufferData(GL_ARRAY_BUFFER, self._unrolled_verts.nbytes, self._unrolled_verts, GL_STATIC_DRAW)
+
+                if not self._vbo_fill_colors:
+                    self._vbo_fill_colors = glGenBuffers(1)
+                glBindBuffer(GL_ARRAY_BUFFER, self._vbo_fill_colors)
+                glBufferData(GL_ARRAY_BUFFER, self._fill_colors.nbytes, self._fill_colors, GL_STATIC_DRAW)
+
+                if not self._vbo_wire_colors:
+                    self._vbo_wire_colors = glGenBuffers(1)
+                glBindBuffer(GL_ARRAY_BUFFER, self._vbo_wire_colors)
+                glBufferData(GL_ARRAY_BUFFER, self._wire_colors.nbytes, self._wire_colors, GL_STATIC_DRAW)
+
+                if not self._vbo_pure_wire_colors:
+                    self._vbo_pure_wire_colors = glGenBuffers(1)
+                glBindBuffer(GL_ARRAY_BUFFER, self._vbo_pure_wire_colors)
+                glBufferData(GL_ARRAY_BUFFER, self._pure_wire_colors.nbytes, self._pure_wire_colors, GL_STATIC_DRAW)
+
+                glBindBuffer(GL_ARRAY_BUFFER, 0)
+            except Exception:
+                self._vbo_supported = False
+                self._delete_vbos()
 
     def draw_grid(self, size: float = 220.0, step: float = 20.0) -> None:
         """
@@ -328,9 +474,13 @@ class OpenGLOffscreenRenderer:
 
         with self._lock:
             context_bound = False
+            saved_native = _get_current_native_context()
+            prev_glfw = _safe_get_current_glfw_context()
+
             try:
-                glfw.make_context_current(self.window)
-                context_bound = True
+                if self.window:
+                    _safe_make_context_current(self.window)
+                    context_bound = True
                 glBindFramebuffer(GL_FRAMEBUFFER, self.fbo)
                 glViewport(0, 0, self.width, self.height)
 
@@ -354,9 +504,13 @@ class OpenGLOffscreenRenderer:
                 )
 
                 # 3. Render 3D Model with Z-Buffer
+                if getattr(self, "_vbos_dirty", False):
+                    self._delete_vbos()
+                    self._vbos_dirty = False
+
                 if model is not None:
                     # Check if geometry cache needs update
-                    if self._cached_model_ref is not model or self._unrolled_verts is None:
+                    if self._cached_model_ref is not model or self._unrolled_verts is None or (self._vbo_supported and self._vbo_verts is None):
                         ld = light_dir if light_dir is not None else np.array([0.5, -0.6, 0.8], dtype=np.float32)
                         ld_norm = ld / np.linalg.norm(ld)
                         self.update_geometry(model, ld_norm, ambient, diffuse)
@@ -371,11 +525,26 @@ class OpenGLOffscreenRenderer:
 
                         glEnableClientState(GL_VERTEX_ARRAY)
                         glEnableClientState(GL_COLOR_ARRAY)
-                        glVertexPointer(3, GL_FLOAT, 0, self._unrolled_verts)
+
+                        use_vbos = (
+                            self._vbo_supported
+                            and self._vbo_verts is not None
+                            and self._vbo_fill_colors is not None
+                        )
+
+                        if use_vbos:
+                            glBindBuffer(GL_ARRAY_BUFFER, self._vbo_verts)
+                            glVertexPointer(3, GL_FLOAT, 0, None)
+                        else:
+                            glVertexPointer(3, GL_FLOAT, 0, self._unrolled_verts)
 
                         if "Shaded" in render_mode and "Wireframe" in render_mode:
                             # Pass 1: Filled Triangles with polygon offset to prevent Z-fighting
-                            glColorPointer(4, GL_FLOAT, 0, self._fill_colors)
+                            if use_vbos:
+                                glBindBuffer(GL_ARRAY_BUFFER, self._vbo_fill_colors)
+                                glColorPointer(4, GL_FLOAT, 0, None)
+                            else:
+                                glColorPointer(4, GL_FLOAT, 0, self._fill_colors)
                             glEnable(GL_POLYGON_OFFSET_FILL)
                             glPolygonOffset(1.0, 1.0)
                             glPolygonMode(GL_FRONT_AND_BACK, GL_FILL)
@@ -383,7 +552,11 @@ class OpenGLOffscreenRenderer:
                             glDisable(GL_POLYGON_OFFSET_FILL)
 
                             # Pass 2: Wireframe Overlay lines
-                            glColorPointer(4, GL_FLOAT, 0, self._wire_colors)
+                            if use_vbos:
+                                glBindBuffer(GL_ARRAY_BUFFER, self._vbo_wire_colors)
+                                glColorPointer(4, GL_FLOAT, 0, None)
+                            else:
+                                glColorPointer(4, GL_FLOAT, 0, self._wire_colors)
                             glPolygonMode(GL_FRONT_AND_BACK, GL_LINE)
                             glLineWidth(1.0)
                             glDrawArrays(GL_TRIANGLES, 0, self._vertex_count)
@@ -391,18 +564,28 @@ class OpenGLOffscreenRenderer:
 
                         elif "Shaded" in render_mode:
                             # Pure Shaded
-                            glColorPointer(4, GL_FLOAT, 0, self._fill_colors)
+                            if use_vbos:
+                                glBindBuffer(GL_ARRAY_BUFFER, self._vbo_fill_colors)
+                                glColorPointer(4, GL_FLOAT, 0, None)
+                            else:
+                                glColorPointer(4, GL_FLOAT, 0, self._fill_colors)
                             glPolygonMode(GL_FRONT_AND_BACK, GL_FILL)
                             glDrawArrays(GL_TRIANGLES, 0, self._vertex_count)
 
                         else:
                             # Pure Wireframe
-                            glColorPointer(4, GL_FLOAT, 0, self._pure_wire_colors)
+                            if use_vbos:
+                                glBindBuffer(GL_ARRAY_BUFFER, self._vbo_pure_wire_colors)
+                                glColorPointer(4, GL_FLOAT, 0, None)
+                            else:
+                                glColorPointer(4, GL_FLOAT, 0, self._pure_wire_colors)
                             glPolygonMode(GL_FRONT_AND_BACK, GL_LINE)
                             glLineWidth(1.0)
                             glDrawArrays(GL_TRIANGLES, 0, self._vertex_count)
                             glPolygonMode(GL_FRONT_AND_BACK, GL_FILL)
 
+                        if use_vbos:
+                            glBindBuffer(GL_ARRAY_BUFFER, 0)
                         glDisableClientState(GL_VERTEX_ARRAY)
                         glDisableClientState(GL_COLOR_ARRAY)
                         glDisable(GL_CULL_FACE)
@@ -437,13 +620,19 @@ class OpenGLOffscreenRenderer:
                     except Exception:
                         pass
                 return None
+            finally:
+                if context_bound:
+                    _restore_native_context(saved_native, prev_glfw)
 
     def cleanup(self) -> None:
-        """Free OpenGL FBO, textures, and GLFW resources."""
+        """Free OpenGL FBO, textures, VBOs, and GLFW resources."""
         with self._lock:
             if self.window:
+                saved_native = _get_current_native_context()
+                prev_glfw = _safe_get_current_glfw_context()
                 try:
-                    glfw.make_context_current(self.window)
+                    _safe_make_context_current(self.window)
+                    self._delete_vbos()
                     if self.fbo:
                         glDeleteFramebuffers(1, [self.fbo])
                         self.fbo = None
@@ -456,4 +645,6 @@ class OpenGLOffscreenRenderer:
                     glfw.destroy_window(self.window)
                 except Exception:
                     pass
+                finally:
+                    _restore_native_context(saved_native, prev_glfw)
                 self.window = None
