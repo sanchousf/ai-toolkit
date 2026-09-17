@@ -41,6 +41,11 @@ class SceneEntry:
             file_path.stat().st_mtime if (file_path and file_path.exists()) else 0.0
         )
 
+    @property
+    def cls(self) -> Optional[Type[BaseScene]]:
+        """Convenience alias for self.scene_cls."""
+        return self.scene_cls
+
     def reload(self) -> BaseScene:
         """Reload underlying python module from disk and return a fresh scene instance."""
         if not self.file_path or not self.file_path.exists():
@@ -99,7 +104,7 @@ def load_scene_from_file(file_path: Union[str, Path]) -> SceneEntry:
     Returns:
         SceneEntry wrapping the loaded scene with live reload capability.
     """
-    p = Path(file_path).resolve()
+    p = Path(file_path).expanduser().resolve()
     if not p.is_file():
         raise FileNotFoundError(f"Scene file not found: {p}")
 
@@ -201,7 +206,7 @@ def discover_scenes(
     # 2. Scan directories
     if directories:
         for d in directories:
-            dir_path = Path(d).resolve()
+            dir_path = Path(d).expanduser().resolve()
             if not dir_path.is_dir():
                 continue
 
@@ -236,7 +241,7 @@ def resolve_scene(
     5. First available scene.
     """
     if query:
-        q_path = Path(query.strip())
+        q_path = Path(query.strip()).expanduser().resolve()
         if q_path.is_file() or query.strip().endswith(".py"):
             entry = load_scene_from_file(q_path)
             scene_entries[entry.key] = entry
@@ -288,8 +293,8 @@ class SceneLoader:
         directories: Optional[Sequence[Union[str, Path]]] = None,
         explicit_files: Optional[Sequence[Union[str, Path]]] = None,
     ):
-        self.directories: List[Path] = [Path(d) for d in (directories or [])]
-        self.explicit_files: List[Path] = [Path(f) for f in (explicit_files or [])]
+        self.directories: List[Path] = [Path(d).expanduser().resolve() for d in (directories or [])]
+        self.explicit_files: List[Path] = [Path(f).expanduser().resolve() for f in (explicit_files or [])]
         self.scenes: Dict[str, SceneEntry] = {}
         if self.directories or self.explicit_files:
             self.discover()

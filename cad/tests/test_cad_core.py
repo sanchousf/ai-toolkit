@@ -196,3 +196,106 @@ def test_cad_constants():
     assert core.common.EPSILON == EPSILON
 
 
+def test_scene_loader_expanduser_support(monkeypatch, tmp_path):
+    """Verify ~ path expansion works in discover_scenes, load_scene_from_file, and resolve_scene."""
+    fake_home = tmp_path / "fake_home"
+    fake_home.mkdir()
+    scenes_subdir = fake_home / "my_scenes"
+    scenes_subdir.mkdir()
+
+    scene_code = """
+from scene import BaseScene
+from core.geometry import MeshObject
+
+class CustomHomeScene(BaseScene):
+    name = "Custom Home Scene"
+    def get_model(self):
+        return MeshObject("HomeMesh")
+"""
+    scene_file = scenes_subdir / "custom_home.py"
+    scene_file.write_text(scene_code)
+
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("USERPROFILE", str(fake_home))
+
+    # Test discover_scenes with ~/my_scenes
+    discovered = discover_scenes(directories=["~/my_scenes"])
+    assert len(discovered) >= 1
+    key = next(k for k in discovered if "Custom Home Scene" in k)
+    assert discovered[key].cls.name == "Custom Home Scene"
+
+    # Test load_scene_from_file with ~/my_scenes/custom_home.py
+    entry = load_scene_from_file("~/my_scenes/custom_home.py")
+    assert entry.cls.name == "Custom Home Scene"
+
+    # Test resolve_scene with ~/my_scenes/custom_home.py
+    _, resolved = resolve_scene({}, "~/my_scenes/custom_home.py")
+    assert resolved.cls.name == "Custom Home Scene"
+
+    # Test SceneLoader init with ~/my_scenes
+    loader = SceneLoader(directories=["~/my_scenes"])
+    assert len(loader.scenes) >= 1
+
+
+def test_empty_scene_fallback_in_empty_dir(tmp_path):
+    """Verify viewer handles directory with no scenes without crashing."""
+    from view import SceneViewerApp, EmptyScene
+    from unittest.mock import patch
+
+    empty_dir = tmp_path / "empty_scenes_dir"
+    empty_dir.mkdir()
+
+    with patch("dearpygui.dearpygui.create_viewport"), \
+         patch("dearpygui.dearpygui.setup_dearpygui"), \
+         patch("dearpygui.dearpygui.show_viewport"), \
+         patch("dearpygui.dearpygui.render_dearpygui_frame"):
+
+        app = SceneViewerApp(scenes_dir=empty_dir)
+        assert len(app.scene_entries) == 1
+        entry = list(app.scene_entries.values())[0]
+        assert issubclass(entry.cls, EmptyScene)
+        app.setup_ui()
+        assert isinstance(app.active_scene, EmptyScene)
+
+
+def test_view_cli_argument_resolution(tmp_path):
+    """Verify view.py CLI target resolution for directories, files, scene names, and cwd."""
+    from view import main
+    from unittest.mock import patch
+
+    # 1. No arguments: defaults scenes_dir to Path.cwd()
+    with patch("sys.argv", ["view.py"]), \
+         patch("view.SceneViewerApp") as mock_app:
+        main()
+        mock_app.assert_called_once()
+        _, kwargs = mock_app.call_args
+        assert kwargs["scenes_dir"] == str(Path.cwd().resolve())
+        assert kwargs["initial_scene"] is None
+
+    # 2. Directory target
+    test_dir = tmp_path / "custom_dir"
+    test_dir.mkdir()
+    with patch("sys.argv", ["view.py", str(test_dir)]), \
+         patch("view.SceneViewerApp") as mock_app:
+        main()
+        _, kwargs = mock_app.call_args
+        assert kwargs["scenes_dir"] == str(test_dir.resolve())
+
+    # 3. File target
+    test_file = tmp_path / "custom_scene.py"
+    test_file.touch()
+    with patch("sys.argv", ["view.py", str(test_file)]), \
+         patch("view.SceneViewerApp") as mock_app:
+        main()
+        _, kwargs = mock_app.call_args
+        assert kwargs["scene_file"] == str(test_file.resolve())
+
+    # 4. Scene name target
+    with patch("sys.argv", ["view.py", "MySceneName"]), \
+         patch("view.SceneViewerApp") as mock_app:
+        main()
+        _, kwargs = mock_app.call_args
+        assert kwargs["initial_scene"] == "MySceneName"
+
+
+

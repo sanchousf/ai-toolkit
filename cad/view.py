@@ -74,6 +74,23 @@ def get_object_icon(obj: Any) -> str:
     return "🔷"
 
 
+class EmptyScene(BaseScene):
+    """Fallback scene when launching the viewer in a folder with no existing scene files."""
+
+    name: str = "Empty Scene"
+
+    def __init__(self):
+        super().__init__()
+        self.model = MeshObject("Empty")
+
+    def setup_ui(self, parent_tag: str, on_change_callback: Callable[[], None]) -> None:
+        dpg.add_text("No scene files found in current directory.", parent=parent_tag, color=(200, 200, 200, 255))
+        dpg.add_text("Create a .py scene file or use CollabBridge REST API.", parent=parent_tag, color=(140, 180, 220, 255))
+
+    def get_model(self) -> MeshObject:
+        return self.model
+
+
 class SceneViewerApp:
     """
     Modular 3D CAD & Scene Viewer Application.
@@ -92,14 +109,27 @@ class SceneViewerApp:
     ):
         self.window_width: int = window_width
         self.window_height: int = window_height
-        self.scenes_dir: Path = Path(scenes_dir).resolve() if scenes_dir else (WORKSPACE_ROOT / "scenes")
-        explicit_files = [Path(scene_file).resolve()] if scene_file else []
+        self.scenes_dir: Path = Path(scenes_dir).expanduser().resolve() if scenes_dir else (WORKSPACE_ROOT / "scenes")
+        explicit_files = [Path(scene_file).expanduser().resolve()] if scene_file else []
 
         # Discovered scenes mapping
         self.scene_entries: Dict[str, SceneEntry] = discover_scenes(
             directories=[self.scenes_dir] if self.scenes_dir.is_dir() else [],
             explicit_files=explicit_files,
         )
+
+        # Fallback to EmptyScene if no scene files exist in the target directory
+        if not self.scene_entries:
+            empty_entry = SceneEntry(
+                key="Empty Scene (empty)",
+                display_name="Empty Scene",
+                stem="empty",
+                module_name="empty",
+                file_path=None,
+                factory=EmptyScene,
+                scene_cls=EmptyScene,
+            )
+            self.scene_entries[empty_entry.key] = empty_entry
 
         # Resolve initial scene (direct file, name match, or first available)
         query = scene_file if scene_file else initial_scene
@@ -1854,6 +1884,18 @@ class SceneViewerApp:
 def main():
     parser = argparse.ArgumentParser(description="3D CAD & Scene Viewer")
     parser.add_argument(
+        "target",
+        nargs="?",
+        default=None,
+        help="Optional path to a scene file (.py), scenes directory, or scene name"
+    )
+    parser.add_argument(
+        "scene_name",
+        nargs="?",
+        default=None,
+        help="Optional scene name or stem if target is a scenes directory"
+    )
+    parser.add_argument(
         "-s", "--scene",
         type=str,
         default=None,
@@ -1885,6 +1927,28 @@ def main():
     )
     args = parser.parse_args()
 
+    target_str = str(args.target).strip() if args.target else None
+    if target_str:
+        target_path = Path(target_str).expanduser().resolve()
+        if target_path.is_file() or target_str.endswith(".py"):
+            if not args.scene_file and not args.scene:
+                args.scene_file = str(target_path)
+        elif target_path.is_dir():
+            if not args.scenes_dir:
+                args.scenes_dir = str(target_path)
+            if args.scene_name and not args.scene:
+                args.scene = args.scene_name
+        else:
+            if not args.scene:
+                args.scene = target_str
+    elif not args.scenes_dir and not args.scene_file and not args.scene:
+        args.scenes_dir = str(Path.cwd().resolve())
+
+    if args.scenes_dir:
+        args.scenes_dir = str(Path(args.scenes_dir).expanduser().resolve())
+    if args.scene_file:
+        args.scene_file = str(Path(args.scene_file).expanduser().resolve())
+
     use_gl = True if args.opengl else (False if args.cpu else None)
     app = SceneViewerApp(
         initial_scene=args.scene,
@@ -1893,6 +1957,7 @@ def main():
         use_opengl=use_gl,
     )
     app.run()
+
 
 
 if __name__ == "__main__":
