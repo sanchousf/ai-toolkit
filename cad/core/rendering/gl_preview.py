@@ -43,15 +43,9 @@ def _safe_make_context_current(win: Optional[Any]) -> None:
     """Safely set current GLFW context without raising uninitialized GLFW warnings."""
     if not HAS_OPENGL:
         return
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            glfw.make_context_current(win)
-    except Exception:
-        pass
-
-
-
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        glfw.make_context_current(win)
 
 
 def _get_current_native_context() -> Optional[Tuple[Any, ...]]:
@@ -89,7 +83,10 @@ def _get_current_native_context() -> Optional[Tuple[Any, ...]]:
 def _restore_native_context(saved: Optional[Tuple[Any, ...]], prev_glfw_win: Optional[Any] = None) -> None:
     """Restore previously active OpenGL context across GLX, WGL, EGL, and GLFW."""
     # Always unbind GLFW offscreen context first so the thread has no active context conflict
-    _safe_make_context_current(None)
+    try:
+        _safe_make_context_current(None)
+    except Exception:
+        pass
 
     if saved is not None:
         try:
@@ -109,7 +106,10 @@ def _restore_native_context(saved: Optional[Tuple[Any, ...]], prev_glfw_win: Opt
         except Exception:
             pass
     if prev_glfw_win is not None:
-        _safe_make_context_current(prev_glfw_win)
+        try:
+            _safe_make_context_current(prev_glfw_win)
+        except Exception:
+            pass
 
 
 class OpenGLOffscreenRenderer:

@@ -281,7 +281,15 @@ def test_gl_preview_edge_cases():
     gl.color_tex = 2
     gl.depth_rbo = 3
     with patch("core.rendering.gl_preview.glfw.make_context_current", side_effect=RuntimeError("GLFW err")):
-        gl.cleanup()
+        with patch("core.rendering.gl_preview.glDeleteFramebuffers") as mock_fbo, \
+             patch("core.rendering.gl_preview.glDeleteTextures") as mock_tex, \
+             patch("core.rendering.gl_preview.glDeleteRenderbuffers") as mock_rbo, \
+             patch("core.rendering.gl_preview.glDeleteBuffers") as mock_vbo:
+            gl.cleanup()
+            assert not mock_fbo.called
+            assert not mock_tex.called
+            assert not mock_rbo.called
+            assert not mock_vbo.called
     assert gl.window is None
 
 
