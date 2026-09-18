@@ -13,7 +13,7 @@ authors = [
     { name = "AI-Toolkit Contributors" }
 ]
 dependencies = [
-    "dearpygui>=1.10.0; platform_machine != 'aarch64' or sys_platform != 'linux'",
+    "dearpygui>=1.10.0",
     "numpy>=1.22.0",
     "scipy>=1.9.0",
     "scikit-image>=0.19.0",

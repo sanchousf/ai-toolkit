@@ -1,5 +1,1 @@
--r requirements.txt
-pytest>=8.0.0
-pytest-cov>=7.0.0
-setuptools>=61.0
-wheel
+-e .[dev]
