@@ -4,7 +4,7 @@ Provides the BaseScene authoring interface, universal SceneLoader for loading sc
 from anywhere on disk, and public CAD modeling primitives for scene authors.
 """
 
-from .base import BaseScene
+from .base import BaseScene, EmptyScene, ErrorScene
 from .loader import (
     SceneEntry,
     SceneLoader,
@@ -60,6 +60,8 @@ except ImportError:
 
 __all__ = [
     "BaseScene",
+    "EmptyScene",
+    "ErrorScene",
     "SceneEntry",
     "SceneLoader",
     "load_scene_from_file",

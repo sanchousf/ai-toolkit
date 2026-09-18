@@ -21,8 +21,43 @@ if str(WORKSPACE_ROOT) not in sys.path:
     sys.path.insert(0, str(WORKSPACE_ROOT))
 
 import dearpygui.dearpygui as dpg
+import dearpygui._dearpygui as _internal_dpg
+
+# Guard against DearPyGui C-level segfaults when does_item_exist is called before create_context()
+_dpg_orig_create_context = _internal_dpg.create_context
+_dpg_orig_destroy_context = _internal_dpg.destroy_context
+_dpg_orig_does_item_exist = _internal_dpg.does_item_exist
+_dpg_context_active = False
+
+def _safe_create_context(*args, **kwargs):
+    global _dpg_context_active
+    res = _dpg_orig_create_context(*args, **kwargs)
+    _dpg_context_active = True
+    return res
+
+def _safe_destroy_context(*args, **kwargs):
+    global _dpg_context_active
+    _dpg_context_active = False
+    return _dpg_orig_destroy_context(*args, **kwargs)
+
+def _safe_does_item_exist(item, **kwargs):
+    if not _dpg_context_active:
+        return False
+    try:
+        return _dpg_orig_does_item_exist(item, **kwargs)
+    except Exception:
+        return False
+
+_internal_dpg.create_context = _safe_create_context
+_internal_dpg.destroy_context = _safe_destroy_context
+_internal_dpg.does_item_exist = _safe_does_item_exist
+dpg.create_context = _safe_create_context
+dpg.destroy_context = _safe_destroy_context
+dpg.does_item_exist = _safe_does_item_exist
 from scene import (
     BaseScene,
+    EmptyScene,
+    ErrorScene,
     SceneEntry,
     discover_scenes,
     resolve_scene,
@@ -74,6 +109,7 @@ def get_object_icon(obj: Any) -> str:
     return "🔷"
 
 
+
 class SceneViewerApp:
     """
     Modular 3D CAD & Scene Viewer Application.
@@ -92,8 +128,8 @@ class SceneViewerApp:
     ):
         self.window_width: int = window_width
         self.window_height: int = window_height
-        self.scenes_dir: Path = Path(scenes_dir).resolve() if scenes_dir else (WORKSPACE_ROOT / "scenes")
-        explicit_files = [Path(scene_file).resolve()] if scene_file else []
+        self.scenes_dir: Path = Path(scenes_dir).expanduser().resolve() if scenes_dir else (WORKSPACE_ROOT / "scenes")
+        explicit_files = [Path(scene_file).expanduser().resolve()] if scene_file else []
 
         # Discovered scenes mapping
         self.scene_entries: Dict[str, SceneEntry] = discover_scenes(
@@ -101,15 +137,61 @@ class SceneViewerApp:
             explicit_files=explicit_files,
         )
 
+        # Fallback to EmptyScene if no scene files exist in the target directory
+        if not self.scene_entries:
+            empty_entry = SceneEntry(
+                key="Empty Scene (empty)",
+                display_name="Empty Scene",
+                stem="empty",
+                module_name="empty",
+                file_path=None,
+                factory=EmptyScene,
+                scene_cls=EmptyScene,
+            )
+            self.scene_entries[empty_entry.key] = empty_entry
+
+        # Safety & Fallback State
+        self._last_valid_model: Optional[MeshObject] = None
+        self._fallback_empty_model: MeshObject = MeshObject("FallbackEmpty")
+        self._last_model_err_log_time: float = 0.0
+        self._last_frame_err_time: float = 0.0
+
         # Resolve initial scene (direct file, name match, or first available)
         query = scene_file if scene_file else initial_scene
-        self.active_scene_name, entry = resolve_scene(self.scene_entries, str(query) if query else None)
+        try:
+            self.active_scene_name, entry = resolve_scene(self.scene_entries, str(query) if query else None)
+        except Exception as e:
+            import traceback
+            tb = traceback.format_exc()
+            err_entry = SceneEntry(
+                key="⚠️ Startup Error (broken)",
+                display_name="⚠️ Startup Error",
+                stem="error",
+                module_name="error",
+                file_path=Path(scene_file).resolve() if scene_file else None,
+                factory=lambda: ErrorScene("Startup", error=e, traceback_str=tb),
+                scene_cls=ErrorScene,
+            )
+            self.scene_entries[err_entry.key] = err_entry
+            self.active_scene_name, entry = err_entry.key, err_entry
 
         self.scene_names: List[str] = list(self.scene_entries.keys())
         self.scene_factories: Dict[str, Callable[[], BaseScene]] = {
             k: e.factory for k, e in self.scene_entries.items()
         }
-        self.active_scene: BaseScene = entry.factory()
+
+        try:
+            self.active_scene: BaseScene = entry.factory()
+        except Exception as e:
+            import traceback
+            tb = traceback.format_exc()
+            print(f"[ERROR] Scene '{entry.display_name}' crashed during instantiation: {e}\n{tb}")
+            self.active_scene = ErrorScene(
+                scene_name=entry.display_name,
+                error=e,
+                traceback_str=tb,
+                file_path=entry.file_path,
+            )
 
         # Resolve OpenGL vs CPU rendering mode
         resolved_opengl = use_opengl
@@ -130,7 +212,10 @@ class SceneViewerApp:
         )
         self.renderer.on_object_selected = self.on_object_selected
         self.default_stl_path: str = str((WORKSPACE_ROOT / "export.stl").resolve())
-        self.status_message: str = f"Loaded scene: {self.active_scene_name}"
+        if isinstance(self.active_scene, ErrorScene):
+            self.status_message = f"⚠️ Script Error in {self.active_scene_name}"
+        else:
+            self.status_message = f"Loaded scene: {self.active_scene_name}"
 
         # Live hot-reloading tracking
         self.auto_reload_enabled: bool = True
@@ -157,11 +242,57 @@ class SceneViewerApp:
             scene_name=self.active_scene_name,
             file_path=entry.file_path if entry else None,
             available_scenes=self.scene_names,
-            model=self.active_scene.get_model() if self.active_scene else None
+            model=self.get_model_safe()
         )
         self._last_scratchpad_count: int = 0
         if hasattr(self.renderer, "scratchpad"):
             self.renderer.scratchpad.set_active_scene(self.active_scene)
+
+    def get_model_safe(self, scene: Optional[BaseScene] = None) -> Optional[MeshObject]:
+        """
+        Safely retrieve and evaluate the 3D model from the scene without crashing on script errors.
+        Caches and returns the last valid model or a fallback placeholder if get_model() fails.
+        """
+        target_scene = scene if scene is not None else getattr(self, "active_scene", None)
+        if target_scene is None:
+            return getattr(self, "_fallback_empty_model", None)
+
+        try:
+            model = target_scene.get_model()
+            if model is not None:
+                self._last_valid_model = model
+            return model
+        except Exception as e:
+            now = time.perf_counter()
+            if (now - getattr(self, "_last_model_err_log_time", 0.0)) > 2.0:
+                import traceback
+                print(f"[ERROR] Scene '{getattr(self, 'active_scene_name', 'current')}' get_model() crashed: {e}\n{traceback.format_exc()}")
+                self._last_model_err_log_time = now
+
+            err_msg = f"⚠️ Model Error: {type(e).__name__}: {e}"
+            self.status_message = err_msg
+            if dpg.does_item_exist("text_status"):
+                dpg.set_value("text_status", err_msg)
+                dpg.configure_item("text_status", color=(255, 90, 90, 255))
+
+            fallback = getattr(self, "_last_valid_model", None)
+            if fallback is not None:
+                return fallback
+            return getattr(self, "_fallback_empty_model", None)
+
+    def _safe_setup_ui(self, scene: BaseScene, parent_tag: str) -> None:
+        """Safely execute scene setup_ui without crashing CAD if the scene script raises."""
+        try:
+            scene.setup_ui(parent_tag, self.on_model_modified)
+        except Exception as e:
+            import traceback
+            tb = traceback.format_exc()
+            print(f"[ERROR] Scene '{getattr(self, 'active_scene_name', 'current')}' setup_ui() crashed: {e}\n{tb}")
+            if dpg.does_item_exist(parent_tag):
+                dpg.add_text("⚠️ Scene UI Setup Failed", parent=parent_tag, color=(255, 90, 90, 255))
+                dpg.add_text(f"Error: {e}", parent=parent_tag, color=(255, 180, 180, 255), wrap=340)
+                with dpg.collapsing_header(label="Show Traceback", parent=parent_tag, default_open=False):
+                    dpg.add_text(tb, color=(200, 200, 200, 255), wrap=340)
 
     def reload_active_scene(self, force_file_reload: bool = True, reset_camera: bool = False) -> bool:
         """
@@ -184,13 +315,14 @@ class SceneViewerApp:
                 new_scene = entry.factory()
         except Exception as e:
             import traceback
-            traceback.print_exc()
-            err_msg = f"Reload error in {entry.stem}: {e}"
-            self.status_message = err_msg
-            if dpg.does_item_exist("text_status"):
-                dpg.set_value("text_status", err_msg)
-                dpg.configure_item("text_status", color=(255, 100, 100, 255))
-            return False
+            tb = traceback.format_exc()
+            print(f"[SceneViewerApp] Error reloading scene '{entry.display_name}': {e}\n{tb}")
+            new_scene = ErrorScene(
+                scene_name=entry.display_name,
+                error=e,
+                traceback_str=tb,
+                file_path=entry.file_path,
+            )
 
         # Cleanup old scene UI
         if hasattr(self.active_scene, "cleanup_ui"):
@@ -201,34 +333,50 @@ class SceneViewerApp:
 
         self.active_scene = new_scene
 
-        # Re-populate dynamic scene controls
+        # Re-populate dynamic scene controls safely
         if dpg.does_item_exist("group_scene_controls"):
             dpg.delete_item("group_scene_controls", children_only=True)
-            self.active_scene.setup_ui("group_scene_controls", self.on_model_modified)
+            self._safe_setup_ui(self.active_scene, "group_scene_controls")
 
         # Reset camera if requested
-        model = self.active_scene.get_model()
+        model = self.get_model_safe(self.active_scene)
         if model is not None and reset_camera:
-            _, _, size = model.bounding_box
-            extent = float(max(size)) if not np.all(size == 0) else 50.0
-            self.renderer.camera.reset_view(model.centroid, extent=extent)
+            try:
+                _, _, size = model.bounding_box
+                extent = float(max(size)) if not np.all(size == 0) else 50.0
+                self.renderer.camera.reset_view(model.centroid, extent=extent)
+            except Exception:
+                pass
 
         # Invalidate renderer geometry cache so OpenGL and CPU re-upload geometry
         self.renderer.mark_dirty(reload_geometry=True)
-        self.status_message = f"Active Scene: {self.active_scene_name}"
-        if dpg.does_item_exist("text_status"):
-            dpg.set_value("text_status", self.status_message)
-            dpg.configure_item("text_status", color=(180, 220, 255, 255))
+        if isinstance(new_scene, ErrorScene):
+            self.status_message = f"⚠️ Script Error: {new_scene.error_message}"
+            if dpg.does_item_exist("text_status"):
+                dpg.set_value("text_status", self.status_message)
+                dpg.configure_item("text_status", color=(255, 90, 90, 255))
+        else:
+            self.status_message = f"Active Scene: {self.active_scene_name}"
+            if dpg.does_item_exist("text_status"):
+                dpg.set_value("text_status", self.status_message)
+                dpg.configure_item("text_status", color=(180, 220, 255, 255))
+
         self.check_scene_hierarchy_changes(model=model, force=True)
         if hasattr(self, "bridge"):
-            self.bridge.update_scene(
-                scene_name=self.active_scene_name,
-                file_path=entry.file_path if entry else None,
-                available_scenes=self.scene_names,
-                model=model
-            )
+            try:
+                self.bridge.update_scene(
+                    scene_name=self.active_scene_name,
+                    file_path=entry.file_path if entry else None,
+                    available_scenes=self.scene_names,
+                    model=model
+                )
+            except Exception:
+                pass
         if hasattr(self.renderer, "scratchpad"):
-            self.renderer.scratchpad.set_active_scene(self.active_scene)
+            try:
+                self.renderer.scratchpad.set_active_scene(self.active_scene)
+            except Exception:
+                pass
         self.update_stats_ui(force=True)
         return True
 
@@ -238,7 +386,17 @@ class SceneViewerApp:
             return
 
         self.active_scene_name = app_data
-        self.reload_active_scene(force_file_reload=False, reset_camera=True)
+        try:
+            self.reload_active_scene(force_file_reload=False, reset_camera=True)
+        except Exception as e:
+            import traceback
+            tb = traceback.format_exc()
+            print(f"[ERROR] Failed to switch to scene '{app_data}': {e}\n{tb}")
+            self.active_scene = ErrorScene(scene_name=app_data, error=e, traceback_str=tb)
+            if dpg.does_item_exist("group_scene_controls"):
+                dpg.delete_item("group_scene_controls", children_only=True)
+                self._safe_setup_ui(self.active_scene, "group_scene_controls")
+            self.renderer.mark_dirty(reload_geometry=True)
 
     def check_active_scene_file_changes(self) -> None:
         """Auto hot-reload geometry when the active scene file on disk is modified."""
@@ -257,6 +415,8 @@ class SceneViewerApp:
         try:
             mtime = entry.file_path.stat().st_mtime
             if mtime > entry.last_mtime:
+                # Update last_mtime immediately to avoid rapid duplicate reload attempts
+                entry.last_mtime = mtime
                 # Small debounce delay for atomic writes
                 time.sleep(0.04)
                 print(f"[SceneViewerApp] File changed on disk: '{entry.file_path.name}'. Reloading geometry...")
@@ -270,37 +430,43 @@ class SceneViewerApp:
 
     def on_model_modified(self) -> None:
         """Callback invoked by scenes whenever their 3D model geometry updates."""
-        self.renderer.mark_dirty(reload_geometry=True)
-        self.check_scene_hierarchy_changes(force=True)
-        self.update_stats_ui()
+        try:
+            self.renderer.mark_dirty(reload_geometry=True)
+            self.check_scene_hierarchy_changes(force=True)
+            self.update_stats_ui()
+        except Exception as e:
+            print(f"[WARN] on_model_modified error: {e}")
 
     def update_stats_ui(self, force: bool = False) -> None:
         """Update statistics displayed in the ImGui control panel with throttled volume/area calculation."""
-        model = self.active_scene.get_model()
-        if model is None:
-            return
+        try:
+            model = self.get_model_safe()
+            if model is None:
+                return
 
-        min_xyz, max_xyz, size_xyz = model.bounding_box
-        if dpg.does_item_exist("text_dim"):
-            dpg.set_value("text_dim", f"{size_xyz[0]:.1f} x {size_xyz[1]:.1f} x {size_xyz[2]:.1f} mm")
+            min_xyz, max_xyz, size_xyz = model.bounding_box
+            if dpg.does_item_exist("text_dim"):
+                dpg.set_value("text_dim", f"{size_xyz[0]:.1f} x {size_xyz[1]:.1f} x {size_xyz[2]:.1f} mm")
 
-        # Throttle heavy volume and surface area calculations during active slider dragging
-        now = time.perf_counter()
-        if not force and hasattr(self, "_last_stats_calc") and (now - self._last_stats_calc) < 0.15:
-            return
-        self._last_stats_calc = now
+            # Throttle heavy volume and surface area calculations during active slider dragging
+            now = time.perf_counter()
+            if not force and hasattr(self, "_last_stats_calc") and (now - self._last_stats_calc) < 0.15:
+                return
+            self._last_stats_calc = now
 
-        if dpg.does_item_exist("text_vol"):
-            vol = model.volume
-            vol_cm3 = vol / 1000.0
-            dpg.set_value("text_vol", f"{vol:,.1f} mm³ ({vol_cm3:.2f} cm³)")
-        if dpg.does_item_exist("text_area"):
-            dpg.set_value("text_area", f"{model.surface_area:,.1f} mm²")
-        if dpg.does_item_exist("text_tris"):
-            dpg.set_value("text_tris", f"{model.face_count} faces ({model.vertex_count} vertices)")
-        if dpg.does_item_exist("text_status"):
-            scene_msg = getattr(self.active_scene, "status_message", self.status_message)
-            dpg.set_value("text_status", scene_msg)
+            if dpg.does_item_exist("text_vol"):
+                vol = model.volume
+                vol_cm3 = vol / 1000.0
+                dpg.set_value("text_vol", f"{vol:,.1f} mm³ ({vol_cm3:.2f} cm³)")
+            if dpg.does_item_exist("text_area"):
+                dpg.set_value("text_area", f"{model.surface_area:,.1f} mm²")
+            if dpg.does_item_exist("text_tris"):
+                dpg.set_value("text_tris", f"{model.face_count} faces ({model.vertex_count} vertices)")
+            if dpg.does_item_exist("text_status"):
+                scene_msg = getattr(self.active_scene, "status_message", self.status_message)
+                dpg.set_value("text_status", scene_msg)
+        except Exception:
+            pass
 
     def on_object_selected(self, obj: Optional[MeshObject], name: str, info: Dict[str, Any]) -> None:
         """Callback triggered when an object is selected or deselected in the 3D viewport."""
@@ -607,7 +773,7 @@ class SceneViewerApp:
     def _on_filter_scene_objects_changed(self, sender: Any, app_data: Any, user_data: Any) -> None:
         """Filter the scene hierarchy tree when the user types in the search box."""
         self._filter_scene_query = app_data if app_data is not None else ""
-        model = self.active_scene.get_model() if self.active_scene else None
+        model = self.get_model_safe()
         self.rebuild_scene_objects_tree(model)
 
     def _clear_filter_scene_objects(self) -> None:
@@ -615,7 +781,7 @@ class SceneViewerApp:
         self._filter_scene_query = ""
         if dpg.does_item_exist("input_filter_scene_objects"):
             dpg.set_value("input_filter_scene_objects", "")
-        model = self.active_scene.get_model() if self.active_scene else None
+        model = self.get_model_safe()
         self.rebuild_scene_objects_tree(model)
 
     def _expand_all_tree_nodes(self) -> None:
@@ -1160,7 +1326,7 @@ class SceneViewerApp:
             self._set_stl_status(f"Invalid directory path: {e}", color=(255, 90, 90, 255))
             return
 
-        model = self.active_scene.get_model()
+        model = self.get_model_safe()
         if model is None or model.face_count == 0:
             self._set_stl_status("Error: No 3D model geometry to export!", color=(255, 90, 90, 255))
             return
@@ -1207,14 +1373,15 @@ class SceneViewerApp:
             self._set_stl_status(f"Error: File not found: {raw_path}", color=(255, 90, 90, 255))
             return
 
-        model = self.active_scene.get_model()
+        model = self.get_model_safe()
         try:
             verts, faces = STLHelper.load_stl(str(p))
-            model.set_mesh(verts, faces, name=p.stem)
-            _, _, size = model.bounding_box
-            extent = float(max(size)) if not np.all(size == 0) else 50.0
-            self.renderer.camera.reset_view(model.centroid, extent=extent)
-            self.renderer.mark_dirty(reload_geometry=True)
+            if model is not None:
+                model.set_mesh(verts, faces, name=p.stem)
+                _, _, size = model.bounding_box
+                extent = float(max(size)) if not np.all(size == 0) else 50.0
+                self.renderer.camera.reset_view(model.centroid, extent=extent)
+                self.renderer.mark_dirty(reload_geometry=True)
             msg = f"Loaded STL: {len(faces)} tris from {p.name}"
             self._set_stl_status(msg, color=(120, 230, 150, 255))
             self.update_stats_ui()
@@ -1223,7 +1390,7 @@ class SceneViewerApp:
 
     def export_cad_callback(self, sender: Optional[str] = None, app_data: Optional[Any] = None, user_data: Optional[Any] = None) -> None:
         """Export model to chosen CAD format (STL, OBJ, PLY, GLB, DXF)."""
-        model = self.active_scene.get_model()
+        model = self.get_model_safe()
         if model is None or getattr(model, "face_count", 0) == 0:
             self._set_stl_status("Error: No 3D model geometry to export!", color=(255, 90, 90, 255))
             return
@@ -1248,7 +1415,7 @@ class SceneViewerApp:
     def on_exploded_ratio_changed(self, sender: Optional[str] = None, val: Optional[float] = None) -> None:
         """Handle real-time exploded view slider changes."""
         ratio = float(val if val is not None else dpg.get_value("slider_exploded_ratio"))
-        model = self.active_scene.get_model()
+        model = self.get_model_safe()
         if model is not None and hasattr(model, "set_exploded_ratio"):
             model.set_exploded_ratio(ratio)
         elif hasattr(self.active_scene, "set_exploded_ratio"):
@@ -1258,7 +1425,7 @@ class SceneViewerApp:
 
     def run_printability_check(self, sender: Optional[str] = None, app_data: Optional[Any] = None) -> None:
         """Analyze active model for 3D printability and update diagnostics UI."""
-        model = self.active_scene.get_model()
+        model = self.get_model_safe()
         if model is None:
             return
         bed_choice = dpg.get_value("combo_printer_bed") if dpg.does_item_exist("combo_printer_bed") else "bambu"
@@ -1279,7 +1446,7 @@ class SceneViewerApp:
 
     def run_auto_orient(self, sender: Optional[str] = None, app_data: Optional[Any] = None) -> None:
         """Find optimal print orientation and apply to model."""
-        model = self.active_scene.get_model()
+        model = self.get_model_safe()
         if model is None:
             return
         bed_choice = dpg.get_value("combo_printer_bed") if dpg.does_item_exist("combo_printer_bed") else "bambu"
@@ -1292,7 +1459,7 @@ class SceneViewerApp:
 
     def reset_camera_callback(self, sender: Optional[str] = None, app_data: Optional[Any] = None, user_data: Optional[Any] = None) -> None:
         """Reset camera view to frame the model nicely."""
-        model = self.active_scene.get_model()
+        model = self.get_model_safe()
         if model is not None:
             _, _, size = model.bounding_box
             extent = float(max(size)) if not np.all(size == 0) else 50.0
@@ -1565,7 +1732,7 @@ class SceneViewerApp:
 
                     # 2. Dynamic Scene Parameters Container
                     with dpg.group(tag="group_scene_controls"):
-                        self.active_scene.setup_ui("group_scene_controls", self.on_model_modified)
+                        self._safe_setup_ui(self.active_scene, "group_scene_controls")
 
                     dpg.add_spacer(height=6)
                     dpg.add_separator()
@@ -1810,11 +1977,14 @@ class SceneViewerApp:
         dpg.set_primary_window("main_window", True)
 
         # Initial camera framing & scene tree construction
-        model = self.active_scene.get_model()
+        model = self.get_model_safe()
         if model is not None:
-            _, _, size = model.bounding_box
-            extent = float(max(size)) if not np.all(size == 0) else 50.0
-            self.renderer.camera.reset_view(model.centroid, extent=extent)
+            try:
+                _, _, size = model.bounding_box
+                extent = float(max(size)) if not np.all(size == 0) else 50.0
+                self.renderer.camera.reset_view(model.centroid, extent=extent)
+            except Exception:
+                pass
         self.rebuild_scene_objects_tree(model)
         self.update_stats_ui()
 
@@ -1827,24 +1997,41 @@ class SceneViewerApp:
         self.setup_ui()
         target_frame_time = 1.0 / 60.0
         while dpg.is_dearpygui_running():
-            t_frame_start = time.perf_counter()
-            if hasattr(self, "bridge"):
-                self.bridge.process_pending_actions()
-            self.check_active_scene_file_changes()
-            model = self.active_scene.get_model()
-            if model is not None:
-                self.check_scene_hierarchy_changes(model)
-                self.renderer.update_and_render(model)
-            if hasattr(self.renderer, "scratchpad"):
-                cnt = len(self.renderer.scratchpad.strokes)
-                if cnt != getattr(self, "_last_scratchpad_count", 0):
-                    self._last_scratchpad_count = cnt
-                    self._sync_scratchpad_ui()
-            dpg.render_dearpygui_frame()
-            elapsed = time.perf_counter() - t_frame_start
-            sleep_time = target_frame_time - elapsed
-            if sleep_time > 0.001:
-                time.sleep(sleep_time)
+            try:
+                t_frame_start = time.perf_counter()
+                if hasattr(self, "bridge"):
+                    try:
+                        self.bridge.process_pending_actions()
+                    except Exception as be:
+                        print(f"[CollabBridge] Error processing actions: {be}")
+                self.check_active_scene_file_changes()
+                model = self.get_model_safe()
+                if model is not None:
+                    self.check_scene_hierarchy_changes(model)
+                    self.renderer.update_and_render(model)
+                if hasattr(self.renderer, "scratchpad"):
+                    try:
+                        cnt = len(self.renderer.scratchpad.strokes)
+                        if cnt != getattr(self, "_last_scratchpad_count", 0):
+                            self._last_scratchpad_count = cnt
+                            self._sync_scratchpad_ui()
+                    except Exception:
+                        pass
+                dpg.render_dearpygui_frame()
+                elapsed = time.perf_counter() - t_frame_start
+                sleep_time = target_frame_time - elapsed
+                if sleep_time > 0.001:
+                    time.sleep(sleep_time)
+            except Exception as e:
+                now = time.perf_counter()
+                if (now - getattr(self, "_last_frame_err_time", 0.0)) > 2.0:
+                    import traceback
+                    print(f"[ERROR] Exception in CAD frame loop: {e}\n{traceback.format_exc()}")
+                    self._last_frame_err_time = now
+                try:
+                    dpg.render_dearpygui_frame()
+                except Exception:
+                    pass
         if hasattr(self, "bridge"):
             self.bridge.stop()
         self.renderer.cleanup()
@@ -1853,6 +2040,18 @@ class SceneViewerApp:
 
 def main():
     parser = argparse.ArgumentParser(description="3D CAD & Scene Viewer")
+    parser.add_argument(
+        "target",
+        nargs="?",
+        default=None,
+        help="Optional path to a scene file (.py), scenes directory, or scene name"
+    )
+    parser.add_argument(
+        "scene_name",
+        nargs="?",
+        default=None,
+        help="Optional scene name or stem if target is a scenes directory"
+    )
     parser.add_argument(
         "-s", "--scene",
         type=str,
@@ -1885,6 +2084,28 @@ def main():
     )
     args = parser.parse_args()
 
+    target_str = str(args.target).strip() if args.target else None
+    if target_str:
+        target_path = Path(target_str).expanduser().resolve()
+        if target_path.is_file() or target_str.endswith(".py"):
+            if not args.scene_file and not args.scene:
+                args.scene_file = str(target_path)
+        elif target_path.is_dir():
+            if not args.scenes_dir:
+                args.scenes_dir = str(target_path)
+            if args.scene_name and not args.scene:
+                args.scene = args.scene_name
+        else:
+            if not args.scene:
+                args.scene = target_str
+    elif not args.scenes_dir and not args.scene_file and not args.scene:
+        args.scenes_dir = str(Path.cwd().resolve())
+
+    if args.scenes_dir:
+        args.scenes_dir = str(Path(args.scenes_dir).expanduser().resolve())
+    if args.scene_file:
+        args.scene_file = str(Path(args.scene_file).expanduser().resolve())
+
     use_gl = True if args.opengl else (False if args.cpu else None)
     app = SceneViewerApp(
         initial_scene=args.scene,
@@ -1893,6 +2114,7 @@ def main():
         use_opengl=use_gl,
     )
     app.run()
+
 
 
 if __name__ == "__main__":

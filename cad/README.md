@@ -70,7 +70,7 @@ cad/
 │   ├── assembly_demo.py     # Multi-part mechanical assembly with exploded view
 │   ├── parametric_demo.py   # Live slider-driven parametric model
 │   ├── polyline.py          # Complex 3D swept path demonstrations
-│   └── gsp03s.py            # Real-world engineering model
+│   └── test.py              # 3D primitives, text, and SDF CSG / Gyroid models
 │
 ├── scripts/                 # Modular helper scripts
 │   ├── env.sh / env.bat     # Dynamic virtual environment and path discovery
@@ -81,7 +81,7 @@ cad/
 ├── ci/                      # Continuous Integration
 │   └── action.yml           # GitHub Actions composite action for CAD
 │
-└── tests/                   # Test suite (222 unit & integration tests)
+└── tests/                   # Test suite (223 unit & integration tests)
 ```
 
 ---
@@ -116,13 +116,24 @@ Automated setup scripts create an isolated `.venv`, upgrade `pip`, install all r
 
 ### 1. Launching the Interactive 3D Viewer
 
-Launch the viewer with the default demo scene:
+**Viewing scenes in your active project folder or custom path (`view.sh` / `view.bat`):**
+```bash
+# By default, discovers scenes in the current terminal directory:
+./view.sh
+
+# Or specify a target directory, relative or absolute path, or standalone scene file:
+./view.sh path/to/scenes/
+./view.sh path/to/my_scene.py
+# Windows: view.bat [path]
+```
+
+**Running bundled repository example scenes (`run.sh` / `run.bat`):**
 ```bash
 ./run.sh
 # Windows: run.bat
 ```
 
-Load a specific scene file:
+Load a specific scene:
 ```bash
 ./run.sh -s scenes/assembly_demo.py
 ./run.sh -s scenes/parametric_demo.py
@@ -145,7 +156,7 @@ Export a scene directly to binary STL:
 
 Export to OBJ, GLB, or PLY format:
 ```bash
-./save.sh -s scenes/gsp03s.py -e model.glb
+./save.sh -s scenes/parametric_demo.py -e model.glb
 ```
 
 Generate a high-resolution 4K isometric preview image with anti-aliasing:
@@ -155,7 +166,7 @@ Generate a high-resolution 4K isometric preview image with anti-aliasing:
 
 Analyze 3D printability and optimize print orientation for a Bambu Lab bed:
 ```bash
-./save.sh -s scenes/gsp03s.py --analyze-print --printer-bed bambu --auto-orient
+./save.sh -s scenes/assembly_demo.py --analyze-print --printer-bed bambu --auto-orient
 ```
 
 Merge scene objects using Smooth Boolean Union (SDF Marching Cubes):

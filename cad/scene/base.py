@@ -4,7 +4,8 @@ Defines the standard BaseScene interface for modular 3D scenes.
 """
 
 from __future__ import annotations
-from typing import Callable, Optional, Tuple, Any
+from pathlib import Path
+from typing import Callable, Optional, Tuple, Any, Union
 import numpy as np
 try:
     from core.geometry.object import MeshObject
@@ -55,5 +56,94 @@ class BaseScene:
         pass
 
 
-__all__ = ["BaseScene"]
+class EmptyScene(BaseScene):
+    """Fallback scene when launching the viewer in a folder with no existing scene files."""
+
+    name: str = "Empty Scene"
+
+    def __init__(self):
+        super().__init__()
+        self.model = MeshObject("Empty")
+
+    def setup_ui(self, parent_tag: str, on_change_callback: Callable[[], None]) -> None:
+        try:
+            import dearpygui.dearpygui as dpg
+            dpg.add_text("No scene files found in current directory.", parent=parent_tag, color=(200, 200, 200, 255))
+            dpg.add_text("Create a .py scene file or use CollabBridge REST API.", parent=parent_tag, color=(140, 180, 220, 255))
+        except Exception:
+            pass
+
+    def get_model(self) -> MeshObject:
+        return self.model
+
+
+class ErrorScene(BaseScene):
+    """
+    Fallback scene displayed when a scene script crashes or fails to load/evaluate.
+    Guards CAD application against crashes, displays detailed diagnostics,
+    and supports live re-evaluation once fixed.
+    """
+
+    name: str = "⚠️ Script Error"
+
+    def __init__(
+        self,
+        scene_name: str = "Unknown Scene",
+        error: Optional[Union[str, Exception]] = None,
+        traceback_str: Optional[str] = None,
+        file_path: Optional[Union[str, Path]] = None,
+    ):
+        super().__init__()
+        self.target_scene_name: str = scene_name
+        self.error_message: str = str(error) if error else "Unknown error occurred"
+        self.traceback_str: str = traceback_str or ""
+        self.target_file_path: Optional[Path] = Path(file_path).resolve() if file_path else None
+        self.status_message: str = f"Script error: {self.error_message}"
+
+        # Lightweight wireframe or subtle red/orange box to indicate error location in 3D viewport
+        self.model = MeshObject(f"ErrorIndicator_{scene_name}")
+        try:
+            from core.primitives import BoxModel
+            from core.geometry.enums import OriginMode
+            box = BoxModel(length=30.0, width=30.0, height=30.0, origin_mode=OriginMode.CENTER)
+            self.model.vertices = box.vertices
+            self.model.faces = box.faces
+            self.model.recompute_normals()
+            self.model.color = (0.9, 0.25, 0.2, 0.5)
+        except Exception:
+            pass
+
+    def setup_ui(self, parent_tag: str, on_change_callback: Callable[[], None]) -> None:
+        try:
+            import dearpygui.dearpygui as dpg
+        except Exception:
+            return
+
+        dpg.add_text("⚠️ Scene Script Error", parent=parent_tag, color=(255, 90, 90, 255))
+        dpg.add_separator(parent=parent_tag)
+        dpg.add_text(f"Scene: {self.target_scene_name}", parent=parent_tag, color=(240, 240, 240, 255))
+        if self.target_file_path:
+            dpg.add_text(f"File: {self.target_file_path.name}", parent=parent_tag, color=(160, 200, 255, 255))
+        dpg.add_spacer(height=4, parent=parent_tag)
+        dpg.add_text("Exception:", parent=parent_tag, color=(255, 150, 150, 255))
+        dpg.add_text(self.error_message, parent=parent_tag, color=(255, 200, 200, 255), wrap=340)
+
+        if self.traceback_str:
+            dpg.add_spacer(height=4, parent=parent_tag)
+            with dpg.collapsing_header(label="Show Traceback", parent=parent_tag, default_open=True):
+                dpg.add_text(self.traceback_str, color=(210, 210, 210, 255), wrap=340)
+
+        dpg.add_spacer(height=6, parent=parent_tag)
+        dpg.add_text(
+            "Fix the script in your editor and save — CAD will hot-reload automatically.",
+            parent=parent_tag,
+            color=(160, 220, 160, 255),
+            wrap=340,
+        )
+
+    def get_model(self) -> MeshObject:
+        return self.model
+
+
+__all__ = ["BaseScene", "EmptyScene", "ErrorScene"]
 

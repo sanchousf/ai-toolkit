@@ -1123,7 +1123,7 @@ def main():
                     print(f"Properties: {json.dumps(props, indent=2)}")
         elif args.command == "scene":
             if not args.target:
-                print("Error: Specify target scene name, e.g.: python bridge.py scene gsp03s")
+                print("Error: Specify target scene name, e.g.: python bridge.py scene test")
                 sys.exit(1)
             res = send_command("scene", {"scene": args.target}, port=args.port)
             print(f"Result: {res}")

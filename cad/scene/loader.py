@@ -14,7 +14,7 @@ import importlib.util
 from pathlib import Path
 from typing import Dict, Any, Optional, Type, Callable, List, Tuple, Sequence, Union
 
-from .base import BaseScene
+from .base import BaseScene, EmptyScene, ErrorScene
 
 
 class SceneEntry:
@@ -41,6 +41,11 @@ class SceneEntry:
             file_path.stat().st_mtime if (file_path and file_path.exists()) else 0.0
         )
 
+    @property
+    def cls(self) -> Optional[Type[BaseScene]]:
+        """Convenience alias for self.scene_cls."""
+        return self.scene_cls
+
     def reload(self) -> BaseScene:
         """Reload underlying python module from disk and return a fresh scene instance."""
         if not self.file_path or not self.file_path.exists():
@@ -51,6 +56,19 @@ class SceneEntry:
             sys.path.insert(0, parent_dir)
 
         importlib.invalidate_caches()
+
+        # If this entry previously failed and was an ErrorScene, try re-importing fresh via load_scene_from_file
+        if self.scene_cls is ErrorScene or not hasattr(sys.modules.get(self.module_name, None), "__file__"):
+            sys.modules.pop(self.module_name, None)
+            fresh_entry = load_scene_from_file(self.file_path)
+            self.key = fresh_entry.key
+            self.display_name = fresh_entry.display_name
+            self.stem = fresh_entry.stem
+            self.module_name = fresh_entry.module_name
+            self.factory = fresh_entry.factory
+            self.scene_cls = fresh_entry.scene_cls
+            self.last_mtime = self.file_path.stat().st_mtime
+            return self.factory()
 
         # Dynamic loading via spec for files anywhere on disk
         try:
@@ -99,7 +117,7 @@ def load_scene_from_file(file_path: Union[str, Path]) -> SceneEntry:
     Returns:
         SceneEntry wrapping the loaded scene with live reload capability.
     """
-    p = Path(file_path).resolve()
+    p = Path(file_path).expanduser().resolve()
     if not p.is_file():
         raise FileNotFoundError(f"Scene file not found: {p}")
 
@@ -129,9 +147,22 @@ def load_scene_from_file(file_path: Union[str, Path]) -> SceneEntry:
     else:
         module_name = f"scene_{stem}_{abs(hash(str(p))) % 100000}"
 
+    mod = None
     if existing_mod_name and existing_mod_name in sys.modules:
-        mod = sys.modules[existing_mod_name]
-    else:
+        candidate_mod = sys.modules[existing_mod_name]
+        has_scene = hasattr(candidate_mod, "Scene") and isinstance(candidate_mod.Scene, type) and issubclass(candidate_mod.Scene, BaseScene)
+        if not has_scene:
+            for attr_name in dir(candidate_mod):
+                attr = getattr(candidate_mod, attr_name, None)
+                if isinstance(attr, type) and issubclass(attr, BaseScene) and attr is not BaseScene:
+                    has_scene = True
+                    break
+        if not has_scene and hasattr(candidate_mod, "create_scene") and callable(candidate_mod.create_scene):
+            has_scene = True
+        if has_scene:
+            mod = candidate_mod
+
+    if mod is None:
         importlib.invalidate_caches()
         spec = importlib.util.spec_from_file_location(module_name, str(p))
         if spec is None or spec.loader is None:
@@ -139,7 +170,11 @@ def load_scene_from_file(file_path: Union[str, Path]) -> SceneEntry:
 
         mod = importlib.util.module_from_spec(spec)
         sys.modules[module_name] = mod
-        spec.loader.exec_module(mod)
+        try:
+            spec.loader.exec_module(mod)
+        except Exception:
+            sys.modules.pop(module_name, None)
+            raise
 
     scene_cls: Optional[Type[BaseScene]] = None
     if hasattr(mod, "Scene") and isinstance(mod.Scene, type) and issubclass(mod.Scene, BaseScene):
@@ -196,12 +231,30 @@ def discover_scenes(
                 entry = load_scene_from_file(f)
                 scenes[entry.key] = entry
             except Exception as e:
+                import traceback
+                tb = traceback.format_exc()
                 print(f"[WARN] Failed to load explicit scene file '{f}': {e}")
+                f_path = Path(f).expanduser().resolve()
+                err_entry = SceneEntry(
+                    key=f"⚠️ {f_path.stem} (broken)",
+                    display_name=f"⚠️ {f_path.stem}",
+                    stem=f_path.stem,
+                    module_name=f"error_{f_path.stem}",
+                    file_path=f_path,
+                    factory=lambda p=f_path, err=e, trace=tb: ErrorScene(
+                        scene_name=p.stem,
+                        error=err,
+                        traceback_str=trace,
+                        file_path=p,
+                    ),
+                    scene_cls=ErrorScene,
+                )
+                scenes[err_entry.key] = err_entry
 
     # 2. Scan directories
     if directories:
         for d in directories:
-            dir_path = Path(d).resolve()
+            dir_path = Path(d).expanduser().resolve()
             if not dir_path.is_dir():
                 continue
 
@@ -236,14 +289,45 @@ def resolve_scene(
     5. First available scene.
     """
     if query:
-        q_path = Path(query.strip())
+        q_path = Path(query.strip()).expanduser().resolve()
         if q_path.is_file() or query.strip().endswith(".py"):
-            entry = load_scene_from_file(q_path)
-            scene_entries[entry.key] = entry
-            return entry.key, entry
+            try:
+                entry = load_scene_from_file(q_path)
+                scene_entries[entry.key] = entry
+                return entry.key, entry
+            except Exception as e:
+                import traceback
+                tb = traceback.format_exc()
+                print(f"[WARN] Failed to load scene from '{q_path}': {e}")
+                err_entry = SceneEntry(
+                    key=f"⚠️ {q_path.stem} (broken)",
+                    display_name=f"⚠️ {q_path.stem}",
+                    stem=q_path.stem,
+                    module_name=f"error_{q_path.stem}",
+                    file_path=q_path,
+                    factory=lambda p=q_path, err=e, trace=tb: ErrorScene(
+                        scene_name=p.stem,
+                        error=err,
+                        traceback_str=trace,
+                        file_path=p,
+                    ),
+                    scene_cls=ErrorScene,
+                )
+                scene_entries[err_entry.key] = err_entry
+                return err_entry.key, err_entry
 
     if not scene_entries:
-        raise RuntimeError("No scenes available. Specify a valid --scene-file or --scenes-dir.")
+        empty_entry = SceneEntry(
+            key="Empty Scene (empty)",
+            display_name="Empty Scene",
+            stem="empty",
+            module_name="empty",
+            file_path=None,
+            factory=EmptyScene,
+            scene_cls=EmptyScene,
+        )
+        scene_entries[empty_entry.key] = empty_entry
+        return empty_entry.key, empty_entry
 
     names = list(scene_entries.keys())
 
@@ -288,8 +372,8 @@ class SceneLoader:
         directories: Optional[Sequence[Union[str, Path]]] = None,
         explicit_files: Optional[Sequence[Union[str, Path]]] = None,
     ):
-        self.directories: List[Path] = [Path(d) for d in (directories or [])]
-        self.explicit_files: List[Path] = [Path(f) for f in (explicit_files or [])]
+        self.directories: List[Path] = [Path(d).expanduser().resolve() for d in (directories or [])]
+        self.explicit_files: List[Path] = [Path(f).expanduser().resolve() for f in (explicit_files or [])]
         self.scenes: Dict[str, SceneEntry] = {}
         if self.directories or self.explicit_files:
             self.discover()
