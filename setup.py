@@ -52,7 +52,7 @@ readme_file = ROOT / "README.md"
 long_description = readme_file.read_text(encoding="utf-8") if readme_file.exists() else ""
 
 setup(
-    name="ai-toolkit",
+    name="sanchousf-ai-toolkit",
     version="0.1.0",
     description="AI-Toolkit: Modular CAD, AI, and Engineering Tools",
     long_description=long_description,
