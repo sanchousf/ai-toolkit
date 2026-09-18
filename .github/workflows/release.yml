@@ -29,23 +29,31 @@ jobs:
 
       - name: Build sdist and wheel for all packages
         run: |
-          python -m build cad --outdir dist/
-          python -m build . --outdir dist/
+          python -m build cad --outdir dist/cad/
+          python -m build . --outdir dist/main/
 
       - name: Verify distribution archives
         run: |
-          twine check dist/*
+          twine check dist/cad/* dist/main/*
 
       - name: Attach distributions to GitHub Release assets
         uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'release'
         with:
-          files: dist/*
+          files: |
+            dist/cad/*
+            dist/main/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Publish package to PyPI
+      - name: Publish CAD package to PyPI (sanchousf-ai-toolkit-cad)
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
+          packages-dir: dist/cad/
           skip-existing: true
-        continue-on-error: true
+
+      - name: Publish main toolkit package to PyPI (sanchousf-ai-toolkit)
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/main/
+          skip-existing: true
