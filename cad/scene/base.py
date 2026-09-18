@@ -8,12 +8,10 @@ from pathlib import Path
 from typing import Callable, Optional, Tuple, Any, Union
 import numpy as np
 try:
+    from ..core.geometry.object import MeshObject
+except (ImportError, ValueError):
     from core.geometry.object import MeshObject
-except ImportError:
-    try:
-        from core import MeshObject
-    except ImportError:
-        from utils.object import MeshObject
+
 
 
 class BaseScene:
@@ -103,8 +101,12 @@ class ErrorScene(BaseScene):
         # Lightweight wireframe or subtle red/orange box to indicate error location in 3D viewport
         self.model = MeshObject(f"ErrorIndicator_{scene_name}")
         try:
-            from core.primitives import BoxModel
-            from core.geometry.enums import OriginMode
+            try:
+                from ..core.primitives import BoxModel
+                from ..core.geometry.enums import OriginMode
+            except (ImportError, ValueError):
+                from core.primitives import BoxModel
+                from core.geometry.enums import OriginMode
             box = BoxModel(length=30.0, width=30.0, height=30.0, origin_mode=OriginMode.CENTER)
             self.model.vertices = box.vertices
             self.model.faces = box.faces

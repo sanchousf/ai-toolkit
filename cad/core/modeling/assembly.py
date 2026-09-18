@@ -402,6 +402,8 @@ class Assembly(ObjectGroup):
         self._compute_default_explode_vectors()
         return True
 
+    solve = solve_constraints
+
     def _compute_default_explode_vectors(self) -> None:
         """Compute automatic radial/axial explosion vectors radiating from assembly centroid."""
         if not self.parts:

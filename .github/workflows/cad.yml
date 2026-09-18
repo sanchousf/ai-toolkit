@@ -8,6 +8,8 @@ name: CAD CI
       - 'release/**'
     paths:
       - 'cad/**'
+      - 'pyproject.toml'
+      - 'setup.py'
       - '.github/workflows/cad.yml'
   pull_request:
     branches:
@@ -16,6 +18,8 @@ name: CAD CI
       - 'release/**'
     paths:
       - 'cad/**'
+      - 'pyproject.toml'
+      - 'setup.py'
       - '.github/workflows/cad.yml'
   workflow_dispatch:
 

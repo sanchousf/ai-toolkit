@@ -11,10 +11,14 @@ from typing import Optional, Dict, Any, Callable, List, Tuple
 import numpy as np
 import dearpygui.dearpygui as dpg
 
-from utils.scene import BaseScene
-from utils.object import MeshObject
-from utils.enums import OriginMode
-from utils.polyline import PolylineModel
+try:
+    from scene import BaseScene
+    from core.geometry import MeshObject, OriginMode
+    from core.primitives import PolylineModel
+except ImportError:
+    from cad.scene import BaseScene
+    from cad.core.geometry import MeshObject, OriginMode
+    from cad.core.primitives import PolylineModel
 
 
 def generate_helix_points(turns: float = 2.5, radius: float = 18.0, height: float = 45.0, steps: int = 40) -> np.ndarray:

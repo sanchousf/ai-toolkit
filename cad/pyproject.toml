@@ -1,0 +1,57 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sanchousf-ai-toolkit-cad"
+version = "0.1.0"
+description = "Modular 3D CAD modeling, procedural synthesis, and interactive scene viewer"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+authors = [
+    { name = "AI-Toolkit Contributors" }
+]
+dependencies = [
+    "dearpygui>=1.10.0",
+    "numpy>=1.22.0",
+    "scipy>=1.9.0",
+    "scikit-image>=0.19.0",
+    "trimesh>=3.15.0",
+    "PyOpenGL>=3.1.5",
+    "pillow>=9.0.0",
+    "shapely>=2.0.0",
+    "manifold3d>=3.0.0",
+    "glfw>=2.5.0",
+    "matplotlib>=3.5.0",
+    "rich>=12.0.0",
+]
+
+[project.optional-dependencies]
+remesh = [
+    "pyvista>=0.40.0",
+]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-cov>=7.0.0",
+    "pyvista>=0.40.0",
+    "setuptools>=61.0",
+    "wheel",
+]
+
+[project.scripts]
+cad-view = "cad.view:main"
+cad-save = "cad.save:main"
+cad-bridge = "cad.core.bridge.bridge:main"
+cad = "cad.view:main"
+
+[tool.setuptools.package-dir]
+"cad" = "."
+
+[tool.setuptools.packages.find]
+where = ["."]
+exclude = ["tests*", "output*", "ci*"]
+
+[tool.setuptools.package-data]
+"*" = ["*.md", "*.txt"]
+

@@ -174,3 +174,35 @@ class LiveWorkingScene(BaseScene):
     finally:
         if hasattr(app, "bridge"):
             app.bridge.stop()
+
+
+def test_cad_skills_installer(tmp_path):
+    """Test cad.skills discovery and installer functionality."""
+    from cad.skills import install_skill, get_skill_dir
+    from cad.skills.install import find_workspace_root
+
+    skill_dir = get_skill_dir()
+    assert skill_dir.exists()
+    assert (skill_dir / "SKILL.md").exists()
+    assert (skill_dir / "references" / "api_reference.md").exists()
+    assert (skill_dir / "examples" / "basic_parametric_bracket.py").exists()
+
+    # Test 'print' mode
+    printed_path = install_skill(destination="print")
+    assert printed_path == skill_dir
+
+    # Test install to custom directory
+    target = tmp_path / "custom_agent_skills"
+    installed = install_skill(destination=str(target))
+    assert installed.exists()
+    assert (installed / "SKILL.md").exists()
+    assert (installed / "references" / "cli_reference.md").exists()
+
+    # Test workspace root discovery
+    ws = find_workspace_root(start_dir=tmp_path)
+    assert ws.exists()
+
+    # Test view.py main with --install-skill print
+    from view import main as view_main
+    with patch("sys.argv", ["view.py", "--install-skill", "print"]):
+        view_main()

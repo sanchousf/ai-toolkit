@@ -14,25 +14,38 @@ from typing import Optional, Dict, Any, Callable, List, Tuple
 import numpy as np
 import dearpygui.dearpygui as dpg
 
-from scene import BaseScene
-from core.geometry import MeshObject, OriginMode, SimplifierBackend, DecimateMethod
-from core.modeling import MeshSimplifier
-from core.sdf import (
-    SDFModel,
-    SDFGroup,
-    SDFOps,
-)
-from core.primitives import (
-    BoxModel,
-    SphereModel,
-    CylinderModel,
-    CapsuleModel,
-    ConeModel,
-    TorusModel,
-    PolylineModel,
-    TextObject,
-    get_available_fonts,
-)
+try:
+    from scene import BaseScene
+    from core.geometry import MeshObject, OriginMode, SimplifierBackend, DecimateMethod
+    from core.modeling import MeshSimplifier
+    from core.sdf import SDFModel, SDFGroup, SDFOps
+    from core.primitives import (
+        BoxModel,
+        SphereModel,
+        CylinderModel,
+        CapsuleModel,
+        ConeModel,
+        TorusModel,
+        PolylineModel,
+        TextObject,
+        get_available_fonts,
+    )
+except ImportError:
+    from cad.scene import BaseScene
+    from cad.core.geometry import MeshObject, OriginMode, SimplifierBackend, DecimateMethod
+    from cad.core.modeling import MeshSimplifier
+    from cad.core.sdf import SDFModel, SDFGroup, SDFOps
+    from cad.core.primitives import (
+        BoxModel,
+        SphereModel,
+        CylinderModel,
+        CapsuleModel,
+        ConeModel,
+        TorusModel,
+        PolylineModel,
+        TextObject,
+        get_available_fonts,
+    )
 
 
 def make_gyroid_sdf(scale: float = 0.18, thickness: float = 0.25, radius: float = 24.0) -> Callable[[np.ndarray], np.ndarray]:

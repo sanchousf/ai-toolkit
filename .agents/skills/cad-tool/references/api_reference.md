@@ -1,0 +1,252 @@
+# CAD Python API Reference (`ai-toolkit`)
+
+This document provides a comprehensive technical reference for the modeling API exposed by `sanchousf-ai-toolkit-cad` / `ai-toolkit`.
+
+Import path:
+```python
+from cad.scene import (
+    MeshObject, ObjectGroup, CADPart, CADAssembly, OriginMode,
+    BoxModel, CylinderModel, SphereModel, ConeModel, TorusModel,
+    CapsuleModel, WedgeModel, RegularPrismModel, TextModel, PolylineModel,
+    Sketch2D, ExtrusionModel, RevolveModel, SweepModel, LoftModel,
+    linear_pattern, circular_pattern, mirror_object, align_objects,
+    CADExporter,
+)
+# or from cad.core directly
+```
+
+---
+
+## 1. Core Geometry & MeshObject
+
+### `MeshObject(name="MeshObject", vertices=None, faces=None)`
+The fundamental 3D representation in the toolkit. Represents an indexed triangle mesh.
+
+#### Properties
+- `vertices: np.ndarray` — float32 array of shape `(N, 3)`.
+- `faces: np.ndarray` — int32 array of shape `(M, 3)`.
+- `normals: np.ndarray` — float32 array of shape `(N, 3)` or `(M, 3)`.
+- `bounds: Tuple[np.ndarray, np.ndarray]` — Min and max coordinates `(min_xyz, max_xyz)`.
+- `dimensions: np.ndarray` — Array `[dx, dy, dz]`.
+- `volume: float` — Total enclosed volume (for manifold closed meshes).
+- `surface_area: float` — Total surface area.
+- `is_watertight: bool` — True if mesh has no open boundary edges or non-manifold vertices.
+
+#### Transformations (in-place or chained)
+```python
+obj.translate([dx, dy, dz])
+obj.rotate_x(angle_degrees)
+obj.rotate_y(angle_degrees)
+obj.rotate_z(angle_degrees)
+obj.rotate_axis(axis=[x, y, z], angle_degrees=45.0)
+obj.scale([sx, sy, sz])
+```
+
+#### CSG Booleans (`manifold3d`)
+Watertight solid booleans performed via C++ Manifold3D engine:
+```python
+result_union = obj_a.union(obj_b)
+result_diff  = obj_a.difference(obj_b)
+result_inter = obj_a.intersection(obj_b)
+```
+
+#### Alignment & Origin Mode
+```python
+from cad.scene import OriginMode
+
+# Align options: OriginMode.CENTER (0,0,0 at center) or OriginMode.GROUND (Z_min at 0)
+obj.set_origin(OriginMode.GROUND)
+```
+
+---
+
+## 2. Standard 3D Primitives
+
+### `BoxModel(length=10.0, width=10.0, height=10.0, origin_mode=OriginMode.CENTER)`
+Constructs a rectangular cuboid.
+- `length`: Dimension along X.
+- `width`: Dimension along Y.
+- `height`: Dimension along Z.
+
+### `CylinderModel(radius=5.0, height=10.0, radial_segments=64, origin_mode=OriginMode.CENTER)`
+Constructs a cylinder oriented along the Z-axis.
+- `radius`: Cylinder radius.
+- `height`: Height along Z.
+- `radial_segments`: Circumference tessellation density (default: 64).
+
+### `SphereModel(radius=5.0, segments=32, rings=16, origin_mode=OriginMode.CENTER)`
+Constructs a UV sphere.
+
+### `ConeModel(radius=5.0, height=10.0, segments=64, origin_mode=OriginMode.CENTER)`
+Constructs a circular cone tapering to an apex at `+Z`.
+
+### `TorusModel(major_radius=10.0, minor_radius=2.0, major_segments=48, minor_segments=24)`
+Constructs a doughnut-shaped torus lying in the XY plane.
+
+### `WedgeModel(length=10.0, width=10.0, height=10.0, origin_mode=OriginMode.GROUND)`
+Constructs an inclined right-angled triangular prism/wedge.
+
+### `RegularPrismModel(radius=5.0, sides=6, height=10.0, origin_mode=OriginMode.GROUND)`
+Constructs a regular polygonal prism (e.g. `sides=6` for a hexagonal bolt shaft).
+
+### `TextModel(text="Hello", font_size=12.0, extrude_depth=3.0, font_name="Arial")`
+Rasterizes TrueType/OpenType vector text into 2D polygon contours and extrudes them into 3D geometry.
+
+---
+
+## 3. 2D Sketching Engine (`Sketch2D`)
+
+Fluent 2D contour authoring built on Shapely geometries.
+
+### Constructors
+```python
+# Rectangle centered or from min corner
+s1 = Sketch2D.rectangle(length=80.0, width=40.0)
+
+# Circle
+s2 = Sketch2D.circle(radius=15.0, center=(0.0, 0.0), segments=64)
+
+# Polygon from arbitrary 2D points [(x, y), ...]
+s3 = Sketch2D.polygon([(0, 0), (50, 0), (25, 40)])
+```
+
+### 2D Transformations & Corner Modifiers
+```python
+# Round corners with fillets
+s_fillet = s1.fillet(radius=4.0)
+
+# Chamfer corners
+s_chamfer = s1.chamfer(distance=3.0)
+
+# Inward/outward contour offset
+s_offset = s1.offset(distance=2.0)
+
+# Transform sketch in 2D
+s_moved = s1.translate(dx=10.0, dy=-5.0).rotate(angle_degrees=30.0)
+```
+
+### 2D Booleans
+```python
+# Subtract holes from base face
+plate = s1.difference(s2)
+
+# Merge multiple shapes
+union_profile = s1.union(s2)
+```
+
+---
+
+## 4. 3D Modeling Operations
+
+### `ExtrusionModel(sketch: Sketch2D, height: float, taper_angle: float = 0.0, both_directions: bool = False)`
+Extrudes a 2D sketch along normal vector into a 3D solid.
+- `height`: Extrusion height along Z.
+- `taper_angle`: Draft angle in degrees (positive expands outward, negative drafts inward).
+- `both_directions`: If True, extrudes symmetrically by `height / 2` in `+Z` and `-Z`.
+
+### `RevolveModel(sketch: Sketch2D, angle: float = 360.0, axis: Tuple[float, float, float] = (0, 1, 0), origin: Tuple[float, float, float] = (0, 0, 0), segments: int = 64)`
+Revolves a 2D planar profile sketch around a rotational axis.
+- `angle`: Sweep angle in degrees (default 360° for full rotation).
+- `axis`: 3D vector defining the axis of revolution.
+
+### `SweepModel(profile: Sketch2D, path: List[Tuple[float, float, float]], segments: int = 64)`
+Sweeps a 2D cross-section profile along an arbitrary 3D polyline path with Frenet-Serret frame alignment.
+
+### `LoftModel(profiles: List[Sketch2D], elevations: List[float], closed: bool = False)`
+Lofts across two or more cross-sectional sketches positioned at successive elevations.
+
+---
+
+## 5. Solid Modifiers & Patterns
+
+```python
+from cad.scene import linear_pattern, circular_pattern, mirror_object, align_objects
+
+# 1. Linear Pattern
+# Creates count copies spaced along direction vector
+bolts = linear_pattern(base_object=bolt, count=5, spacing=15.0, direction=(1, 0, 0))
+
+# 2. Circular Pattern
+# Creates radial copies arranged around a central axis
+fins = circular_pattern(base_object=fin, count=6, axis=(0, 0, 1), center=(0, 0, 0))
+
+# 3. Mirror
+# Mirrors geometry across plane defined by normal and point
+mirrored_bracket = mirror_object(bracket, plane_normal=(1, 0, 0), plane_point=(0, 0, 0))
+
+# 4. Align
+# Aligns target object with respect to reference object along specified axes
+align_objects(source=bolt, target=plate, alignment="center", axes=["x", "y"])
+```
+
+---
+
+## 6. Assemblies & Mate Constraints
+
+Assemble multiple independent `CADPart` bodies into a coordinated hierarchy.
+
+```python
+from cad.scene import CADPart, CADAssembly
+from cad.core.modeling.assembly import CoincidentConstraint, DistanceConstraint
+
+part_base = CADPart(name="Base", mesh_object=base_mesh)
+part_slider = CADPart(name="Slider", mesh_object=slider_mesh)
+
+assembly = CADAssembly(name="Mechanism")
+assembly.add_part(part_base)
+assembly.add_part(part_slider)
+
+# Apply mate constraint
+assembly.add_constraint(CoincidentConstraint(part_base, "top_face", part_slider, "bottom_face"))
+assembly.solve() # Solves rigid transformations satisfying all mates
+```
+
+---
+
+## 7. File Exporter (`CADExporter`)
+
+Export meshes to standard CAD and 3D printing interchange formats.
+
+```python
+from cad.core.io.exporter import CADExporter
+
+# Supported formats: "stl", "obj", "glb", "ply", "dxf", "svg"
+CADExporter.export(model=my_mesh, output_path="output/part.stl")
+
+# Binary in-memory bytes
+stl_bytes = CADExporter.to_bytes(model=my_mesh, format="stl")
+```
+
+---
+
+## 8. Mesh Simplification (`MeshSimplifier`)
+
+Decimates dense triangle meshes (e.g. from Marching Cubes SDF meshing) to lightweight, clean meshes while preserving sharp geometric edges and topology.
+
+```python
+from cad.core.modeling.remesh import MeshSimplifier, SimplifierBackend
+
+# Backend: SimplifierBackend.AUTO (uses PyVista VTK if present, else Custom fallback)
+simplifier = MeshSimplifier(backend=SimplifierBackend.AUTO, target_reduction=0.6)
+reduced_v, reduced_f = simplifier.simplify(my_mesh.vertices, my_mesh.faces)
+```
+
+---
+
+## 9. 3D Printability Analysis
+
+```python
+from cad.core.analysis.printability import PrintabilityAnalyzer
+
+report = PrintabilityAnalyzer.analyze(
+    my_mesh,
+    max_overhang_angle=45.0,  # degrees from vertical
+    min_wall_thickness=1.2,   # mm
+)
+
+print("Watertight:", report.is_watertight)
+print("Volume (cm3):", report.volume_cm3)
+print("Overhang face count:", len(report.overhang_faces))
+print("Overhang area %:", report.overhang_area_percent)
+```
+

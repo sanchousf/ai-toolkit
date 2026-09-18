@@ -369,6 +369,9 @@ class Sketch2D:
         res = self._geom.intersection(other_geom)
         return Sketch2D(geometry=res, plane=self.plane)
 
+    difference = cut
+    intersection = intersect
+
     def offset(self, distance: float, join_style: str = "round") -> Sketch2D:
         """Offset (buffer) profile outward (positive) or inward (negative)."""
         res = self._geom.buffer(float(distance), join_style=join_style)

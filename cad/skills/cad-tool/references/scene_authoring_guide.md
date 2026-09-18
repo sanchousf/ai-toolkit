@@ -1,0 +1,148 @@
+# Scene Authoring Guide (`ai-toolkit`)
+
+This guide explains how to write modular, interactive 3D scenes for the `ai-toolkit` CAD viewer.
+
+---
+
+## 1. Anatomy of a Scene File
+
+Every scene is a Python module defining a class that inherits from `cad.scene.BaseScene`.
+
+```python
+from __future__ import annotations
+from typing import Callable, Optional
+import numpy as np
+
+# Defensive DPG import for headless environments
+try:
+    import dearpygui.dearpygui as dpg
+except ImportError:
+    dpg = None
+
+from cad.scene import (
+    BaseScene,
+    MeshObject,
+    BoxModel,
+    CylinderModel,
+    Sketch2D,
+    ExtrusionModel,
+    OriginMode,
+)
+
+
+class MyCustomScene(BaseScene):
+    """Human-readable description displayed in the scene selector dropdown."""
+    name: str = "My Custom Parametric Part"
+
+    def __init__(self):
+        super().__init__()
+        # 1. Initialize parametric dimensions
+        self.length: float = 80.0
+        self.width: float = 40.0
+        self.height: float = 20.0
+        self.hole_dia: float = 8.0
+
+        # 2. Build initial model
+        self.model: MeshObject = self.construct_model()
+
+    def construct_model(self) -> MeshObject:
+        """
+        Evaluate and return the 3D mesh based on current parameters.
+        Must be pure-Python/C-extension logic that executes safely WITHOUT any GUI dependencies.
+        """
+        # 2D profile with rounded corners
+        profile = (
+            Sketch2D.rectangle(length=self.length, width=self.width)
+            .fillet(radius=4.0)
+        )
+        base = ExtrusionModel(sketch=profile, height=self.height)
+
+        # Bore hole cutter
+        cutter = CylinderModel(
+            radius=self.hole_dia / 2.0,
+            height=self.height + 4.0,
+            origin_mode=OriginMode.CENTER,
+        )
+
+        return base.difference(cutter)
+
+    def get_model(self) -> MeshObject:
+        """Return the active pre-computed model for the viewport."""
+        return self.model
+
+    def setup_ui(self, parent_tag: str, on_change_callback: Callable[[], None]) -> None:
+        """
+        Populate the control sidebar with Dear PyGui widgets.
+        Only called when running in interactive GUI mode.
+        """
+        if dpg is None:
+            return
+
+        def _on_param_change(sender, app_data):
+            # Read values from DPG widgets
+            self.length = float(dpg.get_value("param_len"))
+            self.width = float(dpg.get_value("param_width"))
+            self.height = float(dpg.get_value("param_height"))
+            self.hole_dia = float(dpg.get_value("param_hole"))
+
+            # Reconstruct mesh
+            self.model = self.construct_model()
+
+            # Trigger viewport redraw
+            on_change_callback()
+
+        dpg.add_text("Part Dimensions", parent=parent_tag)
+        dpg.add_slider_float(
+            label="Length (mm)",
+            tag="param_len",
+            default_value=self.length,
+            min_value=30.0,
+            max_value=150.0,
+            callback=_on_param_change,
+            parent=parent_tag,
+        )
+        dpg.add_slider_float(
+            label="Width (mm)",
+            tag="param_width",
+            default_value=self.width,
+            min_value=20.0,
+            max_value=100.0,
+            callback=_on_param_change,
+            parent=parent_tag,
+        )
+        dpg.add_slider_float(
+            label="Height (mm)",
+            tag="param_height",
+            default_value=self.height,
+            min_value=5.0,
+            max_value=60.0,
+            callback=_on_param_change,
+            parent=parent_tag,
+        )
+        dpg.add_slider_float(
+            label="Hole Diameter (mm)",
+            tag="param_hole",
+            default_value=self.hole_dia,
+            min_value=2.0,
+            max_value=min(self.width, self.length) / 2.0,
+            callback=_on_param_change,
+            parent=parent_tag,
+        )
+```
+
+---
+
+## 2. Best Practices for Scene Authors
+
+1. **Keep `construct_model()` Independent of DPG**:
+   The `construct_model()` method is called by `cad-save` in headless CLI pipelines where `dearpygui` may not even be active. Never read from `dpg.get_value()` inside `construct_model()`. Store parameters as instance attributes on `self` and update them inside the UI callback.
+
+2. **Use Unique Tags for DPG Items**:
+   Dear PyGui requires item tags to be unique across the entire application context. Prefix your tag names with your scene identifier (e.g. `param_len` or `bracket_fillet_radius`).
+
+3. **Performance on Slider Drags**:
+   - For fast, interactive updates, keep triangle counts modest (< 50,000 faces) during interactive editing.
+   - For complex models, construct a lower-resolution preview during dragging, or provide a separate "Recompute" button for heavy operations (like high-resolution Marching Cubes SDFs).
+
+4. **Watertight Manifold Meshes**:
+   Always verify that booleans produce valid solid geometry. The `manifold3d` CSG engine ensures that combining solid primitives yields clean, 3D-printable meshes.
