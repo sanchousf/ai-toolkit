@@ -15,7 +15,7 @@ from .loader import (
 
 # Re-export primary CAD modeling entities for convenient scene authoring
 try:
-    from core.geometry import (
+    from ..core.geometry import (
         MeshObject,
         ObjectGroup,
         ObjectsGroup,
@@ -24,7 +24,7 @@ try:
         OriginMode,
         CSGOperation,
     )
-    from core.primitives import (
+    from ..core.primitives import (
         BoxModel,
         SphereModel,
         CylinderModel,
@@ -36,7 +36,7 @@ try:
         PolylineModel,
         TextModel,
     )
-    from core.modeling import (
+    from ..core.modeling import (
         WorkPlane,
         Sketch2D,
         ExtrusionModel,
@@ -50,13 +50,55 @@ try:
         FeatureTree,
         mesh_boolean,
     )
-    from core.sdf import (
+    from ..core.sdf import (
         SDFModel,
         SDFGroup,
         SDFOps,
     )
-except ImportError:
-    pass
+except (ImportError, ValueError):
+    try:
+        from core.geometry import (
+            MeshObject,
+            ObjectGroup,
+            ObjectsGroup,
+            CADPart,
+            CADAssembly,
+            OriginMode,
+            CSGOperation,
+        )
+        from core.primitives import (
+            BoxModel,
+            SphereModel,
+            CylinderModel,
+            CapsuleModel,
+            ConeModel,
+            TorusModel,
+            WedgeModel,
+            RegularPrismModel,
+            PolylineModel,
+            TextModel,
+        )
+        from core.modeling import (
+            WorkPlane,
+            Sketch2D,
+            ExtrusionModel,
+            RevolveModel,
+            SweepModel,
+            LoftModel,
+            linear_pattern,
+            circular_pattern,
+            mirror_object,
+            align_objects,
+            FeatureTree,
+            mesh_boolean,
+        )
+        from core.sdf import (
+            SDFModel,
+            SDFGroup,
+            SDFOps,
+        )
+    except ImportError:
+        pass
 
 __all__ = [
     "BaseScene",

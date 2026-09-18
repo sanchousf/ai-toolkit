@@ -54,22 +54,40 @@ _internal_dpg.does_item_exist = _safe_does_item_exist
 dpg.create_context = _safe_create_context
 dpg.destroy_context = _safe_destroy_context
 dpg.does_item_exist = _safe_does_item_exist
-from scene import (
-    BaseScene,
-    EmptyScene,
-    ErrorScene,
-    SceneEntry,
-    discover_scenes,
-    resolve_scene,
-    load_scene_from_file,
-)
-from core.geometry import MeshObject, ObjectGroup, STLHelper
-from core.sdf import SDFGroup
-from core.rendering import PreviewRenderer, GizmoMode, GizmoSpace, GridPlane, HAS_OPENGL
-from core.primitives import get_system_fonts_map, resolve_font_path, get_available_fonts
-from core.bridge import CollabBridge
-from core.io import CADExporter
-from core.analysis import analyze_printability, find_optimal_print_orientation, PrinterBedSpec
+try:
+    from .scene import (
+        BaseScene,
+        EmptyScene,
+        ErrorScene,
+        SceneEntry,
+        discover_scenes,
+        resolve_scene,
+        load_scene_from_file,
+    )
+    from .core.geometry import MeshObject, ObjectGroup, STLHelper
+    from .core.sdf import SDFGroup
+    from .core.rendering import PreviewRenderer, GizmoMode, GizmoSpace, GridPlane, HAS_OPENGL
+    from .core.primitives import get_system_fonts_map, resolve_font_path, get_available_fonts
+    from .core.bridge import CollabBridge
+    from .core.io import CADExporter
+    from .core.analysis import analyze_printability, find_optimal_print_orientation, PrinterBedSpec
+except (ImportError, ValueError):
+    from scene import (
+        BaseScene,
+        EmptyScene,
+        ErrorScene,
+        SceneEntry,
+        discover_scenes,
+        resolve_scene,
+        load_scene_from_file,
+    )
+    from core.geometry import MeshObject, ObjectGroup, STLHelper
+    from core.sdf import SDFGroup
+    from core.rendering import PreviewRenderer, GizmoMode, GizmoSpace, GridPlane, HAS_OPENGL
+    from core.primitives import get_system_fonts_map, resolve_font_path, get_available_fonts
+    from core.bridge import CollabBridge
+    from core.io import CADExporter
+    from core.analysis import analyze_printability, find_optimal_print_orientation, PrinterBedSpec
 
 
 

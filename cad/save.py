@@ -24,32 +24,60 @@ WORKSPACE_ROOT = Path(__file__).resolve().parent
 if str(WORKSPACE_ROOT) not in sys.path:
     sys.path.insert(0, str(WORKSPACE_ROOT))
 
-from scene import (
-    BaseScene,
-    SceneEntry,
-    discover_scenes,
-    resolve_scene,
-    load_scene_from_file,
-)
-from core.geometry import (
-    MeshObject,
-    ObjectGroup,
-    STLHelper,
-    OriginMode,
-    SimplifierBackend,
-    CSGOperation,
-)
-from core.modeling import MeshSimplifier
-from core.sdf import merge_to_sdf_group, SDFGroup
-from core.common import ProgressManager
-from core.rendering import (
-    setup_camera_for_scene,
-    render_scene_to_file,
-    parse_orientation,
-    compute_camera_fit,
-)
-from core.io import CADExporter
-from core.analysis import analyze_printability, find_optimal_print_orientation, PrinterBedSpec
+try:
+    from .scene import (
+        BaseScene,
+        SceneEntry,
+        discover_scenes,
+        resolve_scene,
+        load_scene_from_file,
+    )
+    from .core.geometry import (
+        MeshObject,
+        ObjectGroup,
+        STLHelper,
+        OriginMode,
+        SimplifierBackend,
+        CSGOperation,
+    )
+    from .core.modeling import MeshSimplifier
+    from .core.sdf import merge_to_sdf_group, SDFGroup
+    from .core.common import ProgressManager
+    from .core.rendering import (
+        setup_camera_for_scene,
+        render_scene_to_file,
+        parse_orientation,
+        compute_camera_fit,
+    )
+    from .core.io import CADExporter
+    from .core.analysis import analyze_printability, find_optimal_print_orientation, PrinterBedSpec
+except (ImportError, ValueError):
+    from scene import (
+        BaseScene,
+        SceneEntry,
+        discover_scenes,
+        resolve_scene,
+        load_scene_from_file,
+    )
+    from core.geometry import (
+        MeshObject,
+        ObjectGroup,
+        STLHelper,
+        OriginMode,
+        SimplifierBackend,
+        CSGOperation,
+    )
+    from core.modeling import MeshSimplifier
+    from core.sdf import merge_to_sdf_group, SDFGroup
+    from core.common import ProgressManager
+    from core.rendering import (
+        setup_camera_for_scene,
+        render_scene_to_file,
+        parse_orientation,
+        compute_camera_fit,
+    )
+    from core.io import CADExporter
+    from core.analysis import analyze_printability, find_optimal_print_orientation, PrinterBedSpec
 
 
 def parse_resolution(res_str: str) -> Tuple[int, int]:
@@ -691,8 +719,10 @@ def main():
         should_start_viewer = not did_save_action
 
     if should_start_viewer:
-        print(f"[INFO] Launching 3D Scene Viewer with scene: '{scene_display_name}'...")
-        from view import SceneViewerApp
+        try:
+            from .view import SceneViewerApp
+        except (ImportError, ValueError):
+            from view import SceneViewerApp
         app = SceneViewerApp(
             initial_scene=scene_display_name,
             scenes_dir=scenes_dir,

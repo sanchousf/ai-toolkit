@@ -11,11 +11,10 @@ import math
 import numpy as np
 
 try:
-    from ..sdf.sdf_mesher import SDFMesher
     from ..common.constants import DEFAULT_GRADIENT_EPS
 except ImportError:
-    from core.sdf.sdf_mesher import SDFMesher
     from core.common.constants import DEFAULT_GRADIENT_EPS
+
 
 from .transform import (
     quat_to_matrix,
@@ -571,6 +570,10 @@ class MeshObject(ABC):
         simplified using MeshSimplifier (merges small edges, sliver triangles, and flat surfaces).
         """
         res = resolution if resolution is not None else self.mesh_resolution
+        try:
+            from ..sdf.sdf_mesher import SDFMesher
+        except ImportError:
+            from core.sdf.sdf_mesher import SDFMesher
         mesher = SDFMesher(default_resolution=res)
         
         bbox = None
