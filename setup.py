@@ -31,17 +31,16 @@ def load_subproject(subfolder_name: str) -> dict:
     return data.get("project", {})
 
 
-# 1. Load CAD subproject
 cad_project = load_subproject("cad")
 cad_deps = cad_project.get("dependencies", [])
-cad_dev_deps = cad_project.get("optional-dependencies", {}).get("dev", [])
+cad_opt_deps = cad_project.get("optional-dependencies", {})
 cad_scripts = cad_project.get("scripts", {})
 
 # 2. Aggregate dependencies and extras
 install_requires = list(cad_deps)
 extras_require = {
     "cad": list(cad_deps),
-    "dev": list(cad_dev_deps),
+    **{k: list(v) for k, v in cad_opt_deps.items()},
 }
 
 # 3. Aggregate console scripts

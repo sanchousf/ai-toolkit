@@ -26,7 +26,7 @@ from core.modeling.sketch import Sketch2D
 from core.modeling.operations import ExtrusionModel, RevolveModel, SweepModel, LoftModel
 from core.modeling.features import Feature, CutFeature, AddFeature
 from core.rendering.gl_preview import OpenGLOffscreenRenderer
-from core.modeling.remesh import MeshSimplifier
+from core.modeling.remesh import MeshSimplifier, HAS_PYVISTA
 from shapely.geometry import Polygon
 
 
@@ -342,9 +342,10 @@ def test_remesh_remaining_edge_cases():
     assert len(out_v) > 0 and len(out_f) > 0
 
     # PyVista clean_mesh exception fallback to CustomMeshSimplifier.clean_mesh
-    with patch("pyvista.PolyData", side_effect=RuntimeError("PV clean fail")):
-        cv, cf = MeshSimplifier.clean_mesh(v, f)
-        assert len(cv) > 0
+    if HAS_PYVISTA:
+        with patch("pyvista.PolyData", side_effect=RuntimeError("PV clean fail")):
+            cv, cf = MeshSimplifier.clean_mesh(v, f)
+            assert len(cv) > 0
 
     # 3. Static delegation methods
     dup_f = np.array([[0, 1, 2], [0, 1, 2]], dtype=np.int32)

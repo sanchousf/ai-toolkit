@@ -47,6 +47,16 @@ try:
 except ImportError:
     HAS_RICH = False
 
+    class ItemCountColumn:  # type: ignore[no-redef]
+        """Fallback placeholder when rich is not installed."""
+        def render(self, task: Any) -> Any:
+            return ""
+
+    class TaskMessageColumn:  # type: ignore[no-redef]
+        """Fallback placeholder when rich is not installed."""
+        def render(self, task: Any) -> Any:
+            return ""
+
 T = TypeVar("T")
 
 ProgressCallback = Callable[[float, Optional[float], str, str], None]
@@ -317,5 +327,8 @@ __all__ = [
     "ProgressManager",
     "NullProgress",
     "ProgressCallback",
+    "HAS_RICH",
+    "ItemCountColumn",
+    "TaskMessageColumn",
 ]
 

@@ -22,12 +22,19 @@ dependencies = [
     "pillow>=9.0.0",
     "shapely>=2.0.0",
     "manifold3d>=3.0.0",
+    "glfw>=2.5.0",
+    "matplotlib>=3.5.0",
+    "rich>=12.0.0",
 ]
 
 [project.optional-dependencies]
+remesh = [
+    "pyvista>=0.40.0",
+]
 dev = [
     "pytest>=8.0.0",
     "pytest-cov>=7.0.0",
+    "pyvista>=0.40.0",
     "setuptools>=61.0",
     "wheel",
 ]
