@@ -35,6 +35,8 @@ cad_project = load_subproject("cad")
 cad_deps = cad_project.get("dependencies", [])
 cad_opt_deps = cad_project.get("optional-dependencies", {})
 cad_scripts = cad_project.get("scripts", {})
+cad_license = cad_project.get("license", "MIT")
+cad_classifiers = cad_project.get("classifiers", [])
 
 # 2. Aggregate dependencies and extras
 install_requires = list(cad_deps)
@@ -57,6 +59,7 @@ setup(
     long_description=long_description,
     long_description_content_type="text/markdown",
     author="AI-Toolkit Contributors",
+    license=cad_license,
     python_requires=">=3.9",
     packages=find_packages(where=".", include=["cad*"], exclude=["cad.tests*", "cad.build*", "cad.dist*", "cad.*egg-info*", "output*", "ci*"]),
     package_data={
@@ -67,15 +70,6 @@ setup(
     entry_points={
         "console_scripts": console_scripts,
     },
-    classifiers=[
-        "Programming Language :: Python :: 3",
-        "Programming Language :: Python :: 3.9",
-        "Programming Language :: Python :: 3.10",
-        "Programming Language :: Python :: 3.11",
-        "Programming Language :: Python :: 3.12",
-        "Programming Language :: Python :: 3.13",
-        "Topic :: Scientific/Engineering :: Computer Aided Design (CAD)",
-        "Topic :: Multimedia :: Graphics :: 3D Modeling",
-    ],
+    classifiers=cad_classifiers,
 )
 
