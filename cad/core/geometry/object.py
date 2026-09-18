@@ -698,6 +698,9 @@ class MeshObject(ABC):
         from ..modeling.features import mesh_boolean
         return mesh_boolean("intersect", self, other, blend_radius=blend_radius)
 
+    difference = cut
+    intersection = intersect
+
     def __sub__(self, other: MeshObject) -> CADPart:
         return self.cut(other)
 

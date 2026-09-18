@@ -2100,7 +2100,22 @@ def main():
         default=None,
         help="Force CPU Painter's algorithm rendering (recommended for Termux/PRoot)"
     )
+    parser.add_argument(
+        "--install-skill",
+        nargs="?",
+        const="workspace",
+        default=None,
+        help="Install premade agent skill into 'workspace' (.agents/skills/cad-tool), 'global' (~/.gemini/config/skills/cad-tool), 'print' (path only), or a custom directory."
+    )
     args = parser.parse_args()
+
+    if args.install_skill is not None:
+        try:
+            from .skills import install_skill
+        except (ImportError, ValueError):
+            from cad.skills import install_skill
+        install_skill(destination=args.install_skill)
+        return
 
     target_str = str(args.target).strip() if args.target else None
     if target_str:

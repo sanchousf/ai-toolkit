@@ -1,0 +1,133 @@
+# CAD CLI Tools Reference (`ai-toolkit`)
+
+This document outlines all command-line executables provided by the toolkit: `cad`, `cad-view`, `cad-save`, and `cad-bridge`.
+
+---
+
+## 1. Interactive 3D Viewer (`cad` or `cad-view`)
+
+Launches the Dear PyGui desktop CAD viewport.
+
+### Synopsis
+```bash
+cad [OPTIONS] [TARGET]
+cad-view [OPTIONS] [TARGET]
+```
+
+`TARGET` can be:
+- Path to a `.py` scene file (e.g. `cad scenes/assembly_demo.py`).
+- Path to a directory containing scenes (e.g. `cad scenes/`).
+- Name of a scene registered in the scenes folder.
+
+### Options
+| Option | Short | Description |
+| :--- | :--- | :--- |
+| `--scene-file PATH` | `-f` | Direct path to a standalone scene `.py` script anywhere on disk. |
+| `--scenes-dir PATH` | `-d` | Directory to discover and load scene scripts from (default: active workspace). |
+| `--scene NAME` | `-s` | Initial scene class name to activate upon launch. |
+| `--opengl` | | Force hardware OpenGL 3.3+ offscreen Z-buffer rendering. |
+| `--cpu` | | Force CPU Painter's algorithm software rendering (recommended for PRoot / Termux / WSL without GPU pass-through). |
+| `--install-skill [DEST]`| | Install premade agent skill into `workspace` (`.agents/skills/cad-tool`), `global` (`~/.gemini/config/skills/cad-tool`), or `print` its directory path. |
+| `--help` | `-h` | Display command usage and available arguments. |
+
+### Viewport Navigation & Keyboard Shortcuts
+
+| Input | Action |
+| :--- | :--- |
+| **Left Click + Drag** | Orbit / Rotate camera around scene focal center. |
+| **Right Click + Drag** | Pan camera laterally in the view plane. |
+| **Scroll Wheel** | Zoom camera smoothly in and out. |
+| **Double Click Mesh** | Focus camera directly on the selected object. |
+| **Key `R` or `Space`** | Reset camera to default isometric framing. |
+| **Key `W`** | Toggle wireframe mesh overlay. |
+| **Key `G`** | Toggle ground alignment grid. |
+| **Key `A`** | Toggle coordinate axes gizmo (X: Red, Y: Green, Z: Blue). |
+| **Key `M`** | Toggle interactive point-to-point 3D measurement calipers. |
+| **Key `S`** | Toggle interactive dynamic cross-section slicing plane. |
+
+---
+
+## 2. Headless Exporter (`cad-save`)
+
+Generates 3D models and exports them directly to disk without requiring a display server, X11, or GUI window.
+
+### Synopsis
+```bash
+cad-save -f <SCENE_FILE> -o <OUTPUT_PATH> [OPTIONS]
+```
+
+### Common Commands
+```bash
+# Export scene to binary STL
+cad-save -f scenes/my_part.py -o output/my_part.stl
+
+# Export to GLB with colored materials and animations
+cad-save -f scenes/assembly.py -o output/assembly.glb
+
+# Export with 50% mesh decimation (reduces polygon count)
+cad-save -f scenes/dense_model.py -o output/optimized.stl --decimate-ratio 0.5
+
+# High-resolution SDF Marching Cubes meshing with Rich progress bar
+cad-save -f scenes/organic_sdf.py -o output/organic.stl --sdf-res 128 --progress --workers 8
+```
+
+### Options
+| Option | Short | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `--scene-file PATH` | `-f` | *required* | Path to python scene file. |
+| `--output PATH` | `-o` | *required* | Output file path (format deduced from extension: `.stl`, `.obj`, `.glb`, `.ply`, `.dxf`, `.svg`). |
+| `--format FMT` | | *auto* | Explicitly force format (`stl`, `obj`, `glb`, `ply`, `dxf`, `svg`). |
+| `--progress` | `-p` | `False` | Render multi-stage Rich progress bar during processing. |
+| `--decimate-ratio R` | | `1.0` | Target triangle reduction ratio between `0.0` and `1.0` (e.g. `0.5` = 50% reduction). |
+| `--sdf-res N` | | `64` | Voxel resolution grid density along longest axis for Marching Cubes meshing. |
+| `--sdf-origin-mode M`| | `ground` | Origin alignment: `ground` (flush on Z=0) or `center` (centered at origin). |
+| `--workers N` | | `auto` | Number of parallel worker threads for multi-threaded chunk meshing. |
+
+---
+
+## 3. Collaboration Bridge (`cad-bridge`)
+
+Provides an IPC WebSocket and HTTP REST bridge to communicate with, query, and manipulate a running CAD viewer instance programmatically.
+
+### Synopsis
+```bash
+cad-bridge --port 8765
+```
+
+### REST API Endpoints
+
+#### `GET /status`
+Queries current viewport status, active scene name, and bounding box.
+```json
+{
+  "active_scene": "Parametric Housing",
+  "vertex_count": 482,
+  "face_count": 960,
+  "bounds": [[-30, -20, -12.5], [30, 20, 12.5]],
+  "is_watertight": true
+}
+```
+
+#### `POST /command`
+Sends runtime commands to the active viewport:
+```json
+// Rotate camera 45 degrees around Z
+{
+  "action": "rotate_camera",
+  "yaw": 45.0,
+  "pitch": 0.0
+}
+
+// Update a scene parameter
+{
+  "action": "set_parameter",
+  "param": "housing_len",
+  "value": 75.0
+}
+
+// Trigger instant STL export
+{
+  "action": "export",
+  "filepath": "output/remote_save.stl"
+}
+```

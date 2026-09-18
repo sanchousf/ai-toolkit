@@ -52,3 +52,6 @@ cad = "cad.view:main"
 where = ["."]
 exclude = ["tests*", "output*", "ci*"]
 
+[tool.setuptools.package-data]
+"*" = ["*.md", "*.txt"]
+

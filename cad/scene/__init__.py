@@ -55,6 +55,7 @@ try:
         SDFGroup,
         SDFOps,
     )
+    from ..core.io import CADExporter
 except (ImportError, ValueError):
     try:
         from core.geometry import (
@@ -97,6 +98,7 @@ except (ImportError, ValueError):
             SDFGroup,
             SDFOps,
         )
+        from core.io import CADExporter
     except ImportError:
         pass
 
@@ -110,6 +112,7 @@ __all__ = [
     "discover_scenes",
     "resolve_scene",
     # Modeling entities re-exported for scene authors
+    "CADExporter",
     "MeshObject",
     "ObjectGroup",
     "ObjectsGroup",
