@@ -473,7 +473,18 @@ def main():
     args = parser.parse_args()
 
     # Discover scenes
-    scenes_dir = Path(args.scenes_dir).resolve() if args.scenes_dir else (WORKSPACE_ROOT / "scenes")
+    if args.scenes_dir:
+        scenes_dir = Path(args.scenes_dir).resolve()
+    else:
+        cwd = Path.cwd().resolve()
+        if (cwd / "scenes").is_dir():
+            scenes_dir = cwd / "scenes"
+        elif (cwd / "cad" / "scenes").is_dir():
+            scenes_dir = cwd / "cad" / "scenes"
+        elif any(cwd.glob("*.py")):
+            scenes_dir = cwd
+        else:
+            scenes_dir = WORKSPACE_ROOT / "scenes"
     explicit_files = [Path(args.scene_file).resolve()] if args.scene_file else []
     scene_entries = discover_scenes(
         directories=[scenes_dir] if scenes_dir.is_dir() else [],

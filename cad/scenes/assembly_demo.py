@@ -21,6 +21,32 @@ except ImportError:
     dpg = None
 
 try:
+    from cad.scene import (
+        BaseScene,
+        CADPart,
+        OriginMode,
+        BoxModel,
+        CylinderModel,
+        MeshObject,
+    )
+    from cad.core.modeling.engineering import (
+        create_hole_tool,
+        create_shell,
+        create_metric_thread,
+        METRIC_FASTENERS,
+        HoleType,
+    )
+    from cad.core.modeling.assembly import (
+        Assembly,
+        CoincidentMate,
+        ConcentricMate,
+    )
+    from cad.core.analysis import (
+        analyze_printability,
+        find_optimal_print_orientation,
+        PrinterBedSpec,
+    )
+except ImportError:
     from scene import (
         BaseScene,
         CADPart,
@@ -42,32 +68,6 @@ try:
         ConcentricMate,
     )
     from core.analysis import (
-        analyze_printability,
-        find_optimal_print_orientation,
-        PrinterBedSpec,
-    )
-except ImportError:
-    from cad import (
-        BaseScene,
-        CADPart,
-        OriginMode,
-        BoxModel,
-        CylinderModel,
-        MeshObject,
-    )
-    from cad.core.modeling.engineering import (
-        create_hole_tool,
-        create_shell,
-        create_metric_thread,
-        METRIC_FASTENERS,
-        HoleType,
-    )
-    from cad.core.modeling.assembly import (
-        Assembly,
-        CoincidentMate,
-        ConcentricMate,
-    )
-    from cad.core.analysis import (
         analyze_printability,
         find_optimal_print_orientation,
         PrinterBedSpec,
@@ -312,7 +312,17 @@ class AssemblyDemoScene(BaseScene):
         dpg.add_text("Ready", tag="asm_print_status", parent=parent_tag, color=(180, 180, 180))
 
 
+# Standard export
+Scene = AssemblyDemoScene
+
+
+def create_scene() -> BaseScene:
+    return AssemblyDemoScene()
+
+
 __all__ = [
     "AssemblyDemoScene",
+    "Scene",
+    "create_scene",
 ]
 

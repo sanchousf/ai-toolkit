@@ -17,6 +17,17 @@ from typing import Dict, Any, Optional, Type, Callable, List, Tuple, Sequence, U
 from .base import BaseScene, EmptyScene, ErrorScene
 
 
+def _is_scene_class(attr: Any) -> bool:
+    """Check if attr is a BaseScene subclass (supporting duck typing across packages)."""
+    if not isinstance(attr, type):
+        return False
+    if attr is BaseScene or attr is ErrorScene or attr is EmptyScene:
+        return False
+    if issubclass(attr, BaseScene):
+        return True
+    return any(base.__name__ == "BaseScene" for base in attr.__mro__)
+
+
 class SceneEntry:
     """Metadata container and dynamic module reloader for a loaded CAD scene."""
 
@@ -150,11 +161,11 @@ def load_scene_from_file(file_path: Union[str, Path]) -> SceneEntry:
     mod = None
     if existing_mod_name and existing_mod_name in sys.modules:
         candidate_mod = sys.modules[existing_mod_name]
-        has_scene = hasattr(candidate_mod, "Scene") and isinstance(candidate_mod.Scene, type) and issubclass(candidate_mod.Scene, BaseScene)
+        has_scene = hasattr(candidate_mod, "Scene") and _is_scene_class(candidate_mod.Scene)
         if not has_scene:
             for attr_name in dir(candidate_mod):
                 attr = getattr(candidate_mod, attr_name, None)
-                if isinstance(attr, type) and issubclass(attr, BaseScene) and attr is not BaseScene:
+                if _is_scene_class(attr):
                     has_scene = True
                     break
         if not has_scene and hasattr(candidate_mod, "create_scene") and callable(candidate_mod.create_scene):
@@ -177,12 +188,12 @@ def load_scene_from_file(file_path: Union[str, Path]) -> SceneEntry:
             raise
 
     scene_cls: Optional[Type[BaseScene]] = None
-    if hasattr(mod, "Scene") and isinstance(mod.Scene, type) and issubclass(mod.Scene, BaseScene):
+    if hasattr(mod, "Scene") and _is_scene_class(mod.Scene):
         scene_cls = mod.Scene
     else:
         for attr_name in dir(mod):
             attr = getattr(mod, attr_name)
-            if isinstance(attr, type) and issubclass(attr, BaseScene) and attr is not BaseScene:
+            if _is_scene_class(attr):
                 scene_cls = attr
                 break
 
@@ -224,6 +235,11 @@ def discover_scenes(
     """
     scenes: Dict[str, SceneEntry] = {}
 
+    if isinstance(directories, (str, Path)):
+        directories = [directories]
+    if isinstance(explicit_files, (str, Path)):
+        explicit_files = [explicit_files]
+
     # 1. Load explicit scene files
     if explicit_files:
         for f in explicit_files:
@@ -236,8 +252,8 @@ def discover_scenes(
                 print(f"[WARN] Failed to load explicit scene file '{f}': {e}")
                 f_path = Path(f).expanduser().resolve()
                 err_entry = SceneEntry(
-                    key=f"⚠️ {f_path.stem} (broken)",
-                    display_name=f"⚠️ {f_path.stem}",
+                    key=f"[!] {f_path.stem} (broken)",
+                    display_name=f"[!] {f_path.stem}",
                     stem=f_path.stem,
                     module_name=f"error_{f_path.stem}",
                     file_path=f_path,
@@ -261,15 +277,24 @@ def discover_scenes(
             if str(dir_path) not in sys.path:
                 sys.path.insert(0, str(dir_path))
 
-            for py_file in sorted(dir_path.glob("*.py")):
-                if py_file.stem.startswith("__"):
-                    continue
-                try:
-                    entry = load_scene_from_file(py_file)
-                    scenes[entry.key] = entry
-                except Exception as e:
-                    # Silently ignore non-scene helper scripts in scene directory
-                    pass
+            scan_dirs = [dir_path]
+            for sub_name in ["scenes", "cad/scenes"]:
+                sub_scenes = dir_path / sub_name
+                if sub_scenes.is_dir() and sub_scenes != dir_path and sub_scenes not in scan_dirs:
+                    scan_dirs.append(sub_scenes)
+                    if str(sub_scenes) not in sys.path:
+                        sys.path.insert(0, str(sub_scenes))
+
+            for s_dir in scan_dirs:
+                for py_file in sorted(s_dir.glob("*.py")):
+                    if py_file.stem.startswith("__"):
+                        continue
+                    try:
+                        entry = load_scene_from_file(py_file)
+                        scenes[entry.key] = entry
+                    except Exception:
+                        # Silently ignore non-scene helper scripts in scene directory
+                        pass
 
     return scenes
 
@@ -300,8 +325,8 @@ def resolve_scene(
                 tb = traceback.format_exc()
                 print(f"[WARN] Failed to load scene from '{q_path}': {e}")
                 err_entry = SceneEntry(
-                    key=f"⚠️ {q_path.stem} (broken)",
-                    display_name=f"⚠️ {q_path.stem}",
+                    key=f"[!] {q_path.stem} (broken)",
+                    display_name=f"[!] {q_path.stem}",
                     stem=q_path.stem,
                     module_name=f"error_{q_path.stem}",
                     file_path=q_path,

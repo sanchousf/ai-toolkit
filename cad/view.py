@@ -146,7 +146,18 @@ class SceneViewerApp:
     ):
         self.window_width: int = window_width
         self.window_height: int = window_height
-        self.scenes_dir: Path = Path(scenes_dir).expanduser().resolve() if scenes_dir else (WORKSPACE_ROOT / "scenes")
+        if scenes_dir:
+            self.scenes_dir: Path = Path(scenes_dir).expanduser().resolve()
+        else:
+            cwd = Path.cwd().resolve()
+            if (cwd / "scenes").is_dir():
+                self.scenes_dir = cwd / "scenes"
+            elif (cwd / "cad" / "scenes").is_dir():
+                self.scenes_dir = cwd / "cad" / "scenes"
+            elif any(cwd.glob("*.py")):
+                self.scenes_dir = cwd
+            else:
+                self.scenes_dir = WORKSPACE_ROOT / "scenes"
         explicit_files = [Path(scene_file).expanduser().resolve()] if scene_file else []
 
         # Discovered scenes mapping
@@ -240,7 +251,8 @@ class SceneViewerApp:
         self._last_file_check_time: float = 0.0
 
         # Scene Hierarchy Tree State & Caching
-        self._scene_tree_items: Dict[int, str] = {}
+        self._scene_tree_items: Dict[int, Any] = {}
+        self._scene_tree_nodes: Dict[int, Any] = {}
         self._tree_node_open_states: Dict[int, bool] = {}
         self._last_hierarchy_fingerprint: Tuple = ()
         self._last_structure_version: int = -1
@@ -248,6 +260,8 @@ class SceneViewerApp:
         self._filter_scene_query: str = ""
         self._total_scene_objects: int = 0
         self._last_tree_check_time: float = 0.0
+        self._last_tree_rebuild_time: float = 0.0
+        self._is_rebuilding_tree: bool = False
 
         # Collaborative AI Bridge (REST API)
         self.bridge: CollabBridge = CollabBridge(
@@ -619,6 +633,9 @@ class SceneViewerApp:
         Check if scene graph hierarchy has changed (objects added/removed/reparented/renamed).
         Automatically rebuilds the scene tree UI when changes occur.
         """
+        if getattr(self, "_is_rebuilding_tree", False):
+            return False
+
         if model is None:
             if self.active_scene:
                 try:
@@ -633,8 +650,8 @@ class SceneViewerApp:
 
         needs_rebuild = force or (curr_model_id != self._last_model_id) or (curr_version != self._last_structure_version)
 
+        now = time.perf_counter()
         if not needs_rebuild:
-            now = time.perf_counter()
             if (now - getattr(self, "_last_tree_check_time", 0.0)) > 0.2:
                 self._last_tree_check_time = now
                 curr_fp = self.compute_scene_hierarchy_fingerprint(model)
@@ -642,6 +659,9 @@ class SceneViewerApp:
                     needs_rebuild = True
 
         if needs_rebuild:
+            if not force and (now - getattr(self, "_last_tree_rebuild_time", 0.0)) < 0.15:
+                return False
+            self._last_tree_rebuild_time = now
             self.rebuild_scene_objects_tree(model)
             return True
         return False
@@ -651,25 +671,41 @@ class SceneViewerApp:
         Reconstruct the DearPyGui Scene Objects tree view from the active scene graph model.
         Preserves expanded/collapsed states and current selection.
         """
+        if getattr(self, "_is_rebuilding_tree", False):
+            return
         if not dpg.does_item_exist("container_scene_objects_tree"):
             return
 
+        self._is_rebuilding_tree = True
+        try:
+            self._do_rebuild_scene_objects_tree(model)
+        finally:
+            self._is_rebuilding_tree = False
+
+    def _do_rebuild_scene_objects_tree(self, model: Optional[Any] = None) -> None:
+        """Internal worker for constructing the DearPyGui scene objects tree."""
         # 1. Preserve open/collapsed states of existing tree nodes
-        for node_id, is_open in list(self._tree_node_open_states.items()):
-            tag = f"tree_node_{node_id}"
-            if dpg.does_item_exist(tag):
+        for node_id, item_id in list(self._scene_tree_nodes.items()):
+            if dpg.does_item_exist(item_id):
                 try:
-                    self._tree_node_open_states[node_id] = bool(dpg.get_value(tag))
+                    self._tree_node_open_states[node_id] = bool(dpg.get_value(item_id))
                 except Exception:
                     pass
 
         self._scene_tree_items.clear()
-        dpg.delete_item("container_scene_objects_tree", children_only=True)
+        self._scene_tree_nodes.clear()
+        try:
+            dpg.delete_item("container_scene_objects_tree", children_only=True)
+        except Exception:
+            pass
 
         if model is None:
-            dpg.add_text("(No active model)", parent="container_scene_objects_tree", color=(150, 150, 150, 255))
-            if dpg.does_item_exist("header_scene_objects"):
-                dpg.configure_item("header_scene_objects", label="Scene Objects (0)")
+            try:
+                dpg.add_text("(No active model)", parent="container_scene_objects_tree", color=(150, 150, 150, 255))
+                if dpg.does_item_exist("header_scene_objects"):
+                    dpg.configure_item("header_scene_objects", label="Scene Objects (0)")
+            except Exception:
+                pass
             self._last_hierarchy_fingerprint = ()
             self._last_structure_version = getattr(ObjectGroup, "_global_structure_version", 0)
             self._last_model_id = -1
@@ -692,7 +728,10 @@ class SceneViewerApp:
 
         total_count = [0]
 
-        def _render_node(node: Any, parent_ui_tag: str) -> None:
+        def _render_node(node: Any, parent_ui_tag: Any) -> None:
+            if not dpg.does_item_exist(parent_ui_tag):
+                return
+
             total_count[0] += 1
             node_id = id(node)
             raw_name = getattr(node, "name", None) or f"Object_{node_id & 0xFFFF}"
@@ -701,49 +740,64 @@ class SceneViewerApp:
             children = getattr(node, "children", None)
             has_children = bool(children and len(children) > 0)
 
-            sel_tag = f"tree_sel_{node_id}"
-            self._scene_tree_items[node_id] = sel_tag
-
             if has_children:
-                node_tag = f"tree_node_{node_id}"
                 # If searching, auto-expand matching branches; otherwise respect user open states
                 if filter_q:
                     default_open = True
                 else:
                     default_open = self._tree_node_open_states.get(node_id, True)
 
-                tree_node = dpg.add_tree_node(
-                    label=f"{icon} {raw_name} [{len(children)}]",
-                    parent=parent_ui_tag,
-                    tag=node_tag,
-                    default_open=default_open
-                )
-                self._tree_node_open_states[node_id] = default_open
+                try:
+                    tree_node = dpg.add_tree_node(
+                        label=f"{icon} {raw_name} [{len(children)}]",
+                        parent=parent_ui_tag,
+                        default_open=default_open
+                    )
+                except Exception:
+                    tree_node = None
 
-                # Selectable for selecting the group itself
-                dpg.add_selectable(
-                    label=f"  ↳ Select Group ({raw_name})",
-                    tag=sel_tag,
-                    parent=tree_node,
-                    user_data=node,
-                    callback=self._on_scene_tree_item_clicked
-                )
+                if tree_node is not None and dpg.does_item_exist(tree_node):
+                    self._scene_tree_nodes[node_id] = tree_node
+                    self._tree_node_open_states[node_id] = default_open
 
-                for child in children:
-                    if filter_q and not matches_filter(child):
-                        continue
-                    _render_node(child, tree_node)
+                    # Selectable for selecting the group itself
+                    try:
+                        sel_item = dpg.add_selectable(
+                            label=f"  ↳ Select Group ({raw_name})",
+                            parent=tree_node,
+                            user_data=node,
+                            callback=self._on_scene_tree_item_clicked
+                        )
+                        self._scene_tree_items[node_id] = sel_item
+                    except Exception:
+                        pass
+
+                    for child in children:
+                        if filter_q and not matches_filter(child):
+                            continue
+                        _render_node(child, tree_node)
+                else:
+                    for child in children:
+                        if filter_q and not matches_filter(child):
+                            continue
+                        _render_node(child, parent_ui_tag)
             else:
-                dpg.add_selectable(
-                    label=f"{icon} {raw_name} ({cls_name})",
-                    tag=sel_tag,
-                    parent=parent_ui_tag,
-                    user_data=node,
-                    callback=self._on_scene_tree_item_clicked
-                )
+                try:
+                    sel_item = dpg.add_selectable(
+                        label=f"{icon} {raw_name} ({cls_name})",
+                        parent=parent_ui_tag,
+                        user_data=node,
+                        callback=self._on_scene_tree_item_clicked
+                    )
+                    self._scene_tree_items[node_id] = sel_item
+                except Exception:
+                    pass
 
         if filter_q and not matches_filter(model):
-            dpg.add_text(f"No objects match '{self._filter_scene_query}'", parent="container_scene_objects_tree", color=(255, 180, 100, 255))
+            try:
+                dpg.add_text(f"No objects match '{self._filter_scene_query}'", parent="container_scene_objects_tree", color=(255, 180, 100, 255))
+            except Exception:
+                pass
         else:
             _render_node(model, "container_scene_objects_tree")
 
@@ -752,7 +806,10 @@ class SceneViewerApp:
         if filter_q:
             header_label += f" [Filter: {filter_q}]"
         if dpg.does_item_exist("header_scene_objects"):
-            dpg.configure_item("header_scene_objects", label=header_label)
+            try:
+                dpg.configure_item("header_scene_objects", label=header_label)
+            except Exception:
+                pass
 
         self._last_hierarchy_fingerprint = self.compute_scene_hierarchy_fingerprint(model)
         self._last_structure_version = getattr(ObjectGroup, "_global_structure_version", 0)
@@ -766,18 +823,24 @@ class SceneViewerApp:
         """Highlight the currently selected object in the scene hierarchy tree and un-highlight others."""
         target_id = id(selected_obj) if selected_obj is not None else None
 
-        for node_id, sel_tag in self._scene_tree_items.items():
-            if dpg.does_item_exist(sel_tag):
-                is_selected = (node_id == target_id)
-                dpg.set_value(sel_tag, is_selected)
+        for node_id, sel_item in list(self._scene_tree_items.items()):
+            if dpg.does_item_exist(sel_item):
+                try:
+                    is_selected = (node_id == target_id)
+                    dpg.set_value(sel_item, is_selected)
+                except Exception:
+                    pass
 
         # If an object is selected, ensure all ancestor tree nodes are expanded in the UI
         if selected_obj is not None:
             curr = getattr(selected_obj, "_parent", None)
             while curr is not None:
-                p_node_tag = f"tree_node_{id(curr)}"
-                if dpg.does_item_exist(p_node_tag):
-                    dpg.set_value(p_node_tag, True)
+                p_item = self._scene_tree_nodes.get(id(curr))
+                if p_item is not None and dpg.does_item_exist(p_item):
+                    try:
+                        dpg.set_value(p_item, True)
+                    except Exception:
+                        pass
                     self._tree_node_open_states[id(curr)] = True
                 curr = getattr(curr, "_parent", None)
 
@@ -798,25 +861,32 @@ class SceneViewerApp:
         """Clear the filter search box and restore full hierarchy tree."""
         self._filter_scene_query = ""
         if dpg.does_item_exist("input_filter_scene_objects"):
-            dpg.set_value("input_filter_scene_objects", "")
+            try:
+                dpg.set_value("input_filter_scene_objects", "")
+            except Exception:
+                pass
         model = self.get_model_safe()
         self.rebuild_scene_objects_tree(model)
 
     def _expand_all_tree_nodes(self) -> None:
         """Expand all tree nodes in the hierarchy tree."""
-        for node_id in list(self._scene_tree_items.keys()):
-            tag = f"tree_node_{node_id}"
-            if dpg.does_item_exist(tag):
-                dpg.set_value(tag, True)
-                self._tree_node_open_states[node_id] = True
+        for node_id, item_id in list(self._scene_tree_nodes.items()):
+            if dpg.does_item_exist(item_id):
+                try:
+                    dpg.set_value(item_id, True)
+                except Exception:
+                    pass
+            self._tree_node_open_states[node_id] = True
 
     def _collapse_all_tree_nodes(self) -> None:
         """Collapse all tree nodes in the hierarchy tree."""
-        for node_id in list(self._scene_tree_items.keys()):
-            tag = f"tree_node_{node_id}"
-            if dpg.does_item_exist(tag):
-                dpg.set_value(tag, False)
-                self._tree_node_open_states[node_id] = False
+        for node_id, item_id in list(self._scene_tree_nodes.items()):
+            if dpg.does_item_exist(item_id):
+                try:
+                    dpg.set_value(item_id, False)
+                except Exception:
+                    pass
+            self._tree_node_open_states[node_id] = False
 
     def _clean_prop_label(self, name: str) -> str:
         """Format property identifier into a clean UI label."""
@@ -2132,7 +2202,15 @@ def main():
             if not args.scene:
                 args.scene = target_str
     elif not args.scenes_dir and not args.scene_file and not args.scene:
-        args.scenes_dir = str(Path.cwd().resolve())
+        cwd = Path.cwd().resolve()
+        if (cwd / "scenes").is_dir():
+            args.scenes_dir = str(cwd / "scenes")
+        elif (cwd / "cad" / "scenes").is_dir():
+            args.scenes_dir = str(cwd / "cad" / "scenes")
+        elif any(cwd.glob("*.py")):
+            args.scenes_dir = str(cwd)
+        else:
+            args.scenes_dir = str(WORKSPACE_ROOT / "scenes")
 
     if args.scenes_dir:
         args.scenes_dir = str(Path(args.scenes_dir).expanduser().resolve())

@@ -15,11 +15,11 @@ import numpy as np
 import dearpygui.dearpygui as dpg
 
 try:
-    from scene import BaseScene
-    from core.geometry import MeshObject, OriginMode, SimplifierBackend, DecimateMethod
-    from core.modeling import MeshSimplifier
-    from core.sdf import SDFModel, SDFGroup, SDFOps
-    from core.primitives import (
+    from cad.scene import BaseScene
+    from cad.core.geometry import MeshObject, OriginMode, SimplifierBackend, DecimateMethod
+    from cad.core.modeling import MeshSimplifier
+    from cad.core.sdf import SDFModel, SDFGroup, SDFOps
+    from cad.core.primitives import (
         BoxModel,
         SphereModel,
         CylinderModel,
@@ -31,11 +31,11 @@ try:
         get_available_fonts,
     )
 except ImportError:
-    from cad.scene import BaseScene
-    from cad.core.geometry import MeshObject, OriginMode, SimplifierBackend, DecimateMethod
-    from cad.core.modeling import MeshSimplifier
-    from cad.core.sdf import SDFModel, SDFGroup, SDFOps
-    from cad.core.primitives import (
+    from scene import BaseScene
+    from core.geometry import MeshObject, OriginMode, SimplifierBackend, DecimateMethod
+    from core.modeling import MeshSimplifier
+    from core.sdf import SDFModel, SDFGroup, SDFOps
+    from core.primitives import (
         BoxModel,
         SphereModel,
         CylinderModel,
@@ -104,11 +104,6 @@ class TestScene(BaseScene):
 
     def __init__(self):
         super().__init__()
-        if not dpg.is_dearpygui_running():
-            try:
-                dpg.create_context()
-            except Exception:
-                pass
         self.available_fonts: List[str] = get_available_fonts()
         self.origin_mode: OriginMode = OriginMode.GROUND
 
@@ -390,6 +385,8 @@ class TestScene(BaseScene):
 
     def setup_ui(self, parent_tag: str, on_change_callback: Callable[[], None]) -> None:
         """Construct DearPyGui widgets inside parent_tag."""
+        if dpg is None:
+            return
         self._on_change = on_change_callback
 
         with dpg.group(parent=parent_tag):
