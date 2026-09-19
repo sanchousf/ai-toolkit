@@ -1,0 +1,6 @@
+include version.py
+include version.pyi
+include README.md
+include LICENSE
+recursive-include cad *.py *.pyi *.md *.txt py.typed
+

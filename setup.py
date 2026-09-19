@@ -60,6 +60,9 @@ if version_file.exists():
             pkg_version = line.split("=")[1].strip().strip('"').strip("'")
             break
 
+if pkg_version == "invalid":
+    raise RuntimeError(f"Could not determine valid __version__ from {version_file}")
+
 setup(
     name="sanchousf-ai-toolkit",
     version=pkg_version,

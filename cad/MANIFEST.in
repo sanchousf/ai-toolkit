@@ -4,7 +4,7 @@ include *.md
 include py.typed
 recursive-include core *.py *.pyi
 recursive-include scene *.py *.pyi
-recursive-include scenes *.py *.pyi
+recursive-include scenes *.py
 recursive-include skills *.py *.pyi *.md
 recursive-include scripts *.py
 recursive-include tests *.py
