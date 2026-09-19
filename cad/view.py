@@ -278,6 +278,7 @@ class SceneViewerApp:
         self._scene_tree_items: Dict[int, Any] = {}
         self._scene_tree_nodes: Dict[int, Any] = {}
         self._tree_node_open_states: Dict[int, bool] = {}
+        self._last_selected_tree_node_id: Optional[int] = None
         self._last_hierarchy_fingerprint: Tuple = ()
         self._last_structure_version: int = -1
         self._last_model_id: int = -1
@@ -764,6 +765,7 @@ class SceneViewerApp:
 
         self._scene_tree_items.clear()
         self._scene_tree_nodes.clear()
+        self._last_selected_tree_node_id = None
         try:
             dpg.delete_item("container_scene_objects_tree", children_only=True)
         except Exception:
@@ -893,13 +895,25 @@ class SceneViewerApp:
         """Highlight the currently selected object in the scene hierarchy tree and un-highlight others."""
         target_id = id(selected_obj) if selected_obj is not None else None
 
-        for node_id, sel_item in list(self._scene_tree_items.items()):
-            if dpg.does_item_exist(sel_item):
+        # O(1) update: un-highlight previous item if different
+        if self._last_selected_tree_node_id is not None and self._last_selected_tree_node_id != target_id:
+            old_item = self._scene_tree_items.get(self._last_selected_tree_node_id)
+            if old_item is not None and dpg.does_item_exist(old_item):
                 try:
-                    is_selected = (node_id == target_id)
-                    dpg.set_value(sel_item, is_selected)
+                    dpg.set_value(old_item, False)
                 except Exception:
                     pass
+
+        # Highlight newly selected item
+        if target_id is not None:
+            new_item = self._scene_tree_items.get(target_id)
+            if new_item is not None and dpg.does_item_exist(new_item):
+                try:
+                    dpg.set_value(new_item, True)
+                except Exception:
+                    pass
+
+        self._last_selected_tree_node_id = target_id
 
         # If an object is selected, ensure all ancestor tree nodes are expanded in the UI
         if selected_obj is not None:
