@@ -262,6 +262,115 @@ class MockDearPyGui:
         self.controls[t] = record
         return t
 
+    def add_drag_float(
+        self,
+        label: str = "",
+        default_value: float = 0.0,
+        min_value: Optional[float] = None,
+        max_value: Optional[float] = None,
+        callback: Optional[Callable] = None,
+        tag: Optional[Union[str, int]] = None,
+        parent: Optional[str] = None,
+        user_data: Any = None,
+        **kwargs
+    ) -> str:
+        t = self._next_tag(tag, label)
+        record = UIControlRecord(
+            tag=t,
+            label=label,
+            control_type="drag_float",
+            value=float(default_value),
+            default_value=float(default_value),
+            min_value=float(min_value) if min_value is not None else None,
+            max_value=float(max_value) if max_value is not None else None,
+            callback=callback,
+            parent=parent,
+            user_data=user_data,
+        )
+        self.controls[t] = record
+        return t
+
+    def add_drag_int(
+        self,
+        label: str = "",
+        default_value: int = 0,
+        min_value: Optional[int] = None,
+        max_value: Optional[int] = None,
+        callback: Optional[Callable] = None,
+        tag: Optional[Union[str, int]] = None,
+        parent: Optional[str] = None,
+        user_data: Any = None,
+        **kwargs
+    ) -> str:
+        t = self._next_tag(tag, label)
+        record = UIControlRecord(
+            tag=t,
+            label=label,
+            control_type="drag_int",
+            value=int(default_value),
+            default_value=int(default_value),
+            min_value=float(min_value) if min_value is not None else None,
+            max_value=float(max_value) if max_value is not None else None,
+            callback=callback,
+            parent=parent,
+            user_data=user_data,
+        )
+        self.controls[t] = record
+        return t
+
+    def add_radio_button(
+        self,
+        items: Optional[List[str]] = None,
+        label: str = "",
+        default_value: str = "",
+        callback: Optional[Callable] = None,
+        tag: Optional[Union[str, int]] = None,
+        parent: Optional[str] = None,
+        user_data: Any = None,
+        **kwargs
+    ) -> str:
+        t = self._next_tag(tag, label)
+        items_list = list(items or [])
+        val = default_value or (items_list[0] if items_list else "")
+        record = UIControlRecord(
+            tag=t,
+            label=label,
+            control_type="radio_button",
+            value=val,
+            default_value=val,
+            callback=callback,
+            parent=parent,
+            items=items_list,
+            user_data=user_data,
+        )
+        self.controls[t] = record
+        return t
+
+    def add_color_edit(
+        self,
+        label: str = "",
+        default_value: Any = None,
+        callback: Optional[Callable] = None,
+        tag: Optional[Union[str, int]] = None,
+        parent: Optional[str] = None,
+        user_data: Any = None,
+        **kwargs
+    ) -> str:
+        t = self._next_tag(tag, label)
+        val = default_value if default_value is not None else [1.0, 1.0, 1.0, 1.0]
+        record = UIControlRecord(
+            tag=t,
+            label=label,
+            control_type="color_edit",
+            value=val,
+            default_value=val,
+            callback=callback,
+            parent=parent,
+            user_data=user_data,
+        )
+        self.controls[t] = record
+        return t
+
     def add_text(self, text: str = "", tag: Optional[Union[str, int]] = None, **kwargs) -> str:
         return self._next_tag(tag, "text")
 

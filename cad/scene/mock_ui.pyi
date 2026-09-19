@@ -117,6 +117,51 @@ class MockDearPyGui:
         user_data: Any = ...,
         **kwargs: Any,
     ) -> str: ...
+    def add_drag_float(
+        self,
+        label: str = ...,
+        default_value: float = ...,
+        min_value: Optional[float] = ...,
+        max_value: Optional[float] = ...,
+        callback: Optional[Callable[..., Any]] = ...,
+        tag: Optional[Union[str, int]] = ...,
+        parent: Optional[str] = ...,
+        user_data: Any = ...,
+        **kwargs: Any,
+    ) -> str: ...
+    def add_drag_int(
+        self,
+        label: str = ...,
+        default_value: int = ...,
+        min_value: Optional[int] = ...,
+        max_value: Optional[int] = ...,
+        callback: Optional[Callable[..., Any]] = ...,
+        tag: Optional[Union[str, int]] = ...,
+        parent: Optional[str] = ...,
+        user_data: Any = ...,
+        **kwargs: Any,
+    ) -> str: ...
+    def add_radio_button(
+        self,
+        items: List[str] = ...,
+        label: str = ...,
+        default_value: str = ...,
+        callback: Optional[Callable[..., Any]] = ...,
+        tag: Optional[Union[str, int]] = ...,
+        parent: Optional[str] = ...,
+        user_data: Any = ...,
+        **kwargs: Any,
+    ) -> str: ...
+    def add_color_edit(
+        self,
+        label: str = ...,
+        default_value: Any = ...,
+        callback: Optional[Callable[..., Any]] = ...,
+        tag: Optional[Union[str, int]] = ...,
+        parent: Optional[str] = ...,
+        user_data: Any = ...,
+        **kwargs: Any,
+    ) -> str: ...
     def add_text(self, text: str = ..., tag: Optional[Union[str, int]] = ..., **kwargs: Any) -> str: ...
     def add_separator(self, **kwargs: Any) -> str: ...
     def group(self, tag: Optional[Union[str, int]] = ..., **kwargs: Any) -> MockItemContext: ...
