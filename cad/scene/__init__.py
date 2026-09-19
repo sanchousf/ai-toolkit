@@ -5,6 +5,7 @@ from anywhere on disk, and public CAD modeling primitives for scene authors.
 """
 
 from .base import BaseScene, EmptyScene, ErrorScene
+from .mock_ui import MockDearPyGui, UIControlRecord, headless_ui
 from .loader import (
     SceneEntry,
     SceneLoader,
@@ -106,6 +107,9 @@ __all__ = [
     "BaseScene",
     "EmptyScene",
     "ErrorScene",
+    "MockDearPyGui",
+    "UIControlRecord",
+    "headless_ui",
     "SceneEntry",
     "SceneLoader",
     "load_scene_from_file",

@@ -143,21 +143,39 @@ class SceneViewerApp:
         scenes_dir: Optional[Union[str, Path]] = None,
         scene_file: Optional[Union[str, Path]] = None,
         use_opengl: Optional[bool] = None,
+        start_bridge: bool = True,
+        bridge_port: Optional[int] = None,
+        config_dir: Optional[Union[str, Path]] = None,
+        config_file: Optional[Union[str, Path]] = None,
     ):
         self.window_width: int = window_width
         self.window_height: int = window_height
-        if scenes_dir:
-            self.scenes_dir: Path = Path(scenes_dir).expanduser().resolve()
+        self._start_bridge: bool = start_bridge
+        self._config_dir = config_dir
+        self._config_file = config_file
+
+        if scenes_dir and initial_scene:
+            self.scenes_dir = Path(scenes_dir).expanduser().resolve()
         else:
-            cwd = Path.cwd().resolve()
-            if (cwd / "scenes").is_dir():
-                self.scenes_dir = cwd / "scenes"
-            elif (cwd / "cad" / "scenes").is_dir():
-                self.scenes_dir = cwd / "cad" / "scenes"
-            elif any(cwd.glob("*.py")):
-                self.scenes_dir = cwd
-            else:
-                self.scenes_dir = WORKSPACE_ROOT / "scenes"
+            try:
+                from .core.config import resolve_scene_and_dir
+            except (ImportError, ValueError):
+                from core.config import resolve_scene_and_dir
+            self.scenes_dir, def_sc = resolve_scene_and_dir(
+                scenes_dir=scenes_dir,
+                scene=initial_scene,
+                config_dir=config_dir,
+                config_file=config_file,
+                default_dir=WORKSPACE_ROOT,
+            )
+            if not initial_scene:
+                initial_scene = def_sc
+
+        try:
+            from .core.config import get_bridge_port
+        except (ImportError, ValueError):
+            from core.config import get_bridge_port
+        self._bridge_port: int = get_bridge_port(bridge_port, config_dir=config_dir, config_file=config_file)
         explicit_files = [Path(scene_file).expanduser().resolve()] if scene_file else []
 
         # Discovered scenes mapping
@@ -264,18 +282,23 @@ class SceneViewerApp:
         self._is_rebuilding_tree: bool = False
 
         # Collaborative AI Bridge (REST API)
-        self.bridge: CollabBridge = CollabBridge(
-            app=self,
-            port=8765,
-        )
-        self.bridge.start()
-        entry = self.scene_entries.get(self.active_scene_name)
-        self.bridge.update_scene(
-            scene_name=self.active_scene_name,
-            file_path=entry.file_path if entry else None,
-            available_scenes=self.scene_names,
-            model=self.get_model_safe()
-        )
+        if self._start_bridge:
+            self.bridge: Optional[CollabBridge] = CollabBridge(
+                app=self,
+                port=self._bridge_port,
+                config_dir=self._config_dir,
+                config_file=self._config_file,
+            )
+            self.bridge.start()
+            entry = self.scene_entries.get(self.active_scene_name)
+            self.bridge.update_scene(
+                scene_name=self.active_scene_name,
+                file_path=entry.file_path if entry else None,
+                available_scenes=self.scene_names,
+                model=self.get_model_safe()
+            )
+        else:
+            self.bridge = None
         self._last_scratchpad_count: int = 0
         if hasattr(self.renderer, "scratchpad"):
             self.renderer.scratchpad.set_active_scene(self.active_scene)
@@ -394,7 +417,7 @@ class SceneViewerApp:
                 dpg.configure_item("text_status", color=(180, 220, 255, 255))
 
         self.check_scene_hierarchy_changes(model=model, force=True)
-        if hasattr(self, "bridge"):
+        if getattr(self, "bridge", None) is not None:
             try:
                 self.bridge.update_scene(
                     scene_name=self.active_scene_name,
@@ -2120,13 +2143,23 @@ class SceneViewerApp:
                     dpg.render_dearpygui_frame()
                 except Exception:
                     pass
-        if hasattr(self, "bridge"):
+        if getattr(self, "bridge", None) is not None:
             self.bridge.stop()
         self.renderer.cleanup()
         dpg.destroy_context()
 
 
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] in ("check", "validate"):
+        try:
+            from .check import main as check_main
+        except (ImportError, ValueError):
+            try:
+                from check import main as check_main
+            except ImportError:
+                from cad.check import main as check_main
+        sys.exit(check_main(sys.argv[2:]))
+
     parser = argparse.ArgumentParser(description="3D CAD & Scene Viewer")
     parser.add_argument(
         "target",
@@ -2171,6 +2204,29 @@ def main():
         help="Force CPU Painter's algorithm rendering (recommended for Termux/PRoot)"
     )
     parser.add_argument(
+        "--no-bridge",
+        action="store_true",
+        help="Disable automatic CollabBridge HTTP server startup"
+    )
+    parser.add_argument(
+        "--bridge-port",
+        type=int,
+        default=None,
+        help="Port for CollabBridge HTTP/REST server (default: from config or 8765)"
+    )
+    parser.add_argument(
+        "--config-dir",
+        type=str,
+        default=None,
+        help="Directory containing CAD configuration file (.cadrc, cad.config.json, or pyproject.toml)"
+    )
+    parser.add_argument(
+        "--config",
+        type=str,
+        default=None,
+        help="Direct path to configuration file (.cadrc, .json, .toml)"
+    )
+    parser.add_argument(
         "--install-skill",
         nargs="?",
         const="workspace",
@@ -2202,15 +2258,20 @@ def main():
             if not args.scene:
                 args.scene = target_str
     elif not args.scenes_dir and not args.scene_file and not args.scene:
-        cwd = Path.cwd().resolve()
-        if (cwd / "scenes").is_dir():
-            args.scenes_dir = str(cwd / "scenes")
-        elif (cwd / "cad" / "scenes").is_dir():
-            args.scenes_dir = str(cwd / "cad" / "scenes")
-        elif any(cwd.glob("*.py")):
-            args.scenes_dir = str(cwd)
-        else:
-            args.scenes_dir = str(WORKSPACE_ROOT / "scenes")
+        try:
+            from .core.config import resolve_scene_and_dir
+        except (ImportError, ValueError):
+            from core.config import resolve_scene_and_dir
+        resolved_dir, resolved_scene = resolve_scene_and_dir(
+            scenes_dir=args.scenes_dir,
+            scene=args.scene,
+            config_dir=args.config_dir,
+            config_file=args.config,
+            default_dir=Path.cwd().resolve(),
+        )
+        args.scenes_dir = str(resolved_dir)
+        if not args.scene:
+            args.scene = resolved_scene
 
     if args.scenes_dir:
         args.scenes_dir = str(Path(args.scenes_dir).expanduser().resolve())
@@ -2223,11 +2284,15 @@ def main():
         scenes_dir=args.scenes_dir,
         scene_file=args.scene_file,
         use_opengl=use_gl,
+        start_bridge=(not args.no_bridge),
+        bridge_port=args.bridge_port,
+        config_dir=args.config_dir,
+        config_file=args.config,
     )
     app.run()
 
 
-
 if __name__ == "__main__":
     main()
+
 

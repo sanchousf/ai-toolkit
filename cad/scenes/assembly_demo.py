@@ -11,6 +11,7 @@ Demonstrates:
 
 from __future__ import annotations
 import math
+import sys
 from typing import Callable, Optional, Tuple, Dict, Any, List
 import numpy as np
 import trimesh
@@ -20,33 +21,7 @@ try:
 except ImportError:
     dpg = None
 
-try:
-    from cad.scene import (
-        BaseScene,
-        CADPart,
-        OriginMode,
-        BoxModel,
-        CylinderModel,
-        MeshObject,
-    )
-    from cad.core.modeling.engineering import (
-        create_hole_tool,
-        create_shell,
-        create_metric_thread,
-        METRIC_FASTENERS,
-        HoleType,
-    )
-    from cad.core.modeling.assembly import (
-        Assembly,
-        CoincidentMate,
-        ConcentricMate,
-    )
-    from cad.core.analysis import (
-        analyze_printability,
-        find_optimal_print_orientation,
-        PrinterBedSpec,
-    )
-except ImportError:
+if "core.modeling.assembly" in sys.modules:
     from scene import (
         BaseScene,
         CADPart,
@@ -72,6 +47,59 @@ except ImportError:
         find_optimal_print_orientation,
         PrinterBedSpec,
     )
+else:
+    try:
+        from cad.scene import (
+            BaseScene,
+            CADPart,
+            OriginMode,
+            BoxModel,
+            CylinderModel,
+            MeshObject,
+        )
+        from cad.core.modeling.engineering import (
+            create_hole_tool,
+            create_shell,
+            create_metric_thread,
+            METRIC_FASTENERS,
+            HoleType,
+        )
+        from cad.core.modeling.assembly import (
+            Assembly,
+            CoincidentMate,
+            ConcentricMate,
+        )
+        from cad.core.analysis import (
+            analyze_printability,
+            find_optimal_print_orientation,
+            PrinterBedSpec,
+        )
+    except ImportError:
+        from scene import (
+            BaseScene,
+            CADPart,
+            OriginMode,
+            BoxModel,
+            CylinderModel,
+        )
+        from core.geometry.object import MeshObject
+        from core.modeling.engineering import (
+            create_hole_tool,
+            create_shell,
+            create_metric_thread,
+            METRIC_FASTENERS,
+            HoleType,
+        )
+        from core.modeling.assembly import (
+            Assembly,
+            CoincidentMate,
+            ConcentricMate,
+        )
+        from core.analysis import (
+            analyze_printability,
+            find_optimal_print_orientation,
+            PrinterBedSpec,
+        )
 
 
 class AssemblyDemoScene(BaseScene):

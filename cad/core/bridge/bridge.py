@@ -11,6 +11,7 @@ import json
 import time
 import queue
 import threading
+import atexit
 from pathlib import Path
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from typing import Optional, Dict, Any, List, Tuple
@@ -323,13 +324,25 @@ class CollabBridge:
     def __init__(
         self,
         app: Optional[Any] = None,
-        port: int = DEFAULT_PORT,
+        port: Optional[int] = None,
         host: str = DEFAULT_HOST,
         state_file: Optional[Path] = None,
+        config_dir: Optional[Union[str, Path]] = None,
+        config_file: Optional[Union[str, Path]] = None,
     ):
         self.app: Optional[Any] = app
         self.host: str = host
-        self.port: int = port
+        if port is None:
+            try:
+                from ..config import get_bridge_port
+            except (ImportError, ValueError):
+                try:
+                    from core.config import get_bridge_port
+                except ImportError:
+                    get_bridge_port = lambda p, **kw: DEFAULT_PORT
+            self.port: int = get_bridge_port(None, config_dir=config_dir, config_file=config_file)
+        else:
+            self.port: int = int(port)
         self.state_file: Optional[Path] = state_file
         self.start_time: float = time.time()
 
@@ -386,7 +399,12 @@ class CollabBridge:
             name="CollabBridgeServerThread",
             daemon=True
         )
+        self.thread = self._server_thread  # Public alias
         self._server_thread.start()
+        try:
+            atexit.register(self.stop)
+        except Exception:
+            pass
         print(f"[CollabBridge] Live Collaborative API listening on http://{self.host}:{self.port}")
         self._save_state_file()
         return True
@@ -402,6 +420,10 @@ class CollabBridge:
     def stop(self) -> None:
         """Stop HTTP server and worker thread."""
         self._is_running = False
+        try:
+            atexit.unregister(self.stop)
+        except Exception:
+            pass
         if self._httpd is not None:
             try:
                 self._httpd.shutdown()
@@ -1067,8 +1089,19 @@ def main():
     parser.add_argument("target", nargs="?", default=None, help="Target scene name, object name, tool mode, or command parameter")
     parser.add_argument("value", nargs="?", default=None, help="Secondary parameter (e.g. delta [x,y,z], factor, or radius)")
     parser.add_argument("--json", action="store_true", help="Output raw JSON response")
-    parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="Bridge HTTP port (default: 8765)")
+    parser.add_argument("-p", "--port", type=int, default=None, help=f"Bridge HTTP port (default: from config or {DEFAULT_PORT})")
+    parser.add_argument("--config-dir", type=str, default=None, help="Directory containing CAD workspace configuration")
+    parser.add_argument("--config", type=str, default=None, help="Path to CAD configuration file (.cadrc, .json, .toml)")
     args = parser.parse_args()
+
+    try:
+        from ..config import get_bridge_port
+    except (ImportError, ValueError):
+        try:
+            from core.config import get_bridge_port
+        except ImportError:
+            get_bridge_port = lambda p, **kw: DEFAULT_PORT
+    args.port = get_bridge_port(args.port, config_dir=args.config_dir, config_file=args.config)
 
     try:
         if args.command == "status":
@@ -1076,12 +1109,17 @@ def main():
             print(json.dumps(res, indent=2))
         elif args.command == "scenes":
             res = query_status(args.port)
-            print(f"Active Scene: {res.get('active_scene')}")
-            print(f"Available Scenes: {', '.join(res.get('available_scenes', []))}")
+            if args.json:
+                print(json.dumps({"active_scene": res.get("active_scene"), "available_scenes": res.get("available_scenes", [])}, indent=2))
+            else:
+                print(f"Active Scene: {res.get('active_scene')}")
+                print(f"Available Scenes: {', '.join(res.get('available_scenes', []))}")
         elif args.command == "selected":
             res = query_status(args.port)
             sel = res.get("selected_object")
-            if sel:
+            if args.json:
+                print(json.dumps(sel, indent=2))
+            elif sel:
                 print(f"Selected Object: {sel.get('name')} | Type: {sel.get('type', sel.get('class'))}")
                 print(f"Position: {sel.get('position')} mm")
                 print(f"Size: {sel.get('size')} mm")

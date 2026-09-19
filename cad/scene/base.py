@@ -24,6 +24,7 @@ class BaseScene:
 
     def __init__(self):
         self.status_message: str = "Ready"
+        self._ui_controls: Dict[str, Any] = {}
 
     def setup_ui(self, parent_tag: str, on_change_callback: Callable[[], None]) -> None:
         """
@@ -34,6 +35,59 @@ class BaseScene:
             on_change_callback: Function to invoke whenever parameters change to trigger viewport redraw.
         """
         pass
+
+    def set_param(self, param_name: str, value: Any, trigger_callback: bool = True) -> MeshObject:
+        """
+        Headlessly update a scene parameter, trigger its associated callback,
+        and re-evaluate the 3D model without needing DearPyGui.
+        """
+        matched = False
+        candidates = [param_name, param_name.lower(), param_name.replace(" ", "_").lower()]
+        for cand in candidates:
+            if hasattr(self, cand):
+                orig_val = getattr(self, cand)
+                if isinstance(orig_val, int) and not isinstance(orig_val, bool):
+                    setattr(self, cand, int(value))
+                elif isinstance(orig_val, float):
+                    setattr(self, cand, float(value))
+                elif isinstance(orig_val, bool):
+                    setattr(self, cand, bool(value))
+                else:
+                    setattr(self, cand, value)
+                matched = True
+                break
+
+        if hasattr(self, "_ui_controls") and self._ui_controls:
+            for tag, ctrl in self._ui_controls.items():
+                ctrl_label = getattr(ctrl, "label", "")
+                if tag == param_name or ctrl_label == param_name or ctrl_label.lower() == param_name.lower():
+                    setattr(ctrl, "value", value)
+                    if trigger_callback and getattr(ctrl, "callback", None):
+                        try:
+                            ctrl.callback(tag, value)
+                        except TypeError:
+                            ctrl.callback()
+                    matched = True
+                    break
+
+        if not matched:
+            setattr(self, param_name, value)
+
+        return self.construct_model()
+
+    def get_params(self) -> Dict[str, Any]:
+        """Return dictionary of all active scene parameters and UI control values."""
+        params: Dict[str, Any] = {}
+        if hasattr(self, "_ui_controls") and self._ui_controls:
+            for tag, ctrl in self._ui_controls.items():
+                lbl = getattr(ctrl, "label", tag)
+                params[lbl or tag] = getattr(ctrl, "value", getattr(ctrl, "default_value", None))
+
+        for k, v in self.__dict__.items():
+            if not k.startswith("_") and k not in ("status_message", "name", "model") and isinstance(v, (int, float, str, bool)):
+                if k not in params:
+                    params[k] = v
+        return params
 
     def get_model(self) -> MeshObject:
         """

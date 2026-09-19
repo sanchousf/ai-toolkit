@@ -15,6 +15,7 @@ Command-line operations:
 from __future__ import annotations
 import os
 import sys
+import json
 import argparse
 from pathlib import Path
 from typing import Dict, Callable, Optional, Sequence, List, Tuple
@@ -184,6 +185,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "-l", "--list-scenes",
         action="store_true",
         help="List all discovered scenes and exit."
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Output results, scene lists, and diagnostics in structured JSON format."
     )
 
     # 2. STL & Multi-Format CAD Export
@@ -465,6 +471,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Number of parallel worker threads for chunk meshing (default: auto CPU count up to 8)."
     )
 
+    parser.add_argument(
+        "--config-dir",
+        type=str,
+        default=None,
+        help="Directory containing CAD workspace configuration (.cadrc, cad.config.json, pyproject.toml)."
+    )
+    parser.add_argument(
+        "--config",
+        type=str,
+        default=None,
+        help="Direct path to configuration file (.cadrc, .json, .toml)."
+    )
+
     return parser
 
 
@@ -472,19 +491,20 @@ def main():
     parser = build_arg_parser()
     args = parser.parse_args()
 
-    # Discover scenes
-    if args.scenes_dir:
-        scenes_dir = Path(args.scenes_dir).resolve()
-    else:
-        cwd = Path.cwd().resolve()
-        if (cwd / "scenes").is_dir():
-            scenes_dir = cwd / "scenes"
-        elif (cwd / "cad" / "scenes").is_dir():
-            scenes_dir = cwd / "cad" / "scenes"
-        elif any(cwd.glob("*.py")):
-            scenes_dir = cwd
-        else:
-            scenes_dir = WORKSPACE_ROOT / "scenes"
+    # Discover scenes using config fallback
+    try:
+        from .core.config import resolve_scene_and_dir, get_printer_bed
+    except (ImportError, ValueError):
+        from core.config import resolve_scene_and_dir, get_printer_bed
+
+    scenes_dir, default_sc = resolve_scene_and_dir(
+        scenes_dir=args.scenes_dir,
+        scene=args.scene,
+        config_dir=args.config_dir,
+        config_file=args.config,
+        default_dir=WORKSPACE_ROOT,
+    )
+
     explicit_files = [Path(args.scene_file).resolve()] if args.scene_file else []
     scene_entries = discover_scenes(
         directories=[scenes_dir] if scenes_dir.is_dir() else [],
@@ -493,21 +513,38 @@ def main():
 
     # Handle --list-scenes
     if args.list_scenes:
-        print(f"\nAvailable Scenes in {scenes_dir}:")
-        for name in scene_entries:
-            print(f"  * {name}")
-        print()
+        if args.json:
+            scene_list = [
+                {
+                    "key": e.key,
+                    "name": e.display_name,
+                    "stem": e.stem,
+                    "file": str(e.file_path) if e.file_path else None
+                }
+                for e in scene_entries.values()
+            ]
+            print(json.dumps(scene_list, indent=2))
+        else:
+            print(f"\nAvailable Scenes in {scenes_dir}:")
+            for name in scene_entries:
+                print(f"  * {name}")
+            print()
         sys.exit(0)
 
     # Resolve active scene
-    query = args.scene_file if args.scene_file else args.scene
+    query = args.scene_file if args.scene_file else (args.scene or default_sc)
     try:
         scene_display_name, entry = resolve_scene(scene_entries, str(query) if query else None)
     except Exception as e:
-        print(f"[ERROR] {e}")
+        if args.json:
+            print(json.dumps({"status": "error", "message": str(e)}, indent=2))
+        else:
+            print(f"[ERROR] {e}")
         sys.exit(1)
 
-    print(f"[INFO] Active Scene: {scene_display_name}")
+    target_printer_bed = get_printer_bed(args.printer_bed, config_dir=args.config_dir, config_file=args.config)
+    if not args.json:
+        print(f"[INFO] Active Scene: {scene_display_name}")
     scene = entry.factory()
 
     if args.primitive:
@@ -598,31 +635,38 @@ def main():
             )
 
         min_xyz, max_xyz, size_xyz = model.bounding_box
-        print(
-            f"[INFO] Model: '{model.name}' | Triangles: {model.face_count:,} | Vertices: {model.vertex_count:,}\n"
-            f"       Dimensions: {size_xyz[0]:.1f} x {size_xyz[1]:.1f} x {size_xyz[2]:.1f} mm\n"
-            f"       Bounding Box: Min=[{min_xyz[0]:.1f}, {min_xyz[1]:.1f}, {min_xyz[2]:.1f}] "
-            f"Max=[{max_xyz[0]:.1f}, {max_xyz[1]:.1f}, {max_xyz[2]:.1f}]"
-        )
+        if not args.json:
+            print(
+                f"[INFO] Model: '{model.name}' | Triangles: {model.face_count:,} | Vertices: {model.vertex_count:,}\n"
+                f"       Dimensions: {size_xyz[0]:.1f} x {size_xyz[1]:.1f} x {size_xyz[2]:.1f} mm\n"
+                f"       Bounding Box: Min=[{min_xyz[0]:.1f}, {min_xyz[1]:.1f}, {min_xyz[2]:.1f}] "
+                f"Max=[{max_xyz[0]:.1f}, {max_xyz[1]:.1f}, {max_xyz[2]:.1f}]"
+            )
 
         did_save_action = False
 
         # Handle Assembly Exploded View
         if args.explode_ratio is not None and hasattr(model, "set_exploded_ratio"):
             ratio = float(args.explode_ratio)
-            print(f"[INFO] Applying assembly exploded-view ratio: {ratio:.2f}")
+            if not args.json:
+                print(f"[INFO] Applying assembly exploded-view ratio: {ratio:.2f}")
             model.set_exploded_ratio(ratio)
 
         # Handle 3D Print Auto-Orientation
         if args.auto_orient:
-            print(f"[INFO] Optimizing build plate orientation for printer bed '{args.printer_bed}'...")
-            _, model, orient_report = find_optimal_print_orientation(model, bed_spec=args.printer_bed)
-            print(f"[INFO] Optimal orientation selected. Overhang area: {orient_report.overhang_area_mm2:.1f} mm²")
+            if not args.json:
+                print(f"[INFO] Optimizing build plate orientation for printer bed '{target_printer_bed}'...")
+            _, model, orient_report = find_optimal_print_orientation(model, bed_spec=target_printer_bed)
+            if not args.json:
+                print(f"[INFO] Optimal orientation selected. Overhang area: {orient_report.overhang_area_mm2:.1f} mm²")
 
         # Handle 3D Printability Diagnostics
         if args.analyze_print:
-            report = analyze_printability(model, bed_spec=args.printer_bed)
-            print("\n" + report.summary_text() + "\n")
+            report = analyze_printability(model, bed_spec=target_printer_bed)
+            if args.json:
+                print(json.dumps(report.to_dict(), indent=2))
+            else:
+                print("\n" + report.summary_text() + "\n")
             did_save_action = True
 
         # 1. Save STL file
@@ -723,13 +767,36 @@ def main():
                 print(f"[ERROR] Failed to save preview image: {e}")
                 sys.exit(1)
 
+        # Output structured JSON summary if exporting in --json mode
+        if args.json and (args.stl_path or args.export_path or args.image_path):
+            summary = {
+                "status": "success",
+                "scene": scene_display_name,
+                "model": model.name,
+                "triangles": model.face_count,
+                "vertices": model.vertex_count,
+                "dimensions_mm": [round(float(x), 2) for x in size_xyz],
+                "bounding_box": {
+                    "min": [round(float(x), 2) for x in min_xyz],
+                    "max": [round(float(x), 2) for x in max_xyz],
+                },
+                "exports": {},
+            }
+            if args.stl_path:
+                summary["exports"]["stl"] = str(Path(args.stl_path).resolve())
+            if args.export_path:
+                summary["exports"]["cad"] = str(Path(args.export_path).resolve())
+            if args.image_path:
+                summary["exports"]["preview"] = str(Path(args.image_path).resolve())
+            print(json.dumps(summary, indent=2))
+
     # 3. Determine whether to start viewer
     should_start_viewer = args.start_viewer
     if should_start_viewer is None:
         # Default: start viewer if no save flags were passed, otherwise do not start
-        should_start_viewer = not did_save_action
+        should_start_viewer = (not did_save_action) and (not args.json)
 
-    if should_start_viewer:
+    if should_start_viewer and not args.json:
         try:
             from .view import SceneViewerApp
         except (ImportError, ValueError):
@@ -741,7 +808,8 @@ def main():
         )
         app.run()
     else:
-        print("[INFO] Done.")
+        if not args.json:
+            print("[INFO] Done.")
 
 
 if __name__ == "__main__":

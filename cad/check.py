@@ -1,0 +1,486 @@
+"""
+Dedicated Headless CAD Scene Validator & Geometry Health Analyzer.
+Supports automated verification of imports, BaseScene instantiation,
+headless DearPyGui UI setup, geometry construction, watertightness, manifold integrity,
+and 3D printer bed envelope clearance.
+"""
+
+from __future__ import annotations
+import os
+import sys
+import time
+import json
+import argparse
+import traceback
+from pathlib import Path
+from dataclasses import dataclass, field, asdict
+from typing import Dict, Any, Optional, List, Tuple, Union
+
+import numpy as np
+
+# Ensure workspace root is on sys.path
+WORKSPACE_ROOT = Path(__file__).resolve().parent
+if str(WORKSPACE_ROOT) not in sys.path:
+    sys.path.insert(0, str(WORKSPACE_ROOT))
+parent_root = WORKSPACE_ROOT.parent
+if str(parent_root) not in sys.path:
+    sys.path.insert(0, str(parent_root))
+
+try:
+    from .scene import (
+        BaseScene,
+        SceneEntry,
+        discover_scenes,
+        load_scene_from_file,
+        headless_ui,
+        MockDearPyGui,
+    )
+    from .core.config import resolve_scenes_dir, get_printer_bed, load_workspace_config, resolve_scene_and_dir
+    from .core.analysis import analyze_printability, PrinterBedSpec
+    from .core.geometry import MeshObject, ObjectGroup
+except (ImportError, ValueError):
+    from scene import (
+        BaseScene,
+        SceneEntry,
+        discover_scenes,
+        load_scene_from_file,
+        headless_ui,
+        MockDearPyGui,
+    )
+    from core.config import resolve_scenes_dir, get_printer_bed, load_workspace_config, resolve_scene_and_dir
+    from core.analysis import analyze_printability, PrinterBedSpec
+    from core.geometry import MeshObject, ObjectGroup
+
+
+@dataclass
+class GeometryHealth:
+    """Detailed geometric analysis for a validated 3D scene."""
+    vertices: int
+    triangles: int
+    is_watertight: bool
+    is_manifold: bool
+    dimensions_mm: List[float]
+    bounding_box: Dict[str, List[float]]
+    volume_mm3: float
+    surface_area_mm2: float
+    fits_bed: bool
+    bed_name: str
+    overhang_percentage: float
+    warnings: List[str] = field(default_factory=list)
+
+
+@dataclass
+class SceneValidationResult:
+    """Complete validation record for a CAD scene."""
+    scene_name: str
+    file_path: Optional[str]
+    success: bool
+    import_ok: bool
+    instantiation_ok: bool
+    model_eval_ok: bool
+    ui_eval_ok: bool
+    errors: List[str] = field(default_factory=list)
+    warnings: List[str] = field(default_factory=list)
+    ui_controls: Dict[str, Any] = field(default_factory=dict)
+    geometry: Optional[GeometryHealth] = None
+    duration_ms: float = 0.0
+
+    def to_dict(self) -> Dict[str, Any]:
+        d = asdict(self)
+        return d
+
+
+def validate_scene(
+    scene_source: Union[str, Path, SceneEntry, BaseScene],
+    bed_spec: Optional[str] = None,
+    params_override: Optional[Dict[str, Any]] = None,
+    config_dir: Optional[Union[str, Path]] = None,
+    config_file: Optional[Union[str, Path]] = None,
+) -> SceneValidationResult:
+    """
+    Run complete headless validation on a single CAD scene.
+    
+    Args:
+        scene_source: File path (.py), scene name, SceneEntry, or BaseScene instance.
+        bed_spec: Target 3D printer bed name or dimensions (e.g. 'bambu', 'prusa', '250x210x220').
+        params_override: Optional dictionary of parameters to test via scene.set_param().
+        config_dir: Optional directory containing workspace configuration (.cadrc, cad.config.json, pyproject.toml).
+        config_file: Optional direct path to configuration file.
+    """
+    t_start = time.perf_counter()
+    file_path_str: Optional[str] = None
+    scene_name: str = "Unknown"
+    errors: List[str] = []
+    warnings: List[str] = []
+    import_ok = False
+    instantiation_ok = False
+    model_eval_ok = False
+    ui_eval_ok = False
+    ui_controls_summary: Dict[str, Any] = {}
+    geom_health: Optional[GeometryHealth] = None
+    target_bed = get_printer_bed(bed_spec, config_dir=config_dir, config_file=config_file)
+
+    scene: Optional[BaseScene] = None
+
+    try:
+        # 1. Resolve Scene Source
+        if isinstance(scene_source, BaseScene):
+            scene = scene_source
+            scene_name = getattr(scene, "name", scene.__class__.__name__)
+            import_ok = True
+            instantiation_ok = True
+        elif isinstance(scene_source, SceneEntry):
+            scene_name = scene_source.display_name
+            file_path_str = str(scene_source.file_path) if scene_source.file_path else None
+            import_ok = True
+            try:
+                scene = scene_source.factory()
+                instantiation_ok = True
+            except Exception as e:
+                errors.append(f"Instantiation failed: {e}\n{traceback.format_exc()}")
+        else:
+            # Path or string name
+            path_candidate = Path(str(scene_source)).expanduser().resolve()
+            if path_candidate.is_file() or str(scene_source).endswith(".py"):
+                file_path_str = str(path_candidate)
+                scene_name = path_candidate.stem
+                try:
+                    entry = load_scene_from_file(path_candidate)
+                    import_ok = True
+                    scene = entry.factory()
+                    instantiation_ok = True
+                    scene_name = entry.display_name
+                except Exception as e:
+                    errors.append(f"Import or instantiation error in {path_candidate.name}: {e}\n{traceback.format_exc()}")
+            else:
+                # Resolve by scene key from discovered scenes
+                scenes_dir, _ = resolve_scene_and_dir(config_dir=config_dir, config_file=config_file)
+                discovered = discover_scenes(directories=[scenes_dir] if scenes_dir and scenes_dir.is_dir() else [])
+                matched_entry = None
+                query = str(scene_source).lower()
+                for k, entry in discovered.items():
+                    if query in k.lower() or query in entry.stem.lower() or query in entry.display_name.lower():
+                        matched_entry = entry
+                        break
+                if matched_entry:
+                    file_path_str = str(matched_entry.file_path) if matched_entry.file_path else None
+                    scene_name = matched_entry.display_name
+                    import_ok = True
+                    try:
+                        scene = matched_entry.factory()
+                        instantiation_ok = True
+                    except Exception as e:
+                        errors.append(f"Instantiation failed: {e}\n{traceback.format_exc()}")
+                else:
+                    errors.append(f"Scene '{scene_source}' not found.")
+
+        # 2. Dry-run UI Setup inside headless_ui context
+        if scene is not None:
+            try:
+                with headless_ui(scene=scene) as mock_dpg:
+                    scene.setup_ui(parent_tag="headless_root", on_change_callback=lambda: None)
+                    scene._ui_controls = dict(mock_dpg.controls)
+                    ui_eval_ok = True
+                    for tag, ctrl in mock_dpg.controls.items():
+                        ui_controls_summary[ctrl.label or tag] = {
+                            "type": ctrl.control_type,
+                            "value": ctrl.value,
+                            "default": ctrl.default_value,
+                            "min": ctrl.min_value,
+                            "max": ctrl.max_value,
+                        }
+            except Exception as e:
+                warnings.append(f"UI setup dry-run encountered error: {e}")
+
+            # 3. Apply parameter overrides if provided
+            if params_override:
+                for pk, pv in params_override.items():
+                    try:
+                        scene.set_param(pk, pv)
+                    except Exception as pe:
+                        warnings.append(f"Error applying param '{pk}={pv}': {pe}")
+
+            # 4. Model Construction & Geometry Evaluation
+            try:
+                model = scene.construct_model()
+                if model is None:
+                    model = scene.get_model()
+
+                if model is None:
+                    errors.append("Scene returned None for 3D model.")
+                else:
+                    model_eval_ok = True
+                    # Run printability and geometry health check
+                    report = analyze_printability(model, bed_spec=target_bed)
+                    bbox_min = [float(x) for x in report.dimensions_mm]
+                    
+                    # Extract bounding box
+                    verts = getattr(model, "get_vertices", lambda: np.zeros((0, 3)))()
+                    if len(verts) > 0:
+                        b_min = np.min(verts, axis=0).tolist()
+                        b_max = np.max(verts, axis=0).tolist()
+                    else:
+                        b_min = [0.0, 0.0, 0.0]
+                        b_max = [0.0, 0.0, 0.0]
+
+                    # Estimate volume
+                    vol = 0.0
+                    if report.is_watertight and len(verts) > 0:
+                        try:
+                            import trimesh
+                            faces = getattr(model, "get_faces", lambda: np.zeros((0, 3)))()
+                            tm = trimesh.Trimesh(vertices=verts, faces=faces, process=False)
+                            vol = float(tm.volume) if tm.is_watertight else 0.0
+                        except Exception:
+                            pass
+
+                    # Geometry health warnings
+                    if len(verts) == 0:
+                        warnings.append("Model has 0 vertices (empty mesh).")
+                    elif not report.is_watertight:
+                        warnings.append("Model is not watertight (open mesh boundaries detected).")
+                    if not report.is_manifold:
+                        warnings.append("Model contains non-manifold edges or vertices.")
+                    if not report.fits_bed:
+                        warnings.append(f"Model dimensions exceed {report.bed_spec.name} bed volume.")
+
+                    for w in report.warnings:
+                        if w not in warnings:
+                            warnings.append(w)
+
+                    geom_health = GeometryHealth(
+                        vertices=len(verts),
+                        triangles=len(getattr(model, "get_faces", lambda: [] )()),
+                        is_watertight=report.is_watertight,
+                        is_manifold=report.is_manifold,
+                        dimensions_mm=[round(x, 2) for x in report.dimensions_mm],
+                        bounding_box={
+                            "min": [round(x, 2) for x in b_min],
+                            "max": [round(x, 2) for x in b_max],
+                        },
+                        volume_mm3=round(vol, 2),
+                        surface_area_mm2=round(report.total_surface_area_mm2, 2),
+                        fits_bed=report.fits_bed,
+                        bed_name=report.bed_spec.name,
+                        overhang_percentage=round(report.overhang_percentage, 1),
+                        warnings=report.warnings,
+                    )
+            except Exception as e:
+                errors.append(f"Model evaluation error: {e}\n{traceback.format_exc()}")
+
+    except Exception as e:
+        errors.append(f"Unexpected validator failure: {e}\n{traceback.format_exc()}")
+
+    t_end = time.perf_counter()
+    duration_ms = round((t_end - t_start) * 1000.0, 2)
+    success = (len(errors) == 0) and import_ok and instantiation_ok and model_eval_ok
+
+    return SceneValidationResult(
+        scene_name=scene_name,
+        file_path=file_path_str,
+        success=success,
+        import_ok=import_ok,
+        instantiation_ok=instantiation_ok,
+        model_eval_ok=model_eval_ok,
+        ui_eval_ok=ui_eval_ok,
+        errors=errors,
+        warnings=warnings,
+        ui_controls=ui_controls_summary,
+        geometry=geom_health,
+        duration_ms=duration_ms,
+    )
+
+
+def validate_all_scenes(
+    scenes_dir: Optional[Union[str, Path]] = None,
+    bed_spec: Optional[str] = None,
+    config_dir: Optional[Union[str, Path]] = None,
+    config_file: Optional[Union[str, Path]] = None,
+) -> List[SceneValidationResult]:
+    """Discover and validate all scenes in the target scenes directory."""
+    target_dir = resolve_scenes_dir(
+        cli_scenes_dir=scenes_dir,
+        config_dir=config_dir,
+        config_file=config_file,
+    )
+    if not target_dir or not target_dir.is_dir():
+        return []
+
+    discovered = discover_scenes(directories=[target_dir])
+    results: List[SceneValidationResult] = []
+    for entry in discovered.values():
+        results.append(validate_scene(
+            entry,
+            bed_spec=bed_spec,
+            config_dir=config_dir,
+            config_file=config_file,
+        ))
+    return results
+
+
+def format_human_summary(result: SceneValidationResult) -> str:
+    """Format single validation result with clean terminal output."""
+    status_tag = "[PASS]" if result.success else "[FAIL]"
+    target_name = result.file_path or result.scene_name
+    lines = [f"{status_tag} {target_name} ({result.duration_ms:.1f}ms)"]
+
+    if result.geometry:
+        g = result.geometry
+        lines.append(f"  * Geometry: {g.triangles} triangles, {g.vertices} vertices")
+        lines.append(f"  * Dimensions: {g.dimensions_mm[0]} x {g.dimensions_mm[1]} x {g.dimensions_mm[2]} mm (Vol: {g.volume_mm3:.1f} mm³)")
+        lines.append(f"  * Health: Watertight: {'YES' if g.is_watertight else 'NO'} | Manifold: {'YES' if g.is_manifold else 'NO'} | Bed Fit ({g.bed_name}): {'YES' if g.fits_bed else 'EXCEEDS'}")
+
+    if result.ui_controls:
+        lines.append(f"  * UI Dry-Run: {len(result.ui_controls)} controls registered")
+
+    if result.warnings:
+        for w in result.warnings:
+            lines.append(f"  ! Warning: {w}")
+
+    if result.errors:
+        for e in result.errors:
+            lines.append(f"  X Error: {e.strip()}")
+
+    return "\n".join(lines)
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    """CLI Entrypoint for cad check / cad validate."""
+    parser = argparse.ArgumentParser(
+        prog="cad check",
+        description="Headless 3D CAD Scene Validator & Geometry Health Analyzer",
+        formatter_class=argparse.RawTextHelpFormatter,
+    )
+    parser.add_argument(
+        "target",
+        nargs="?",
+        default=None,
+        help="Path to a scene file (.py), scene name, or directory to validate."
+    )
+    parser.add_argument(
+        "-a", "--all",
+        action="store_true",
+        help="Validate all scenes in workspace scenes directory."
+    )
+    parser.add_argument(
+        "-d", "--scenes-dir",
+        type=str,
+        default=None,
+        help="Directory to scan for scene files (overrides workspace config)."
+    )
+    parser.add_argument(
+        "--config-dir",
+        type=str,
+        default=None,
+        help="Directory containing CAD workspace configuration (.cadrc, cad.config.json, pyproject.toml)."
+    )
+    parser.add_argument(
+        "--config",
+        type=str,
+        default=None,
+        help="Direct path to configuration file (.cadrc, .json, .toml)."
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Output results in machine-parseable structured JSON format."
+    )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Exit with code 1 if any warnings (watertight/manifold/bed limits) are found."
+    )
+    parser.add_argument(
+        "--bed",
+        type=str,
+        default=None,
+        help="Target 3D printer bed envelope preset or dimensions (e.g. 'bambu', 'prusa', '250x210x220')."
+    )
+    parser.add_argument(
+        "--param", "-p",
+        action="append",
+        default=[],
+        help="Test parameter override in format 'key=val' or JSON string '{\"key\": val}'."
+    )
+
+    args = parser.parse_args(argv)
+
+    # Parse parameter overrides
+    params_override: Dict[str, Any] = {}
+    for p_str in args.param:
+        if "=" in p_str:
+            k, v = p_str.split("=", 1)
+            try:
+                params_override[k.strip()] = json.loads(v)
+            except Exception:
+                params_override[k.strip()] = v.strip()
+        elif p_str.startswith("{"):
+            try:
+                params_override.update(json.loads(p_str))
+            except Exception:
+                pass
+
+    results: List[SceneValidationResult] = []
+
+    if args.all or (not args.target and not args.scenes_dir):
+        results = validate_all_scenes(
+            scenes_dir=args.scenes_dir,
+            bed_spec=args.bed,
+            config_dir=args.config_dir,
+            config_file=args.config,
+        )
+    elif args.target:
+        target_path = Path(args.target).expanduser().resolve()
+        if target_path.is_dir():
+            results = validate_all_scenes(
+                scenes_dir=target_path,
+                bed_spec=args.bed,
+                config_dir=args.config_dir,
+                config_file=args.config,
+            )
+        else:
+            results = [validate_scene(
+                args.target,
+                bed_spec=args.bed,
+                params_override=params_override,
+                config_dir=args.config_dir,
+                config_file=args.config,
+            )]
+    else:
+        results = validate_all_scenes(
+            scenes_dir=args.scenes_dir,
+            bed_spec=args.bed,
+            config_dir=args.config_dir,
+            config_file=args.config,
+        )
+
+    total = len(results)
+    passed = sum(1 for r in results if r.success)
+    failed = total - passed
+    has_warnings = any(len(r.warnings) > 0 for r in results)
+
+    if args.json:
+        output_data = {
+            "total_checked": total,
+            "passed": passed,
+            "failed": failed,
+            "has_warnings": has_warnings,
+            "results": [r.to_dict() for r in results],
+        }
+        print(json.dumps(output_data, indent=2))
+    else:
+        print(f"=== CAD Scene Validator: Checked {total} scene(s) ===")
+        for r in results:
+            print(format_human_summary(r))
+            print()
+        print(f"Summary: {passed} passed, {failed} failed.")
+
+    if failed > 0:
+        return 1
+    if args.strict and has_warnings:
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

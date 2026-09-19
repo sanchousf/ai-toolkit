@@ -21,7 +21,7 @@ def _is_scene_class(attr: Any) -> bool:
     """Check if attr is a BaseScene subclass (supporting duck typing across packages)."""
     if not isinstance(attr, type):
         return False
-    if attr is BaseScene or attr is ErrorScene or attr is EmptyScene:
+    if attr.__name__ in ("BaseScene", "ErrorScene", "EmptyScene"):
         return False
     if issubclass(attr, BaseScene):
         return True
@@ -277,7 +277,7 @@ def discover_scenes(
             if str(dir_path) not in sys.path:
                 sys.path.insert(0, str(dir_path))
 
-            scan_dirs = [dir_path]
+            scan_dirs = []
             for sub_name in ["scenes", "cad/scenes"]:
                 sub_scenes = dir_path / sub_name
                 if sub_scenes.is_dir() and sub_scenes != dir_path and sub_scenes not in scan_dirs:
@@ -285,9 +285,13 @@ def discover_scenes(
                     if str(sub_scenes) not in sys.path:
                         sys.path.insert(0, str(sub_scenes))
 
+            if not scan_dirs:
+                scan_dirs = [dir_path]
+
+            ignored_stems = {"view", "save", "check", "remesh", "setup", "conftest"}
             for s_dir in scan_dirs:
                 for py_file in sorted(s_dir.glob("*.py")):
-                    if py_file.stem.startswith("__"):
+                    if py_file.stem.startswith("__") or py_file.stem.lower() in ignored_stems:
                         continue
                     try:
                         entry = load_scene_from_file(py_file)

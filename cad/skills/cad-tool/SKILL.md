@@ -49,11 +49,30 @@ cad --opengl
 cad --cpu
 ```
 
-### 2. Headless Exporter (`cad-save`)
+### 2. Dedicated Headless Validator (`cad check` or `cad-check`)
+Verify scenes headlessly without opening any GUI window:
+```bash
+# Validate single scene file with machine-readable JSON output
+cad check scenes/gsp03s.py --json
+
+# Validate all scenes in workspace with strict watertight/bed check
+cad check --all --strict
+
+# Test parameter overrides headlessly
+cad check scenes/parametric_demo.py --param "plate_length=120" --json
+```
+
+### 3. Headless Exporter (`cad-save`)
 Generate 3D files headlessly from scenes without opening any GUI window:
 ```bash
+# List all scenes as JSON
+cad-save -l --json
+
+# Analyze 3D printability (watertight, manifold, bed fit, support vol) as JSON
+cad-save -s gsp03s --analyze-print --json
+
 # Export active scene to binary STL
-cad-save -f path/to/my_scene.py -o output/model.stl
+cad-save -f path/to/my_scene.py -o output/model.stl --json
 
 # Export scene to GLB with high-resolution SDF meshing & progress bar
 cad-save -f path/to/my_scene.py -o output/model.glb --sdf-res 128 --progress
@@ -62,10 +81,23 @@ cad-save -f path/to/my_scene.py -o output/model.glb --sdf-res 128 --progress
 cad-save -f path/to/my_scene.py -o output/model.stl --decimate-ratio 0.5
 ```
 
-### 3. Collab Bridge (`cad-bridge`)
+### 4. Collab Bridge (`cad-bridge`)
 REST/WebSocket IPC bridge for programmatic control of a running viewer instance:
 ```bash
+cad-bridge status --json
+cad-bridge selected --json
 cad-bridge --port 8765
+```
+
+### 5. Workspace Configuration (`.cadrc` or `cad.config.json`)
+Configure workspace defaults in the repository root:
+```json
+{
+  "scenes_dir": "scenes",
+  "default_scene": "gsp03s",
+  "printer_bed": "bambu",
+  "units": "mm"
+}
 ```
 
 ---
@@ -176,3 +208,4 @@ Refer to runnable scripts in the `examples/` folder:
 - [`examples/basic_parametric_bracket.py`](./examples/basic_parametric_bracket.py) — 2D sketch, extrusion, linear pattern, and STL export.
 - [`examples/assembly_with_mates.py`](./examples/assembly_with_mates.py) — Multi-part assembly using mate constraints.
 - [`examples/interactive_scene_template.py`](./examples/interactive_scene_template.py) — Interactive `BaseScene` template with Dear PyGui parameter sliders.
+

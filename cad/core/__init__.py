@@ -111,6 +111,14 @@ from .common import (
     DEFAULT_GRADIENT_EPS,
     EPSILON,
 )
+from .config import (
+    load_workspace_config,
+    resolve_scenes_dir,
+    get_default_scene,
+    get_printer_bed,
+    resolve_scene_and_dir,
+    get_bridge_port,
+)
 
 
 __all__ = [
@@ -212,6 +220,13 @@ __all__ = [
     "BLEND_EPSILON",
     "DEFAULT_GRADIENT_EPS",
     "EPSILON",
+    # Config
+    "load_workspace_config",
+    "resolve_scenes_dir",
+    "get_default_scene",
+    "get_printer_bed",
+    "resolve_scene_and_dir",
+    "get_bridge_port",
 ]
 
 

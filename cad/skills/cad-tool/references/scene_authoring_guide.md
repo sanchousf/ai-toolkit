@@ -146,3 +146,41 @@ class MyCustomScene(BaseScene):
 
 4. **Watertight Manifold Meshes**:
    Always verify that booleans produce valid solid geometry. The `manifold3d` CSG engine ensures that combining solid primitives yields clean, 3D-printable meshes.
+
+---
+
+## 3. Programmatic Parameter Control & Headless Testing
+
+All `BaseScene` instances support programmatic parameter updates and dry-run execution without opening a Dear PyGui window:
+
+### `scene.set_param(name, value, trigger_callback=True)`
+Updates a parameter attribute or registered UI control, invokes its change callback, and returns the newly reconstructed `MeshObject`:
+```python
+scene = MyCustomScene()
+# Update length to 120mm and recompute
+mesh = scene.set_param("length", 120.0)
+assert mesh.is_watertight
+```
+
+### `scene.get_params()`
+Returns a dictionary of all registered UI controls, current values, types, and min/max ranges.
+
+### Headless Mock Testing with `headless_ui`
+Use the `headless_ui` context manager to simulate `setup_ui()` and exercise Dear PyGui callbacks headlessly:
+```python
+from cad.scene import headless_ui
+
+scene = MyCustomScene()
+with headless_ui(scene=scene) as mock_dpg:
+    # Safely executes setup_ui() with MockDearPyGui context
+    scene.setup_ui("test_parent", on_change_callback=lambda: None)
+    
+    # Inspect registered controls
+    controls = mock_dpg.get_controls()
+    assert "param_len" in controls
+
+    # Simulate user changing a slider
+    controls["param_len"].trigger(95.0)
+    assert scene.length == 95.0
+```
+
