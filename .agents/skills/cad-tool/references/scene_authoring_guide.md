@@ -78,12 +78,11 @@ class MyCustomScene(BaseScene):
         if dpg is None:
             return
 
-        def _on_param_change(sender, app_data):
-            # Read values from DPG widgets
-            self.length = float(dpg.get_value("param_len"))
-            self.width = float(dpg.get_value("param_width"))
-            self.height = float(dpg.get_value("param_height"))
-            self.hole_dia = float(dpg.get_value("param_hole"))
+        # DPG always calls callbacks as (sender, app_data, user_data).
+        # Pass the attribute name as user_data= so the callback knows which
+        # parameter to update. This also allows cad check --param to work correctly.
+        def _on_param_change(sender, app_data, user_data):
+            setattr(self, user_data, float(app_data))
 
             # Reconstruct mesh
             self.model = self.construct_model()
@@ -99,6 +98,7 @@ class MyCustomScene(BaseScene):
             min_value=30.0,
             max_value=150.0,
             callback=_on_param_change,
+            user_data="length",
             parent=parent_tag,
         )
         dpg.add_slider_float(
@@ -108,6 +108,7 @@ class MyCustomScene(BaseScene):
             min_value=20.0,
             max_value=100.0,
             callback=_on_param_change,
+            user_data="width",
             parent=parent_tag,
         )
         dpg.add_slider_float(
@@ -117,6 +118,7 @@ class MyCustomScene(BaseScene):
             min_value=5.0,
             max_value=60.0,
             callback=_on_param_change,
+            user_data="height",
             parent=parent_tag,
         )
         dpg.add_slider_float(
@@ -126,6 +128,7 @@ class MyCustomScene(BaseScene):
             min_value=2.0,
             max_value=min(self.width, self.length) / 2.0,
             callback=_on_param_change,
+            user_data="hole_dia",
             parent=parent_tag,
         )
 ```
@@ -137,14 +140,17 @@ class MyCustomScene(BaseScene):
 1. **Keep `construct_model()` Independent of DPG**:
    The `construct_model()` method is called by `cad-save` in headless CLI pipelines where `dearpygui` may not even be active. Never read from `dpg.get_value()` inside `construct_model()`. Store parameters as instance attributes on `self` and update them inside the UI callback.
 
-2. **Use Unique Tags for DPG Items**:
+2. **Use `user_data` dispatch in callbacks — never `dpg.get_value()`**:
+   DPG invokes all widget callbacks as `(sender, app_data, user_data)`. Pass the attribute name as `user_data=` when adding the widget, and update the attribute with `setattr(self, user_data, float(app_data))`. Avoid calling `dpg.get_value(tag)` inside callbacks — this pattern breaks when running headlessly through `cad check --param` because the mock context does not maintain shared widget state.
+
+3. **Use Unique Tags for DPG Items**:
    Dear PyGui requires item tags to be unique across the entire application context. Prefix your tag names with your scene identifier (e.g. `param_len` or `bracket_fillet_radius`).
 
-3. **Performance on Slider Drags**:
+4. **Performance on Slider Drags**:
    - For fast, interactive updates, keep triangle counts modest (< 50,000 faces) during interactive editing.
    - For complex models, construct a lower-resolution preview during dragging, or provide a separate "Recompute" button for heavy operations (like high-resolution Marching Cubes SDFs).
 
-4. **Watertight Manifold Meshes**:
+5. **Watertight Manifold Meshes**:
    Always verify that booleans produce valid solid geometry. The `manifold3d` CSG engine ensures that combining solid primitives yields clean, 3D-printable meshes.
 
 ---
@@ -174,13 +180,13 @@ scene = MyCustomScene()
 with headless_ui(scene=scene) as mock_dpg:
     # Safely executes setup_ui() with MockDearPyGui context
     scene.setup_ui("test_parent", on_change_callback=lambda: None)
-    
-    # Inspect registered controls
-    controls = mock_dpg.get_controls()
+
+    # Inspect registered controls (keyed by tag)
+    controls = mock_dpg.controls
     assert "param_len" in controls
 
-    # Simulate user changing a slider
-    controls["param_len"].trigger(95.0)
+    # Simulate user changing a slider (triggers the callback with user_data)
+    mock_dpg.set_value("param_len", 95.0, trigger_callback=True)
     assert scene.length == 95.0
 ```
 
