@@ -20,6 +20,7 @@ class UIControlRecord:
     callback: Optional[Callable[..., Any]] = ...
     parent: Optional[str] = ...
     items: Optional[List[str]] = ...
+    user_data: Any = ...
 
 class MockItemContext(str):
     tag: str
@@ -41,6 +42,7 @@ class MockDearPyGui:
         callback: Optional[Callable[..., Any]] = ...,
         tag: Optional[Union[str, int]] = ...,
         parent: Optional[str] = ...,
+        user_data: Any = ...,
         **kwargs: Any,
     ) -> str: ...
     def add_slider_int(
@@ -52,6 +54,7 @@ class MockDearPyGui:
         callback: Optional[Callable[..., Any]] = ...,
         tag: Optional[Union[str, int]] = ...,
         parent: Optional[str] = ...,
+        user_data: Any = ...,
         **kwargs: Any,
     ) -> str: ...
     def add_checkbox(
@@ -61,6 +64,7 @@ class MockDearPyGui:
         callback: Optional[Callable[..., Any]] = ...,
         tag: Optional[Union[str, int]] = ...,
         parent: Optional[str] = ...,
+        user_data: Any = ...,
         **kwargs: Any,
     ) -> str: ...
     def add_combo(
@@ -71,6 +75,7 @@ class MockDearPyGui:
         callback: Optional[Callable[..., Any]] = ...,
         tag: Optional[Union[str, int]] = ...,
         parent: Optional[str] = ...,
+        user_data: Any = ...,
         **kwargs: Any,
     ) -> str: ...
     def add_input_float(
@@ -80,6 +85,7 @@ class MockDearPyGui:
         callback: Optional[Callable[..., Any]] = ...,
         tag: Optional[Union[str, int]] = ...,
         parent: Optional[str] = ...,
+        user_data: Any = ...,
         **kwargs: Any,
     ) -> str: ...
     def add_input_int(
@@ -89,6 +95,7 @@ class MockDearPyGui:
         callback: Optional[Callable[..., Any]] = ...,
         tag: Optional[Union[str, int]] = ...,
         parent: Optional[str] = ...,
+        user_data: Any = ...,
         **kwargs: Any,
     ) -> str: ...
     def add_input_text(
@@ -98,6 +105,7 @@ class MockDearPyGui:
         callback: Optional[Callable[..., Any]] = ...,
         tag: Optional[Union[str, int]] = ...,
         parent: Optional[str] = ...,
+        user_data: Any = ...,
         **kwargs: Any,
     ) -> str: ...
     def add_button(
@@ -106,6 +114,52 @@ class MockDearPyGui:
         callback: Optional[Callable[..., Any]] = ...,
         tag: Optional[Union[str, int]] = ...,
         parent: Optional[str] = ...,
+        user_data: Any = ...,
+        **kwargs: Any,
+    ) -> str: ...
+    def add_drag_float(
+        self,
+        label: str = ...,
+        default_value: float = ...,
+        min_value: Optional[float] = ...,
+        max_value: Optional[float] = ...,
+        callback: Optional[Callable[..., Any]] = ...,
+        tag: Optional[Union[str, int]] = ...,
+        parent: Optional[str] = ...,
+        user_data: Any = ...,
+        **kwargs: Any,
+    ) -> str: ...
+    def add_drag_int(
+        self,
+        label: str = ...,
+        default_value: int = ...,
+        min_value: Optional[int] = ...,
+        max_value: Optional[int] = ...,
+        callback: Optional[Callable[..., Any]] = ...,
+        tag: Optional[Union[str, int]] = ...,
+        parent: Optional[str] = ...,
+        user_data: Any = ...,
+        **kwargs: Any,
+    ) -> str: ...
+    def add_radio_button(
+        self,
+        items: List[str] = ...,
+        label: str = ...,
+        default_value: str = ...,
+        callback: Optional[Callable[..., Any]] = ...,
+        tag: Optional[Union[str, int]] = ...,
+        parent: Optional[str] = ...,
+        user_data: Any = ...,
+        **kwargs: Any,
+    ) -> str: ...
+    def add_color_edit(
+        self,
+        label: str = ...,
+        default_value: Any = ...,
+        callback: Optional[Callable[..., Any]] = ...,
+        tag: Optional[Union[str, int]] = ...,
+        parent: Optional[str] = ...,
+        user_data: Any = ...,
         **kwargs: Any,
     ) -> str: ...
     def add_text(self, text: str = ..., tag: Optional[Union[str, int]] = ..., **kwargs: Any) -> str: ...
@@ -125,6 +179,10 @@ class MockDearPyGui:
     def theme_component(self, **kwargs: Any) -> MockItemContext: ...
     def set_value(self, tag: Union[str, int], value: Any, trigger_callback: bool = ...) -> None: ...
     def get_value(self, tag: Union[str, int]) -> Any: ...
+    def get_item_user_data(self, tag: Union[str, int]) -> Any: ...
+    def set_item_user_data(self, tag: Union[str, int], user_data: Any) -> None: ...
+    def get_item_label(self, tag: Union[str, int]) -> str: ...
+    def set_item_label(self, tag: Union[str, int], label: str) -> None: ...
     def does_item_exist(self, tag: Union[str, int]) -> bool: ...
     def delete_item(self, tag: Union[str, int], children_only: bool = ...) -> None: ...
     def create_context(self) -> None: ...

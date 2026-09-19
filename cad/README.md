@@ -229,7 +229,7 @@ Verify CAD scene files headlessly without opening an OS window. Performs import 
 ./check.sh scenes/parametric_demo.py --param length=120 --param width=80
 
 # Strict mode (exit with code 1 on non-watertight geometry or bed limit violation):
-./check.sh scenes/parametric_demo.py --strict --bed 300 300 400
+./check.sh scenes/parametric_demo.py --strict --bed 300x300x400
 ```
 
 ---

@@ -69,7 +69,7 @@ cad check scenes/parametric_demo.py --param "plate_length=120" --json
 
 > **Windows speed note**: Always prefer `cad check <scene>` (subcommand via `cad.exe`) over
 > `cad-check <scene>` (separate executable). The dedicated `cad-check.exe` incurs an extra
-> Python interpreter startup cost per invocation — on Windows this adds ~0.5–1 s to every
+> Python interpreter startup cost per invocation – on Windows this adds ~0.5–1 s to every
 > check. The `cad check` subcommand reuses the already-loaded interpreter and is noticeably
 > faster in tight agent validation loops.
 
@@ -153,6 +153,7 @@ When writing scenes that inherit from `BaseScene`, adhere to the 3 distinct engi
   - Always parent widgets under `parent_tag`.
   - Use unique tags (e.g. prefixing with scene or part name) to avoid collisions when switching scenes.
   - In widget callbacks, re-assign `self.model = self.construct_model()` and invoke `on_change_callback()` to signal the renderer to rebuild the GPU mesh buffers.
+  - **DPG callback signature is always `(sender, app_data, user_data)`** — always declare all three parameters. Pass the attribute name as `user_data=` when adding widgets and use `setattr(self, user_data, app_data)` to dispatch. This is the only pattern that works both interactively and through `cad check --param`.
 
 ### Phase 3: Model Evaluation (`construct_model` & `get_model`)
 - **Responsibility**: Pure function of the scene parameters that returns a watertight 3D entity (`MeshObject`, `ObjectGroup`, or `CSGNode`).
@@ -265,19 +266,18 @@ class ParametricHousingScene(BaseScene):
 
     def setup_ui(self, parent_tag: str, on_change_callback: Callable[[], None]) -> None:
         # Phase 2: GUI widgets registered exclusively under parent_tag
-        def on_param_change(sender, app_data):
-            self.length = dpg.get_value("housing_len")
-            self.width = dpg.get_value("housing_width")
-            self.height = dpg.get_value("housing_height")
-            self.hole_radius = dpg.get_value("housing_radius")
+        # DPG callbacks always receive (sender, app_data, user_data) — use user_data to
+        # dispatch which attribute to update. This also makes cad check --param work correctly.
+        def on_param_change(sender, app_data, user_data):
+            setattr(self, user_data, float(app_data))
             self.model = self.construct_model()
             on_change_callback()
 
         dpg.add_text("Housing Parameters", parent=parent_tag)
-        dpg.add_slider_float(label="Length", tag="housing_len", default_value=self.length, min_value=20.0, max_value=120.0, callback=on_param_change, parent=parent_tag)
-        dpg.add_slider_float(label="Width", tag="housing_width", default_value=self.width, min_value=20.0, max_value=80.0, callback=on_param_change, parent=parent_tag)
-        dpg.add_slider_float(label="Height", tag="housing_height", default_value=self.height, min_value=10.0, max_value=50.0, callback=on_param_change, parent=parent_tag)
-        dpg.add_slider_float(label="Hole Radius", tag="housing_radius", default_value=self.hole_radius, min_value=2.0, max_value=18.0, callback=on_param_change, parent=parent_tag)
+        dpg.add_slider_float(label="Length", tag="housing_len", default_value=self.length, min_value=20.0, max_value=120.0, callback=on_param_change, user_data="length", parent=parent_tag)
+        dpg.add_slider_float(label="Width", tag="housing_width", default_value=self.width, min_value=20.0, max_value=80.0, callback=on_param_change, user_data="width", parent=parent_tag)
+        dpg.add_slider_float(label="Height", tag="housing_height", default_value=self.height, min_value=10.0, max_value=50.0, callback=on_param_change, user_data="height", parent=parent_tag)
+        dpg.add_slider_float(label="Hole Radius", tag="housing_radius", default_value=self.hole_radius, min_value=2.0, max_value=18.0, callback=on_param_change, user_data="hole_radius", parent=parent_tag)
 ```
 
 ---

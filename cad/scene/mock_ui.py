@@ -24,6 +24,7 @@ class UIControlRecord:
     callback: Optional[Callable] = None
     parent: Optional[str] = None
     items: Optional[List[str]] = None
+    user_data: Any = None
 
 
 class MockItemContext(str):
@@ -67,6 +68,7 @@ class MockDearPyGui:
         callback: Optional[Callable] = None,
         tag: Optional[Union[str, int]] = None,
         parent: Optional[str] = None,
+        user_data: Any = None,
         **kwargs
     ) -> str:
         t = self._next_tag(tag, label)
@@ -80,6 +82,7 @@ class MockDearPyGui:
             max_value=float(max_value) if max_value is not None else None,
             callback=callback,
             parent=parent,
+            user_data=user_data,
         )
         self.controls[t] = record
         return t
@@ -93,6 +96,7 @@ class MockDearPyGui:
         callback: Optional[Callable] = None,
         tag: Optional[Union[str, int]] = None,
         parent: Optional[str] = None,
+        user_data: Any = None,
         **kwargs
     ) -> str:
         t = self._next_tag(tag, label)
@@ -106,6 +110,7 @@ class MockDearPyGui:
             max_value=float(max_value) if max_value is not None else None,
             callback=callback,
             parent=parent,
+            user_data=user_data,
         )
         self.controls[t] = record
         return t
@@ -117,6 +122,7 @@ class MockDearPyGui:
         callback: Optional[Callable] = None,
         tag: Optional[Union[str, int]] = None,
         parent: Optional[str] = None,
+        user_data: Any = None,
         **kwargs
     ) -> str:
         t = self._next_tag(tag, label)
@@ -128,6 +134,7 @@ class MockDearPyGui:
             default_value=bool(default_value),
             callback=callback,
             parent=parent,
+            user_data=user_data,
         )
         self.controls[t] = record
         return t
@@ -140,6 +147,7 @@ class MockDearPyGui:
         callback: Optional[Callable] = None,
         tag: Optional[Union[str, int]] = None,
         parent: Optional[str] = None,
+        user_data: Any = None,
         **kwargs
     ) -> str:
         t = self._next_tag(tag, label)
@@ -154,6 +162,7 @@ class MockDearPyGui:
             callback=callback,
             parent=parent,
             items=items_list,
+            user_data=user_data,
         )
         self.controls[t] = record
         return t
@@ -165,6 +174,7 @@ class MockDearPyGui:
         callback: Optional[Callable] = None,
         tag: Optional[Union[str, int]] = None,
         parent: Optional[str] = None,
+        user_data: Any = None,
         **kwargs
     ) -> str:
         t = self._next_tag(tag, label)
@@ -176,6 +186,7 @@ class MockDearPyGui:
             default_value=float(default_value),
             callback=callback,
             parent=parent,
+            user_data=user_data,
         )
         self.controls[t] = record
         return t
@@ -187,6 +198,7 @@ class MockDearPyGui:
         callback: Optional[Callable] = None,
         tag: Optional[Union[str, int]] = None,
         parent: Optional[str] = None,
+        user_data: Any = None,
         **kwargs
     ) -> str:
         t = self._next_tag(tag, label)
@@ -198,6 +210,7 @@ class MockDearPyGui:
             default_value=int(default_value),
             callback=callback,
             parent=parent,
+            user_data=user_data,
         )
         self.controls[t] = record
         return t
@@ -209,6 +222,7 @@ class MockDearPyGui:
         callback: Optional[Callable] = None,
         tag: Optional[Union[str, int]] = None,
         parent: Optional[str] = None,
+        user_data: Any = None,
         **kwargs
     ) -> str:
         t = self._next_tag(tag, label)
@@ -220,6 +234,7 @@ class MockDearPyGui:
             default_value=str(default_value),
             callback=callback,
             parent=parent,
+            user_data=user_data,
         )
         self.controls[t] = record
         return t
@@ -230,6 +245,7 @@ class MockDearPyGui:
         callback: Optional[Callable] = None,
         tag: Optional[Union[str, int]] = None,
         parent: Optional[str] = None,
+        user_data: Any = None,
         **kwargs
     ) -> str:
         t = self._next_tag(tag, label)
@@ -241,6 +257,116 @@ class MockDearPyGui:
             default_value=None,
             callback=callback,
             parent=parent,
+            user_data=user_data,
+        )
+        self.controls[t] = record
+        return t
+
+    def add_drag_float(
+        self,
+        label: str = "",
+        default_value: float = 0.0,
+        min_value: Optional[float] = None,
+        max_value: Optional[float] = None,
+        callback: Optional[Callable] = None,
+        tag: Optional[Union[str, int]] = None,
+        parent: Optional[str] = None,
+        user_data: Any = None,
+        **kwargs
+    ) -> str:
+        t = self._next_tag(tag, label)
+        record = UIControlRecord(
+            tag=t,
+            label=label,
+            control_type="drag_float",
+            value=float(default_value),
+            default_value=float(default_value),
+            min_value=float(min_value) if min_value is not None else None,
+            max_value=float(max_value) if max_value is not None else None,
+            callback=callback,
+            parent=parent,
+            user_data=user_data,
+        )
+        self.controls[t] = record
+        return t
+
+    def add_drag_int(
+        self,
+        label: str = "",
+        default_value: int = 0,
+        min_value: Optional[int] = None,
+        max_value: Optional[int] = None,
+        callback: Optional[Callable] = None,
+        tag: Optional[Union[str, int]] = None,
+        parent: Optional[str] = None,
+        user_data: Any = None,
+        **kwargs
+    ) -> str:
+        t = self._next_tag(tag, label)
+        record = UIControlRecord(
+            tag=t,
+            label=label,
+            control_type="drag_int",
+            value=int(default_value),
+            default_value=int(default_value),
+            min_value=float(min_value) if min_value is not None else None,
+            max_value=float(max_value) if max_value is not None else None,
+            callback=callback,
+            parent=parent,
+            user_data=user_data,
+        )
+        self.controls[t] = record
+        return t
+
+    def add_radio_button(
+        self,
+        items: Optional[List[str]] = None,
+        label: str = "",
+        default_value: str = "",
+        callback: Optional[Callable] = None,
+        tag: Optional[Union[str, int]] = None,
+        parent: Optional[str] = None,
+        user_data: Any = None,
+        **kwargs
+    ) -> str:
+        t = self._next_tag(tag, label)
+        items_list = list(items or [])
+        val = default_value or (items_list[0] if items_list else "")
+        record = UIControlRecord(
+            tag=t,
+            label=label,
+            control_type="radio_button",
+            value=val,
+            default_value=val,
+            callback=callback,
+            parent=parent,
+            items=items_list,
+            user_data=user_data,
+        )
+        self.controls[t] = record
+        return t
+
+    def add_color_edit(
+        self,
+        label: str = "",
+        default_value: Any = None,
+        callback: Optional[Callable] = None,
+        tag: Optional[Union[str, int]] = None,
+        parent: Optional[str] = None,
+        user_data: Any = None,
+        **kwargs
+    ) -> str:
+        t = self._next_tag(tag, label)
+        val = default_value if default_value is not None else [1.0, 1.0, 1.0, 1.0]
+        record = UIControlRecord(
+            tag=t,
+            label=label,
+            control_type="color_edit",
+            value=val,
+            default_value=val,
+            callback=callback,
+            parent=parent,
+            user_data=user_data,
         )
         self.controls[t] = record
         return t
@@ -296,16 +422,42 @@ class MockDearPyGui:
             ctrl = self.controls[t]
             ctrl.value = value
             if trigger_callback and ctrl.callback:
+                user_data = getattr(ctrl, "user_data", None)
                 try:
-                    ctrl.callback(t, value)
+                    ctrl.callback(t, value, user_data)
                 except TypeError:
-                    ctrl.callback()
+                    try:
+                        ctrl.callback(t, value)
+                    except TypeError:
+                        ctrl.callback()
 
     def get_value(self, tag: Union[str, int]) -> Any:
         t = str(tag)
         if t in self.controls:
             return self.controls[t].value
         return None
+
+    def get_item_user_data(self, tag: Union[str, int]) -> Any:
+        t = str(tag)
+        if t in self.controls:
+            return getattr(self.controls[t], "user_data", None)
+        return None
+
+    def set_item_user_data(self, tag: Union[str, int], user_data: Any) -> None:
+        t = str(tag)
+        if t in self.controls:
+            self.controls[t].user_data = user_data
+
+    def get_item_label(self, tag: Union[str, int]) -> str:
+        t = str(tag)
+        if t in self.controls:
+            return getattr(self.controls[t], "label", "")
+        return ""
+
+    def set_item_label(self, tag: Union[str, int], label: str) -> None:
+        t = str(tag)
+        if t in self.controls:
+            self.controls[t].label = label
 
     def does_item_exist(self, tag: Union[str, int]) -> bool:
         return True

@@ -171,6 +171,83 @@ def test_mock_ui_context_and_base_scene():
     assert pytest.approx(size[0], 0.1) == 50.0
 
 
+def test_mock_ui_3arg_callback_and_user_data_matching():
+    """Verify standard 3-arg DPG callbacks (sender, app_data, user_data) and user_data matching in set_param."""
+    class MultiArgScene(BaseScene):
+        name = "Multi Arg Scene"
+
+        def __init__(self):
+            super().__init__()
+            self.param_val = 10.0
+            self.received_sender = None
+            self.received_app_data = None
+            self.received_user_data = None
+
+        def setup_ui(self, parent_tag: str, on_change_callback):
+            import dearpygui.dearpygui as dpg
+            dpg.add_slider_float(
+                label="Custom Parameter (mm)",
+                default_value=self.param_val,
+                min_value=1.0,
+                max_value=100.0,
+                callback=self._on_change,
+                user_data="param_val",
+            )
+
+        def _on_change(self, sender, app_data, user_data):
+            self.received_sender = sender
+            self.received_app_data = app_data
+            self.received_user_data = user_data
+            setattr(self, user_data, float(app_data))
+
+        def construct_model(self):
+            return BoxModel(length=self.param_val, width=self.param_val, height=self.param_val)
+
+        def get_model(self):
+            return self.construct_model()
+
+    scene = MultiArgScene()
+    with headless_ui(scene=scene) as mock_dpg:
+        scene.setup_ui("headless_root", lambda: None)
+        scene._ui_controls = dict(mock_dpg.controls)
+
+    # Verify control captured user_data
+    ctrl = list(scene._ui_controls.values())[0]
+    assert ctrl.user_data == "param_val"
+
+    # Call set_param using user_data as the key
+    scene.set_param("param_val", 42.0)
+    assert scene.param_val == 42.0
+    assert scene.received_app_data == 42.0
+    assert scene.received_user_data == "param_val"
+    assert scene.received_sender is not None
+
+
+def test_mock_ui_extended_widgets_and_item_helpers():
+    """Verify drag_float, drag_int, radio_button, color_edit and item metadata helpers."""
+    mock_dpg = MockDearPyGui()
+
+    tag_f = mock_dpg.add_drag_float(label="Float Prop", default_value=1.5, min_value=0.0, max_value=10.0, user_data="f_prop")
+    tag_i = mock_dpg.add_drag_int(label="Int Prop", default_value=3, min_value=1, max_value=5, user_data="i_prop")
+    tag_r = mock_dpg.add_radio_button(items=["A", "B", "C"], default_value="B", label="Radio", user_data="r_prop")
+    tag_c = mock_dpg.add_color_edit(label="Color", default_value=[1.0, 0.0, 0.0, 1.0], user_data="c_prop")
+
+    assert mock_dpg.get_value(tag_f) == 1.5
+    assert mock_dpg.get_value(tag_i) == 3
+    assert mock_dpg.get_value(tag_r) == "B"
+    assert mock_dpg.get_value(tag_c) == [1.0, 0.0, 0.0, 1.0]
+
+    # Test item helpers
+    assert mock_dpg.get_item_user_data(tag_f) == "f_prop"
+    assert mock_dpg.get_item_label(tag_f) == "Float Prop"
+
+    mock_dpg.set_item_user_data(tag_f, "new_ud")
+    assert mock_dpg.get_item_user_data(tag_f) == "new_ud"
+
+    mock_dpg.set_item_label(tag_f, "New Label")
+    assert mock_dpg.get_item_label(tag_f) == "New Label"
+
+
 def test_workspace_config_discovery():
     """Verify .cadrc workspace configuration file loading and normalization."""
     with tempfile.TemporaryDirectory() as tmpdir:

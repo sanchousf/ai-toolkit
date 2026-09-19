@@ -1209,12 +1209,15 @@ def query_object(name: str, port: int = DEFAULT_PORT) -> Dict[str, Any]:
 
 
 try:
-    from ... import __version__
+    from ...version import __version__
 except (ImportError, ValueError):
     try:
-        from cad import __version__
-    except ImportError:
-        __version__ = "invalid"
+        from cad.version import __version__
+    except (ImportError, ModuleNotFoundError):
+        try:
+            from version import __version__
+        except (ImportError, ModuleNotFoundError):
+            __version__ = "invalid"
 
 
 def main(argv: Optional[List[str]] = None):

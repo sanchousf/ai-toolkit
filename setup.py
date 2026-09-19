@@ -48,13 +48,21 @@ extras_require = {
 # 3. Aggregate console scripts
 console_scripts = [f"{name} = {target}" for name, target in cad_scripts.items()]
 
-# 4. Read long description
+# 4. Read long description & version
 readme_file = ROOT / "README.md"
 long_description = readme_file.read_text(encoding="utf-8") if readme_file.exists() else ""
 
+version_file = ROOT / "version.py"
+pkg_version = "invalid"
+if version_file.exists():
+    for line in version_file.read_text(encoding="utf-8").splitlines():
+        if line.startswith("__version__"):
+            pkg_version = line.split("=")[1].strip().strip('"').strip("'")
+            break
+
 setup(
     name="sanchousf-ai-toolkit",
-    version="0.3.2",
+    version=pkg_version,
     description="AI-Toolkit: Modular CAD, AI, and Engineering Tools",
     long_description=long_description,
     long_description_content_type="text/markdown",
@@ -63,7 +71,7 @@ setup(
     python_requires=">=3.9",
     packages=find_packages(where=".", include=["cad*"], exclude=["cad.tests*", "cad.build*", "cad.dist*", "cad.*egg-info*", "output*", "ci*"]),
     package_data={
-        "cad": ["**/*.md", "**/*.txt"],
+        "cad": ["**/*.md", "**/*.txt", "**/*.pyi", "py.typed"],
     },
     install_requires=install_requires,
     extras_require=extras_require,

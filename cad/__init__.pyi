@@ -2,9 +2,11 @@ from __future__ import annotations
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 __version__: str
+VERSION: str
 
 from . import core as core
 from . import scene as scene
+from . import skills as skills
 
 from .scene.base import BaseScene as BaseScene, EmptyScene as EmptyScene, ErrorScene as ErrorScene
 from .scene.loader import (

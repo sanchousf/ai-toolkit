@@ -100,12 +100,9 @@ class CustomParametricWidgetScene(BaseScene):
         if dpg is None:
             return
 
-        def _on_slider_changed(sender, app_data):
-            # Read values from DPG widgets
-            self.block_length = float(dpg.get_value("widget_len"))
-            self.block_width = float(dpg.get_value("widget_width"))
-            self.block_height = float(dpg.get_value("widget_height"))
-            self.center_bore_dia = float(dpg.get_value("widget_bore"))
+        def _on_slider_changed(sender, app_data, user_data):
+            # Update attribute via user_data dispatch
+            setattr(self, user_data, float(app_data))
 
             # Re-evaluate geometry
             self.model = self.construct_model()
@@ -121,6 +118,7 @@ class CustomParametricWidgetScene(BaseScene):
             min_value=20.0,
             max_value=120.0,
             callback=_on_slider_changed,
+            user_data="block_length",
             parent=parent_tag,
         )
         dpg.add_slider_float(
@@ -130,6 +128,7 @@ class CustomParametricWidgetScene(BaseScene):
             min_value=20.0,
             max_value=80.0,
             callback=_on_slider_changed,
+            user_data="block_width",
             parent=parent_tag,
         )
         dpg.add_slider_float(
@@ -139,6 +138,7 @@ class CustomParametricWidgetScene(BaseScene):
             min_value=5.0,
             max_value=60.0,
             callback=_on_slider_changed,
+            user_data="block_height",
             parent=parent_tag,
         )
         dpg.add_slider_float(
@@ -148,6 +148,7 @@ class CustomParametricWidgetScene(BaseScene):
             min_value=4.0,
             max_value=min(self.block_length, self.block_width) - 6.0,
             callback=_on_slider_changed,
+            user_data="center_bore_dia",
             parent=parent_tag,
         )
 

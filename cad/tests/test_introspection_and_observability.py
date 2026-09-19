@@ -362,6 +362,32 @@ def test_all_pyi_type_stubs_syntax():
             pytest.fail(f"Syntax error in type stub {pyi_path.relative_to(cad_dir)}: {e}")
 
 
+def test_version_module():
+    """Verify cad.version module and root version.py define consistent semver strings."""
+    try:
+        from cad.version import __version__, VERSION
+        import cad
+    except (ImportError, ModuleNotFoundError):
+        from version import __version__, VERSION
+        import __init__ as cad
+
+    assert isinstance(__version__, str)
+    assert len(__version__.split(".")) >= 3
+    assert VERSION == __version__
+    assert cad.__version__ == __version__
+    assert getattr(cad, "VERSION", None) == __version__
+
+    root_version_file = Path(__file__).resolve().parent.parent.parent / "version.py"
+    if root_version_file.exists():
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("root_version", str(root_version_file))
+        root_v = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(root_v)
+        assert isinstance(root_v.__version__, str)
+        assert len(root_v.__version__.split(".")) >= 3
+        assert root_v.VERSION == root_v.__version__
+
+
 def test_cli_commands_version_flags(capsys):
     """Verify cad, cad-save, cad-check, and cad-bridge CLI entrypoints support -v, -V, --version and exit with code 0."""
     try:
@@ -413,3 +439,239 @@ def test_cli_commands_version_flags(capsys):
         assert __version__ in captured
         assert "cad-bridge" in captured
 
+
+class TestSkillInstaller:
+    """Tests for cad.skills.install_skill() and cad --install-skill CLI."""
+
+    @pytest.fixture()
+    def _imports(self):
+        try:
+            from cad.skills.install import install_skill, get_skill_dir, list_agents, _AGENT_PATHS
+        except (ImportError, ModuleNotFoundError):
+            from skills.install import install_skill, get_skill_dir, list_agents, _AGENT_PATHS
+        return install_skill, get_skill_dir, list_agents, _AGENT_PATHS
+
+    # ------------------------------------------------------------------
+    # Source directory
+    # ------------------------------------------------------------------
+
+    def test_get_skill_dir_exists(self, _imports):
+        _, get_skill_dir, _, _ = _imports
+        skill_dir = get_skill_dir()
+        assert skill_dir.exists(), f"Bundled skill dir missing: {skill_dir}"
+        assert (skill_dir / "SKILL.md").exists(), "SKILL.md not found in bundled skill"
+
+    # ------------------------------------------------------------------
+    # list_agents
+    # ------------------------------------------------------------------
+
+    def test_list_agents_returns_known_agents(self, _imports):
+        _, _, list_agents, _ = _imports
+        agents = list_agents()
+        for expected in ("antigravity", "claude", "cursor", "windsurf", "copilot"):
+            assert expected in agents
+        # alias 'agy' should not appear in the public list
+        assert "agy" not in agents
+
+    # ------------------------------------------------------------------
+    # print destination
+    # ------------------------------------------------------------------
+
+    def test_print_returns_source_dir(self, _imports, capsys):
+        fn, get_skill_dir, _, _ = _imports
+        result = fn(destination="print")
+        assert result == get_skill_dir()
+        out = capsys.readouterr().out
+        assert str(get_skill_dir()) in out
+
+    # ------------------------------------------------------------------
+    # Workspace installs — all agent presets
+    # ------------------------------------------------------------------
+
+    @pytest.mark.parametrize("agent,expected_subdir", [
+        ("antigravity", ".agents/skills"),
+        ("agy",         ".agents/skills"),
+        ("claude",      ".claude/skills"),
+        ("cursor",      ".cursor/rules"),
+        ("windsurf",    ".windsurf/skills"),
+        ("copilot",     ".github/instructions"),
+    ])
+    def test_workspace_install_agent_paths(self, tmp_path, _imports, monkeypatch, agent, expected_subdir):
+        fn, _, _, _ = _imports
+        (tmp_path / ".git").mkdir()
+        try:
+            from cad.skills import install as install_mod
+        except (ImportError, ModuleNotFoundError):
+            from skills import install as install_mod
+        monkeypatch.setattr(install_mod, "find_workspace_root", lambda *a, **kw: tmp_path)
+
+        result = fn(destination="workspace", agent=agent, folder_name="cad-tool")
+
+        assert result.exists()
+        rel = result.relative_to(tmp_path)
+        assert str(rel).replace("\\", "/").startswith(expected_subdir), (
+            f"agent='{agent}' expected subdir '{expected_subdir}', got '{rel}'"
+        )
+        assert result.name == "cad-tool"
+        assert (result / "SKILL.md").exists()
+
+    # ------------------------------------------------------------------
+    # folder_name override
+    # ------------------------------------------------------------------
+
+    def test_folder_name_override_workspace(self, tmp_path, _imports, monkeypatch):
+        fn, _, _, _ = _imports
+        try:
+            from cad.skills import install as install_mod
+        except (ImportError, ModuleNotFoundError):
+            from skills import install as install_mod
+        monkeypatch.setattr(install_mod, "find_workspace_root", lambda *a, **kw: tmp_path)
+
+        result = fn(destination="workspace", agent="antigravity", folder_name="my-company-cad")
+
+        assert result.name == "my-company-cad"
+        assert (result / "SKILL.md").exists()
+
+    def test_folder_name_override_global(self, tmp_path, _imports, monkeypatch):
+        fn, _, _, _ = _imports
+        monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+
+        result = fn(destination="global", agent="antigravity", folder_name="acme-cad")
+
+        assert result.name == "acme-cad"
+        assert (result / "SKILL.md").exists()
+
+    # ------------------------------------------------------------------
+    # Global installs
+    # ------------------------------------------------------------------
+
+    def test_global_install_antigravity(self, tmp_path, _imports, monkeypatch):
+        fn, _, _, _ = _imports
+        monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+
+        result = fn(destination="global", agent="antigravity", folder_name="cad-tool")
+
+        assert result == tmp_path / ".gemini" / "config" / "skills" / "cad-tool"
+        assert (result / "SKILL.md").exists()
+
+    def test_global_install_claude(self, tmp_path, _imports, monkeypatch):
+        fn, _, _, _ = _imports
+        monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+
+        result = fn(destination="global", agent="claude", folder_name="cad-tool")
+
+        assert result == tmp_path / ".claude" / "skills" / "cad-tool"
+        assert (result / "SKILL.md").exists()
+
+    # ------------------------------------------------------------------
+    # Agents without a file-based global path
+    # ------------------------------------------------------------------
+
+    @pytest.mark.parametrize("agent", ["cursor", "windsurf", "copilot"])
+    def test_global_install_no_file_based_path_raises(self, _imports, agent):
+        fn, _, _, _ = _imports
+        with pytest.raises(ValueError, match="file-based global"):
+            fn(destination="global", agent=agent)
+
+    # ------------------------------------------------------------------
+    # Unknown agent
+    # ------------------------------------------------------------------
+
+    def test_unknown_agent_raises(self, _imports):
+        fn, _, _, _ = _imports
+        with pytest.raises(ValueError, match="Unknown agent"):
+            fn(destination="workspace", agent="nonexistent-agent-xyz")
+
+    # ------------------------------------------------------------------
+    # Custom target_path override
+    # ------------------------------------------------------------------
+
+    def test_custom_target_path(self, tmp_path, _imports):
+        fn, _, _, _ = _imports
+        custom = tmp_path / "custom" / "location" / "cad-tool"
+
+        result = fn(target_path=custom)
+
+        assert result == custom
+        assert (result / "SKILL.md").exists()
+
+    def test_custom_destination_auto_appends_folder(self, tmp_path, _imports):
+        """When destination is a plain dir path (not ending in folder_name), the folder is appended."""
+        fn, _, _, _ = _imports
+        base = tmp_path / "my-skills"
+
+        result = fn(destination=str(base), folder_name="cad-tool")
+
+        assert result.name == "cad-tool"
+        assert result.parent == base
+        assert (result / "SKILL.md").exists()
+
+    # ------------------------------------------------------------------
+    # Idempotent — installing onto source doesn't crash
+    # ------------------------------------------------------------------
+
+    def test_install_onto_source_is_noop(self, _imports, capsys):
+        fn, get_skill_dir, _, _ = _imports
+        result = fn(target_path=get_skill_dir())
+        assert result == get_skill_dir()
+        out = capsys.readouterr().out
+        assert "already present" in out
+
+    # ------------------------------------------------------------------
+    # CLI passthrough via view.py --install-skill
+    # ------------------------------------------------------------------
+
+    def test_view_cli_install_skill_print(self, capsys):
+        """cad --install-skill print exits cleanly and prints the skill path."""
+        try:
+            from cad.view import main as view_main
+        except (ImportError, ModuleNotFoundError):
+            from view import main as view_main
+
+        view_main(["--install-skill", "print"])
+        out = capsys.readouterr().out
+        assert "cad-tool" in out
+
+    def test_view_cli_install_skill_with_agent_and_folder(self, tmp_path, capsys, monkeypatch):
+        """cad --install-skill workspace --agent claude --folder-name x installs to .claude/skills/x."""
+        try:
+            from cad.view import main as view_main
+            from cad.skills import install as install_mod
+        except (ImportError, ModuleNotFoundError):
+            from view import main as view_main
+            from skills import install as install_mod
+        monkeypatch.setattr(install_mod, "find_workspace_root", lambda *a, **kw: tmp_path)
+
+        view_main(["--install-skill", "workspace", "--agent", "claude", "--folder-name", "test-cad"])
+
+        installed = tmp_path / ".claude" / "skills" / "test-cad"
+        assert installed.exists(), f"Expected install at {installed}"
+        assert (installed / "SKILL.md").exists()
+
+    def test_skills_installer_cli_version_flag(self, capsys):
+        """python -m cad.skills -v prints the installer version."""
+        try:
+            from cad.skills.install import main as install_main
+            from cad import __version__
+        except (ImportError, ModuleNotFoundError):
+            from skills.install import main as install_main
+            from __init__ import __version__
+
+        with pytest.raises(SystemExit) as exc_info:
+            install_main(["-v"])
+        assert exc_info.value.code == 0
+        out = capsys.readouterr().out
+        assert __version__ in out
+
+    def test_skills_installer_cli_list_agents(self, capsys):
+        """python -m cad.skills --list-agents prints supported agents."""
+        try:
+            from cad.skills.install import main as install_main
+        except (ImportError, ModuleNotFoundError):
+            from skills.install import main as install_main
+
+        install_main(["--list-agents"])
+        out = capsys.readouterr().out
+        assert "antigravity" in out
+        assert "claude" in out
+        assert "cursor" in out

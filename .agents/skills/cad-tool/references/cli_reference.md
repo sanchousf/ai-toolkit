@@ -28,7 +28,9 @@ cad-view [OPTIONS] [TARGET]
 | `--opengl` | | Force hardware OpenGL 3.3+ offscreen Z-buffer rendering. |
 | `--cpu` | | Force CPU Painter's algorithm software rendering (recommended for PRoot / Termux / WSL without GPU pass-through). |
 | `--no-bridge` | | Disable automatic CollabBridge HTTP/REST server startup on port 8765. |
-| `--install-skill [DEST]`| | Install premade agent skill into `workspace` (`.agents/skills/cad-tool`), `global` (`~/.gemini/config/skills/cad-tool`), or `print` its directory path. |
+| `--install-skill [DEST]`| | Install premade agent skill. `DEST` is `workspace` (default), `global`, `print`, or a custom directory path. Use `--agent` to target a specific AI agent convention and `--folder-name` to override the subfolder name. |
+| `--agent AGENT` | | AI agent convention for `--install-skill`: `antigravity` (default), `claude`, `cursor`, `windsurf`, `copilot`. |
+| `--folder-name NAME` | | Skill sub-folder name for `--install-skill` (default: `cad-tool`). |
 | `--help` | `-h` | Display command usage and available arguments. |
 
 ### Viewport Navigation & Keyboard Shortcuts

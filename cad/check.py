@@ -211,6 +211,14 @@ def validate_scene(
                     scene.setup_ui(parent_tag="headless_root", on_change_callback=lambda: None)
                     scene._ui_controls = dict(mock_dpg.controls)
                     ui_eval_ok = True
+                    # 3. Apply parameter overrides if provided (within active headless_ui context)
+                    if params_override:
+                        for pk, pv in params_override.items():
+                            try:
+                                scene.set_param(pk, pv)
+                            except Exception as pe:
+                                warnings.append(f"Error applying param '{pk}={pv}': {pe}")
+
                     for tag, ctrl in mock_dpg.controls.items():
                         ui_controls_summary[ctrl.label or tag] = {
                             "type": ctrl.control_type,
@@ -226,8 +234,8 @@ def validate_scene(
                     print(cad_err.format_diagnostic(show_traceback=True), file=sys.stderr)
                 warnings.append(f"UI setup dry-run encountered error: {e}")
 
-            # 3. Apply parameter overrides if provided
-            if params_override:
+            # Fallback for param overrides if UI setup failed
+            if params_override and not ui_eval_ok:
                 for pk, pv in params_override.items():
                     try:
                         scene.set_param(pk, pv)
@@ -389,12 +397,15 @@ def format_human_summary(result: SceneValidationResult) -> str:
 
 
 try:
-    from . import __version__
+    from .version import __version__
 except (ImportError, ValueError):
     try:
-        from cad import __version__
-    except ImportError:
-        __version__ = "invalid"
+        from cad.version import __version__
+    except (ImportError, ModuleNotFoundError):
+        try:
+            from version import __version__
+        except (ImportError, ModuleNotFoundError):
+            __version__ = "invalid"
 
 
 def main(argv: Optional[List[str]] = None) -> int:
