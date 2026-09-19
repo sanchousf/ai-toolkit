@@ -1,0 +1,102 @@
+from __future__ import annotations
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Union
+import manifold3d
+from ..geometry.object import MeshObject, CADPart
+from .sketch import Sketch2D
+
+def to_manifold(obj: MeshObject) -> manifold3d.Manifold: ...
+
+def mesh_boolean(
+    op: str,
+    a: MeshObject,
+    b: MeshObject,
+    blend_radius: float = ...,
+    name: Optional[str] = ...,
+) -> CADPart: ...
+
+class Feature:
+    id: str
+    name: str
+    feature_type: str
+    parameters: Dict[str, Any]
+    suppressed: bool
+    def __init__(
+        self,
+        name: str,
+        feature_type: str,
+        parameters: Optional[Dict[str, Any]] = ...,
+    ) -> None: ...
+    def apply(self, current_body: Optional[MeshObject]) -> MeshObject: ...
+    def to_dict(self) -> Dict[str, Any]: ...
+
+class BaseBodyFeature(Feature):
+    body: Optional[MeshObject]
+    def __init__(self, name: str = ..., body: Optional[MeshObject] = ...) -> None: ...
+    def apply(self, current_body: Optional[MeshObject]) -> MeshObject: ...
+
+class ExtrudeFeature(Feature):
+    sketch: Optional[Sketch2D]
+    def __init__(
+        self,
+        name: str = ...,
+        sketch: Optional[Sketch2D] = ...,
+        height: float = ...,
+        taper_angle: float = ...,
+        both_directions: bool = ...,
+        origin_mode: str = ...,
+    ) -> None: ...
+    def apply(self, current_body: Optional[MeshObject]) -> MeshObject: ...
+
+class RevolveFeature(Feature):
+    sketch: Optional[Sketch2D]
+    def __init__(
+        self,
+        name: str = ...,
+        sketch: Optional[Sketch2D] = ...,
+        axis: str = ...,
+        angle_deg: float = ...,
+        sections: int = ...,
+        origin_mode: str = ...,
+    ) -> None: ...
+    def apply(self, current_body: Optional[MeshObject]) -> MeshObject: ...
+
+class CutFeature(Feature):
+    tool: Optional[MeshObject]
+    tool_factory: Optional[Callable[[], MeshObject]]
+    def __init__(
+        self,
+        name: str = ...,
+        tool: Optional[MeshObject] = ...,
+        tool_mesh: Optional[MeshObject] = ...,
+        tool_factory: Optional[Callable[[], MeshObject]] = ...,
+        blend_radius: float = ...,
+        **kwargs: Any,
+    ) -> None: ...
+    def apply(self, current_body: Optional[MeshObject]) -> MeshObject: ...
+
+class AddFeature(Feature):
+    tool: Optional[MeshObject]
+    tool_factory: Optional[Callable[[], MeshObject]]
+    def __init__(
+        self,
+        name: str = ...,
+        tool: Optional[MeshObject] = ...,
+        tool_mesh: Optional[MeshObject] = ...,
+        tool_factory: Optional[Callable[[], MeshObject]] = ...,
+        blend_radius: float = ...,
+        **kwargs: Any,
+    ) -> None: ...
+    def apply(self, current_body: Optional[MeshObject]) -> MeshObject: ...
+
+class FeatureTree:
+    owner: Optional[CADPart]
+    features: List[Feature]
+    def __init__(self, owner: Optional[CADPart] = ...) -> None: ...
+    def add(self, feature: Feature) -> FeatureTree: ...
+    def get(self, name_or_id: str) -> Optional[Feature]: ...
+    def set_param(self, feature_name: str, param_name: str, value: Any, rebuild: bool = ...) -> bool: ...
+    def evaluate(self) -> Optional[MeshObject]: ...
+    def to_dict(self) -> List[Dict[str, Any]]: ...
+    def __len__(self) -> int: ...
+    def __iter__(self) -> Iterator[Feature]: ...
+

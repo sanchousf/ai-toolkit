@@ -38,6 +38,13 @@ try:
     from .core.config import resolve_scenes_dir, get_printer_bed, load_workspace_config, resolve_scene_and_dir
     from .core.analysis import analyze_printability, PrinterBedSpec
     from .core.geometry import MeshObject, ObjectGroup
+    from .core.common import (
+        CADDomainError,
+        CADSceneError,
+        CADGeometryError,
+        CADUIError,
+        extract_location_from_exc,
+    )
 except (ImportError, ValueError):
     from scene import (
         BaseScene,
@@ -50,6 +57,13 @@ except (ImportError, ValueError):
     from core.config import resolve_scenes_dir, get_printer_bed, load_workspace_config, resolve_scene_and_dir
     from core.analysis import analyze_printability, PrinterBedSpec
     from core.geometry import MeshObject, ObjectGroup
+    from core.common import (
+        CADDomainError,
+        CADSceneError,
+        CADGeometryError,
+        CADUIError,
+        extract_location_from_exc,
+    )
 
 
 @dataclass
@@ -96,6 +110,7 @@ def validate_scene(
     params_override: Optional[Dict[str, Any]] = None,
     config_dir: Optional[Union[str, Path]] = None,
     config_file: Optional[Union[str, Path]] = None,
+    debug: bool = False,
 ) -> SceneValidationResult:
     """
     Run complete headless validation on a single CAD scene.
@@ -106,8 +121,11 @@ def validate_scene(
         params_override: Optional dictionary of parameters to test via scene.set_param().
         config_dir: Optional directory containing workspace configuration (.cadrc, cad.config.json, pyproject.toml).
         config_file: Optional direct path to configuration file.
+        debug: If True, prints verbose step-by-step diagnostic traces and full stack traces on error.
     """
     t_start = time.perf_counter()
+    if debug:
+        print(f"[DEBUG] [cad check] Validating scene target: {scene_source}")
     file_path_str: Optional[str] = None
     scene_name: str = "Unknown"
     errors: List[str] = []
@@ -137,7 +155,11 @@ def validate_scene(
                 scene = scene_source.factory()
                 instantiation_ok = True
             except Exception as e:
-                errors.append(f"Instantiation failed: {e}\n{traceback.format_exc()}")
+                loc = extract_location_from_exc(e)
+                cad_err = CADSceneError(code=101, title="Scene Instantiation Failed", message=str(e), location=loc, original_exc=e)
+                if debug:
+                    print(cad_err.format_diagnostic(show_traceback=True), file=sys.stderr)
+                errors.append(cad_err.format_diagnostic(show_traceback=debug))
         else:
             # Path or string name
             path_candidate = Path(str(scene_source)).expanduser().resolve()
@@ -151,7 +173,11 @@ def validate_scene(
                     instantiation_ok = True
                     scene_name = entry.display_name
                 except Exception as e:
-                    errors.append(f"Import or instantiation error in {path_candidate.name}: {e}\n{traceback.format_exc()}")
+                    loc = extract_location_from_exc(e)
+                    cad_err = CADSceneError(code=101, title="Import / Instantiation Error", message=f"Error in {path_candidate.name}: {e}", location=loc, original_exc=e)
+                    if debug:
+                        print(cad_err.format_diagnostic(show_traceback=True), file=sys.stderr)
+                    errors.append(cad_err.format_diagnostic(show_traceback=debug))
             else:
                 # Resolve by scene key from discovered scenes
                 scenes_dir, _ = resolve_scene_and_dir(config_dir=config_dir, config_file=config_file)
@@ -170,7 +196,11 @@ def validate_scene(
                         scene = matched_entry.factory()
                         instantiation_ok = True
                     except Exception as e:
-                        errors.append(f"Instantiation failed: {e}\n{traceback.format_exc()}")
+                        loc = extract_location_from_exc(e)
+                        cad_err = CADSceneError(code=101, title="Scene Instantiation Failed", message=str(e), location=loc, original_exc=e)
+                        if debug:
+                            print(cad_err.format_diagnostic(show_traceback=True), file=sys.stderr)
+                        errors.append(cad_err.format_diagnostic(show_traceback=debug))
                 else:
                     errors.append(f"Scene '{scene_source}' not found.")
 
@@ -190,6 +220,10 @@ def validate_scene(
                             "max": ctrl.max_value,
                         }
             except Exception as e:
+                loc = extract_location_from_exc(e)
+                cad_err = CADUIError(code=301, title="UI Setup Dry-Run Failed", message=str(e), location=loc, original_exc=e)
+                if debug:
+                    print(cad_err.format_diagnostic(show_traceback=True), file=sys.stderr)
                 warnings.append(f"UI setup dry-run encountered error: {e}")
 
             # 3. Apply parameter overrides if provided
@@ -266,10 +300,18 @@ def validate_scene(
                         warnings=report.warnings,
                     )
             except Exception as e:
-                errors.append(f"Model evaluation error: {e}\n{traceback.format_exc()}")
+                loc = extract_location_from_exc(e)
+                cad_err = CADGeometryError(code=201, title="Geometry Evaluation Failed", message=str(e), location=loc, original_exc=e)
+                if debug:
+                    print(cad_err.format_diagnostic(show_traceback=True), file=sys.stderr)
+                errors.append(cad_err.format_diagnostic(show_traceback=debug))
 
     except Exception as e:
-        errors.append(f"Unexpected validator failure: {e}\n{traceback.format_exc()}")
+        loc = extract_location_from_exc(e)
+        cad_err = CADSceneError(code=199, title="Unexpected Validator Failure", message=str(e), location=loc, original_exc=e)
+        if debug:
+            print(cad_err.format_diagnostic(show_traceback=True), file=sys.stderr)
+        errors.append(cad_err.format_diagnostic(show_traceback=debug))
 
     t_end = time.perf_counter()
     duration_ms = round((t_end - t_start) * 1000.0, 2)
@@ -296,6 +338,7 @@ def validate_all_scenes(
     bed_spec: Optional[str] = None,
     config_dir: Optional[Union[str, Path]] = None,
     config_file: Optional[Union[str, Path]] = None,
+    debug: bool = False,
 ) -> List[SceneValidationResult]:
     """Discover and validate all scenes in the target scenes directory."""
     target_dir = resolve_scenes_dir(
@@ -314,6 +357,7 @@ def validate_all_scenes(
             bed_spec=bed_spec,
             config_dir=config_dir,
             config_file=config_file,
+            debug=debug,
         ))
     return results
 
@@ -402,8 +446,20 @@ def main(argv: Optional[List[str]] = None) -> int:
         default=[],
         help="Test parameter override in format 'key=val' or JSON string '{\"key\": val}'."
     )
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="Enable step-by-step diagnostic tracing and verbose error stacks."
+    )
+    parser.add_argument(
+        "--trace",
+        action="store_true",
+        help="Alias for --debug."
+    )
 
     args = parser.parse_args(argv)
+
+    is_debug = bool(args.debug or args.trace)
 
     # Parse parameter overrides
     params_override: Dict[str, Any] = {}
@@ -428,6 +484,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             bed_spec=args.bed,
             config_dir=args.config_dir,
             config_file=args.config,
+            debug=is_debug,
         )
     elif args.target:
         target_path = Path(args.target).expanduser().resolve()
@@ -437,6 +494,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 bed_spec=args.bed,
                 config_dir=args.config_dir,
                 config_file=args.config,
+                debug=is_debug,
             )
         else:
             results = [validate_scene(
@@ -445,6 +503,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 params_override=params_override,
                 config_dir=args.config_dir,
                 config_file=args.config,
+                debug=is_debug,
             )]
     else:
         results = validate_all_scenes(
@@ -452,6 +511,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             bed_spec=args.bed,
             config_dir=args.config_dir,
             config_file=args.config,
+            debug=is_debug,
         )
 
     total = len(results)

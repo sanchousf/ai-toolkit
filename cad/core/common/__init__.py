@@ -12,6 +12,16 @@ from .constants import (
     EPSILON,
 )
 
+from .errors import (
+    CADDomainError,
+    CADSceneError,
+    CADGeometryError,
+    CADUIError,
+    CADAssemblyError,
+    CADExportError,
+    extract_location_from_exc,
+)
+
 __all__ = [
     "ProgressManager",
     "NullProgress",
@@ -21,6 +31,13 @@ __all__ = [
     "BLEND_EPSILON",
     "DEFAULT_GRADIENT_EPS",
     "EPSILON",
+    "CADDomainError",
+    "CADSceneError",
+    "CADGeometryError",
+    "CADUIError",
+    "CADAssemblyError",
+    "CADExportError",
+    "extract_location_from_exc",
 ]
 
 

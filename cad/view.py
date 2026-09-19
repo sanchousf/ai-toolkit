@@ -147,12 +147,18 @@ class SceneViewerApp:
         bridge_port: Optional[int] = None,
         config_dir: Optional[Union[str, Path]] = None,
         config_file: Optional[Union[str, Path]] = None,
+        debug: bool = False,
     ):
         self.window_width: int = window_width
         self.window_height: int = window_height
         self._start_bridge: bool = start_bridge
         self._config_dir = config_dir
         self._config_file = config_file
+        self.debug: bool = debug
+        self._last_error: Optional[Dict[str, Any]] = None
+
+        if self.debug:
+            print("[DEBUG] Initializing SceneViewerApp...")
 
         if scenes_dir and initial_scene:
             self.scenes_dir = Path(scenes_dir).expanduser().resolve()
@@ -318,10 +324,30 @@ class SceneViewerApp:
                 self._last_valid_model = model
             return model
         except Exception as e:
+            try:
+                from .core.common.errors import CADSceneError, extract_location_from_exc
+            except (ImportError, ValueError):
+                from core.common.errors import CADSceneError, extract_location_from_exc
+            loc = extract_location_from_exc(e)
+            domain_err = CADSceneError(
+                code=205,
+                title=f"Scene '{getattr(self, 'active_scene_name', 'current')}' get_model() failed",
+                message=str(e),
+                location=loc,
+                hint="Verify that construct_model() or get_model() returns a valid MeshObject without uncaught math or dimension errors.",
+                original_exc=e,
+            )
+            self._last_error = domain_err.to_dict()
+            if getattr(self, "bridge", None) is not None:
+                self.bridge.set_last_error(self._last_error)
+
             now = time.perf_counter()
             if (now - getattr(self, "_last_model_err_log_time", 0.0)) > 2.0:
-                import traceback
-                print(f"[ERROR] Scene '{getattr(self, 'active_scene_name', 'current')}' get_model() crashed: {e}\n{traceback.format_exc()}")
+                if getattr(self, "debug", False):
+                    print(domain_err.format_diagnostic(show_traceback=True), file=sys.stderr)
+                else:
+                    import traceback
+                    print(f"[ERROR] Scene '{getattr(self, 'active_scene_name', 'current')}' get_model() crashed: {e}\n{traceback.format_exc()}")
                 self._last_model_err_log_time = now
 
             err_msg = f"⚠️ Model Error: {type(e).__name__}: {e}"
@@ -340,9 +366,30 @@ class SceneViewerApp:
         try:
             scene.setup_ui(parent_tag, self.on_model_modified)
         except Exception as e:
+            try:
+                from .core.common.errors import CADUIError, extract_location_from_exc
+            except (ImportError, ValueError):
+                from core.common.errors import CADUIError, extract_location_from_exc
+            loc = extract_location_from_exc(e)
+            ui_err = CADUIError(
+                code=302,
+                title=f"Scene '{getattr(self, 'active_scene_name', 'current')}' setup_ui() failed",
+                message=str(e),
+                location=loc,
+                hint="Check DearPyGui widget parameters and ensure callbacks do not raise unhandled exceptions.",
+                original_exc=e,
+            )
+            self._last_error = ui_err.to_dict()
+            if getattr(self, "bridge", None) is not None:
+                self.bridge.set_last_error(self._last_error)
+
             import traceback
             tb = traceback.format_exc()
-            print(f"[ERROR] Scene '{getattr(self, 'active_scene_name', 'current')}' setup_ui() crashed: {e}\n{tb}")
+            if getattr(self, "debug", False):
+                print(ui_err.format_diagnostic(show_traceback=True), file=sys.stderr)
+            else:
+                print(f"[ERROR] Scene '{getattr(self, 'active_scene_name', 'current')}' setup_ui() crashed: {e}\n{tb}")
+
             if dpg.does_item_exist(parent_tag):
                 dpg.add_text("⚠️ Scene UI Setup Failed", parent=parent_tag, color=(255, 90, 90, 255))
                 dpg.add_text(f"Error: {e}", parent=parent_tag, color=(255, 180, 180, 255), wrap=340)
@@ -2149,8 +2196,9 @@ class SceneViewerApp:
         dpg.destroy_context()
 
 
-def main():
-    if len(sys.argv) > 1 and sys.argv[1] in ("check", "validate"):
+def main(argv: Optional[Sequence[str]] = None):
+    args_list = list(sys.argv[1:] if argv is None else argv)
+    if args_list and args_list[0] in ("check", "validate"):
         try:
             from .check import main as check_main
         except (ImportError, ValueError):
@@ -2158,7 +2206,37 @@ def main():
                 from check import main as check_main
             except ImportError:
                 from cad.check import main as check_main
-        sys.exit(check_main(sys.argv[2:]))
+        sys.exit(check_main(args_list[1:]))
+
+    if args_list and args_list[0] in ("save", "export"):
+        try:
+            from .save import main as save_main
+        except (ImportError, ValueError):
+            try:
+                from save import main as save_main
+            except ImportError:
+                from cad.save import main as save_main
+        sys.exit(save_main(args_list[1:]))
+
+    if args_list and args_list[0] in ("bridge", "collab-bridge"):
+        try:
+            from .core.bridge.bridge import main as bridge_main
+        except (ImportError, ValueError):
+            try:
+                from core.bridge.bridge import main as bridge_main
+            except ImportError:
+                from cad.core.bridge.bridge import main as bridge_main
+        sys.exit(bridge_main(args_list[1:]))
+
+    if args_list and args_list[0] in ("info", "schema", "new-scene", "init-scene"):
+        try:
+            from .core.introspection import run_introspection_cli
+        except (ImportError, ValueError):
+            try:
+                from core.introspection import run_introspection_cli
+            except ImportError:
+                from cad.core.introspection import run_introspection_cli
+        sys.exit(run_introspection_cli(args_list))
 
     parser = argparse.ArgumentParser(description="3D CAD & Scene Viewer")
     parser.add_argument(
@@ -2215,6 +2293,16 @@ def main():
         help="Port for CollabBridge HTTP/REST server (default: from config or 8765)"
     )
     parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="Enable detailed diagnostic pipeline logs and print full call stacks on errors."
+    )
+    parser.add_argument(
+        "--trace",
+        action="store_true",
+        help="Alias for --debug."
+    )
+    parser.add_argument(
         "--config-dir",
         type=str,
         default=None,
@@ -2233,7 +2321,7 @@ def main():
         default=None,
         help="Install premade agent skill into 'workspace' (.agents/skills/cad-tool), 'global' (~/.gemini/config/skills/cad-tool), 'print' (path only), or a custom directory."
     )
-    args = parser.parse_args()
+    args = parser.parse_args(args_list)
 
     if args.install_skill is not None:
         try:
@@ -2288,6 +2376,7 @@ def main():
         bridge_port=args.bridge_port,
         config_dir=args.config_dir,
         config_file=args.config,
+        debug=(args.debug or args.trace),
     )
     app.run()
 

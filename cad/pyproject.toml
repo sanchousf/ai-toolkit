@@ -72,5 +72,5 @@ where = ["."]
 exclude = ["tests*", "output*", "ci*"]
 
 [tool.setuptools.package-data]
-"*" = ["*.md", "*.txt"]
+"*" = ["*.md", "*.txt", "*.pyi", "**/*.pyi", "py.typed"]
 

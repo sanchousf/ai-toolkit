@@ -43,7 +43,14 @@ try:
     )
     from .core.modeling import MeshSimplifier
     from .core.sdf import merge_to_sdf_group, SDFGroup
-    from .core.common import ProgressManager
+    from .core.common import (
+        ProgressManager,
+        CADDomainError,
+        CADSceneError,
+        CADGeometryError,
+        CADExportError,
+        extract_location_from_exc,
+    )
     from .core.rendering import (
         setup_camera_for_scene,
         render_scene_to_file,
@@ -70,7 +77,14 @@ except (ImportError, ValueError):
     )
     from core.modeling import MeshSimplifier
     from core.sdf import merge_to_sdf_group, SDFGroup
-    from core.common import ProgressManager
+    from core.common import (
+        ProgressManager,
+        CADDomainError,
+        CADSceneError,
+        CADGeometryError,
+        CADExportError,
+        extract_location_from_exc,
+    )
     from core.rendering import (
         setup_camera_for_scene,
         render_scene_to_file,
@@ -483,19 +497,33 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help="Direct path to configuration file (.cadrc, .json, .toml)."
     )
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="Enable step-by-step diagnostic pipeline tracing and print full call stacks on errors."
+    )
+    parser.add_argument(
+        "--trace",
+        action="store_true",
+        help="Alias for --debug."
+    )
 
     return parser
 
 
-def main():
+def main(argv: Optional[List[str]] = None):
     parser = build_arg_parser()
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     # Discover scenes using config fallback
     try:
         from .core.config import resolve_scene_and_dir, get_printer_bed
     except (ImportError, ValueError):
         from core.config import resolve_scene_and_dir, get_printer_bed
+
+    is_debug = bool(args.debug or args.trace)
+    if is_debug:
+        print(f"[DEBUG] CLI started: scene={args.scene}, file={args.scene_file}, scenes_dir={args.scenes_dir}")
 
     scenes_dir, default_sc = resolve_scene_and_dir(
         scenes_dir=args.scenes_dir,
@@ -510,6 +538,8 @@ def main():
         directories=[scenes_dir] if scenes_dir.is_dir() else [],
         explicit_files=explicit_files,
     )
+    if is_debug:
+        print(f"[DEBUG] Discovered {len(scene_entries)} scene(s) in {scenes_dir}.")
 
     # Handle --list-scenes
     if args.list_scenes:
@@ -536,16 +566,44 @@ def main():
     try:
         scene_display_name, entry = resolve_scene(scene_entries, str(query) if query else None)
     except Exception as e:
+        loc = extract_location_from_exc(e)
+        cad_err = CADSceneError(
+            code=100,
+            title="Scene Resolution Failed",
+            message=str(e),
+            location=loc,
+            hint="Check that the scene name is spelled correctly or that the .py file exists.",
+            original_exc=e,
+        )
         if args.json:
-            print(json.dumps({"status": "error", "message": str(e)}, indent=2))
+            print(json.dumps({"status": "error", "error": cad_err.to_dict()}, indent=2))
         else:
-            print(f"[ERROR] {e}")
+            print(cad_err.format_diagnostic(show_traceback=is_debug), file=sys.stderr)
         sys.exit(1)
 
     target_printer_bed = get_printer_bed(args.printer_bed, config_dir=args.config_dir, config_file=args.config)
     if not args.json:
         print(f"[INFO] Active Scene: {scene_display_name}")
-    scene = entry.factory()
+
+    if is_debug:
+        print(f"[DEBUG] Instantiating scene '{scene_display_name}' via {entry.factory}...")
+    try:
+        scene = entry.factory()
+    except Exception as e:
+        loc = extract_location_from_exc(e)
+        cad_err = CADSceneError(
+            code=101,
+            title="Scene Instantiation Failed",
+            message=f"Failed to instantiate scene '{scene_display_name}': {e}",
+            location=loc,
+            hint="Check the scene __init__ method or global variables in the scene file.",
+            original_exc=e,
+        )
+        if args.json:
+            print(json.dumps({"status": "error", "error": cad_err.to_dict()}, indent=2))
+        else:
+            print(cad_err.format_diagnostic(show_traceback=is_debug), file=sys.stderr)
+        sys.exit(1)
 
     if args.primitive:
         prim_list = args.primitive if isinstance(args.primitive, list) else [args.primitive]
@@ -573,11 +631,41 @@ def main():
             elif len(matched_objs) > 1:
                 scene.model = ObjectGroup(name="Combined_Primitives", objects=matched_objs)
 
-    model = scene.get_model()
+    if is_debug:
+        print(f"[DEBUG] Evaluating scene.get_model() for '{scene_display_name}'...")
+    try:
+        model = scene.get_model()
+    except Exception as e:
+        loc = extract_location_from_exc(e)
+        cad_err = CADGeometryError(
+            code=201,
+            title="Geometry Evaluation Failed",
+            message=f"Error evaluating 3D geometry in scene '{scene_display_name}': {e}",
+            location=loc,
+            hint="Inspect CSG boolean operations, primitive parameters, or mesh construction logic in get_model().",
+            original_exc=e,
+        )
+        if args.json:
+            print(json.dumps({"status": "error", "error": cad_err.to_dict()}, indent=2))
+        else:
+            print(cad_err.format_diagnostic(show_traceback=is_debug), file=sys.stderr)
+        sys.exit(1)
 
     if model is None:
-        print(f"[ERROR] Scene '{scene_display_name}' did not produce a 3D model.")
+        cad_err = CADSceneError(
+            code=102,
+            title="Empty Scene Model",
+            message=f"Scene '{scene_display_name}' returned None from get_model().",
+            hint="Ensure scene.get_model() returns a MeshObject, ObjectGroup, or CSG node.",
+        )
+        if args.json:
+            print(json.dumps({"status": "error", "error": cad_err.to_dict()}, indent=2))
+        else:
+            print(cad_err.format_diagnostic(show_traceback=is_debug), file=sys.stderr)
         sys.exit(1)
+
+    if is_debug:
+        print(f"[DEBUG] Model ready: '{model.name}' ({model.face_count:,} faces, {model.vertex_count:,} vertices)")
 
     # Check if SDF merge is requested
     sdf_merge_op = None
@@ -683,7 +771,19 @@ def main():
                 print(f"[SUCCESS] Saved STL file: {stl_target} ({size_kb:.1f} KB)")
                 did_save_action = True
             except Exception as e:
-                print(f"[ERROR] Failed to save STL file: {e}")
+                loc = extract_location_from_exc(e)
+                cad_err = CADExportError(
+                    code=501,
+                    title="STL Export Failed",
+                    message=f"Failed to save STL file '{stl_target}': {e}",
+                    location=loc,
+                    hint="Check file path, write permissions, and disk space.",
+                    original_exc=e,
+                )
+                if args.json:
+                    print(json.dumps({"status": "error", "error": cad_err.to_dict()}, indent=2))
+                else:
+                    print(cad_err.format_diagnostic(show_traceback=is_debug), file=sys.stderr)
                 sys.exit(1)
 
         # 2. Universal CAD Exporter (OBJ, PLY, GLB, DXF, STL)
@@ -699,7 +799,19 @@ def main():
                 print(f"[SUCCESS] Exported CAD file: {export_target} ({size_kb:.1f} KB)")
                 did_save_action = True
             except Exception as e:
-                print(f"[ERROR] Failed to export CAD file: {e}")
+                loc = extract_location_from_exc(e)
+                cad_err = CADExportError(
+                    code=502,
+                    title="CAD Export Failed",
+                    message=f"Failed to export CAD file '{export_target}': {e}",
+                    location=loc,
+                    hint="Check file path, target format compatibility, and write permissions.",
+                    original_exc=e,
+                )
+                if args.json:
+                    print(json.dumps({"status": "error", "error": cad_err.to_dict()}, indent=2))
+                else:
+                    print(cad_err.format_diagnostic(show_traceback=is_debug), file=sys.stderr)
                 sys.exit(1)
 
         # 2. Save preview image snapshot
@@ -764,7 +876,19 @@ def main():
                 print(f"[SUCCESS] Saved preview image: {saved_img} ({w}x{h}, {size_kb:.1f} KB)")
                 did_save_action = True
             except Exception as e:
-                print(f"[ERROR] Failed to save preview image: {e}")
+                loc = extract_location_from_exc(e)
+                cad_err = CADExportError(
+                    code=503,
+                    title="Preview Render Failed",
+                    message=f"Failed to render preview image snapshot: {e}",
+                    location=loc,
+                    hint="Check image path, display/render backend, and camera orientation.",
+                    original_exc=e,
+                )
+                if args.json:
+                    print(json.dumps({"status": "error", "error": cad_err.to_dict()}, indent=2))
+                else:
+                    print(cad_err.format_diagnostic(show_traceback=is_debug), file=sys.stderr)
                 sys.exit(1)
 
         # Output structured JSON summary if exporting in --json mode
@@ -805,6 +929,7 @@ def main():
             initial_scene=scene_display_name,
             scenes_dir=scenes_dir,
             scene_file=args.scene_file,
+            debug=is_debug,
         )
         app.run()
     else:

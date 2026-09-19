@@ -110,6 +110,13 @@ from .common import (
     BLEND_EPSILON,
     DEFAULT_GRADIENT_EPS,
     EPSILON,
+    CADDomainError,
+    CADSceneError,
+    CADGeometryError,
+    CADUIError,
+    CADAssemblyError,
+    CADExportError,
+    extract_location_from_exc,
 )
 from .config import (
     load_workspace_config,
@@ -118,6 +125,15 @@ from .config import (
     get_printer_bed,
     resolve_scene_and_dir,
     get_bridge_port,
+)
+from .introspection import (
+    get_primitives_schema,
+    get_operations_schema,
+    get_schema_for_type,
+    generate_scene_template,
+    run_introspection_cli,
+    PRIMITIVES_SCHEMA,
+    OPERATIONS_SCHEMA,
 )
 
 
@@ -220,6 +236,13 @@ __all__ = [
     "BLEND_EPSILON",
     "DEFAULT_GRADIENT_EPS",
     "EPSILON",
+    "CADDomainError",
+    "CADSceneError",
+    "CADGeometryError",
+    "CADUIError",
+    "CADAssemblyError",
+    "CADExportError",
+    "extract_location_from_exc",
     # Config
     "load_workspace_config",
     "resolve_scenes_dir",
@@ -227,6 +250,14 @@ __all__ = [
     "get_printer_bed",
     "resolve_scene_and_dir",
     "get_bridge_port",
+    # Introspection
+    "get_primitives_schema",
+    "get_operations_schema",
+    "get_schema_for_type",
+    "generate_scene_template",
+    "run_introspection_cli",
+    "PRIMITIVES_SCHEMA",
+    "OPERATIONS_SCHEMA",
 ]
 
 
