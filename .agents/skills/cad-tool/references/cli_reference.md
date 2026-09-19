@@ -168,8 +168,8 @@ cad check --all --json
 # Validate with custom parametric overrides
 cad check scenes/parametric_demo.py --param width=120 --param height=80
 
-# Validate against custom 3D printer bed volume (X Y Z in mm)
-cad check scenes/parametric_demo.py --bed 300 300 400
+# Validate against custom 3D printer bed volume (WxHxD in mm)
+cad check scenes/parametric_demo.py --bed 300x300x400
 
 # Strict mode (exit with code 1 on any non-watertight or invalid geometry)
 cad check scenes/parametric_demo.py --strict
@@ -182,7 +182,7 @@ cad check scenes/parametric_demo.py --strict
 | `--all` | `-a` | `False` | Validate all scene scripts found in the discovered scenes directory. |
 | `--json` | | `False` | Output results as structured JSON to stdout. |
 | `--strict` | | `False` | Exit with status code 1 if any scene geometry is non-watertight or fails bed check. |
-| `--bed X Y Z` | | `250 250 250` | Build volume dimensions (mm) for printability validation. |
+| `--bed SPEC` | | `250x250x250` | Build volume — a preset name (`bambu`, `prusa`, `ender`) or dimensions as `WxHxD` in mm (e.g. `300x300x400`). |
 | `--param KEY=VAL` | `-p` | `[]` | Override scene parameter values during validation (supports multiple). |
 
 ---

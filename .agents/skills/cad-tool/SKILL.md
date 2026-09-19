@@ -67,6 +67,12 @@ cad check --all --strict
 cad check scenes/parametric_demo.py --param "plate_length=120" --json
 ```
 
+> **Windows speed note**: Always prefer `cad check <scene>` (subcommand via `cad.exe`) over
+> `cad-check <scene>` (separate executable). The dedicated `cad-check.exe` incurs an extra
+> Python interpreter startup cost per invocation — on Windows this adds ~0.5–1 s to every
+> check. The `cad check` subcommand reuses the already-loaded interpreter and is noticeably
+> faster in tight agent validation loops.
+
 ### 3. Interactive Viewer (`cad` or `cad-view`)
 Launch interactive Dear PyGui 3D CAD viewer:
 ```bash

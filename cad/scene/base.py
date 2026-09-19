@@ -63,10 +63,14 @@ class BaseScene:
                 if tag == param_name or ctrl_label == param_name or ctrl_label.lower() == param_name.lower():
                     setattr(ctrl, "value", value)
                     if trigger_callback and getattr(ctrl, "callback", None):
+                        user_data = getattr(ctrl, "user_data", None)
                         try:
-                            ctrl.callback(tag, value)
+                            ctrl.callback(tag, value, user_data)
                         except TypeError:
-                            ctrl.callback()
+                            try:
+                                ctrl.callback(tag, value)
+                            except TypeError:
+                                ctrl.callback()
                     matched = True
                     break
 
