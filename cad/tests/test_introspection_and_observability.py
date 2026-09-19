@@ -362,6 +362,32 @@ def test_all_pyi_type_stubs_syntax():
             pytest.fail(f"Syntax error in type stub {pyi_path.relative_to(cad_dir)}: {e}")
 
 
+def test_version_module():
+    """Verify cad.version module and root version.py define consistent semver strings."""
+    try:
+        from cad.version import __version__, VERSION
+        import cad
+    except (ImportError, ModuleNotFoundError):
+        from version import __version__, VERSION
+        import __init__ as cad
+
+    assert isinstance(__version__, str)
+    assert len(__version__.split(".")) >= 3
+    assert VERSION == __version__
+    assert cad.__version__ == __version__
+    assert getattr(cad, "VERSION", None) == __version__
+
+    root_version_file = Path(__file__).resolve().parent.parent.parent / "version.py"
+    if root_version_file.exists():
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("root_version", str(root_version_file))
+        root_v = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(root_v)
+        assert isinstance(root_v.__version__, str)
+        assert len(root_v.__version__.split(".")) >= 3
+        assert root_v.VERSION == root_v.__version__
+
+
 def test_cli_commands_version_flags(capsys):
     """Verify cad, cad-save, cad-check, and cad-bridge CLI entrypoints support -v, -V, --version and exit with code 0."""
     try:

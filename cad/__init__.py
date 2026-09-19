@@ -6,7 +6,7 @@ signed distance fields, interactive viewport rendering, and dynamic scene author
 
 from __future__ import annotations
 
-__version__ = "0.3.2"
+from .version import __version__, VERSION
 
 # Re-export subpackages
 from . import core
@@ -79,6 +79,7 @@ from .core.sdf import (
 __all__ = [
     # Metadata
     "__version__",
+    "VERSION",
     # Subpackages
     "core",
     "scene",

@@ -2244,12 +2244,15 @@ def main(argv: Optional[Sequence[str]] = None):
 
     if args_list and args_list[0] in ("-v", "-V", "--version", "version"):
         try:
-            from . import __version__
+            from .version import __version__
         except (ImportError, ValueError):
             try:
-                from cad import __version__
+                from cad.version import __version__
             except ImportError:
-                __version__ = "invalid"
+                try:
+                    from version import __version__
+                except ImportError:
+                    __version__ = "invalid"
         print(f"cad {__version__}")
         sys.exit(0)
 
@@ -2264,12 +2267,15 @@ def main(argv: Optional[Sequence[str]] = None):
         sys.exit(run_introspection_cli(args_list))
 
     try:
-        from . import __version__
+        from .version import __version__
     except (ImportError, ValueError):
         try:
-            from cad import __version__
+            from cad.version import __version__
         except ImportError:
-            __version__ = "invalid"
+            try:
+                from version import __version__
+            except ImportError:
+                __version__ = "invalid"
 
     parser = argparse.ArgumentParser(prog="cad", description="3D CAD & Scene Viewer")
     parser.add_argument(

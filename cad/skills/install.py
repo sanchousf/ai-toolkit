@@ -172,12 +172,15 @@ def main(args_list: Optional[list[str]] = None) -> None:
     import argparse
 
     try:
-        from cad import __version__
+        from cad.version import __version__
     except (ImportError, ModuleNotFoundError):
         try:
-            from __init__ import __version__
-        except (ImportError, ModuleNotFoundError):
-            __version__ = "0.3.2"
+            from ..version import __version__
+        except (ImportError, ModuleNotFoundError, ValueError):
+            try:
+                from version import __version__
+            except (ImportError, ModuleNotFoundError):
+                __version__ = "invalid"
 
     parser = argparse.ArgumentParser(
         prog="python -m cad.skills.install",
