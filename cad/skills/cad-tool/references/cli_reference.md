@@ -148,6 +148,10 @@ Verifies CAD scene files without opening an OS window. Performs import validatio
 cad check [OPTIONS] [TARGET]
 cad validate [OPTIONS] [TARGET]
 cad-check [OPTIONS] [TARGET]
+
+# Or direct shell launchers:
+./check.sh [OPTIONS] [TARGET]       # Linux / macOS / Termux
+check.bat [OPTIONS] [TARGET]        # Windows CMD / PowerShell
 ```
 
 ### Common Commands
