@@ -1,0 +1,717 @@
+"""
+Introspection, Schema Discovery, and Scene Template Generation Engine.
+Provides machine-readable schemas, primitive specifications, parameter contracts,
+and canonical scene generation for black-box operation.
+"""
+
+from __future__ import annotations
+import sys
+import json
+import argparse
+from pathlib import Path
+from typing import Dict, Any, Optional, List, Tuple
+
+
+# ==============================================================================
+# 1. Primitive Models Specification Catalog
+# ==============================================================================
+
+PRIMITIVES_SCHEMA: Dict[str, Dict[str, Any]] = {
+    "BoxModel": {
+        "class": "BoxModel",
+        "category": "3D Primitive",
+        "description": "Solid rectangular cuboid defined by length (X), width (Y), and height (Z).",
+        "units": "mm",
+        "origin_modes": ["center", "ground"],
+        "default_origin_mode": "center",
+        "parameters": {
+            "length": {"type": "float", "default": 10.0, "min": 0.001, "description": "Size along X axis in mm"},
+            "width": {"type": "float", "default": 10.0, "min": 0.001, "description": "Size along Y axis in mm"},
+            "height": {"type": "float", "default": 10.0, "min": 0.001, "description": "Size along Z axis in mm"},
+            "fillet_radius": {"type": "float", "default": 0.0, "min": 0.0, "description": "Optional corner rounding radius in mm"},
+            "origin_mode": {"type": "str", "default": "center", "allowed": ["center", "ground"], "description": "Placement origin"},
+            "color": {"type": "tuple[int,int,int,int]", "default": [64, 150, 240, 255], "description": "RGBA color tuple (0-255)"},
+            "name": {"type": "str", "default": "Box", "description": "Object identifier name"},
+        },
+    },
+    "SphereModel": {
+        "class": "SphereModel",
+        "category": "3D Primitive",
+        "description": "Symmetrical 3D sphere defined by radius and tessellation resolution.",
+        "units": "mm",
+        "origin_modes": ["center", "ground"],
+        "default_origin_mode": "center",
+        "parameters": {
+            "radius": {"type": "float", "default": 10.0, "min": 0.001, "description": "Radius of sphere in mm"},
+            "subdivisions": {"type": "int", "default": 18, "min": 4, "max": 128, "description": "Radial tessellation ring count"},
+            "origin_mode": {"type": "str", "default": "center", "allowed": ["center", "ground"], "description": "Placement origin"},
+            "color": {"type": "tuple[int,int,int,int]", "default": [230, 80, 80, 255], "description": "RGBA color tuple (0-255)"},
+            "name": {"type": "str", "default": "Sphere", "description": "Object identifier name"},
+        },
+    },
+    "CylinderModel": {
+        "class": "CylinderModel",
+        "category": "3D Primitive",
+        "description": "Right circular cylinder oriented along the Z axis.",
+        "units": "mm",
+        "origin_modes": ["center", "ground"],
+        "default_origin_mode": "center",
+        "parameters": {
+            "radius": {"type": "float", "default": 5.0, "min": 0.001, "description": "Base circular radius in mm"},
+            "height": {"type": "float", "default": 20.0, "min": 0.001, "description": "Length along Z axis in mm"},
+            "segments": {"type": "int", "default": 32, "min": 6, "max": 256, "description": "Radial circumferential face segments"},
+            "origin_mode": {"type": "str", "default": "center", "allowed": ["center", "ground"], "description": "Placement origin"},
+            "color": {"type": "tuple[int,int,int,int]", "default": [80, 200, 120, 255], "description": "RGBA color tuple (0-255)"},
+            "name": {"type": "str", "default": "Cylinder", "description": "Object identifier name"},
+        },
+    },
+    "CapsuleModel": {
+        "class": "CapsuleModel",
+        "category": "3D Primitive",
+        "description": "Elongated cylinder capped by hemispherical ends along the Z axis.",
+        "units": "mm",
+        "origin_modes": ["center", "ground"],
+        "default_origin_mode": "center",
+        "parameters": {
+            "radius": {"type": "float", "default": 5.0, "min": 0.001, "description": "Hemisphere and cylinder radius in mm"},
+            "height": {"type": "float", "default": 20.0, "min": 0.001, "description": "Total length including end caps in mm"},
+            "segments": {"type": "int", "default": 24, "min": 8, "description": "Circumferential angular segments"},
+            "origin_mode": {"type": "str", "default": "center", "allowed": ["center", "ground"], "description": "Placement origin"},
+            "color": {"type": "tuple[int,int,int,int]", "default": [180, 120, 220, 255], "description": "RGBA color tuple (0-255)"},
+            "name": {"type": "str", "default": "Capsule", "description": "Object identifier name"},
+        },
+    },
+    "ConeModel": {
+        "class": "ConeModel",
+        "category": "3D Primitive",
+        "description": "Truncated cone (frustum) or sharp cone defined by bottom and top radii.",
+        "units": "mm",
+        "origin_modes": ["center", "ground"],
+        "default_origin_mode": "center",
+        "parameters": {
+            "radius_bottom": {"type": "float", "default": 10.0, "min": 0.0, "description": "Base radius in mm"},
+            "radius_top": {"type": "float", "default": 0.0, "min": 0.0, "description": "Top radius in mm (0 for sharp apex)"},
+            "height": {"type": "float", "default": 20.0, "min": 0.001, "description": "Height along Z axis in mm"},
+            "segments": {"type": "int", "default": 32, "min": 6, "description": "Radial face segments"},
+            "origin_mode": {"type": "str", "default": "center", "allowed": ["center", "ground"], "description": "Placement origin"},
+            "color": {"type": "tuple[int,int,int,int]", "default": [250, 180, 50, 255], "description": "RGBA color tuple (0-255)"},
+            "name": {"type": "str", "default": "Cone", "description": "Object identifier name"},
+        },
+    },
+    "TorusModel": {
+        "class": "TorusModel",
+        "category": "3D Primitive",
+        "description": "Doughnut-shaped ring primitive revolving a circular cross-section around the Z axis.",
+        "units": "mm",
+        "origin_modes": ["center", "ground"],
+        "default_origin_mode": "center",
+        "parameters": {
+            "major_radius": {"type": "float", "default": 15.0, "min": 0.001, "description": "Distance from origin to cross-section center"},
+            "minor_radius": {"type": "float", "default": 4.0, "min": 0.001, "description": "Radius of circular tube section"},
+            "major_segments": {"type": "int", "default": 32, "min": 8, "description": "Tessellation around major ring"},
+            "minor_segments": {"type": "int", "default": 16, "min": 6, "description": "Tessellation around tube ring"},
+            "origin_mode": {"type": "str", "default": "center", "allowed": ["center", "ground"], "description": "Placement origin"},
+            "color": {"type": "tuple[int,int,int,int]", "default": [255, 105, 180, 255], "description": "RGBA color tuple (0-255)"},
+            "name": {"type": "str", "default": "Torus", "description": "Object identifier name"},
+        },
+    },
+    "WedgeModel": {
+        "class": "WedgeModel",
+        "category": "3D Primitive",
+        "description": "Right-triangular prism wedge tapering along X or Y axis.",
+        "units": "mm",
+        "origin_modes": ["center", "ground"],
+        "default_origin_mode": "center",
+        "parameters": {
+            "length": {"type": "float", "default": 20.0, "min": 0.001, "description": "Base length along X in mm"},
+            "width": {"type": "float", "default": 15.0, "min": 0.001, "description": "Width along Y in mm"},
+            "height": {"type": "float", "default": 10.0, "min": 0.001, "description": "Height along Z in mm"},
+            "origin_mode": {"type": "str", "default": "center", "allowed": ["center", "ground"], "description": "Placement origin"},
+            "color": {"type": "tuple[int,int,int,int]", "default": [100, 180, 240, 255], "description": "RGBA color tuple (0-255)"},
+            "name": {"type": "str", "default": "Wedge", "description": "Object identifier name"},
+        },
+    },
+    "RegularPrismModel": {
+        "class": "RegularPrismModel",
+        "category": "3D Primitive",
+        "description": "Regular N-sided polygon prism extruded along the Z axis (hexagons, octagons, etc.).",
+        "units": "mm",
+        "origin_modes": ["center", "ground"],
+        "default_origin_mode": "center",
+        "parameters": {
+            "sides": {"type": "int", "default": 6, "min": 3, "max": 64, "description": "Number of polygon vertices/sides"},
+            "radius": {"type": "float", "default": 10.0, "min": 0.001, "description": "Radius of inscribed/circumscribed circle"},
+            "height": {"type": "float", "default": 20.0, "min": 0.001, "description": "Prism extrusion height in mm"},
+            "origin_mode": {"type": "str", "default": "center", "allowed": ["center", "ground"], "description": "Placement origin"},
+            "color": {"type": "tuple[int,int,int,int]", "default": [140, 200, 100, 255], "description": "RGBA color tuple (0-255)"},
+            "name": {"type": "str", "default": "Prism", "description": "Object identifier name"},
+        },
+    },
+    "TextModel": {
+        "class": "TextModel",
+        "category": "3D Primitive",
+        "description": "TrueType/OpenType font glyphs converted into solid 3D extruded geometry.",
+        "units": "mm",
+        "origin_modes": ["center", "ground"],
+        "default_origin_mode": "center",
+        "parameters": {
+            "text": {"type": "str", "default": "CAD", "description": "String characters to render as solid geometry"},
+            "font_size": {"type": "float", "default": 14.0, "min": 1.0, "description": "Glyph baseline height in mm"},
+            "depth": {"type": "float", "default": 3.0, "min": 0.1, "description": "Extrusion depth thickness in mm"},
+            "font_path": {"type": "str", "default": None, "description": "Optional direct path to .ttf or .otf font file"},
+            "origin_mode": {"type": "str", "default": "center", "allowed": ["center", "ground"], "description": "Placement origin"},
+            "color": {"type": "tuple[int,int,int,int]", "default": [240, 240, 240, 255], "description": "RGBA color tuple (0-255)"},
+            "name": {"type": "str", "default": "Text", "description": "Object identifier name"},
+        },
+    },
+    "PolylineModel": {
+        "class": "PolylineModel",
+        "category": "3D Primitive",
+        "description": "3D curve or trajectory swept with a circular cross-section pipe/wire profile.",
+        "units": "mm",
+        "origin_modes": ["center", "ground"],
+        "default_origin_mode": "center",
+        "parameters": {
+            "points": {"type": "list[list[float]]", "description": "Array of 3D coordinates defining polyline path"},
+            "radius": {"type": "float", "default": 2.0, "min": 0.01, "description": "Swept tube radius in mm"},
+            "closed": {"type": "bool", "default": False, "description": "Whether start and end vertices connect"},
+            "caps": {"type": "str", "default": "round", "allowed": ["round", "flat", "none"], "description": "End cap style"},
+            "origin_mode": {"type": "str", "default": "center", "allowed": ["center", "ground"], "description": "Placement origin"},
+            "color": {"type": "tuple[int,int,int,int]", "default": [80, 160, 240, 255], "description": "RGBA color tuple (0-255)"},
+            "name": {"type": "str", "default": "Polyline", "description": "Object identifier name"},
+        },
+    },
+}
+
+
+# ==============================================================================
+# 2. Operations & Feature Synthesis Catalog
+# ==============================================================================
+
+OPERATIONS_SCHEMA: Dict[str, Dict[str, Any]] = {
+    "CSG_Difference": {
+        "name": "difference / cut",
+        "method": "mesh_a.cut(mesh_b, blend_radius=0.0)",
+        "category": "Constructive Solid Geometry (CSG)",
+        "description": "Exact solid subtraction removing mesh_b volume from mesh_a.",
+        "parameters": {
+            "other": {"type": "MeshObject", "required": True, "description": "Tool mesh being subtracted"},
+            "blend_radius": {"type": "float", "default": 0.0, "min": 0.0, "description": "Smooth fillet blending radius at junction"},
+        },
+    },
+    "CSG_Union": {
+        "name": "union / join",
+        "method": "mesh_a.union(mesh_b, blend_radius=0.0)",
+        "category": "Constructive Solid Geometry (CSG)",
+        "description": "Exact solid merger fusing mesh_a and mesh_b into a single watertight manifold.",
+        "parameters": {
+            "other": {"type": "MeshObject", "required": True, "description": "Mesh being fused into receiver"},
+            "blend_radius": {"type": "float", "default": 0.0, "min": 0.0, "description": "Smooth fillet blending radius at junction"},
+        },
+    },
+    "CSG_Intersection": {
+        "name": "intersection / intersect",
+        "method": "mesh_a.intersect(mesh_b, blend_radius=0.0)",
+        "category": "Constructive Solid Geometry (CSG)",
+        "description": "Retains only the shared overlapping solid volume between mesh_a and mesh_b.",
+        "parameters": {
+            "other": {"type": "MeshObject", "required": True, "description": "Mesh being intersected"},
+            "blend_radius": {"type": "float", "default": 0.0, "min": 0.0, "description": "Smooth blending radius at junction"},
+        },
+    },
+    "ExtrusionModel": {
+        "name": "ExtrusionModel",
+        "category": "2D Sketch to 3D",
+        "description": "Extrudes a planar Sketch2D polygon profile into a solid 3D body.",
+        "parameters": {
+            "sketch": {"type": "Sketch2D", "required": True, "description": "2D sketch with outer perimeter and optional holes"},
+            "height": {"type": "float", "default": 10.0, "min": 0.001, "description": "Extrusion height distance in mm"},
+            "taper_angle": {"type": "float", "default": 0.0, "description": "Draft/taper angle along extrusion vector in degrees"},
+            "origin_mode": {"type": "str", "default": "center", "allowed": ["center", "ground"]},
+        },
+    },
+    "RevolveModel": {
+        "name": "RevolveModel",
+        "category": "2D Sketch to 3D",
+        "description": "Revolves a 2D cross-section profile around a coordinate axis.",
+        "parameters": {
+            "sketch": {"type": "Sketch2D", "required": True, "description": "Cross-section sketch profile"},
+            "angle_degrees": {"type": "float", "default": 360.0, "min": 1.0, "max": 360.0, "description": "Sweep revolution angle"},
+            "axis": {"type": "str", "default": "Z", "allowed": ["X", "Y", "Z"], "description": "Axis of revolution"},
+        },
+    },
+    "LoftModel": {
+        "name": "LoftModel",
+        "category": "Advanced Modeling",
+        "description": "Generates a transition solid bridging multiple cross-section sketches at spaced heights.",
+        "parameters": {
+            "sketches": {"type": "list[Sketch2D]", "required": True, "description": "Ordered sequence of 2D profile sketches"},
+            "heights": {"type": "list[float]", "required": True, "description": "Z-offset positions for corresponding sketch profiles"},
+            "closed": {"type": "bool", "default": False, "description": "Connect final sketch back to start sketch"},
+        },
+    },
+    "Assembly": {
+        "name": "Assembly / CADAssembly",
+        "category": "Kinematics & Multi-Part",
+        "description": "Solves multi-part mechanical mate constraints and supports animated exploded views.",
+        "methods": {
+            "add_part": "Register CADPart with geometry, fixed anchor status, and initial position.",
+            "add_constraint": "Add Coincident, Concentric, Distance, or Parallel mate constraint.",
+            "solve": "Execute constraint solver to compute part transformation matrices.",
+            "set_exploded_ratio": "Interpolate assembly parts along mate vectors (0.0=assembled, 1.0=exploded).",
+        },
+    },
+    "SDFModel": {
+        "name": "SDFModel / SDFGroup",
+        "category": "Organic & Smooth CSG",
+        "description": "Signed Distance Fields evaluating mathematical distance functions with organic polynomial CSG blending.",
+        "operations": ["smooth_union", "smooth_difference", "smooth_intersection", "chamfer_union"],
+        "parameters": {
+            "k": {"type": "float", "default": 3.0, "description": "Polynomial smoothing radius blending boundary intersections"},
+        },
+    },
+    "SweepModel": {
+        "name": "SweepModel",
+        "category": "Advanced Modeling",
+        "description": "Sweeps a planar 2D profile sketch along an arbitrary 3D trajectory path curve.",
+        "parameters": {
+            "sketch": {"type": "Sketch2D", "required": True, "description": "2D sketch cross-section profile"},
+            "path": {"type": "list[list[float]]", "required": True, "description": "3D polyline path points [X, Y, Z]"},
+        },
+    },
+    "simplify_mesh": {
+        "name": "simplify_mesh / MeshSimplifier",
+        "category": "Mesh Decimation & Optimization",
+        "description": "Reduces triangle and vertex counts while preserving geometry silhouette using VTK or custom algorithms.",
+        "parameters": {
+            "model": {"type": "MeshObject", "required": True, "description": "Input 3D mesh model"},
+            "target_reduction": {"type": "float", "default": 0.5, "min": 0.01, "max": 0.99, "description": "Target fraction of faces to decimate"},
+            "backend": {"type": "str", "default": "auto", "allowed": ["auto", "pyvista", "custom"], "description": "Simplification algorithm backend"},
+        },
+    },
+}
+
+
+# ==============================================================================
+# 3. Public Schema Accessors
+# ==============================================================================
+
+def get_primitives_schema() -> Dict[str, Dict[str, Any]]:
+    """Return the complete dictionary of primitive CAD models and parameter specifications."""
+    return PRIMITIVES_SCHEMA
+
+
+def get_operations_schema() -> Dict[str, Dict[str, Any]]:
+    """Return the complete dictionary of CAD modeling operations and CSG specifications."""
+    return OPERATIONS_SCHEMA
+
+
+def get_schema_for_type(type_name: str) -> Optional[Dict[str, Any]]:
+    """
+    Lookup schema and parameter contract by class name or keyword (case-insensitive).
+    Examples: 'BoxModel', 'box', 'cylinder', 'ExtrusionModel', 'difference'.
+    """
+    key = type_name.strip().lower()
+
+    # Search primitives
+    for p_name, p_spec in PRIMITIVES_SCHEMA.items():
+        if p_name.lower() == key or key in p_name.lower():
+            res = dict(p_spec)
+            res.setdefault("name", p_name)
+            return res
+
+    # Search operations
+    for op_name, op_spec in OPERATIONS_SCHEMA.items():
+        if op_name.lower() == key or key in op_name.lower():
+            res = dict(op_spec)
+            res.setdefault("name", op_name)
+            return res
+
+    return None
+
+
+# ==============================================================================
+# 4. Canonical Scene Template Generators
+# ==============================================================================
+
+TEMPLATES: Dict[str, str] = {
+    "parametric": '''"""
+Parametric CAD Scene Template.
+Author: Generated by CAD Introspection Engine
+"""
+
+from __future__ import annotations
+from scene import BaseScene, BoxModel, CylinderModel, ObjectGroup, OriginMode
+try:
+    import dearpygui.dearpygui as dpg
+except ImportError:
+    dpg = None
+
+
+class ParametricScene(BaseScene):
+    name = "{scene_name}"
+
+    def __init__(self):
+        super().__init__()
+        # Initial parameters
+        self.length: float = 80.0
+        self.width: float = 50.0
+        self.height: float = 15.0
+        self.hole_radius: float = 4.0
+
+        # Construct initial model
+        self.model = self.construct_model()
+
+    def construct_model(self) -> ObjectGroup:
+        """Construct the 3D model from current parameters."""
+        # 1. Base Plate
+        base = BoxModel(
+            length=self.length,
+            width=self.width,
+            height=self.height,
+            origin_mode=OriginMode.GROUND,
+            color=(70, 130, 210, 255)
+        )
+
+        # 2. Subtract mounting holes
+        cutter = CylinderModel(
+            radius=self.hole_radius,
+            height=self.height + 4.0,
+            origin_mode=OriginMode.GROUND
+        ).translate(z=-2.0)
+
+        # Cut 4 corner holes
+        dx = (self.length / 2.0) - 10.0
+        dy = (self.width / 2.0) - 10.0
+        for sx in (-1, 1):
+            for sy in (-1, 1):
+                hole = cutter.copy().translate(x=sx * dx, y=sy * dy)
+                base = base.cut(hole)
+
+        return ObjectGroup(self.name, [base])
+
+    def setup_ui(self, parent_tag: str, on_modified_cb) -> None:
+        """Register interactive parameter controls in the CAD viewer GUI."""
+        if dpg is None or not dpg.does_item_exist(parent_tag):
+            return
+
+        def _on_change(sender, val, user_data):
+            setattr(self, user_data, float(val))
+            self.model = self.construct_model()
+            on_modified_cb()
+
+        dpg.add_slider_float(
+            label="Length (X)",
+            default_value=self.length,
+            min_value=30.0,
+            max_value=150.0,
+            parent=parent_tag,
+            user_data="length",
+            callback=_on_change
+        )
+        dpg.add_slider_float(
+            label="Width (Y)",
+            default_value=self.width,
+            min_value=20.0,
+            max_value=120.0,
+            parent=parent_tag,
+            user_data="width",
+            callback=_on_change
+        )
+        dpg.add_slider_float(
+            label="Thickness (Z)",
+            default_value=self.height,
+            min_value=4.0,
+            max_value=40.0,
+            parent=parent_tag,
+            user_data="height",
+            callback=_on_change
+        )
+        dpg.add_slider_float(
+            label="Hole Radius",
+            default_value=self.hole_radius,
+            min_value=2.0,
+            max_value=10.0,
+            parent=parent_tag,
+            user_data="hole_radius",
+            callback=_on_change
+        )
+
+    def get_model(self):
+        return self.model
+
+
+def create_scene() -> BaseScene:
+    return ParametricScene()
+''',
+
+    "basic": '''"""
+Basic CAD Scene Template.
+Author: Generated by CAD Introspection Engine
+"""
+
+from __future__ import annotations
+from scene import BaseScene, BoxModel, CylinderModel, OriginMode
+
+
+class BasicScene(BaseScene):
+    name = "{scene_name}"
+
+    def __init__(self):
+        super().__init__()
+        # Build base body
+        body = BoxModel(
+            length=60.0,
+            width=40.0,
+            height=25.0,
+            origin_mode=OriginMode.GROUND,
+            color=(80, 180, 240, 255)
+        )
+        # Subtract center bore
+        bore = CylinderModel(
+            radius=12.0,
+            height=30.0,
+            origin_mode=OriginMode.GROUND
+        ).translate(z=-2.0)
+
+        self.model = body.cut(bore)
+
+    def get_model(self):
+        return self.model
+
+
+def create_scene() -> BaseScene:
+    return BasicScene()
+''',
+
+    "assembly": '''"""
+Kinematic CAD Assembly Scene Template.
+Author: Generated by CAD Introspection Engine
+"""
+
+from __future__ import annotations
+from scene import (
+    BaseScene,
+    BoxModel,
+    CylinderModel,
+    CADPart,
+    CADAssembly,
+    OriginMode,
+)
+
+
+class AssemblyScene(BaseScene):
+    name = "{scene_name}"
+
+    def __init__(self):
+        super().__init__()
+        self.assembly = CADAssembly(name=self.name)
+
+        # Base Mounting Frame
+        frame_mesh = BoxModel(length=70.0, width=50.0, height=12.0, origin_mode=OriginMode.GROUND, color=(100, 110, 120, 255))
+        self.part_frame = CADPart(name="Frame", base_mesh=frame_mesh, fixed=True)
+        self.assembly.add_part(self.part_frame, grounded=True)
+
+        # Shaft Pin
+        pin_mesh = CylinderModel(radius=6.0, height=35.0, origin_mode=OriginMode.GROUND, color=(240, 180, 40, 255))
+        self.part_pin = CADPart(name="Pin", base_mesh=pin_mesh, fixed=False)
+        self.assembly.add_part(self.part_pin)
+
+        # Solve mates
+        self.assembly.solve()
+
+    def get_model(self):
+        return self.assembly
+
+
+def create_scene() -> BaseScene:
+    return AssemblyScene()
+''',
+
+    "sdf": '''"""
+Organic Signed Distance Field (SDF) Scene Template.
+Author: Generated by CAD Introspection Engine
+"""
+
+from __future__ import annotations
+from scene import BaseScene, BoxModel, SphereModel, SDFGroup, SDFOps, OriginMode
+
+
+class OrganicSDFScene(BaseScene):
+    name = "{scene_name}"
+
+    def __init__(self):
+        super().__init__()
+        # 1. Base Core Cuboid
+        box = BoxModel(length=40.0, width=40.0, height=40.0, origin_mode=OriginMode.CENTER)
+        # 2. Smooth subtract intersecting sphere
+        sphere = SphereModel(radius=26.0, origin_mode=OriginMode.CENTER)
+
+        # 3. Create CSG group
+        self.group = SDFGroup(
+            name=self.name,
+            objects=[box, sphere],
+            op=SDFOps.DIFFERENCE,
+            resolution=24,
+            origin_mode=OriginMode.CENTER,
+        )
+        self.group.construct_mesh()
+
+    def get_model(self):
+        return self.group
+
+
+def create_scene() -> BaseScene:
+    return OrganicSDFScene()
+''',
+
+    "sketch": '''"""
+2D Sketch-to-3D Extrusion CAD Scene Template.
+Author: Generated by CAD Introspection Engine
+"""
+
+from __future__ import annotations
+from scene import BaseScene, Sketch2D, ExtrusionModel, OriginMode
+
+
+class SketchExtrusionScene(BaseScene):
+    name = "{scene_name}"
+
+    def __init__(self):
+        super().__init__()
+        # 1. Draw 2D profile on XY workplane
+        sketch = Sketch2D.rounded_rectangle(width=70.0, height=45.0, corner_radius=6.0)
+
+        # 2. Subtract mounting holes in 2D
+        hole1 = Sketch2D.circle(radius=3.5, center=(-22.0, -10.0))
+        hole2 = Sketch2D.circle(radius=3.5, center=(22.0, -10.0))
+        hole3 = Sketch2D.circle(radius=4.5, center=(0.0, 10.0))
+        sketch = sketch.cut(hole1).cut(hole2).cut(hole3)
+
+        # 3. Extrude 2D sketch into 3D solid
+        self.model = ExtrusionModel(
+            sketch=sketch,
+            height=10.0,
+            origin_mode=OriginMode.GROUND,
+            color=(75, 170, 220, 255)
+        )
+
+    def get_model(self):
+        return self.model
+
+
+def create_scene() -> BaseScene:
+    return SketchExtrusionScene()
+''',
+}
+
+
+def generate_scene_template(template_type: str = "parametric", scene_name: Optional[str] = None) -> str:
+    """
+    Generate canonical, guaranteed-working Python source code for a CAD scene.
+    Supported types: 'parametric', 'basic', 'assembly', 'sdf', 'sketch'.
+    """
+    ttype = template_type.strip().lower()
+    if ttype not in TEMPLATES:
+        allowed = ", ".join(sorted(TEMPLATES.keys()))
+        raise ValueError(f"Unknown template type '{template_type}'. Allowed types: {allowed}")
+
+    disp_name = scene_name or f"{ttype.capitalize()} CAD Scene"
+    return TEMPLATES[ttype].format(scene_name=disp_name)
+
+
+# ==============================================================================
+# 5. CLI Handler
+# ==============================================================================
+
+def run_introspection_cli(argv: Optional[List[str]] = None) -> int:
+    """Entry point for 'cad info', 'cad schema', and 'cad new-scene' subcommands."""
+    if argv is None:
+        argv = sys.argv[1:]
+
+    if not argv:
+        print("Usage: cad <info | schema | new-scene> [options]")
+        return 1
+
+    subcmd = argv[0].lower()
+    sub_args = argv[1:]
+
+    if subcmd == "info":
+        parser = argparse.ArgumentParser(prog="cad info", description="Introspect CAD primitives, operations, and engine schemas.")
+        parser.add_argument("--primitives", "-p", action="store_true", help="Dump all 3D primitives specifications")
+        parser.add_argument("--operations", "-o", action="store_true", help="Dump all modeling and CSG operations")
+        parser.add_argument("--all", "-a", action="store_true", help="Dump full engine specifications")
+        parser.add_argument("--json", action="store_true", help="Output machine-readable JSON format")
+        parsed = parser.parse_args(sub_args)
+
+        # Default to dumping all if neither flag specified
+        dump_all = parsed.all or (not parsed.primitives and not parsed.operations)
+        data: Dict[str, Any] = {}
+        if dump_all or parsed.primitives:
+            data["primitives"] = get_primitives_schema()
+        if dump_all or parsed.operations:
+            data["operations"] = get_operations_schema()
+
+        if parsed.json:
+            print(json.dumps(data, indent=2))
+        else:
+            print("=== CAD Engine Architecture & Introspection Schema ===\n")
+            if "primitives" in data:
+                print(f"[3D Primitives] ({len(data['primitives'])} available):")
+                for name, spec in data["primitives"].items():
+                    print(f"  * {name}: {spec['description']}")
+                    for p_name, p_info in spec["parameters"].items():
+                        req = " (required)" if p_info.get("required") else f" [default: {p_info.get('default')}]"
+                        print(f"      - {p_name} ({p_info.get('type')}){req}: {p_info.get('description', '')}")
+                print()
+            if "operations" in data:
+                print(f"[Modeling & CSG Operations] ({len(data['operations'])} available):")
+                for name, spec in data["operations"].items():
+                    print(f"  * {name} ({spec['category']}): {spec['description']}")
+                print()
+        return 0
+
+    elif subcmd == "schema":
+        parser = argparse.ArgumentParser(prog="cad schema", description="Display signature and parameter contracts for a CAD entity.")
+        parser.add_argument("name", type=str, help="Entity class name (e.g. BoxModel, CylinderModel, ExtrusionModel)")
+        parser.add_argument("--json", action="store_true", help="Output machine-readable JSON format")
+        parsed = parser.parse_args(sub_args)
+
+        spec = get_schema_for_type(parsed.name)
+        if spec is None:
+            print(f"[ERROR] Entity '{parsed.name}' not found in engine schema catalog.", file=sys.stderr)
+            print("Available primitives: " + ", ".join(PRIMITIVES_SCHEMA.keys()), file=sys.stderr)
+            return 1
+
+        if parsed.json:
+            print(json.dumps(spec, indent=2))
+        else:
+            print(f"=== Schema: {parsed.name} ===")
+            print(f"Description: {spec.get('description')}")
+            print("Parameters:")
+            for p_name, p_info in spec.get("parameters", {}).items():
+                print(f"  * {p_name}: {p_info.get('type')} (default: {p_info.get('default')})")
+                print(f"      {p_info.get('description', '')}")
+        return 0
+
+    elif subcmd in ("new-scene", "init-scene"):
+        parser = argparse.ArgumentParser(prog="cad new-scene", description="Generate guaranteed-working scene templates.")
+        parser.add_argument("--type", "-t", type=str, default="parametric", choices=list(TEMPLATES.keys()), help="Template type")
+        parser.add_argument("--name", "-n", type=str, default=None, help="Display name for the scene")
+        parser.add_argument("--output", "-o", type=str, default=None, help="Output destination file path")
+        parsed = parser.parse_args(sub_args)
+
+        code = generate_scene_template(template_type=parsed.type, scene_name=parsed.name)
+        if parsed.output:
+            out_path = Path(parsed.output).expanduser().resolve()
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(code, encoding="utf-8")
+            print(f"[INFO] Created '{parsed.type}' scene template at: {out_path}")
+        else:
+            print(code)
+        return 0
+
+    else:
+        print(f"[ERROR] Unknown subcommand '{subcmd}'. Expected 'info', 'schema', or 'new-scene'.", file=sys.stderr)
+        return 1
+

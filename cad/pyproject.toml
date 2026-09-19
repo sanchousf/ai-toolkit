@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sanchousf-ai-toolkit-cad"
-version = "0.2.1"
+version = "0.3.0"
 description = "Modular 3D CAD modeling, procedural synthesis, and interactive scene viewer"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -61,6 +61,7 @@ dev = [
 cad-view = "cad.view:main"
 cad-save = "cad.save:main"
 cad-bridge = "cad.core.bridge.bridge:main"
+cad-check = "cad.check:main"
 cad = "cad.view:main"
 
 [tool.setuptools.package-dir]
@@ -71,5 +72,5 @@ where = ["."]
 exclude = ["tests*", "output*", "ci*"]
 
 [tool.setuptools.package-data]
-"*" = ["*.md", "*.txt"]
+"*" = ["*.md", "*.txt", "*.pyi", "**/*.pyi", "py.typed"]
 

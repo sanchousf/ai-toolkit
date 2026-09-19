@@ -151,17 +151,19 @@ def test_scene_resolver_flexible_matching():
     assert first_entry is not None
 
 
-def test_backwards_compatibility_utils_shim():
-    """Verify legacy utils import paths still work without errors."""
-    from utils.object import MeshObject, ObjectGroup
-    from utils.primitives import BoxModel, SphereModel
-    from utils.scene import BaseScene
-    from utils.bridge import CollabBridge
-    from utils.scratchpad import SceneScratchpad
+def test_core_and_scene_modular_imports():
+    """Verify modular imports from core and scene packages."""
+    from core.geometry.object import MeshObject, ObjectGroup
+    from core.primitives import BoxModel, SphereModel
+    from scene.base import BaseScene
+    from core.bridge import CollabBridge
+    from core.scratchpad import SceneScratchpad
 
     assert MeshObject is not None
     assert BoxModel is not None
     assert BaseScene is not None
+    assert CollabBridge is not None
+    assert SceneScratchpad is not None
 
 
 def test_cad_constants():

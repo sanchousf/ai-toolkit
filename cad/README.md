@@ -47,8 +47,10 @@ A high-performance, modular 3D Computer-Aided Design (CAD), procedural modeling,
 cad/
 ├── view.py                  # Main interactive 3D CAD viewer application
 ├── save.py                  # Headless scene exporter, snapshot generator & CLI
+├── check.py                 # Dedicated headless scene validator & health analyzer
 ├── bridge.py                # CollabBridge CLI for external & AI agent control
 ├── remesh.py                # Standalone mesh decimation & remeshing tool
+├── check.sh / check.bat     # Shell launchers for headless validation
 ├── requirements.txt         # Core runtime dependencies
 ├── requirements-dev.txt     # Development and testing dependencies
 ├── pytest.ini               # Pytest configuration (90% coverage enforcement)
@@ -208,9 +210,33 @@ When `view.py` is running, the viewer hosts an HTTP JSON endpoint on port `8765`
 
 ---
 
-### 4. Running Tests & Code Coverage
+### 4. Headless Scene Validation & Health Analyzer (`check.py` / `check.sh` / `check.bat`)
 
-Execute the complete 222-test suite:
+Verify CAD scene files headlessly without opening an OS window. Performs import validation, scene instantiation, UI dry-run via mock DearPyGui context, geometric evaluation, and 3D printability diagnostics:
+
+```bash
+# Validate a specific scene:
+./check.sh scenes/parametric_demo.py
+# Windows: check.bat scenes\parametric_demo.py
+
+# Emit machine-parseable structured JSON output:
+./check.sh scenes/parametric_demo.py --json
+
+# Validate all scenes in the workspace or custom directory:
+./check.sh --all --json
+
+# Override scene parameters for validation:
+./check.sh scenes/parametric_demo.py --param length=120 --param width=80
+
+# Strict mode (exit with code 1 on non-watertight geometry or bed limit violation):
+./check.sh scenes/parametric_demo.py --strict --bed 300 300 400
+```
+
+---
+
+### 5. Running Tests & Code Coverage
+
+Execute the complete test suite:
 ```bash
 ./run_tests.sh
 # Windows: run_tests.bat

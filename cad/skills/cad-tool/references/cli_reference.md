@@ -27,6 +27,7 @@ cad-view [OPTIONS] [TARGET]
 | `--scene NAME` | `-s` | Initial scene class name to activate upon launch. |
 | `--opengl` | | Force hardware OpenGL 3.3+ offscreen Z-buffer rendering. |
 | `--cpu` | | Force CPU Painter's algorithm software rendering (recommended for PRoot / Termux / WSL without GPU pass-through). |
+| `--no-bridge` | | Disable automatic CollabBridge HTTP/REST server startup on port 8765. |
 | `--install-skill [DEST]`| | Install premade agent skill into `workspace` (`.agents/skills/cad-tool`), `global` (`~/.gemini/config/skills/cad-tool`), or `print` its directory path. |
 | `--help` | `-h` | Display command usage and available arguments. |
 
@@ -82,6 +83,8 @@ cad-save -f scenes/organic_sdf.py -o output/organic.stl --sdf-res 128 --progress
 | `--sdf-res N` | | `64` | Voxel resolution grid density along longest axis for Marching Cubes meshing. |
 | `--sdf-origin-mode M`| | `ground` | Origin alignment: `ground` (flush on Z=0) or `center` (centered at origin). |
 | `--workers N` | | `auto` | Number of parallel worker threads for multi-threaded chunk meshing. |
+| `--analyze-print` | | `False` | Run printability diagnostics (watertight, volume, bounding box, bed fit). |
+| `--json` | | `False` | Emit pure, machine-readable JSON output for automated agent tooling. |
 
 ---
 
@@ -131,3 +134,95 @@ Sends runtime commands to the active viewport:
   "filepath": "output/remote_save.stl"
 }
 ```
+
+CLI subcommands also support `--json` (e.g. `cad-bridge scenes --json`, `cad-bridge selected --json`).
+
+---
+
+## 4. Dedicated Headless Validator (`cad check` / `cad validate` / `cad-check`)
+
+Verifies CAD scene files without opening an OS window. Performs import validation, scene instantiation, UI dry-run via headless mock DPG contexts, geometric evaluation, and 3D printability health checks.
+
+### Synopsis
+```bash
+cad check [OPTIONS] [TARGET]
+cad validate [OPTIONS] [TARGET]
+cad-check [OPTIONS] [TARGET]
+
+# Or direct shell launchers:
+./check.sh [OPTIONS] [TARGET]       # Linux / macOS / Termux
+check.bat [OPTIONS] [TARGET]        # Windows CMD / PowerShell
+```
+
+### Common Commands
+```bash
+# Validate a specific scene with human-readable summary
+cad check scenes/parametric_demo.py
+
+# Validate scene with machine-readable JSON output
+cad check scenes/parametric_demo.py --json
+
+# Validate all scenes found in the workspace or scenes/ directory
+cad check --all --json
+
+# Validate with custom parametric overrides
+cad check scenes/parametric_demo.py --param width=120 --param height=80
+
+# Validate against custom 3D printer bed volume (X Y Z in mm)
+cad check scenes/parametric_demo.py --bed 300 300 400
+
+# Strict mode (exit with code 1 on any non-watertight or invalid geometry)
+cad check scenes/parametric_demo.py --strict
+```
+
+### Options
+| Option | Short | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `target` | | `None` | Path to a scene script (`.py`), directory, or scene name. |
+| `--all` | `-a` | `False` | Validate all scene scripts found in the discovered scenes directory. |
+| `--json` | | `False` | Output results as structured JSON to stdout. |
+| `--strict` | | `False` | Exit with status code 1 if any scene geometry is non-watertight or fails bed check. |
+| `--bed X Y Z` | | `250 250 250` | Build volume dimensions (mm) for printability validation. |
+| `--param KEY=VAL` | `-p` | `[]` | Override scene parameter values during validation (supports multiple). |
+
+---
+
+## 5. Workspace Configuration (`.cadrc`, `cad.config.json`, `pyproject.toml`)
+
+The CAD tool automatically discovers configuration files starting from the active working directory upwards to the Git repository root.
+
+### Supported File Formats (in order of priority):
+1. `.cadrc` (JSON or TOML syntax)
+2. `cad.config.json`
+3. `pyproject.toml` (under `[tool.cad]`)
+
+### Example `pyproject.toml`
+```toml
+[tool.cad]
+scenes_dir = "cad/scenes"
+default_scene = "parametric_demo"
+units = "mm"
+export_dir = "dist/exports"
+
+[tool.cad.printer_bed]
+width = 250.0
+depth = 250.0
+height = 250.0
+origin = "center"
+```
+
+### Example `.cadrc` (JSON)
+```json
+{
+  "scenes_dir": "scenes",
+  "default_scene": "electronics_enclosure",
+  "units": "mm",
+  "export_dir": "exports",
+  "printer_bed": {
+    "width": 300.0,
+    "depth": 300.0,
+    "height": 400.0
+  }
+}
+```
+

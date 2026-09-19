@@ -18,8 +18,8 @@ SCRIPTS_ROOT = SCRIPT_DIR.parent
 if str(SCRIPTS_ROOT) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_ROOT))
 
-from utils.remesh import MeshSimplifier, PlanarPolygon
-from utils.primitives import BoxModel
+from core.modeling.remesh import MeshSimplifier, PlanarPolygon
+from core.primitives import BoxModel
 
 
 def test_merge_small_edges_into_vertex():
@@ -141,7 +141,7 @@ def test_simplify_box_model():
 
 def test_sdf_construct_mesh_simplification():
     """Verify that construct_mesh on SDFModel simplifies mesh after SDF mesher."""
-    from utils.sdf import SDFModel, SDFGroup
+    from core.sdf import SDFModel, SDFGroup
 
     # SDF of a cube: max(|x|, |y|, |z|) - r
     def cube_sdf(p):
@@ -175,8 +175,8 @@ def test_csg_box_sphere_simplification():
     - Simplifier must cleanly triangulate the flat surfaces with holes without crossing faces,
       pinched vertices, or inverted normals.
     """
-    from utils.primitives import BoxModel, SphereModel
-    from utils.sdf import SDFGroup, SDFOps
+    from core.primitives import BoxModel, SphereModel
+    from core.sdf import SDFGroup, SDFOps
 
     box = BoxModel(length=30.0, width=30.0, height=30.0, origin_mode="center")
     sphere = SphereModel(radius=18.0, origin_mode="center")
@@ -231,8 +231,8 @@ def test_reproduce_user_missing_triangles():
     Box 30, Sphere 18, Smooth Union (k=0.5), Resolution 40.
     Find any open boundary edges (edges with face count == 1).
     """
-    from utils.primitives import BoxModel, SphereModel
-    from utils.sdf import SDFGroup, SDFOps
+    from core.primitives import BoxModel, SphereModel
+    from core.sdf import SDFGroup, SDFOps
 
     print("\n--- DIAGNOSTIC: Testing Box 30 + Sphere 18, Smooth Union (k=0.5), Res 45 ---")
     box = BoxModel(length=30.0, width=30.0, height=30.0, origin_mode="center")
@@ -280,7 +280,7 @@ def test_reproduce_user_missing_triangles():
     assert h3 == 0, f"Expected 0 holes after merge_small_triangles, got {h3}"
 
     # Render verified preview snapshot
-    from utils.image_renderer import render_scene_to_file, setup_camera_for_scene
+    from core.rendering.image_renderer import render_scene_to_file, setup_camera_for_scene
     out_png = SCRIPTS_ROOT.parent / "output" / "csg_user_fixed.png"
     group_clean = SDFGroup(
         name="User_CSG_Clean",
@@ -307,9 +307,9 @@ def test_user_res30_and_res16():
     """
     Test user's specific problematic resolutions: Res 30 and Res 16 with k=0.5.
     """
-    from utils.primitives import BoxModel, SphereModel
-    from utils.sdf import SDFGroup, SDFOps
-    from utils.image_renderer import render_scene_to_file, setup_camera_for_scene
+    from core.primitives import BoxModel, SphereModel
+    from core.sdf import SDFGroup, SDFOps
+    from core.rendering.image_renderer import render_scene_to_file, setup_camera_for_scene
     from collections import Counter
 
     def count_holes(f):
@@ -394,8 +394,8 @@ def test_user_res30_and_res16():
 
 def test_simplifier_progress_tracking():
     """Verify that both PyVista and Custom mesh simplifiers update ProgressManager."""
-    from utils.progress import ProgressManager
-    from utils.enums import SimplifierBackend
+    from core.common.progress import ProgressManager
+    from core.geometry.enums import SimplifierBackend
 
     events = []
     def record_progress(current, total, stage, message):

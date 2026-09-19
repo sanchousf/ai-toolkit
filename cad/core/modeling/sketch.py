@@ -273,6 +273,9 @@ class Sketch2D:
         poly = core.geometry.buffer(r, quad_segs=quad_segs, join_style="round")
         return cls(geometry=poly, plane=plane)
 
+    # Alias for convenience
+    rounded_rect = rounded_rectangle
+
     @classmethod
     def slot(
         cls,

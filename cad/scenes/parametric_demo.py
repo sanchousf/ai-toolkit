@@ -21,32 +21,6 @@ except ImportError:
     dpg = None
 
 try:
-    from scene import (
-        BaseScene,
-        CADPart,
-        CADAssembly,
-        OriginMode,
-        BoxModel,
-        CylinderModel,
-        WedgeModel,
-        RegularPrismModel,
-        WorkPlane,
-        Sketch2D,
-        ExtrusionModel,
-        RevolveModel,
-        SweepModel,
-        linear_pattern,
-        circular_pattern,
-        align_objects,
-    )
-    from core.modeling.features import (
-        BaseBodyFeature,
-        CutFeature,
-        AddFeature,
-        ExtrudeFeature,
-        RevolveFeature,
-    )
-except ImportError:
     from cad.scene import (
         BaseScene,
         CADPart,
@@ -66,6 +40,32 @@ except ImportError:
         align_objects,
     )
     from cad.core.modeling.features import (
+        BaseBodyFeature,
+        CutFeature,
+        AddFeature,
+        ExtrudeFeature,
+        RevolveFeature,
+    )
+except ImportError:
+    from scene import (
+        BaseScene,
+        CADPart,
+        CADAssembly,
+        OriginMode,
+        BoxModel,
+        CylinderModel,
+        WedgeModel,
+        RegularPrismModel,
+        WorkPlane,
+        Sketch2D,
+        ExtrusionModel,
+        RevolveModel,
+        SweepModel,
+        linear_pattern,
+        circular_pattern,
+        align_objects,
+    )
+    from core.modeling.features import (
         BaseBodyFeature,
         CutFeature,
         AddFeature,

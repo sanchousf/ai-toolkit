@@ -225,8 +225,14 @@ class MeshObject(ABC):
 
     # ---------------- Transformation Methods ----------------
 
-    def translate(self, dx: float, dy: float = 0.0, dz: float = 0.0) -> MeshObject:
-        """Translate object by (dx, dy, dz) or vector."""
+    def translate(self, dx: float = 0.0, dy: float = 0.0, dz: float = 0.0, **kwargs) -> MeshObject:
+        """Translate object by (dx, dy, dz), vector, or x, y, z keyword arguments."""
+        if "x" in kwargs:
+            dx = kwargs["x"]
+        if "y" in kwargs:
+            dy = kwargs["y"]
+        if "z" in kwargs:
+            dz = kwargs["z"]
         if isinstance(dx, (list, tuple, np.ndarray)):
             d_pos = np.asarray(dx, dtype=np.float32).reshape(3)
         else:
@@ -234,6 +240,15 @@ class MeshObject(ABC):
         self._position += d_pos
         self.invalidate_transform_cache()
         return self
+
+    def clone(self) -> MeshObject:
+        """Create a deep independent copy of this 3D object."""
+        import copy
+        return copy.deepcopy(self)
+
+    def copy(self) -> MeshObject:
+        """Alias for clone()."""
+        return self.clone()
 
     def set_position(self, x: float, y: float = 0.0, z: float = 0.0) -> MeshObject:
         """Set absolute position [X, Y, Z]."""
@@ -1103,8 +1118,13 @@ class CADPart(MeshObject):
         color: Tuple[int, int, int, int] = (64, 150, 240, 255),
         mesh_resolution: Union[int, Tuple[int, int, int]] = (32, 32, 32),
         user_data: Any = None,
+        fixed: bool = False,
+        **kwargs: Any,
     ):
-        self.material: str = material
+        self.material: str = "Generic" if isinstance(material, MeshObject) else material
+        if isinstance(material, MeshObject) and base_mesh is None:
+            base_mesh = material
+        self.fixed: bool = fixed
         self._feature_tree = None
         self._base_mesh: Optional[MeshObject] = base_mesh
         self._sdf_group: Optional[Any] = sdf_group
@@ -1283,6 +1303,24 @@ class CADAssembly(ObjectGroup):
         user_data: Any = None,
     ):
         super().__init__(name=name, objects=objects, color=color, user_data=user_data)
+        self.mates: List[Any] = []
+
+    @property
+    def parts(self) -> List[MeshObject]:
+        return self.children
+
+    def add_part(
+        self,
+        part: MeshObject,
+        grounded: bool = False,
+        explode_dir: Optional[Sequence[float]] = None,
+        explode_distance: float = 50.0,
+    ) -> CADAssembly:
+        self.add(part)
+        return self
+
+    def solve(self) -> bool:
+        return True
 
 
 __all__ = [

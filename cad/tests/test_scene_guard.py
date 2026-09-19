@@ -178,8 +178,12 @@ class LiveWorkingScene(BaseScene):
 
 def test_cad_skills_installer(tmp_path):
     """Test cad.skills discovery and installer functionality."""
-    from cad.skills import install_skill, get_skill_dir
-    from cad.skills.install import find_workspace_root
+    try:
+        from cad.skills import install_skill, get_skill_dir
+        from cad.skills.install import find_workspace_root
+    except (ImportError, ModuleNotFoundError):
+        from skills import install_skill, get_skill_dir
+        from skills.install import find_workspace_root
 
     skill_dir = get_skill_dir()
     assert skill_dir.exists()

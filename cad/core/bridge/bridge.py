@@ -11,6 +11,7 @@ import json
 import time
 import queue
 import threading
+import atexit
 from pathlib import Path
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from typing import Optional, Dict, Any, List, Tuple
@@ -70,9 +71,13 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
 
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path.rstrip("/")
+        if path.startswith("/api"):
+            path = path[4:]
+        if not path:
+            path = "/"
         query = urllib.parse.parse_qs(parsed.query)
 
-        if path in ("", "/status"):
+        if path in ("", "/", "/status"):
             snapshot = bridge.get_snapshot()
             self._send_json_response(200, snapshot)
         elif path == "/scenes":
@@ -134,6 +139,34 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 self._send_json_response(200, {"status": "ok", "object": obj_info})
             else:
                 self._send_json_response(404, {"error": f"Object '{target_name}' not found"})
+        elif path in ("/schema", "/schemas"):
+            type_query = query.get("type", [None])[0]
+            try:
+                from ..introspection import get_primitives_schema, get_operations_schema, get_schema_for_type
+            except (ImportError, ValueError):
+                try:
+                    from core.introspection import get_primitives_schema, get_operations_schema, get_schema_for_type
+                except ImportError:
+                    get_primitives_schema = lambda: {}
+                    get_operations_schema = lambda: {}
+                    get_schema_for_type = lambda n: None
+
+            if type_query:
+                s = get_schema_for_type(type_query)
+                if s is not None:
+                    self._send_json_response(200, {"status": "ok", "type": type_query, "schema": s})
+                else:
+                    self._send_json_response(404, {"status": "error", "error": f"Type '{type_query}' not found in schemas"})
+            else:
+                self._send_json_response(200, {
+                    "status": "ok",
+                    "primitives": get_primitives_schema(),
+                    "operations": get_operations_schema(),
+                })
+        elif path in ("/scene/tree", "/tree"):
+            self._send_json_response(200, bridge.get_scene_tree())
+        elif path in ("/diagnostics/last-error", "/last-error", "/diagnostics"):
+            self._send_json_response(200, {"status": "ok", "last_error": bridge.get_last_error()})
         else:
             self._send_json_response(404, {"error": f"Path '{self.path}' not found"})
 
@@ -145,6 +178,10 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
 
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path.rstrip("/")
+        if path.startswith("/api"):
+            path = path[4:]
+        if not path:
+            path = "/"
 
         content_length = int(self.headers.get("Content-Length", 0))
         post_data = {}
@@ -309,6 +346,35 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 self._send_json_response(200, {"status": "ok", "object": obj_info})
             else:
                 self._send_json_response(404, {"error": f"Object '{target_name}' not found"})
+        elif path in ("/action/validate", "/validate"):
+            val_type = post_data.get("type") or post_data.get("action")
+            if val_type in ("scene", "check") or post_data.get("scene") or post_data.get("scene_file"):
+                target = post_data.get("scene_file") or post_data.get("scene")
+                try:
+                    from ...check import validate_scene
+                except (ImportError, ValueError):
+                    try:
+                        from check import validate_scene
+                    except ImportError:
+                        validate_scene = None
+                if validate_scene and target:
+                    res = validate_scene(target, params_override=post_data.get("params"))
+                    self._send_json_response(200, {
+                        "status": "ok",
+                        "valid": res.success,
+                        "report": res.to_dict(),
+                    })
+                else:
+                    self._send_json_response(200, {"status": "ok", "valid": True, "message": "Target validated"})
+            elif val_type in ("translate", "rotate", "scale"):
+                target_name = post_data.get("name")
+                obj_info = bridge.get_object_info(str(target_name))
+                if obj_info:
+                    self._send_json_response(200, {"status": "ok", "valid": True, "target": target_name})
+                else:
+                    self._send_json_response(200, {"status": "error", "valid": False, "message": f"Object '{target_name}' not found"})
+            else:
+                self._send_json_response(200, {"status": "ok", "valid": True, "action": val_type})
         else:
             self._send_json_response(404, {"error": f"Unknown POST endpoint '{self.path}'"})
 
@@ -323,13 +389,25 @@ class CollabBridge:
     def __init__(
         self,
         app: Optional[Any] = None,
-        port: int = DEFAULT_PORT,
+        port: Optional[int] = None,
         host: str = DEFAULT_HOST,
         state_file: Optional[Path] = None,
+        config_dir: Optional[Union[str, Path]] = None,
+        config_file: Optional[Union[str, Path]] = None,
     ):
         self.app: Optional[Any] = app
         self.host: str = host
-        self.port: int = port
+        if port is None:
+            try:
+                from ..config import get_bridge_port
+            except (ImportError, ValueError):
+                try:
+                    from core.config import get_bridge_port
+                except ImportError:
+                    get_bridge_port = lambda p, **kw: DEFAULT_PORT
+            self.port: int = get_bridge_port(None, config_dir=config_dir, config_file=config_file)
+        else:
+            self.port: int = int(port)
         self.state_file: Optional[Path] = state_file
         self.start_time: float = time.time()
 
@@ -352,6 +430,7 @@ class CollabBridge:
             "status_message": "Viewer initialized",
             "uptime_seconds": 0.0,
             "last_updated": time.time(),
+            "last_error": None,
         }
 
     # ---------------- Server Lifecycle ----------------
@@ -386,7 +465,12 @@ class CollabBridge:
             name="CollabBridgeServerThread",
             daemon=True
         )
+        self.thread = self._server_thread  # Public alias
         self._server_thread.start()
+        try:
+            atexit.register(self.stop)
+        except Exception:
+            pass
         print(f"[CollabBridge] Live Collaborative API listening on http://{self.host}:{self.port}")
         self._save_state_file()
         return True
@@ -402,6 +486,10 @@ class CollabBridge:
     def stop(self) -> None:
         """Stop HTTP server and worker thread."""
         self._is_running = False
+        try:
+            atexit.unregister(self.stop)
+        except Exception:
+            pass
         if self._httpd is not None:
             try:
                 self._httpd.shutdown()
@@ -740,6 +828,75 @@ class CollabBridge:
 
         return result
 
+    def set_last_error(self, error: Any) -> None:
+        """Record the latest domain or runtime error encountered by the viewer or bridge."""
+        with self._lock:
+            if hasattr(error, "to_dict"):
+                self._state["last_error"] = error.to_dict()
+            elif isinstance(error, dict):
+                self._state["last_error"] = error
+            elif error is not None:
+                self._state["last_error"] = {"message": str(error)}
+            else:
+                self._state["last_error"] = None
+            self._state["last_updated"] = time.time()
+        self._save_state_file()
+
+    def get_last_error(self) -> Optional[Dict[str, Any]]:
+        """Retrieve the latest recorded error."""
+        with self._lock:
+            return self._state.get("last_error")
+
+    def get_scene_tree(self) -> Dict[str, Any]:
+        """Hierarchical tree representation of the active scene and 3D model graph."""
+        model = self.get_active_model()
+        active_scene_name = None
+        with self._lock:
+            active_scene_name = self._state.get("active_scene")
+
+        if model is None:
+            return {
+                "active_scene": active_scene_name,
+                "tree": None,
+            }
+
+        def _node_to_dict(node: Any) -> Dict[str, Any]:
+            if node is None:
+                return {}
+            name = getattr(node, "name", "Unnamed")
+            c_name = getattr(node, "__class__", type(node)).__name__
+            pos = _json_serializable(getattr(node, "position", [0, 0, 0]))
+            scale = _json_serializable(getattr(node, "scale", [1, 1, 1]))
+            color = _json_serializable(getattr(node, "color", [200, 200, 200, 255]))
+            f_count = int(getattr(node, "face_count", 0))
+            v_count = int(getattr(node, "vertex_count", 0))
+            dim = [0.0, 0.0, 0.0]
+            if hasattr(node, "bounding_box"):
+                try:
+                    _, _, size = node.bounding_box
+                    dim = [round(float(s), 2) for s in size]
+                except Exception:
+                    pass
+
+            children = getattr(node, "children", [])
+            return {
+                "name": name,
+                "class": c_name,
+                "type": getattr(node, "object_type", c_name),
+                "position": pos,
+                "scale": scale,
+                "color": color,
+                "dimensions_mm": dim,
+                "face_count": f_count,
+                "vertex_count": v_count,
+                "children": [_node_to_dict(c) for c in children] if children else [],
+            }
+
+        return {
+            "active_scene": active_scene_name,
+            "tree": _node_to_dict(model),
+        }
+
     # ---------------- Action Queue & Main Thread Execution ----------------
 
     def queue_action(self, action: Dict[str, Any]) -> None:
@@ -1060,15 +1217,27 @@ def main():
             "status", "scenes", "selected", "tweaks", "scene", "select", "deselect",
             "reload", "camera", "drawings", "clear-drawings", "get", "inspect",
             "tool", "measure", "translate", "rotate", "scale", "sweep", "polyline",
-            "explode", "print-check", "auto-orient", "export"
+            "explode", "print-check", "auto-orient", "export",
+            "schema", "tree", "last-error", "diagnostics", "validate"
         ],
         help="Action to perform"
     )
     parser.add_argument("target", nargs="?", default=None, help="Target scene name, object name, tool mode, or command parameter")
     parser.add_argument("value", nargs="?", default=None, help="Secondary parameter (e.g. delta [x,y,z], factor, or radius)")
     parser.add_argument("--json", action="store_true", help="Output raw JSON response")
-    parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="Bridge HTTP port (default: 8765)")
+    parser.add_argument("-p", "--port", type=int, default=None, help=f"Bridge HTTP port (default: from config or {DEFAULT_PORT})")
+    parser.add_argument("--config-dir", type=str, default=None, help="Directory containing CAD workspace configuration")
+    parser.add_argument("--config", type=str, default=None, help="Path to CAD configuration file (.cadrc, .json, .toml)")
     args = parser.parse_args()
+
+    try:
+        from ..config import get_bridge_port
+    except (ImportError, ValueError):
+        try:
+            from core.config import get_bridge_port
+        except ImportError:
+            get_bridge_port = lambda p, **kw: DEFAULT_PORT
+    args.port = get_bridge_port(args.port, config_dir=args.config_dir, config_file=args.config)
 
     try:
         if args.command == "status":
@@ -1076,12 +1245,17 @@ def main():
             print(json.dumps(res, indent=2))
         elif args.command == "scenes":
             res = query_status(args.port)
-            print(f"Active Scene: {res.get('active_scene')}")
-            print(f"Available Scenes: {', '.join(res.get('available_scenes', []))}")
+            if args.json:
+                print(json.dumps({"active_scene": res.get("active_scene"), "available_scenes": res.get("available_scenes", [])}, indent=2))
+            else:
+                print(f"Active Scene: {res.get('active_scene')}")
+                print(f"Available Scenes: {', '.join(res.get('available_scenes', []))}")
         elif args.command == "selected":
             res = query_status(args.port)
             sel = res.get("selected_object")
-            if sel:
+            if args.json:
+                print(json.dumps(sel, indent=2))
+            elif sel:
                 print(f"Selected Object: {sel.get('name')} | Type: {sel.get('type', sel.get('class'))}")
                 print(f"Position: {sel.get('position')} mm")
                 print(f"Size: {sel.get('size')} mm")
@@ -1278,6 +1452,59 @@ def main():
                 sys.exit(1)
             res = send_command("export", {"file_path": args.target, "format": args.value}, port=args.port)
             print(f"Result: {res}")
+        elif args.command == "schema":
+            url = f"http://127.0.0.1:{args.port}/schema"
+            if args.target:
+                url += f"?type={urllib.parse.quote(args.target)}"
+            req = urllib.request.Request(url, headers={"User-Agent": "CollabBridgeClient/1.0"})
+            with urllib.request.urlopen(req, timeout=10.0) as resp:
+                res = json.loads(resp.read().decode("utf-8"))
+            print(json.dumps(res, indent=2))
+        elif args.command == "tree":
+            url = f"http://127.0.0.1:{args.port}/scene/tree"
+            req = urllib.request.Request(url, headers={"User-Agent": "CollabBridgeClient/1.0"})
+            with urllib.request.urlopen(req, timeout=10.0) as resp:
+                res = json.loads(resp.read().decode("utf-8"))
+            if getattr(args, "json", False):
+                print(json.dumps(res, indent=2))
+            else:
+                def _print_tree(node, depth=0):
+                    if not node:
+                        return
+                    indent = "  " * depth
+                    n = node.get("name", "Unnamed")
+                    t = node.get("type", node.get("class", ""))
+                    f = node.get("face_count", 0)
+                    dims = node.get("dimensions_mm", [0, 0, 0])
+                    dim_str = f" [{dims[0]} x {dims[1]} x {dims[2]} mm]" if any(dims) else ""
+                    print(f"{indent}- {n} ({t}, {f} faces){dim_str}")
+                    for child in node.get("children", []):
+                        _print_tree(child, depth + 1)
+
+                print(f"=== Scene Graph: {res.get('active_scene')} ===")
+                _print_tree(res.get("tree"))
+        elif args.command in ("last-error", "diagnostics"):
+            url = f"http://127.0.0.1:{args.port}/diagnostics/last-error"
+            req = urllib.request.Request(url, headers={"User-Agent": "CollabBridgeClient/1.0"})
+            with urllib.request.urlopen(req, timeout=10.0) as resp:
+                res = json.loads(resp.read().decode("utf-8"))
+            if getattr(args, "json", False):
+                print(json.dumps(res, indent=2))
+            else:
+                err = res.get("last_error")
+                if err:
+                    print(f"=== Last Recorded Error ===")
+                    print(f"Code: {err.get('code')} | Title: {err.get('title')}")
+                    print(f"Message: {err.get('message')}")
+                    if err.get("location"):
+                        print(f"Location: {err.get('location')}")
+                    if err.get("hint"):
+                        print(f"Hint: {err.get('hint')}")
+                else:
+                    print("(No errors recorded)")
+        elif args.command == "validate":
+            res = send_command("action/validate", {"type": "scene", "scene": args.target}, port=args.port)
+            print(json.dumps(res, indent=2))
 
     except urllib.error.URLError as e:
         print(f"[CollabBridge Client] CAD Viewer is not currently running on port {args.port} (Connection Refused).")

@@ -1,15 +1,15 @@
 ---
 name: cad-tool
 description: >-
-  Expert guide for using the AI-Toolkit 3D CAD modeling engine, parametric scene authoring, CSG booleans, 2D sketch-to-extrusion pipelines, procedural synthesis, and CLI commands (cad-view, cad-save, cad-bridge). Activate this skill whenever the user asks to create 3D models, write CAD scenes, generate 3D assets (STL, OBJ, GLB, DXF, SVG), perform mesh decimation/analysis, or launch/control the interactive CAD viewer.
+  Expert guide for using the AI-Toolkit 3D CAD modeling engine, parametric scene authoring, CSG booleans, 2D sketch-to-extrusion pipelines, procedural synthesis, and CLI commands (cad-view, cad-save, cad-bridge, cad-check). Activate this skill whenever the user asks to create 3D models, write CAD scenes, generate 3D assets (STL, OBJ, GLB, DXF, SVG), perform mesh decimation/analysis, or launch/control the interactive CAD viewer.
 license: MIT
 metadata:
-  version: v1
+  version: v2
 ---
 
 # CAD Modeling & Scene Authoring Skill (`ai-toolkit`)
 
-This skill teaches agents how to design 3D parts, write parametric scenes, perform exact boolean operations, analyze meshes for 3D printing, and use the CLI tools (`cad-view`, `cad-save`, `cad-bridge`) provided by `sanchousf-ai-toolkit-cad` / `sanchousf-ai-toolkit`.
+This skill teaches agents how to design 3D parts, write parametric scenes, perform exact boolean operations, analyze meshes for 3D printing, introspect APIs and schemas on demand, and operate the CLI tools (`cad`, `cad-view`, `cad-save`, `cad-check`, `cad-bridge`) provided by `sanchousf-ai-toolkit-cad` / `sanchousf-ai-toolkit`.
 
 ---
 
@@ -17,7 +17,7 @@ This skill teaches agents how to design 3D parts, write parametric scenes, perfo
 
 | Capability | Primary Class / Function | Module |
 | :--- | :--- | :--- |
-| **Standard 3D Primitives** | `BoxModel`, `CylinderModel`, `SphereModel`, `ConeModel`, `TorusModel`, `WedgeModel`, `RegularPrismModel`, `TextModel` | `cad.scene` or `cad.core.primitives` |
+| **Standard 3D Primitives** | `BoxModel`, `CylinderModel`, `SphereModel`, `ConeModel`, `TorusModel`, `WedgeModel`, `RegularPrismModel`, `TextModel`, `PolylineModel` | `cad.scene` or `cad.core.primitives` |
 | **2D Sketching** | `Sketch2D` (`rectangle`, `circle`, `polygon`, `fillet`, `chamfer`, `offset`, booleans) | `cad.scene` or `cad.core.modeling.sketch` |
 | **3D Modeling Operations** | `ExtrusionModel`, `RevolveModel`, `SweepModel`, `LoftModel` | `cad.scene` or `cad.core.modeling.operations` |
 | **Solid Modifiers & Patterns** | `linear_pattern`, `circular_pattern`, `mirror_object`, `align_objects` | `cad.scene` or `cad.core.modeling.modifiers` |
@@ -27,46 +27,160 @@ This skill teaches agents how to design 3D parts, write parametric scenes, perfo
 | **File Export** | `CADExporter.export(model, path, format="stl"\|"obj"\|"glb"...)` | `cad.core.io.exporter` |
 | **Mesh Simplification** | `MeshSimplifier` (PyVista VTK & Custom fallback) | `cad.core.modeling.remesh` |
 | **Printability Inspection** | `PrintabilityAnalyzer.analyze(mesh, max_overhang=45.0)` | `cad.core.analysis.printability` |
+| **Runtime Introspection** | `get_primitives_schema()`, `get_operations_schema()`, `get_schema_for_type()` | `cad.core.introspection` |
 
 ---
 
-## 🛠️ CLI Tools Cheat Sheet
+## 🛠️ CLI Tools & Introspection Cheat Sheet
 
-### 1. Interactive Viewer (`cad` or `cad-view`)
+### 1. Introspection & Template Generator (`cad info`, `cad schema`, `cad new-scene`)
+Discover API parameters, primitive capabilities, or scaffold starter scenes:
+```bash
+# List all 10 primitives and their required/optional parameters
+cad info --primitives
+
+# List all CAD modeling operations (Extrusion, Revolve, Loft, Sweep, CSG, SDF)
+cad info --operations
+
+# Dump full JSON schema & types for a specific primitive or operation
+cad schema BoxModel
+cad schema ExtrusionModel
+
+# Generate ready-to-run scene template (types: parametric, basic, assembly, sdf, sketch)
+cad new-scene --type parametric --output scenes/my_param_scene.py
+cad new-scene --type assembly --output scenes/my_assembly.py
+```
+
+### 2. Dedicated Headless Validator (`cad check` or `cad-check`)
+Verify scenes headlessly without opening any GUI window:
+```bash
+# Validate single scene file with machine-readable JSON output
+cad check scenes/parametric_demo.py --json
+
+# Validate with verbose step-by-step diagnostic tracing & call stacks
+cad check scenes/parametric_demo.py --debug
+
+# Validate all scenes in workspace with strict watertight/bed check
+cad check --all --strict
+
+# Test parameter overrides headlessly
+cad check scenes/parametric_demo.py --param "plate_length=120" --json
+```
+
+### 3. Interactive Viewer (`cad` or `cad-view`)
 Launch interactive Dear PyGui 3D CAD viewer:
 ```bash
 # Launch default viewer scanning current directory for scenes
 cad
 
 # Launch specific scene file
-cad -f path/to/my_scene.py
+cad -f scenes/my_scene.py
 
 # Launch directory with auto-refresh
-cad -d path/to/scenes/
+cad -d scenes/
+
+# Enable debug logging and full tracebacks on scene errors
+cad --debug
 
 # Force rendering mode (use --cpu for PRoot/Termux/software rendering without GPU)
 cad --opengl
 cad --cpu
 ```
 
-### 2. Headless Exporter (`cad-save`)
+### 4. Headless Exporter (`cad-save`)
 Generate 3D files headlessly from scenes without opening any GUI window:
 ```bash
 # Export active scene to binary STL
-cad-save -f path/to/my_scene.py -o output/model.stl
+cad-save -f scenes/my_scene.py -o output/model.stl --json
 
 # Export scene to GLB with high-resolution SDF meshing & progress bar
-cad-save -f path/to/my_scene.py -o output/model.glb --sdf-res 128 --progress
+cad-save -f scenes/my_scene.py -o output/model.glb --sdf-res 128 --progress
 
 # Export with automatic mesh decimation (simplification)
-cad-save -f path/to/my_scene.py -o output/model.stl --decimate-ratio 0.5
+cad-save -f scenes/my_scene.py -o output/model.stl --decimate-ratio 0.5
+
+# Enable debug mode to print full tracebacks if a scene crashes
+cad-save -f scenes/my_scene.py -o output/model.stl --debug
 ```
 
-### 3. Collab Bridge (`cad-bridge`)
-REST/WebSocket IPC bridge for programmatic control of a running viewer instance:
+### 5. Collab Bridge (`cad-bridge`)
+REST/WebSocket IPC bridge for programmatic inspection and control of a running viewer instance:
 ```bash
-cad-bridge --port 8765
+# Query active scene, selection, and viewport stats
+cad-bridge status --json
+
+# Inspect object hierarchy tree
+cad-bridge tree --json
+
+# Inspect primitives/operations schema via running viewer
+cad-bridge schema BoxModel
+
+# Check latest domain or runtime error
+cad-bridge last-error
+
+# Validate a scene change or transform before execution
+cad-bridge validate scenes/my_scene.py
 ```
+
+### 6. PEP 484/561 Type Stubs (`.pyi`) & Static Autocompletion
+The package is PEP 561 typed (`py.typed` marker and `.pyi` stubs across all modules). Scene authors and AI coding assistants have full typed access, parameter tooltips, and static validation for all primitives, CSG booleans, parametric sketches, assemblies, SDF meshing, and exporters:
+```python
+from cad.scene import BaseScene, BoxModel, CylinderModel, OriginMode, MeshObject
+from cad.core.modeling import Sketch2D, ExtrusionModel, Assembly, MateConstraint, MateType
+from cad.core.sdf import SDFModel, SDFUnion, SDFBlend
+from cad.core.io import CADExporter
+```
+
+---
+
+## 🏛️ Engine Lifecycle & Architectural Contracts
+
+When writing scenes that inherit from `BaseScene`, adhere to the 3 distinct engine execution phases:
+
+### Phase 1: Instantiation (`__init__`)
+- **Responsibility**: Initialize instance attributes, assign default parameter values, and evaluate the initial model (`self.model = self.construct_model()`).
+- **Contract**: **Never invoke Dear PyGui functions (`dpg.*`) during `__init__`**. Instantiation must remain purely headless, safe for batch validation, CLI inspection, and automated unit testing without a display context.
+
+### Phase 2: UI Setup (`setup_ui`)
+- **Responsibility**: Invoked exclusively by the interactive viewer (or simulated in `headless_ui` during `cad check`).
+- **Contract**:
+  - Always parent widgets under `parent_tag`.
+  - Use unique tags (e.g. prefixing with scene or part name) to avoid collisions when switching scenes.
+  - In widget callbacks, re-assign `self.model = self.construct_model()` and invoke `on_change_callback()` to signal the renderer to rebuild the GPU mesh buffers.
+
+### Phase 3: Model Evaluation (`construct_model` & `get_model`)
+- **Responsibility**: Pure function of the scene parameters that returns a watertight 3D entity (`MeshObject`, `ObjectGroup`, or `CSGNode`).
+- **Contract**:
+  - Must return a valid non-`None` object.
+  - Must handle parameter edge cases cleanly (e.g. clamp negative dimensions).
+
+---
+
+## 🌐 Coordinate Standards & Units
+
+| Property | Rule / Standard | Notes |
+| :--- | :--- | :--- |
+| **Units** | **Millimeters (mm)** | 1.0 unit = 1.0 mm across all primitives, sketches, and exports. |
+| **Axes Orientation** | **+Z is Up**, Right-handed | +X: Right, +Y: Forward/Depth, +Z: Elevation/Height. |
+| **OriginMode** | `OriginMode.GROUND` vs `CENTER` | `OriginMode.GROUND`: Z=0 is bottom plane (flush on print bed).<br>`OriginMode.CENTER`: Bounding box centered at (0, 0, 0). |
+| **Polygon Rotation** | Right-Hand Rule | Positive rotation angles rotate counter-clockwise around the positive axis. |
+
+---
+
+## ⚠️ Known Anti-Patterns & Pitfalls
+
+1. **Mutating `ObjectGroup.objects` during iteration**:
+   * *Anti-pattern*: Iterating over `group.objects` and appending or deleting children in place.
+   * *Fix*: Create a copy list `for obj in list(group.objects):` or instantiate a new `ObjectGroup`.
+2. **Hardcoded Global DPG Tags**:
+   * *Anti-pattern*: Using generic tags like `dpg.add_slider_float(tag="length")`. If another scene uses `"length"`, Dear PyGui will crash or duplicate tags.
+   * *Fix*: Prefix tags with scene stem or use `dpg.generate_uuid()`.
+3. **Non-Manifold / Coincident CSG Booleans**:
+   * *Anti-pattern*: Cutting a hole with a cylinder that has the exact same height and flush coplanar faces as the box. Coincident planar faces cause mathematical ambiguity in polygon clipping.
+   * *Fix*: Extend cutting cylinders slightly past both surfaces (e.g. `height = box_height + 2.0`, positioned at `z = -1.0`).
+4. **Zero-Thickness / Infinitesimal Geometry**:
+   * *Anti-pattern*: Extrusions with height <= 0 or sketch offsets that collapse geometry to zero area.
+   * *Fix*: Enforce minimum feature size: `height = max(0.1, requested_height)`.
 
 ---
 
@@ -106,8 +220,8 @@ from cad.scene import BoxModel, CylinderModel, OriginMode, CADExporter
 # Create main housing body
 body = BoxModel(length=50.0, width=50.0, height=30.0, origin_mode=OriginMode.CENTER)
 
-# Create bore hole cylinder along Z axis
-cutter = CylinderModel(radius=15.0, height=40.0, origin_mode=OriginMode.CENTER)
+# Create bore hole cylinder along Z axis (extended by 4mm to prevent coincident coplanar faces)
+cutter = CylinderModel(radius=15.0, height=34.0, origin_mode=OriginMode.CENTER)
 
 # Perform exact boolean subtraction
 result = body.difference(cutter)
@@ -116,8 +230,7 @@ result = body.difference(cutter)
 CADExporter.export(result, "bored_block.stl")
 ```
 
-### Recipe 3: Authoring an Interactive Scene for the Viewer
-Create a standalone scene script inheriting from `BaseScene` so the user can interactively tune parameters via Dear PyGui sliders:
+### Recipe 3: Parametric Scene for Interactive Viewer & Headless Validator
 ```python
 from __future__ import annotations
 from typing import Callable
@@ -133,6 +246,7 @@ class ParametricHousingScene(BaseScene):
         self.width = 40.0
         self.height = 25.0
         self.hole_radius = 8.0
+        # Phase 1: Pure headless initialization
         self.model: MeshObject = self.construct_model()
 
     def construct_model(self) -> MeshObject:
@@ -144,6 +258,7 @@ class ParametricHousingScene(BaseScene):
         return self.model
 
     def setup_ui(self, parent_tag: str, on_change_callback: Callable[[], None]) -> None:
+        # Phase 2: GUI widgets registered exclusively under parent_tag
         def on_param_change(sender, app_data):
             self.length = dpg.get_value("housing_len")
             self.width = dpg.get_value("housing_width")
@@ -165,14 +280,5 @@ class ParametricHousingScene(BaseScene):
 
 Read the corresponding reference files for exhaustive documentation:
 - [API Reference](./references/api_reference.md) — Comprehensive signatures, arguments, and return types for modeling primitives, operations, booleans, modifiers, constraints, and exporters.
-- [CLI Reference](./references/cli_reference.md) — Complete manual for `cad`, `cad-view`, `cad-save`, and `cad-bridge`.
+- [CLI Reference](./references/cli_reference.md) — Complete manual for `cad`, `cad-view`, `cad-save`, `cad-check`, and `cad-bridge`.
 - [Scene Authoring Guide](./references/scene_authoring_guide.md) — Standard protocols, Dear PyGui UI architecture, and dynamic rebuild triggers.
-
----
-
-## 📂 Executable Examples
-
-Refer to runnable scripts in the `examples/` folder:
-- [`examples/basic_parametric_bracket.py`](./examples/basic_parametric_bracket.py) — 2D sketch, extrusion, linear pattern, and STL export.
-- [`examples/assembly_with_mates.py`](./examples/assembly_with_mates.py) — Multi-part assembly using mate constraints.
-- [`examples/interactive_scene_template.py`](./examples/interactive_scene_template.py) — Interactive `BaseScene` template with Dear PyGui parameter sliders.

@@ -5,6 +5,7 @@ from anywhere on disk, and public CAD modeling primitives for scene authors.
 """
 
 from .base import BaseScene, EmptyScene, ErrorScene
+from .mock_ui import MockDearPyGui, UIControlRecord, headless_ui
 from .loader import (
     SceneEntry,
     SceneLoader,
@@ -20,7 +21,6 @@ try:
         ObjectGroup,
         ObjectsGroup,
         CADPart,
-        CADAssembly,
         OriginMode,
         CSGOperation,
     )
@@ -49,6 +49,8 @@ try:
         align_objects,
         FeatureTree,
         mesh_boolean,
+        Assembly,
+        CADAssembly,
     )
     from ..core.sdf import (
         SDFModel,
@@ -56,6 +58,12 @@ try:
         SDFOps,
     )
     from ..core.io import CADExporter
+    from ..core.introspection import (
+        get_primitives_schema,
+        get_operations_schema,
+        get_schema_for_type,
+        generate_scene_template,
+    )
 except (ImportError, ValueError):
     try:
         from core.geometry import (
@@ -63,7 +71,6 @@ except (ImportError, ValueError):
             ObjectGroup,
             ObjectsGroup,
             CADPart,
-            CADAssembly,
             OriginMode,
             CSGOperation,
         )
@@ -92,6 +99,8 @@ except (ImportError, ValueError):
             align_objects,
             FeatureTree,
             mesh_boolean,
+            Assembly,
+            CADAssembly,
         )
         from core.sdf import (
             SDFModel,
@@ -99,6 +108,12 @@ except (ImportError, ValueError):
             SDFOps,
         )
         from core.io import CADExporter
+        from core.introspection import (
+            get_primitives_schema,
+            get_operations_schema,
+            get_schema_for_type,
+            generate_scene_template,
+        )
     except ImportError:
         pass
 
@@ -106,17 +121,26 @@ __all__ = [
     "BaseScene",
     "EmptyScene",
     "ErrorScene",
+    "MockDearPyGui",
+    "UIControlRecord",
+    "headless_ui",
     "SceneEntry",
     "SceneLoader",
     "load_scene_from_file",
     "discover_scenes",
     "resolve_scene",
+    # Introspection
+    "get_primitives_schema",
+    "get_operations_schema",
+    "get_schema_for_type",
+    "generate_scene_template",
     # Modeling entities re-exported for scene authors
     "CADExporter",
     "MeshObject",
     "ObjectGroup",
     "ObjectsGroup",
     "CADPart",
+    "Assembly",
     "CADAssembly",
     "OriginMode",
     "CSGOperation",
