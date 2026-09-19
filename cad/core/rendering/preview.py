@@ -28,6 +28,7 @@ try:
         collect_leaf_mesh_objects,
         raycast_scene_geometry,
         raycast_camera_plane,
+        get_or_create_spatial_index,
     )
 except ImportError:
     from core.geometry.object import MeshObject, ObjectGroup
@@ -39,6 +40,7 @@ except ImportError:
         collect_leaf_mesh_objects,
         raycast_scene_geometry,
         raycast_camera_plane,
+        get_or_create_spatial_index,
     )
 
 
@@ -573,42 +575,16 @@ class PreviewRenderer:
             screen_x, screen_y, self.width, self.height, origin_x=0.0, origin_y=0.0
         )
 
-        # 2. Collect all selectable mesh objects in the hierarchy
-        leaf_objects = collect_leaf_mesh_objects(model)
-        if not leaf_objects:
+        # 2. Pick intersected objects using spatial index acceleration
+        index = get_or_create_spatial_index(model)
+        if index is None:
             self.deselect()
             return None
 
-        hits: List[Tuple[float, MeshObject, np.ndarray, Optional[MeshObject]]] = []
-
-        for child, M, parent_group in leaf_objects:
-            verts = child.get_vertices(M)
-            faces = child.get_faces()
-            if len(verts) == 0 or len(faces) == 0:
-                continue
-
-            # Quick AABB bounding box rejection
-            min_xyz = np.min(verts, axis=0)
-            max_xyz = np.max(verts, axis=0)
-            if not ray_aabb_intersection(ray_origin, ray_dir, min_xyz, max_xyz, padding=1.0):
-                continue
-
-            # Vectorized Möller-Trumbore ray-triangle test
-            v0 = verts[faces[:, 0]]
-            v1 = verts[faces[:, 1]]
-            v2 = verts[faces[:, 2]]
-
-            hit_distances = ray_triangles_intersection(ray_origin, ray_dir, v0, v1, v2)
-            if len(hit_distances) > 0:
-                min_t = float(np.min(hit_distances))
-                hits.append((min_t, child, M, parent_group))
-
+        hits = index.pick_all(ray_origin, ray_dir)
         if not hits:
             self.deselect()
             return None
-
-        # Sort hits by ascending distance along ray
-        hits.sort(key=lambda h: h[0])
 
         # Deduplicate hits by object preserving first occurrence
         unique_hits: List[Tuple[float, MeshObject, np.ndarray, Optional[MeshObject]]] = []

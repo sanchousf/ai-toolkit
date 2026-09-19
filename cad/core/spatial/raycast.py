@@ -84,10 +84,67 @@ def ray_aabb_intersection(
     return t_exit >= max(0.0, t_enter)
 
 
+def ray_aabb_dist(
+    ray_origin: np.ndarray,
+    inv_dir: np.ndarray,
+    min_xyz: np.ndarray,
+    max_xyz: np.ndarray,
+    padding: float = 0.5,
+) -> float:
+    """
+    Robust slab test for a single AABB against a ray with precomputed inverse direction (1.0 / ray_dir).
+    Returns entry distance t_enter (>= 0.0) if intersected, or inf if missed.
+    """
+    t0 = ((min_xyz - padding) - ray_origin) * inv_dir
+    t1 = ((max_xyz + padding) - ray_origin) * inv_dir
+    tmin = np.minimum(t0, t1)
+    tmax = np.maximum(t0, t1)
+    t_enter = max(0.0, float(np.max(tmin)))
+    t_exit = float(np.min(tmax))
+    if t_exit >= t_enter:
+        return t_enter
+    return float("inf")
+
+
+def ray_aabbs_intersection(
+    ray_origin: np.ndarray,
+    ray_dir: np.ndarray,
+    mins: np.ndarray,
+    maxs: np.ndarray,
+    padding: float = 0.5,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    Vectorized slab test across N bounding boxes in a single SIMD operation.
+
+    Args:
+        ray_origin: (3,) float32 world ray origin
+        ray_dir: (3,) float32 world ray direction
+        mins: (N, 3) float32 bounding box minimums
+        maxs: (N, 3) float32 bounding box maximums
+        padding: padding around bounding boxes
+
+    Returns:
+        (hit_mask, t_enter): boolean mask of hits (N,) and entry distances (N,)
+    """
+    N = len(mins)
+    if N == 0:
+        return np.empty(0, dtype=bool), np.empty(0, dtype=np.float32)
+    safe_dir = np.where(np.abs(ray_dir) < 1e-8, np.sign(ray_dir + 1e-15) * 1e-8, ray_dir)
+    inv_d = 1.0 / safe_dir
+    t0 = ((mins - padding) - ray_origin) * inv_d
+    t1 = ((maxs + padding) - ray_origin) * inv_d
+    tmin = np.minimum(t0, t1)
+    tmax = np.maximum(t0, t1)
+    t_enter = np.maximum(0.0, np.max(tmin, axis=1))
+    t_exit = np.min(tmax, axis=1)
+    hit_mask = t_exit >= t_enter
+    return hit_mask, t_enter
+
+
 def collect_leaf_mesh_objects(
     node: MeshObject,
     parent_transform: Optional[np.ndarray] = None,
-    parent_group: Optional[MeshObject] = None
+    parent_group: Optional[MeshObject] = None,
 ) -> List[Tuple[MeshObject, np.ndarray, Optional[MeshObject]]]:
     """
     Recursively collect all selectable MeshObjects with their cumulative parent transform matrix.
@@ -102,8 +159,16 @@ def collect_leaf_mesh_objects(
     if node is None:
         return results
 
-    # If node is an SDFGroup or procedural model, ensure its mesh is generated
-    if hasattr(node, "construct_mesh") and (getattr(node, "_vertices", None) is None or not getattr(node, "_mesh_cached", False)):
+    has_children = isinstance(node, ObjectGroup) or (
+        hasattr(node, "children") and len(getattr(node, "children", [])) > 0
+    )
+
+    # If node is an SDFGroup or procedural model without children, ensure its mesh is generated
+    if (
+        not has_children
+        and hasattr(node, "construct_mesh")
+        and (getattr(node, "_vertices", None) is None or not getattr(node, "_mesh_cached", False))
+    ):
         try:
             node.construct_mesh()
         except Exception:
@@ -137,6 +202,347 @@ def collect_leaf_mesh_objects(
     return results
 
 
+class BVHNode:
+    """Node in a Bounding Volume Hierarchy (BVH)."""
+    __slots__ = ("min_xyz", "max_xyz", "left", "right", "indices")
+
+    def __init__(
+        self,
+        min_xyz: np.ndarray,
+        max_xyz: np.ndarray,
+        left: Optional[BVHNode] = None,
+        right: Optional[BVHNode] = None,
+        indices: Optional[np.ndarray] = None,
+    ):
+        self.min_xyz = min_xyz
+        self.max_xyz = max_xyz
+        self.left = left
+        self.right = right
+        self.indices = indices
+
+    @property
+    def is_leaf(self) -> bool:
+        return self.indices is not None
+
+
+class BVHTree:
+    """
+    Bounding Volume Hierarchy spatial acceleration tree for 3D bounding boxes.
+    Provides O(log N) hierarchical pruning, ray candidate traversal, and AABB range queries.
+    """
+
+    def __init__(
+        self,
+        root: Optional[BVHNode] = None,
+        count: int = 0,
+        mins: Optional[np.ndarray] = None,
+        maxs: Optional[np.ndarray] = None,
+    ):
+        self.root = root
+        self.count = count
+        self.mins = mins
+        self.maxs = maxs
+
+    @classmethod
+    def build(
+        cls,
+        mins: np.ndarray,
+        maxs: np.ndarray,
+        indices: Optional[np.ndarray] = None,
+        max_leaf_size: int = 8,
+    ) -> BVHTree:
+        """
+        Build a balanced BVH tree over N bounding boxes using spatial median splitting along the longest axis.
+        """
+        N = len(mins)
+        if N == 0:
+            return cls(root=None, count=0)
+        if indices is None:
+            indices = np.arange(N, dtype=np.int32)
+        root = cls._build_node(indices, mins, maxs, max_leaf_size)
+        return cls(root=root, count=N, mins=mins, maxs=maxs)
+
+    @classmethod
+    def _build_node(
+        cls,
+        indices: np.ndarray,
+        mins: np.ndarray,
+        maxs: np.ndarray,
+        max_leaf_size: int,
+    ) -> BVHNode:
+        box_min = np.min(mins[indices], axis=0)
+        box_max = np.max(maxs[indices], axis=0)
+        if len(indices) <= max_leaf_size:
+            return BVHNode(box_min, box_max, indices=indices)
+
+        extent = box_max - box_min
+        axis = int(np.argmax(extent))
+        centers = 0.5 * (mins[indices, axis] + maxs[indices, axis])
+        mid = float(np.median(centers))
+        left_mask = centers <= mid
+        if np.all(left_mask) or not np.any(left_mask):
+            k = len(indices) // 2
+            left_idx = indices[:k]
+            right_idx = indices[k:]
+        else:
+            left_idx = indices[left_mask]
+            right_idx = indices[~left_mask]
+
+        left_node = cls._build_node(left_idx, mins, maxs, max_leaf_size)
+        right_node = cls._build_node(right_idx, mins, maxs, max_leaf_size)
+        return BVHNode(box_min, box_max, left=left_node, right=right_node)
+
+    def query_aabb(self, query_min: np.ndarray, query_max: np.ndarray) -> List[int]:
+        """Find all leaf box indices intersecting an AABB."""
+        if self.root is None:
+            return []
+        hits: List[int] = []
+        stack = [self.root]
+        while stack:
+            node = stack.pop()
+            if np.any(node.min_xyz > query_max) or np.any(node.max_xyz < query_min):
+                continue
+            if node.indices is not None:
+                if self.mins is not None and self.maxs is not None:
+                    for idx in node.indices:
+                        if not (np.any(self.mins[idx] > query_max) or np.any(self.maxs[idx] < query_min)):
+                            hits.append(int(idx))
+                else:
+                    hits.extend(node.indices.tolist())
+            else:
+                if node.left is not None:
+                    stack.append(node.left)
+                if node.right is not None:
+                    stack.append(node.right)
+        return hits
+
+    def raycast_candidates(
+        self,
+        ray_origin: np.ndarray,
+        ray_dir: np.ndarray,
+        max_t: float = 1e6,
+        padding: float = 0.5,
+    ) -> List[Tuple[float, int]]:
+        """
+        Traverse the BVH hierarchy and return all leaf box indices intersecting the ray,
+        paired with entry distance: (t_enter, leaf_index).
+        """
+        if self.root is None:
+            return []
+        safe_dir = np.where(np.abs(ray_dir) < 1e-8, np.sign(ray_dir + 1e-15) * 1e-8, ray_dir)
+        inv_dir = 1.0 / safe_dir
+        hits: List[Tuple[float, int]] = []
+        stack = [self.root]
+        while stack:
+            node = stack.pop()
+            d = ray_aabb_dist(ray_origin, inv_dir, node.min_xyz, node.max_xyz, padding=padding)
+            if d > max_t:
+                continue
+            if node.indices is not None:
+                for idx in node.indices:
+                    hits.append((d, int(idx)))
+            else:
+                d_l = (
+                    ray_aabb_dist(ray_origin, inv_dir, node.left.min_xyz, node.left.max_xyz, padding=padding)
+                    if node.left
+                    else float("inf")
+                )
+                d_r = (
+                    ray_aabb_dist(ray_origin, inv_dir, node.right.min_xyz, node.right.max_xyz, padding=padding)
+                    if node.right
+                    else float("inf")
+                )
+                if d_l < d_r:
+                    if d_r <= max_t:
+                        stack.append(node.right)
+                    if d_l <= max_t:
+                        stack.append(node.left)
+                else:
+                    if d_l <= max_t:
+                        stack.append(node.left)
+                    if d_r <= max_t:
+                        stack.append(node.right)
+        return hits
+
+
+class SceneSpatialIndex:
+    """
+    Spatial acceleration index for hierarchical CAD models.
+    Pre-computes world-space bounding boxes, constructs a Bounding Volume Hierarchy (BVH),
+    pre-caches transformed triangle vertices, and provides sub-millisecond ray queries.
+    """
+
+    def __init__(
+        self,
+        model_id: int,
+        structure_version: int,
+        transform_version: int,
+        leaf_entries: List[Tuple[MeshObject, np.ndarray, Optional[MeshObject], np.ndarray, np.ndarray, np.ndarray]],
+        all_mins: np.ndarray,
+        all_maxs: np.ndarray,
+        bvh: BVHTree,
+    ):
+        self.model_id = model_id
+        self.structure_version = structure_version
+        self.transform_version = transform_version
+        self.leaf_entries = leaf_entries
+        self.all_mins = all_mins
+        self.all_maxs = all_maxs
+        self.bvh = bvh
+
+    @property
+    def leaf_count(self) -> int:
+        return len(self.leaf_entries)
+
+    def is_valid(self, model: Any) -> bool:
+        """Check if this spatial index matches current scene structure and transform versions."""
+        if model is None or id(model) != self.model_id:
+            return False
+        curr_struct = getattr(ObjectGroup, "_global_structure_version", 0)
+        curr_xform = getattr(MeshObject, "_global_transform_version", 0)
+        return self.structure_version == curr_struct and self.transform_version == curr_xform
+
+    @classmethod
+    def build(cls, model: Any) -> SceneSpatialIndex:
+        """Construct a SceneSpatialIndex for a CAD model hierarchy."""
+        leaves = collect_leaf_mesh_objects(model)
+        leaf_entries = []
+        mins_list = []
+        maxs_list = []
+
+        for child, M, parent_group in leaves:
+            verts = child.get_vertices(M)
+            faces = child.get_faces()
+            if len(verts) == 0 or len(faces) == 0:
+                continue
+            min_xyz = np.min(verts, axis=0)
+            max_xyz = np.max(verts, axis=0)
+            v0 = verts[faces[:, 0]]
+            v1 = verts[faces[:, 1]]
+            v2 = verts[faces[:, 2]]
+            mins_list.append(min_xyz)
+            maxs_list.append(max_xyz)
+            leaf_entries.append((child, M, parent_group, v0, v1, v2))
+
+        if leaf_entries:
+            all_mins = np.array(mins_list, dtype=np.float32)
+            all_maxs = np.array(maxs_list, dtype=np.float32)
+            bvh = BVHTree.build(all_mins, all_maxs, max_leaf_size=8)
+        else:
+            all_mins = np.empty((0, 3), dtype=np.float32)
+            all_maxs = np.empty((0, 3), dtype=np.float32)
+            bvh = BVHTree(root=None, count=0)
+
+        struct_ver = getattr(ObjectGroup, "_global_structure_version", 0)
+        xform_ver = getattr(MeshObject, "_global_transform_version", 0)
+        return cls(
+            model_id=id(model),
+            structure_version=struct_ver,
+            transform_version=xform_ver,
+            leaf_entries=leaf_entries,
+            all_mins=all_mins,
+            all_maxs=all_maxs,
+            bvh=bvh,
+        )
+
+    def raycast(
+        self,
+        ray_origin: np.ndarray,
+        ray_dir: np.ndarray,
+        min_t: float = 1e-3,
+        max_t: float = 1e6,
+    ) -> Optional[Tuple[float, np.ndarray, MeshObject]]:
+        """
+        Accelerated raycast returning the closest intersected mesh object, or None.
+        """
+        if len(self.leaf_entries) == 0:
+            return None
+
+        # Vectorized multi-AABB test for rapid candidate identification
+        hit_mask, t_enter = ray_aabbs_intersection(ray_origin, ray_dir, self.all_mins, self.all_maxs, padding=0.5)
+        candidates = np.where(hit_mask & (t_enter <= max_t))[0]
+        if len(candidates) == 0:
+            return None
+
+        # Sort candidate boxes front-to-back by ray entry distance
+        order = candidates[np.argsort(t_enter[candidates])]
+        best_t = max_t
+        best_obj: Optional[MeshObject] = None
+
+        for idx in order:
+            if t_enter[idx] >= best_t:
+                break
+            child, M, parent_group, v0, v1, v2 = self.leaf_entries[idx]
+            if len(v0) == 0:
+                continue
+            hits = ray_triangles_intersection(ray_origin, ray_dir, v0, v1, v2)
+            valid = (hits >= min_t) & (hits < best_t)
+            if np.any(valid):
+                m = float(np.min(hits[valid]))
+                if m < best_t:
+                    best_t = m
+                    best_obj = child
+
+        if best_t < max_t and best_obj is not None:
+            hit_pt = ray_origin + best_t * ray_dir
+            return best_t, hit_pt.astype(np.float32), best_obj
+        return None
+
+    def pick_all(
+        self,
+        ray_origin: np.ndarray,
+        ray_dir: np.ndarray,
+        min_t: float = 1e-3,
+        max_t: float = 1e6,
+    ) -> List[Tuple[float, MeshObject, np.ndarray, Optional[MeshObject]]]:
+        """
+        Pick all objects intersected by a ray, sorted by ascending distance.
+        Guarantees returned hit distances are finite (hit_distance < inf).
+        """
+        if len(self.leaf_entries) == 0:
+            return []
+
+        hit_mask, t_enter = ray_aabbs_intersection(ray_origin, ray_dir, self.all_mins, self.all_maxs, padding=0.5)
+        candidates = np.where(hit_mask & (t_enter <= max_t))[0]
+        if len(candidates) == 0:
+            return []
+
+        hits: List[Tuple[float, MeshObject, np.ndarray, Optional[MeshObject]]] = []
+        for idx in candidates:
+            child, M, parent_group, v0, v1, v2 = self.leaf_entries[idx]
+            if len(v0) == 0:
+                continue
+            tri_hits = ray_triangles_intersection(ray_origin, ray_dir, v0, v1, v2)
+            valid = (tri_hits >= min_t) & (tri_hits <= max_t)
+            if np.any(valid):
+                min_dist = float(np.min(tri_hits[valid]))
+                if min_dist < float("inf"):
+                    hits.append((min_dist, child, M, parent_group))
+
+        hits.sort(key=lambda h: h[0])
+        return hits
+
+    def query_aabb(self, query_min: np.ndarray, query_max: np.ndarray) -> List[Tuple[MeshObject, np.ndarray, Optional[MeshObject]]]:
+        """Find all leaf objects intersecting a query AABB using the BVH tree."""
+        indices = self.bvh.query_aabb(query_min, query_max)
+        return [(self.leaf_entries[i][0], self.leaf_entries[i][1], self.leaf_entries[i][2]) for i in indices]
+
+
+def get_or_create_spatial_index(model: Optional[Any]) -> Optional[SceneSpatialIndex]:
+    """Retrieve or build a cached SceneSpatialIndex for the given model hierarchy."""
+    if model is None:
+        return None
+    cached = getattr(model, "_spatial_index", None)
+    if isinstance(cached, SceneSpatialIndex) and cached.is_valid(model):
+        return cached
+    idx = SceneSpatialIndex.build(model)
+    try:
+        setattr(model, "_spatial_index", idx)
+    except Exception:
+        pass
+    return idx
+
+
 def raycast_scene_geometry(
     ray_origin: np.ndarray,
     ray_dir: np.ndarray,
@@ -145,7 +551,7 @@ def raycast_scene_geometry(
     max_t: float = 1e6
 ) -> Optional[Tuple[float, np.ndarray, MeshObject]]:
     """
-    Raycast against all leaf mesh geometry in a model hierarchy.
+    Raycast against all leaf mesh geometry in a model hierarchy using spatial acceleration.
     
     Args:
         ray_origin: (3,) float32 world ray origin
@@ -160,44 +566,9 @@ def raycast_scene_geometry(
     if model is None:
         return None
 
-    leaf_objects = collect_leaf_mesh_objects(model)
-    if not leaf_objects:
-        return None
-
-    best_t: float = float("inf")
-    best_obj: Optional[MeshObject] = None
-
-    for child, M, _ in leaf_objects:
-        verts = child.get_vertices(M)
-        faces = child.get_faces()
-        if len(verts) == 0 or len(faces) == 0:
-            continue
-
-        # Quick AABB bounding box rejection
-        min_xyz = np.min(verts, axis=0)
-        max_xyz = np.max(verts, axis=0)
-        if not ray_aabb_intersection(ray_origin, ray_dir, min_xyz, max_xyz, padding=0.5):
-            continue
-
-        v0 = verts[faces[:, 0]]
-        v1 = verts[faces[:, 1]]
-        v2 = verts[faces[:, 2]]
-
-        hit_distances = ray_triangles_intersection(ray_origin, ray_dir, v0, v1, v2)
-        if len(hit_distances) == 0:
-            continue
-
-        valid = (hit_distances >= min_t) & (hit_distances <= max_t)
-        if np.any(valid):
-            min_dist = float(np.min(hit_distances[valid]))
-            if min_dist < best_t:
-                best_t = min_dist
-                best_obj = child
-
-    if best_t < float("inf") and best_obj is not None:
-        hit_pt = ray_origin + best_t * ray_dir
-        return best_t, hit_pt.astype(np.float32), best_obj
-
+    index = get_or_create_spatial_index(model)
+    if index is not None:
+        return index.raycast(ray_origin, ray_dir, min_t=min_t, max_t=max_t)
     return None
 
 

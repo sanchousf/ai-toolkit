@@ -43,6 +43,12 @@ from core.geometry.object import MeshObject, ObjectGroup, CADPart, CADAssembly
 from core.spatial.raycast import (
     ray_triangles_intersection,
     ray_aabb_intersection,
+    ray_aabb_dist,
+    ray_aabbs_intersection,
+    BVHNode,
+    BVHTree,
+    SceneSpatialIndex,
+    get_or_create_spatial_index,
     collect_leaf_mesh_objects,
     raycast_scene_geometry,
     raycast_camera_plane,
@@ -1019,4 +1025,238 @@ class TestCADPartAndAssembly:
         # 4. construct_mesh with simplify=True
         part.construct_mesh(simplify=True, resolution=10)
         assert part.vertex_count >= 0
+
+
+# ==============================================================================
+# 17. Tests for Bounding Volume Hierarchy (BVH) & Spatial Acceleration Index
+# ==============================================================================
+
+class TestBVHAndSpatialAcceleration:
+    """Tests for BVHNode, BVHTree, SceneSpatialIndex, slab tests, and container safety."""
+
+    def test_ray_aabb_dist(self):
+        """Verify robust ray-AABB distance calculation across various ray orientations."""
+        min_b = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+        max_b = np.array([10.0, 10.0, 10.0], dtype=np.float32)
+
+        # 1. Ray through center along -Z
+        orig = np.array([5.0, 5.0, 50.0], dtype=np.float32)
+        dir3 = np.array([0.0, 0.0, -1.0], dtype=np.float32)
+        inv_d = 1.0 / np.where(np.abs(dir3) < 1e-8, 1e-8, dir3)
+        dist = ray_aabb_dist(orig, inv_d, min_b, max_b, padding=0.5)
+        # max_z + padding = 10.5, orig_z = 50.0, expected dist = 39.5
+        assert np.isclose(dist, 39.5, atol=1e-3)
+
+        # 2. Ray pointing away from box
+        dir_away = np.array([0.0, 0.0, 1.0], dtype=np.float32)
+        inv_away = 1.0 / np.where(np.abs(dir_away) < 1e-8, 1e-8, dir_away)
+        dist_miss = ray_aabb_dist(orig, inv_away, min_b, max_b, padding=0.5)
+        assert np.isinf(dist_miss)
+
+        # 3. Ray parallel to an axis but outside the box slab
+        orig_outside = np.array([50.0, 5.0, 50.0], dtype=np.float32)
+        dist_parallel_miss = ray_aabb_dist(orig_outside, inv_d, min_b, max_b, padding=0.5)
+        assert np.isinf(dist_parallel_miss)
+
+    def test_ray_aabbs_intersection_vectorized(self):
+        """Verify vectorized multi-AABB slab test for empty and populated arrays."""
+        # Empty inputs
+        hit_empty, t_empty = ray_aabbs_intersection(
+            np.zeros(3, dtype=np.float32),
+            np.array([0.0, 0.0, 1.0], dtype=np.float32),
+            np.empty((0, 3), dtype=np.float32),
+            np.empty((0, 3), dtype=np.float32),
+        )
+        assert len(hit_empty) == 0
+        assert len(t_empty) == 0
+
+        # 3 boxes along Z axis
+        mins = np.array([
+            [-5.0, -5.0, 10.0],
+            [-5.0, -5.0, 50.0],
+            [100.0, 100.0, 10.0],  # Way off to the side
+        ], dtype=np.float32)
+        maxs = mins + 10.0
+
+        ray_orig = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+        ray_dir = np.array([0.0, 0.0, 1.0], dtype=np.float32)
+
+        hit_mask, t_enter = ray_aabbs_intersection(ray_orig, ray_dir, mins, maxs, padding=0.5)
+        assert hit_mask[0] == True
+        assert hit_mask[1] == True
+        assert hit_mask[2] == False
+        assert t_enter[0] < t_enter[1]
+
+    def test_bvh_tree_build_and_queries(self):
+        """Verify BVHTree construction, median splitting, AABB query, and candidate raycast."""
+        # Empty tree
+        empty_tree = BVHTree.build(np.empty((0, 3), dtype=np.float32), np.empty((0, 3), dtype=np.float32))
+        assert empty_tree.count == 0
+        assert empty_tree.root is None
+        assert empty_tree.query_aabb(np.zeros(3), np.ones(3)) == []
+        assert empty_tree.raycast_candidates(np.zeros(3), np.ones(3)) == []
+
+        # Populate 20 boxes spread along X axis
+        N = 20
+        mins = np.array([[i * 10.0, 0.0, 0.0] for i in range(N)], dtype=np.float32)
+        maxs = mins + np.array([5.0, 5.0, 5.0], dtype=np.float32)
+
+        tree = BVHTree.build(mins, maxs, max_leaf_size=4)
+        assert tree.count == N
+        assert tree.root is not None
+        assert not tree.root.is_leaf
+        assert tree.root.left is not None
+        assert tree.root.right is not None
+
+        # Query AABB spanning boxes 2 to 5 (x from 18 to 52)
+        query_min = np.array([18.0, -1.0, -1.0], dtype=np.float32)
+        query_max = np.array([52.0, 10.0, 10.0], dtype=np.float32)
+        hit_indices = tree.query_aabb(query_min, query_max)
+        assert 2 in hit_indices
+        assert 3 in hit_indices
+        assert 4 in hit_indices
+        assert 5 in hit_indices
+        assert 0 not in hit_indices
+        assert 19 not in hit_indices
+
+        # Raycast candidates: shoot ray along X axis through all boxes
+        ray_orig = np.array([-10.0, 2.5, 2.5], dtype=np.float32)
+        ray_dir = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+        candidates = tree.raycast_candidates(ray_orig, ray_dir, max_t=100.0)
+        assert len(candidates) > 0
+        cand_indices = [c[1] for c in candidates]
+        assert 0 in cand_indices
+        assert 1 in cand_indices
+
+    def test_scene_spatial_index_lifecycle_and_invalidation(self):
+        """Verify SceneSpatialIndex build, validity checks, and version invalidation."""
+        from core.primitives.primitives import BoxModel
+        from core.geometry.object import ObjectGroup, MeshObject
+
+        # Empty group
+        empty_grp = ObjectGroup("EmptyGrp")
+        idx_empty = SceneSpatialIndex.build(empty_grp)
+        assert idx_empty.leaf_count == 0
+        assert idx_empty.raycast(np.zeros(3), np.array([0.0, 0.0, 1.0])) is None
+        assert idx_empty.pick_all(np.zeros(3), np.array([0.0, 0.0, 1.0])) == []
+
+        # Model with 2 boxes
+        b1 = BoxModel(10.0, 10.0, 10.0, name="Box1")
+        b2 = BoxModel(10.0, 10.0, 10.0, name="Box2")
+        b2.translate(0.0, 0.0, 40.0)
+        grp = ObjectGroup("TestGrp", objects=[b1, b2])
+
+        idx = SceneSpatialIndex.build(grp)
+        assert idx.leaf_count == 2
+        assert idx.is_valid(grp)
+        assert not idx.is_valid(None)
+        assert not idx.is_valid(b1)
+
+        # Invalidate via structure version bump
+        prev_struct_ver = ObjectGroup._global_structure_version
+        ObjectGroup._global_structure_version += 1
+        try:
+            assert not idx.is_valid(grp)
+        finally:
+            ObjectGroup._global_structure_version = prev_struct_ver
+
+        # Invalidate via transform cache bump on child
+        prev_xform_ver = MeshObject._global_transform_version
+        b1.invalidate_transform_cache()
+        assert MeshObject._global_transform_version > prev_xform_ver
+        assert not idx.is_valid(grp)
+
+        # get_or_create_spatial_index caching
+        assert get_or_create_spatial_index(None) is None
+        cached_idx = get_or_create_spatial_index(grp)
+        assert cached_idx is not None
+        # Subsequent call retrieves the same valid cached instance
+        assert get_or_create_spatial_index(grp) is cached_idx
+
+    def test_spatial_index_raycast_and_pick_all(self):
+        """Verify raycast closest-hit and pick_all sorting with SceneSpatialIndex."""
+        from core.primitives.primitives import BoxModel
+        from core.geometry.object import ObjectGroup
+
+        # Box A at z in [10, 20], Box B at z in [40, 50]
+        box_a = BoxModel(10.0, 10.0, 10.0, name="BoxA")
+        box_a.translate(0.0, 0.0, 15.0)  # centered at z=15 -> z in [10, 20]
+        box_b = BoxModel(10.0, 10.0, 10.0, name="BoxB")
+        box_b.translate(0.0, 0.0, 45.0)  # centered at z=45 -> z in [40, 50]
+        grp = ObjectGroup("TwoBoxes", objects=[box_a, box_b])
+
+        idx = SceneSpatialIndex.build(grp)
+
+        # Ray from origin (0, 0, 0) pointing towards +Z: intersects Box A first, then Box B
+        ray_orig = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+        ray_dir = np.array([0.0, 0.0, 1.0], dtype=np.float32)
+
+        hit = idx.raycast(ray_orig, ray_dir)
+        assert hit is not None
+        hit_dist, hit_pt, hit_obj = hit
+        assert hit_obj is box_a
+        assert np.isclose(hit_dist, 15.0, atol=0.5)
+
+        # pick_all returns both Box A and Box B in ascending distance order
+        all_hits = idx.pick_all(ray_orig, ray_dir)
+        assert len(all_hits) == 2
+        assert all_hits[0][1] is box_a
+        assert all_hits[1][1] is box_b
+        assert all_hits[0][0] < all_hits[1][0]
+        assert all_hits[0][0] < float("inf")
+        assert all_hits[1][0] < float("inf")
+
+        # Raycast via top-level function raycast_scene_geometry
+        geom_hit = raycast_scene_geometry(ray_orig, ray_dir, grp)
+        assert geom_hit is not None
+        assert geom_hit[2] is box_a
+
+        # Ray pointing away returns None
+        assert idx.raycast(ray_orig, -ray_dir) is None
+        assert idx.pick_all(ray_orig, -ray_dir) == []
+        assert raycast_scene_geometry(ray_orig, -ray_dir, grp) is None
+
+        # Query AABB
+        q_objs = idx.query_aabb(np.array([-10.0, -10.0, 5.0]), np.array([10.0, 10.0, 25.0]))
+        assert len(q_objs) == 1
+        assert q_objs[0][0] is box_a
+
+    def test_collect_leaf_mesh_objects_skips_group_meshing(self):
+        """Verify collect_leaf_mesh_objects does NOT invoke construct_mesh on containers with children."""
+        from core.geometry.object import ObjectGroup, MeshObject
+
+        # Container group with construct_mesh mocked to fail if called
+        grp = ObjectGroup("ContainerGroup")
+        called_container = False
+
+        def container_construct_mesh(*args, **kwargs):
+            nonlocal called_container
+            called_container = True
+            raise AssertionError("Container construct_mesh should never be called!")
+
+        grp.construct_mesh = container_construct_mesh
+
+        # Add a leaf child that does need mesh construction
+        leaf = MeshObject(name="LeafChild")
+        called_leaf = False
+
+        def leaf_construct_mesh(*args, **kwargs):
+            nonlocal called_leaf
+            called_leaf = True
+            leaf._vertices = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype=np.float32)
+            leaf._faces = np.array([[0, 1, 2]], dtype=np.int32)
+            leaf._mesh_cached = True
+
+        leaf.construct_mesh = leaf_construct_mesh
+        grp.add(leaf)
+
+        leaves = collect_leaf_mesh_objects(grp)
+        assert not called_container, "ObjectGroup construct_mesh was unexpectedly called!"
+        assert called_leaf, "Leaf construct_mesh should have been called!"
+        assert len(leaves) == 1
+        assert leaves[0][0] is leaf
+
+        # Verify ObjectGroup.construct_mesh default override is a safe no-op
+        default_grp = ObjectGroup("DefaultGroup")
+        default_grp.construct_mesh(resolution=32, simplify=True)  # must not raise
 

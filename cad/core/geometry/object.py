@@ -40,6 +40,8 @@ class MeshObject(ABC):
     and mesh caching.
     """
 
+    _global_transform_version: int = 0
+
     def __init__(
         self,
         name: str = "MeshObject",
@@ -565,6 +567,7 @@ class MeshObject(ABC):
         Invalidate spatial transform caches (world vertices, normals, bounding box)
         without destroying local canonical geometry cache (_mesh_cached).
         """
+        MeshObject._global_transform_version = (MeshObject._global_transform_version + 1) & 0x7FFFFFFF
         p = getattr(self, "_parent", None)
         if p is not None:
             p.invalidate_transform_cache()
@@ -1027,6 +1030,18 @@ class ObjectGroup(MeshObject):
         """Recompute normals for all child objects."""
         for child in self.children:
             child.recompute_normals()
+
+    def construct_mesh(
+        self,
+        resolution: Optional[Union[int, Tuple[int, int, int]]] = None,
+        simplify: bool = True,
+        simplifier: Optional[Any] = None,
+    ) -> None:
+        """
+        ObjectGroup container meshes are dynamically aggregated from its child objects.
+        Explicitly no-op to prevent running expensive marching-cubes meshing on composite containers.
+        """
+        pass
 
     # ---------------- Signed Distance Function (SDF) Union ----------------
 
