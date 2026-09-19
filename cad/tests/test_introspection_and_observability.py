@@ -621,3 +621,31 @@ class TestSkillInstaller:
         installed = tmp_path / ".claude" / "skills" / "test-cad"
         assert installed.exists(), f"Expected install at {installed}"
         assert (installed / "SKILL.md").exists()
+
+    def test_skills_installer_cli_version_flag(self, capsys):
+        """python -m cad.skills -v prints the installer version."""
+        try:
+            from cad.skills.install import main as install_main
+            from cad import __version__
+        except (ImportError, ModuleNotFoundError):
+            from skills.install import main as install_main
+            from __init__ import __version__
+
+        with pytest.raises(SystemExit) as exc_info:
+            install_main(["-v"])
+        assert exc_info.value.code == 0
+        out = capsys.readouterr().out
+        assert __version__ in out
+
+    def test_skills_installer_cli_list_agents(self, capsys):
+        """python -m cad.skills --list-agents prints supported agents."""
+        try:
+            from cad.skills.install import main as install_main
+        except (ImportError, ModuleNotFoundError):
+            from skills.install import main as install_main
+
+        install_main(["--list-agents"])
+        out = capsys.readouterr().out
+        assert "antigravity" in out
+        assert "claude" in out
+        assert "cursor" in out

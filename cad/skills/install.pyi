@@ -1,7 +1,7 @@
 """Type stubs for cad.skills.install."""
 
 from pathlib import Path
-from typing import Optional, Union, List, Dict, Tuple
+from typing import Optional, Union, List, Dict, Tuple, Sequence
 
 _AGENT_PATHS: Dict[str, Tuple[str, Optional[str]]]
 DEFAULT_AGENT: str
@@ -18,5 +18,5 @@ def install_skill(
     folder_name: str = ...,
 ) -> Path: ...
 
-def main() -> None: ...
+def main(args_list: Optional[Sequence[str]] = ...) -> None: ...
 

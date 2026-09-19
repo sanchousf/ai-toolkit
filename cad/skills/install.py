@@ -168,12 +168,25 @@ def install_skill(
     return target
 
 
-def main() -> None:
+def main(args_list: Optional[list[str]] = None) -> None:
     import argparse
+
+    try:
+        from cad import __version__
+    except (ImportError, ModuleNotFoundError):
+        try:
+            from __init__ import __version__
+        except (ImportError, ModuleNotFoundError):
+            __version__ = "0.3.2"
 
     parser = argparse.ArgumentParser(
         prog="python -m cad.skills.install",
         description="Install the bundled cad-tool agent skill.",
+    )
+    parser.add_argument(
+        "-v", "-V", "--version",
+        action="version",
+        version=f"cad-skill-installer {__version__}",
     )
     parser.add_argument(
         "destination",
@@ -208,7 +221,7 @@ def main() -> None:
         help="Print the list of supported agent names and exit.",
     )
 
-    args = parser.parse_args()
+    args = parser.parse_args(args_list)
 
     if args.list_agents:
         for name in list_agents():
