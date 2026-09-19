@@ -328,6 +328,28 @@ class MockDearPyGui:
             return self.controls[t].value
         return None
 
+    def get_item_user_data(self, tag: Union[str, int]) -> Any:
+        t = str(tag)
+        if t in self.controls:
+            return getattr(self.controls[t], "user_data", None)
+        return None
+
+    def set_item_user_data(self, tag: Union[str, int], user_data: Any) -> None:
+        t = str(tag)
+        if t in self.controls:
+            self.controls[t].user_data = user_data
+
+    def get_item_label(self, tag: Union[str, int]) -> str:
+        t = str(tag)
+        if t in self.controls:
+            return getattr(self.controls[t], "label", "")
+        return ""
+
+    def set_item_label(self, tag: Union[str, int], label: str) -> None:
+        t = str(tag)
+        if t in self.controls:
+            self.controls[t].label = label
+
     def does_item_exist(self, tag: Union[str, int]) -> bool:
         return True
 

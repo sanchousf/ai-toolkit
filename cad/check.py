@@ -211,6 +211,14 @@ def validate_scene(
                     scene.setup_ui(parent_tag="headless_root", on_change_callback=lambda: None)
                     scene._ui_controls = dict(mock_dpg.controls)
                     ui_eval_ok = True
+                    # 3. Apply parameter overrides if provided (within active headless_ui context)
+                    if params_override:
+                        for pk, pv in params_override.items():
+                            try:
+                                scene.set_param(pk, pv)
+                            except Exception as pe:
+                                warnings.append(f"Error applying param '{pk}={pv}': {pe}")
+
                     for tag, ctrl in mock_dpg.controls.items():
                         ui_controls_summary[ctrl.label or tag] = {
                             "type": ctrl.control_type,
@@ -219,14 +227,6 @@ def validate_scene(
                             "min": ctrl.min_value,
                             "max": ctrl.max_value,
                         }
-
-                    # 3. Apply parameter overrides if provided (within active headless_ui context)
-                    if params_override:
-                        for pk, pv in params_override.items():
-                            try:
-                                scene.set_param(pk, pv)
-                            except Exception as pe:
-                                warnings.append(f"Error applying param '{pk}={pv}': {pe}")
             except Exception as e:
                 loc = extract_location_from_exc(e)
                 cad_err = CADUIError(code=301, title="UI Setup Dry-Run Failed", message=str(e), location=loc, original_exc=e)
