@@ -20,6 +20,7 @@ class UIControlRecord:
     callback: Optional[Callable[..., Any]] = ...
     parent: Optional[str] = ...
     items: Optional[List[str]] = ...
+    user_data: Any = ...
 
 class MockItemContext(str):
     tag: str
@@ -41,6 +42,7 @@ class MockDearPyGui:
         callback: Optional[Callable[..., Any]] = ...,
         tag: Optional[Union[str, int]] = ...,
         parent: Optional[str] = ...,
+        user_data: Any = ...,
         **kwargs: Any,
     ) -> str: ...
     def add_slider_int(
@@ -52,6 +54,7 @@ class MockDearPyGui:
         callback: Optional[Callable[..., Any]] = ...,
         tag: Optional[Union[str, int]] = ...,
         parent: Optional[str] = ...,
+        user_data: Any = ...,
         **kwargs: Any,
     ) -> str: ...
     def add_checkbox(
@@ -61,6 +64,7 @@ class MockDearPyGui:
         callback: Optional[Callable[..., Any]] = ...,
         tag: Optional[Union[str, int]] = ...,
         parent: Optional[str] = ...,
+        user_data: Any = ...,
         **kwargs: Any,
     ) -> str: ...
     def add_combo(
@@ -71,6 +75,7 @@ class MockDearPyGui:
         callback: Optional[Callable[..., Any]] = ...,
         tag: Optional[Union[str, int]] = ...,
         parent: Optional[str] = ...,
+        user_data: Any = ...,
         **kwargs: Any,
     ) -> str: ...
     def add_input_float(
@@ -80,6 +85,7 @@ class MockDearPyGui:
         callback: Optional[Callable[..., Any]] = ...,
         tag: Optional[Union[str, int]] = ...,
         parent: Optional[str] = ...,
+        user_data: Any = ...,
         **kwargs: Any,
     ) -> str: ...
     def add_input_int(
@@ -89,6 +95,7 @@ class MockDearPyGui:
         callback: Optional[Callable[..., Any]] = ...,
         tag: Optional[Union[str, int]] = ...,
         parent: Optional[str] = ...,
+        user_data: Any = ...,
         **kwargs: Any,
     ) -> str: ...
     def add_input_text(
@@ -98,6 +105,7 @@ class MockDearPyGui:
         callback: Optional[Callable[..., Any]] = ...,
         tag: Optional[Union[str, int]] = ...,
         parent: Optional[str] = ...,
+        user_data: Any = ...,
         **kwargs: Any,
     ) -> str: ...
     def add_button(
@@ -106,6 +114,7 @@ class MockDearPyGui:
         callback: Optional[Callable[..., Any]] = ...,
         tag: Optional[Union[str, int]] = ...,
         parent: Optional[str] = ...,
+        user_data: Any = ...,
         **kwargs: Any,
     ) -> str: ...
     def add_text(self, text: str = ..., tag: Optional[Union[str, int]] = ..., **kwargs: Any) -> str: ...
