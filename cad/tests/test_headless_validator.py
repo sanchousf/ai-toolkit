@@ -8,35 +8,60 @@ import tempfile
 from pathlib import Path
 import pytest
 
-from cad.scene import (
-    BaseScene,
-    BoxModel,
-    headless_ui,
-    MockDearPyGui,
-    discover_scenes,
-)
-from cad.check import (
-    validate_scene,
-    validate_all_scenes,
-    SceneValidationResult,
-    main as check_main,
-)
-from cad.core.config import (
-    load_workspace_config,
-    resolve_scenes_dir,
-    get_default_scene,
-    get_printer_bed,
-    resolve_scene_and_dir,
-    get_bridge_port,
-)
-from cad.core.bridge import CollabBridge
-from cad.view import SceneViewerApp
+try:
+    from cad.scene import (
+        BaseScene,
+        BoxModel,
+        headless_ui,
+        MockDearPyGui,
+        discover_scenes,
+    )
+    from cad.check import (
+        validate_scene,
+        validate_all_scenes,
+        SceneValidationResult,
+        main as check_main,
+    )
+    from cad.core.config import (
+        load_workspace_config,
+        resolve_scenes_dir,
+        get_default_scene,
+        get_printer_bed,
+        resolve_scene_and_dir,
+        get_bridge_port,
+    )
+    from cad.core.bridge import CollabBridge
+    from cad.view import SceneViewerApp
+except (ImportError, ModuleNotFoundError):
+    from scene import (
+        BaseScene,
+        BoxModel,
+        headless_ui,
+        MockDearPyGui,
+        discover_scenes,
+    )
+    from check import (
+        validate_scene,
+        validate_all_scenes,
+        SceneValidationResult,
+        main as check_main,
+    )
+    from core.config import (
+        load_workspace_config,
+        resolve_scenes_dir,
+        get_default_scene,
+        get_printer_bed,
+        resolve_scene_and_dir,
+        get_bridge_port,
+    )
+    from core.bridge import CollabBridge
+    from view import SceneViewerApp
 
 
 def test_validate_parametric_scene():
     """Verify cad check runs cleanly on parametric_demo.py."""
-    repo_root = Path(__file__).resolve().parent.parent.parent
-    scene_file = repo_root / "cad" / "scenes" / "parametric_demo.py"
+    cad_root = Path(__file__).resolve().parent.parent
+    scene_file = cad_root / "scenes" / "parametric_demo.py"
     assert scene_file.exists()
 
     res = validate_scene(scene_file)
@@ -56,8 +81,8 @@ def test_validate_parametric_scene():
 
 def test_validate_scene_json_serialization():
     """Verify validation result converts to pure, valid JSON."""
-    repo_root = Path(__file__).resolve().parent.parent.parent
-    scene_file = repo_root / "cad" / "scenes" / "parametric_demo.py"
+    cad_root = Path(__file__).resolve().parent.parent
+    scene_file = cad_root / "scenes" / "parametric_demo.py"
     res = validate_scene(scene_file)
 
     json_str = json.dumps(res.to_dict(), indent=2)
@@ -69,8 +94,8 @@ def test_validate_scene_json_serialization():
 
 def test_validate_scene_param_override():
     """Verify headless parameter override updates dimensions and geometry."""
-    repo_root = Path(__file__).resolve().parent.parent.parent
-    scene_file = repo_root / "cad" / "scenes" / "parametric_demo.py"
+    cad_root = Path(__file__).resolve().parent.parent
+    scene_file = cad_root / "scenes" / "parametric_demo.py"
 
     res_default = validate_scene(scene_file)
     res_modified = validate_scene(scene_file, params_override={"plate_length": 140.0})

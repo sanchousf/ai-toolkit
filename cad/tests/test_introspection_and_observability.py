@@ -12,25 +12,46 @@ import urllib.request
 from pathlib import Path
 import pytest
 
-from cad.core.introspection import (
-    get_primitives_schema,
-    get_operations_schema,
-    get_schema_for_type,
-    generate_scene_template,
-    run_introspection_cli,
-)
-from cad.core.common.errors import (
-    CADDomainError,
-    CADSceneError,
-    CADGeometryError,
-    CADUIError,
-    CADAssemblyError,
-    CADExportError,
-    extract_location_from_exc,
-)
-from cad.core.bridge import CollabBridge
-from cad.check import validate_scene, main as check_main
-from cad.scene import BaseScene, BoxModel, ObjectGroup
+try:
+    from cad.core.introspection import (
+        get_primitives_schema,
+        get_operations_schema,
+        get_schema_for_type,
+        generate_scene_template,
+        run_introspection_cli,
+    )
+    from cad.core.common.errors import (
+        CADDomainError,
+        CADSceneError,
+        CADGeometryError,
+        CADUIError,
+        CADAssemblyError,
+        CADExportError,
+        extract_location_from_exc,
+    )
+    from cad.core.bridge import CollabBridge
+    from cad.check import validate_scene, main as check_main
+    from cad.scene import BaseScene, BoxModel, ObjectGroup
+except (ImportError, ModuleNotFoundError):
+    from core.introspection import (
+        get_primitives_schema,
+        get_operations_schema,
+        get_schema_for_type,
+        generate_scene_template,
+        run_introspection_cli,
+    )
+    from core.common.errors import (
+        CADDomainError,
+        CADSceneError,
+        CADGeometryError,
+        CADUIError,
+        CADAssemblyError,
+        CADExportError,
+        extract_location_from_exc,
+    )
+    from core.bridge import CollabBridge
+    from check import validate_scene, main as check_main
+    from scene import BaseScene, BoxModel, ObjectGroup
 
 
 def test_get_primitives_schema():
