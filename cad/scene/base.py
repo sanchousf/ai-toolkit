@@ -60,10 +60,20 @@ class BaseScene:
         if hasattr(self, "_ui_controls") and self._ui_controls:
             for tag, ctrl in self._ui_controls.items():
                 ctrl_label = getattr(ctrl, "label", "")
-                if tag == param_name or ctrl_label == param_name or ctrl_label.lower() == param_name.lower():
+                ctrl_ud = getattr(ctrl, "user_data", None)
+                ctrl_label_clean = ctrl_label.split("(")[0].strip().lower() if "(" in ctrl_label else ctrl_label.lower()
+                matches = (
+                    tag == param_name
+                    or tag.lower() in candidates
+                    or ctrl_label == param_name
+                    or ctrl_label.lower() in candidates
+                    or ctrl_label_clean in candidates
+                    or (isinstance(ctrl_ud, str) and (ctrl_ud == param_name or ctrl_ud.lower() in candidates))
+                )
+                if matches:
                     setattr(ctrl, "value", value)
                     if trigger_callback and getattr(ctrl, "callback", None):
-                        user_data = getattr(ctrl, "user_data", None)
+                        user_data = ctrl_ud
                         try:
                             ctrl.callback(tag, value, user_data)
                         except TypeError:

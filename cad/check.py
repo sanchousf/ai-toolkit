@@ -219,6 +219,14 @@ def validate_scene(
                             "min": ctrl.min_value,
                             "max": ctrl.max_value,
                         }
+
+                    # 3. Apply parameter overrides if provided (within active headless_ui context)
+                    if params_override:
+                        for pk, pv in params_override.items():
+                            try:
+                                scene.set_param(pk, pv)
+                            except Exception as pe:
+                                warnings.append(f"Error applying param '{pk}={pv}': {pe}")
             except Exception as e:
                 loc = extract_location_from_exc(e)
                 cad_err = CADUIError(code=301, title="UI Setup Dry-Run Failed", message=str(e), location=loc, original_exc=e)
@@ -226,8 +234,8 @@ def validate_scene(
                     print(cad_err.format_diagnostic(show_traceback=True), file=sys.stderr)
                 warnings.append(f"UI setup dry-run encountered error: {e}")
 
-            # 3. Apply parameter overrides if provided
-            if params_override:
+            # Fallback for param overrides if UI setup failed
+            if params_override and not ui_eval_ok:
                 for pk, pv in params_override.items():
                     try:
                         scene.set_param(pk, pv)

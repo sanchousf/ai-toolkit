@@ -63,7 +63,7 @@ setup(
     python_requires=">=3.9",
     packages=find_packages(where=".", include=["cad*"], exclude=["cad.tests*", "cad.build*", "cad.dist*", "cad.*egg-info*", "output*", "ci*"]),
     package_data={
-        "cad": ["**/*.md", "**/*.txt"],
+        "cad": ["**/*.md", "**/*.txt", "**/*.pyi", "py.typed"],
     },
     install_requires=install_requires,
     extras_require=extras_require,
