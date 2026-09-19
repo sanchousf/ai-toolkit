@@ -162,12 +162,27 @@ def parse_color(color_str: Optional[str]) -> Optional[Tuple[int, int, int, int]]
     return (26, 29, 36, 255)
 
 
+try:
+    from . import __version__
+except (ImportError, ValueError):
+    try:
+        from cad import __version__
+    except ImportError:
+        __version__ = "invalid"
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     """Construct CLI argument parser."""
     parser = argparse.ArgumentParser(
-        prog="save.py",
+        prog="cad-save",
         description="3D CAD Toolkit CLI: Scene Exporter, Snapshot Generator & Viewer Launcher",
         formatter_class=argparse.RawTextHelpFormatter
+    )
+    parser.add_argument(
+        "-v", "-V", "--version",
+        action="version",
+        version=f"%(prog)s {__version__}",
+        help="Show program's version number and exit."
     )
 
     # 1. Scene selection

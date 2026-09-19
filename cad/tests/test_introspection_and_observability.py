@@ -361,3 +361,55 @@ def test_all_pyi_type_stubs_syntax():
         except SyntaxError as e:
             pytest.fail(f"Syntax error in type stub {pyi_path.relative_to(cad_dir)}: {e}")
 
+
+def test_cli_commands_version_flags(capsys):
+    """Verify cad, cad-save, cad-check, and cad-bridge CLI entrypoints support -v, -V, --version and exit with code 0."""
+    try:
+        from cad.view import main as view_main
+        from cad.save import main as save_main
+        from cad.check import main as check_main
+        from cad.core.bridge.bridge import main as bridge_main
+        from cad import __version__
+    except (ImportError, ModuleNotFoundError):
+        from view import main as view_main
+        from save import main as save_main
+        from check import main as check_main
+        from core.bridge.bridge import main as bridge_main
+        from __init__ import __version__
+
+    # 1. view.py / cad
+    for flag in ["-v", "-V", "--version", "version"]:
+        with pytest.raises(SystemExit) as exc_info:
+            view_main([flag])
+        assert exc_info.value.code == 0
+        captured = capsys.readouterr().out
+        assert __version__ in captured
+        assert "cad" in captured
+
+    # 2. save.py / cad-save
+    for flag in ["-v", "-V", "--version"]:
+        with pytest.raises(SystemExit) as exc_info:
+            save_main([flag])
+        assert exc_info.value.code == 0
+        captured = capsys.readouterr().out
+        assert __version__ in captured
+        assert "cad-save" in captured
+
+    # 3. check.py / cad-check
+    for flag in ["-v", "-V", "--version"]:
+        with pytest.raises(SystemExit) as exc_info:
+            check_main([flag])
+        assert exc_info.value.code == 0
+        captured = capsys.readouterr().out
+        assert __version__ in captured
+        assert "cad-check" in captured
+
+    # 4. bridge.py / cad-bridge
+    for flag in ["-v", "-V", "--version"]:
+        with pytest.raises(SystemExit) as exc_info:
+            bridge_main([flag])
+        assert exc_info.value.code == 0
+        captured = capsys.readouterr().out
+        assert __version__ in captured
+        assert "cad-bridge" in captured
+

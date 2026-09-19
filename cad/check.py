@@ -388,12 +388,27 @@ def format_human_summary(result: SceneValidationResult) -> str:
     return "\n".join(lines)
 
 
+try:
+    from . import __version__
+except (ImportError, ValueError):
+    try:
+        from cad import __version__
+    except ImportError:
+        __version__ = "invalid"
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     """CLI Entrypoint for cad check / cad validate."""
     parser = argparse.ArgumentParser(
-        prog="cad check",
+        prog="cad-check",
         description="Headless 3D CAD Scene Validator & Geometry Health Analyzer",
         formatter_class=argparse.RawTextHelpFormatter,
+    )
+    parser.add_argument(
+        "-v", "-V", "--version",
+        action="version",
+        version=f"%(prog)s {__version__}",
+        help="Show program's version number and exit."
     )
     parser.add_argument(
         "target",

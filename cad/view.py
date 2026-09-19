@@ -2242,6 +2242,17 @@ def main(argv: Optional[Sequence[str]] = None):
                 from cad.core.bridge.bridge import main as bridge_main
         sys.exit(bridge_main(args_list[1:]))
 
+    if args_list and args_list[0] in ("-v", "-V", "--version", "version"):
+        try:
+            from . import __version__
+        except (ImportError, ValueError):
+            try:
+                from cad import __version__
+            except ImportError:
+                __version__ = "invalid"
+        print(f"cad {__version__}")
+        sys.exit(0)
+
     if args_list and args_list[0] in ("info", "schema", "new-scene", "init-scene"):
         try:
             from .core.introspection import run_introspection_cli
@@ -2252,7 +2263,21 @@ def main(argv: Optional[Sequence[str]] = None):
                 from cad.core.introspection import run_introspection_cli
         sys.exit(run_introspection_cli(args_list))
 
-    parser = argparse.ArgumentParser(description="3D CAD & Scene Viewer")
+    try:
+        from . import __version__
+    except (ImportError, ValueError):
+        try:
+            from cad import __version__
+        except ImportError:
+            __version__ = "invalid"
+
+    parser = argparse.ArgumentParser(prog="cad", description="3D CAD & Scene Viewer")
+    parser.add_argument(
+        "-v", "-V", "--version",
+        action="version",
+        version=f"%(prog)s {__version__}",
+        help="Show program's version number and exit."
+    )
     parser.add_argument(
         "target",
         nargs="?",

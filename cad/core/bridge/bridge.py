@@ -1208,9 +1208,27 @@ def query_object(name: str, port: int = DEFAULT_PORT) -> Dict[str, Any]:
             return {"error": f"HTTP {e.code}: {e.reason}"}
 
 
-def main():
+try:
+    from ... import __version__
+except (ImportError, ValueError):
+    try:
+        from cad import __version__
+    except ImportError:
+        __version__ = "invalid"
+
+
+def main(argv: Optional[List[str]] = None):
     import argparse
-    parser = argparse.ArgumentParser(description="CollabBridge CLI: Query & Control Running 3D CAD Viewer")
+    parser = argparse.ArgumentParser(
+        prog="cad-bridge",
+        description="CollabBridge CLI: Query & Control Running 3D CAD Viewer"
+    )
+    parser.add_argument(
+        "-v", "-V", "--version",
+        action="version",
+        version=f"%(prog)s {__version__}",
+        help="Show program's version number and exit."
+    )
     parser.add_argument(
         "command",
         choices=[
@@ -1228,7 +1246,7 @@ def main():
     parser.add_argument("-p", "--port", type=int, default=None, help=f"Bridge HTTP port (default: from config or {DEFAULT_PORT})")
     parser.add_argument("--config-dir", type=str, default=None, help="Directory containing CAD workspace configuration")
     parser.add_argument("--config", type=str, default=None, help="Path to CAD configuration file (.cadrc, .json, .toml)")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     try:
         from ..config import get_bridge_port
