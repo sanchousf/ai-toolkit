@@ -2358,7 +2358,25 @@ def main(argv: Optional[Sequence[str]] = None):
         nargs="?",
         const="workspace",
         default=None,
-        help="Install premade agent skill into 'workspace' (.agents/skills/cad-tool), 'global' (~/.gemini/config/skills/cad-tool), 'print' (path only), or a custom directory."
+        help=(
+            "Install premade agent skill. Destination: 'workspace' (default), 'global', "
+            "'print' (path only), or a custom directory path. "
+            "Combine with --agent and --folder-name for multi-agent installs."
+        ),
+    )
+    parser.add_argument(
+        "--agent",
+        default="antigravity",
+        help=(
+            "AI agent convention for --install-skill. "
+            "Choices: antigravity (default), claude, cursor, windsurf, copilot."
+        ),
+    )
+    parser.add_argument(
+        "--folder-name",
+        default="cad-tool",
+        dest="folder_name",
+        help="Skill sub-folder name for --install-skill (default: cad-tool).",
     )
     args = parser.parse_args(args_list)
 
@@ -2367,7 +2385,11 @@ def main(argv: Optional[Sequence[str]] = None):
             from .skills import install_skill
         except (ImportError, ValueError):
             from cad.skills import install_skill
-        install_skill(destination=args.install_skill)
+        install_skill(
+            destination=args.install_skill,
+            agent=args.agent,
+            folder_name=args.folder_name,
+        )
         return
 
     target_str = str(args.target).strip() if args.target else None
