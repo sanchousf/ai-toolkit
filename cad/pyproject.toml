@@ -67,13 +67,30 @@ cad = "cad.view:main"
 [tool.setuptools.package-dir]
 "cad" = "."
 
-[tool.setuptools.packages.find]
-where = ["."]
-exclude = ["tests*", "output*", "ci*"]
+[tool.setuptools]
+packages = [
+    "cad",
+    "cad.core",
+    "cad.core.analysis",
+    "cad.core.bridge",
+    "cad.core.common",
+    "cad.core.geometry",
+    "cad.core.io",
+    "cad.core.modeling",
+    "cad.core.primitives",
+    "cad.core.rendering",
+    "cad.core.scratchpad",
+    "cad.core.sdf",
+    "cad.core.spatial",
+    "cad.scene",
+    "cad.scenes",
+    "cad.scripts",
+    "cad.skills",
+]
 
 [tool.setuptools.package-data]
-"*" = ["*.md", "*.txt", "*.pyi", "**/*.pyi", "py.typed"]
+"cad" = ["*.md", "*.txt", "*.pyi", "**/*.pyi", "py.typed", "skills/cad-tool/**/*"]
 
 [tool.setuptools.dynamic]
-version = {attr = "version.__version__"}
+version = {attr = "cad.version.__version__"}
 
