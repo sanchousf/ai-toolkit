@@ -249,4 +249,3 @@ print("Volume (cm3):", report.volume_cm3)
 print("Overhang face count:", len(report.overhang_faces))
 print("Overhang area %:", report.overhang_area_percent)
 ```
-

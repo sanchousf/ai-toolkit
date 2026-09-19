@@ -11,6 +11,7 @@ __version__ = "0.3.2"
 # Re-export subpackages
 from . import core
 from . import scene
+from . import skills
 
 
 # Base scene authoring & dynamic loader
@@ -81,6 +82,7 @@ __all__ = [
     # Subpackages
     "core",
     "scene",
+    "skills",
     # Scene interfaces & loading
     "BaseScene",
     "EmptyScene",

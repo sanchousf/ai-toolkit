@@ -1,0 +1,22 @@
+"""Type stubs for cad.skills.install."""
+
+from pathlib import Path
+from typing import Optional, Union, List, Dict, Tuple
+
+_AGENT_PATHS: Dict[str, Tuple[str, Optional[str]]]
+DEFAULT_AGENT: str
+DEFAULT_FOLDER_NAME: str
+
+def get_skill_dir() -> Path: ...
+def find_workspace_root(start_dir: Optional[Union[str, Path]] = ...) -> Path: ...
+def list_agents() -> List[str]: ...
+
+def install_skill(
+    destination: str = ...,
+    target_path: Optional[Union[str, Path]] = ...,
+    agent: str = ...,
+    folder_name: str = ...,
+) -> Path: ...
+
+def main() -> None: ...
+
