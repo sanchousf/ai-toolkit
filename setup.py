@@ -37,6 +37,10 @@ cad_opt_deps = cad_project.get("optional-dependencies", {})
 cad_scripts = cad_project.get("scripts", {})
 cad_license = cad_project.get("license", "MIT")
 cad_classifiers = cad_project.get("classifiers", [])
+cad_authors = cad_project.get("authors", [])
+cad_author_name = cad_authors[0].get("name", "sanchousf") if cad_authors else "sanchousf"
+cad_author_email = cad_authors[0].get("email", "sanchousf@gmail.com") if cad_authors else "sanchousf@gmail.com"
+cad_urls = cad_project.get("urls", {})
 
 # 2. Aggregate dependencies and extras
 install_requires = list(cad_deps)
@@ -69,7 +73,10 @@ setup(
     description="AI-Toolkit: Modular CAD, AI, and Engineering Tools",
     long_description=long_description,
     long_description_content_type="text/markdown",
-    author="AI-Toolkit Contributors",
+    author=cad_author_name,
+    author_email=cad_author_email,
+    url=cad_urls.get("Homepage", "https://github.com/sanchousf/ai-toolkit"),
+    project_urls=cad_urls,
     license=cad_license,
     python_requires=">=3.9",
     packages=find_packages(where=".", include=["cad*"], exclude=["cad.tests*", "cad.build*", "cad.dist*", "cad.*egg-info*", "output*", "ci*"]),
