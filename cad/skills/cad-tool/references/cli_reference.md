@@ -220,11 +220,55 @@ origin = "center"
   "default_scene": "electronics_enclosure",
   "units": "mm",
   "export_dir": "exports",
-  "printer_bed": {
-    "width": 300.0,
-    "depth": 300.0,
-    "height": 400.0
-  }
+  "printer_bed": "300x300x300",
+  "bridge_port": 8765
 }
+```
+
+---
+
+## 6. Project Initializer (`cad init`)
+
+Scaffolds a new CAD project with auto-discovered scenes, directory structure, configuration, and convenience launcher scripts.
+
+### Synopsis
+```bash
+cad init [DIRECTORY] [OPTIONS]
+```
+
+### Options
+| Option | Short | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `target` | | `.` | Target project directory on disk. |
+| `--name NAME` | `-n` | folder name | Human-readable project name. |
+| `--scenes-dir DIR` | `-d` | `scenes` | Directory for scene scripts relative to project root. |
+| `--export-dir DIR` | `-o` | `output` | Directory for exports relative to project root. |
+| `--bed SPEC` | `-b` | `bambu` | Target printer bed preset or dimensions (`300x300x300`). |
+| `--scene NAME` | `-s` | *auto* | Default scene stem (auto-detected if scenes exist). |
+| `--units UNITS` | `-u` | `mm` | Measurement units (`mm`, `cm`, `m`, `in`). |
+| `--no-wrappers` | | `False` | Skip generating convenience scripts (`view.bat`, `check.bat`, etc.). |
+| `--no-example` | | `False` | Skip generating starter scene if scenes folder is empty. |
+| `--install-skill [DEST]` | | `None` | Install AI agent skill (`workspace` or path). |
+| `--force` | `-f` | `False` | Overwrite existing configuration and scripts. |
+| `--json` | | `False` | Output structured result in JSON format. |
+
+---
+
+## 7. Workspace Configuration Management (`cad config`)
+
+Inspect, validate, and dump configuration schemas.
+
+### Common Commands
+```bash
+# Print active configuration and file location
+cad config show
+cad config show --json
+
+# Validate workspace configuration and verify directories
+cad config validate
+
+# Dump workspace JSON schema
+cad config schema
+cad schema config --json
 ```
 

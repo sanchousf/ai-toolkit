@@ -2242,6 +2242,26 @@ def main(argv: Optional[Sequence[str]] = None):
                 from cad.core.bridge.bridge import main as bridge_main
         sys.exit(bridge_main(args_list[1:]))
 
+    if args_list and args_list[0] in ("init", "new-project", "init-project"):
+        try:
+            from .core.init import run_init_cli
+        except (ImportError, ValueError):
+            try:
+                from core.init import run_init_cli
+            except ImportError:
+                from cad.core.init import run_init_cli
+        sys.exit(run_init_cli(args_list[1:]))
+
+    if args_list and args_list[0] in ("config", "configure"):
+        try:
+            from .core.init import run_config_cli
+        except (ImportError, ValueError):
+            try:
+                from core.init import run_config_cli
+            except ImportError:
+                from cad.core.init import run_config_cli
+        sys.exit(run_config_cli(args_list[1:]))
+
     if args_list and args_list[0] in ("-v", "-V", "--version", "version"):
         try:
             from .version import __version__

@@ -313,6 +313,15 @@ def get_schema_for_type(type_name: str) -> Optional[Dict[str, Any]]:
     """
     key = type_name.strip().lower()
 
+    if key in ("config", "workspace", "workspaceconfig", "cad.config", "cadconfig", ".cadrc"):
+        try:
+            from .config import WORKSPACE_CONFIG_SCHEMA
+        except (ImportError, ValueError):
+            from cad.core.config import WORKSPACE_CONFIG_SCHEMA
+        res = dict(WORKSPACE_CONFIG_SCHEMA)
+        res.setdefault("name", "CADWorkspaceConfig")
+        return res
+
     # Search primitives
     for p_name, p_spec in PRIMITIVES_SCHEMA.items():
         if p_name.lower() == key or key in p_name.lower():
@@ -685,6 +694,19 @@ def run_introspection_cli(argv: Optional[List[str]] = None) -> int:
 
         if parsed.json:
             print(json.dumps(spec, indent=2))
+        elif spec.get("name") == "CADWorkspaceConfig":
+            print("=== Schema: CAD Workspace Configuration (.cadrc / cad.config.json / pyproject.toml) ===")
+            print(f"Description: {spec.get('description', '')}\n")
+            print("Properties:")
+            for p_name, p_info in spec.get("properties", {}).items():
+                p_type = p_info.get("type") or (
+                    "/".join([t.get("type", "obj") for t in p_info.get("oneOf", [])])
+                    if "oneOf" in p_info else "any"
+                )
+                p_def = f" [default: {p_info.get('default')}]" if "default" in p_info else ""
+                print(f"  * {p_name} ({p_type}){p_def}:")
+                if p_info.get("description"):
+                    print(f"      {p_info.get('description')}")
         else:
             print(f"=== Schema: {parsed.name} ===")
             print(f"Description: {spec.get('description')}")

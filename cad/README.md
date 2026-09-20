@@ -59,6 +59,9 @@ cad/
 │   ├── analysis/            # 3D printability, overhangs, bed envelopes
 │   ├── bridge/              # HTTP CollabBridge server & protocol
 │   ├── common/              # Global constants and progress reporting
+│   ├── config.py            # Workspace configuration loader & schema
+│   ├── init.py              # Project scaffolder (cad init / cad config)
+│   ├── introspection.py     # Schema introspection & scene template generator
 │   ├── geometry/            # Mesh representations, transforms, STL I/O
 │   ├── io/                  # Multi-format mesh exporters (STL, OBJ, GLB, etc.)
 │   ├── modeling/            # CSG booleans, assemblies, sketches, remeshing
@@ -116,7 +119,54 @@ Automated setup scripts create an isolated `.venv`, upgrade `pip`, install all r
 
 ## Quick Start
 
-### 1. Launching the Interactive 3D Viewer
+### 1. Project Initialization & Scaffolding (`cad init`)
+
+Initialize a new CAD modeling workspace with auto-detected directories, workspace configuration, starter scene, and convenience launchers:
+
+```bash
+# Initialize current directory with auto-detected scenes/ and output/
+cad init
+
+# Initialize a custom directory with a 300x300x400 mm bed and pre-installed agent skill
+cad init path/to/project --bed 300x300x400 --install-skill
+
+# Machine-readable JSON output for automated AI agent scaffolding
+cad init path/to/project --bed voron350 --json
+```
+
+**Generated Project Artifacts:**
+- `cad.config.json` & `.cadrc`: Workspace configuration defining `scenes_dir`, `export_dir`, `default_scene`, and `printer_bed`.
+- `scenes/`: Dedicated scene folder with an auto-generated starter template (if empty).
+- `output/`: Default target for headless STL/GLB exports.
+- Convenience Launchers:
+  - `view.bat` / `view.sh` (or `run.bat` / `run.sh`): Interactive 3D CAD viewport.
+  - `check.bat` / `check.sh`: Headless manifold and printability validator.
+  - `export.bat` / `export.sh`: Headless 3D mesh exporter.
+  - `new_scene.bat`: Scene template generator (`cad new-scene`).
+  - `bridge.bat` / `bridge.sh`: AI agent CollabBridge CLI.
+
+---
+
+### 2. Workspace Configuration & Schema (`cad config` & `cad schema`)
+
+Inspect, validate, or introspect workspace settings:
+
+```bash
+# Print active workspace configuration and resolved directory paths
+cad config show
+cad config show --json
+
+# Validate workspace configuration syntax, scenes directory, and printer bed settings
+cad config validate
+
+# Dump full JSON schema for workspace configuration
+cad schema config --json
+cad config schema
+```
+
+---
+
+### 3. Launching the Interactive 3D Viewer
 
 **Viewing scenes in your active project folder or custom path (`view.sh` / `view.bat`):**
 ```bash
@@ -149,7 +199,7 @@ Load a specific scene:
 
 ---
 
-### 2. Headless Scene Exporting & Snapshot Generation (`save.py`)
+### 4. Headless Scene Exporting & Snapshot Generation (`save.py`)
 
 Export a scene directly to binary STL:
 ```bash
@@ -178,7 +228,7 @@ Merge scene objects using Smooth Boolean Union (SDF Marching Cubes):
 
 ---
 
-### 3. AI Agent CollabBridge (`bridge.py`)
+### 5. AI Agent CollabBridge (`bridge.py`)
 
 When `view.py` is running, the viewer hosts an HTTP JSON endpoint on port `8765`. AI agents or terminal users can query and control the application live via `./bridge.sh`:
 
@@ -210,7 +260,7 @@ When `view.py` is running, the viewer hosts an HTTP JSON endpoint on port `8765`
 
 ---
 
-### 4. Headless Scene Validation & Health Analyzer (`check.py` / `check.sh` / `check.bat`)
+### 6. Headless Scene Validation & Health Analyzer (`check.py` / `check.sh` / `check.bat`)
 
 Verify CAD scene files headlessly without opening an OS window. Performs import validation, scene instantiation, UI dry-run via mock DearPyGui context, geometric evaluation, and 3D printability diagnostics:
 
@@ -234,7 +284,7 @@ Verify CAD scene files headlessly without opening an OS window. Performs import 
 
 ---
 
-### 5. Running Tests & Code Coverage
+### 7. Running Tests & Code Coverage
 
 Execute the complete test suite:
 ```bash

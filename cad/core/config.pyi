@@ -37,11 +37,19 @@ def get_default_scene(
     config_file: Optional[Union[str, Path]] = ...,
 ) -> Optional[str]: ...
 
+WORKSPACE_CONFIG_SCHEMA: Dict[str, Any]
+
+def find_workspace_config_file(
+    start_path: Optional[Union[str, Path]] = ...,
+    config_dir: Optional[Union[str, Path]] = ...,
+    config_file: Optional[Union[str, Path]] = ...,
+) -> Optional[Path]: ...
+
 def get_printer_bed(
     cli_bed: Optional[str] = ...,
     config_dir: Optional[Union[str, Path]] = ...,
     config_file: Optional[Union[str, Path]] = ...,
-) -> str: ...
+) -> Union[str, Dict[str, Any], Sequence[float]]: ...
 
 __all__: Sequence[str]
 
