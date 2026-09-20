@@ -38,8 +38,13 @@ cad_scripts = cad_project.get("scripts", {})
 cad_license = cad_project.get("license", "MIT")
 cad_classifiers = cad_project.get("classifiers", [])
 cad_authors = cad_project.get("authors", [])
-cad_author_name = cad_authors[0].get("name", "sanchousf") if cad_authors else "sanchousf"
-cad_author_email = cad_authors[0].get("email", "sanchousf@gmail.com") if cad_authors else "sanchousf@gmail.com"
+cad_author_name = "sanchousf"
+cad_author_email = "sanchousf@gmail.com"
+for a in cad_authors:
+    if "name" in a:
+        cad_author_name = a["name"]
+    if "email" in a:
+        cad_author_email = a["email"]
 cad_urls = cad_project.get("urls", {})
 
 # 2. Aggregate dependencies and extras

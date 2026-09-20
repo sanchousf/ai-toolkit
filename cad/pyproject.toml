@@ -10,7 +10,8 @@ readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"
 authors = [
-    { name = "sanchousf", email = "sanchousf@gmail.com" }
+    { name = "sanchousf" },
+    { email = "sanchousf@gmail.com" },
 ]
 
 classifiers = [
