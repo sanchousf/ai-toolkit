@@ -284,7 +284,10 @@ def validate_scene(
                     if not report.is_manifold:
                         warnings.append("Model contains non-manifold edges or vertices.")
                     if not report.fits_bed:
-                        warnings.append(f"Model dimensions exceed {report.bed_spec.name} bed volume.")
+                        warnings.append(
+                            f"Model dimensions exceed {report.bed_spec.name} bed volume ({report.bed_spec.size_x:g} x {report.bed_spec.size_y:g} x {report.bed_spec.size_z:g} mm). "
+                            "Hint: Pass --bed <preset|WxHxD> or set 'printer_bed' in cad.config.json."
+                        )
 
                     for w in report.warnings:
                         if w not in warnings:

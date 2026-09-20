@@ -252,26 +252,146 @@ def resolve_scenes_dir(
     return None
 
 
+WORKSPACE_CONFIG_SCHEMA: Dict[str, Any] = {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "CADWorkspaceConfig",
+    "description": "Workspace-level configuration schema for sanchousf-ai-toolkit-cad.",
+    "type": "object",
+    "properties": {
+        "$schema": {"type": "string"},
+        "name": {
+            "type": "string",
+            "description": "Human-readable project name."
+        },
+        "version": {
+            "type": "string",
+            "description": "Project version string (e.g. '1.0.0')."
+        },
+        "description": {
+            "type": "string",
+            "description": "Short description of this CAD project."
+        },
+        "scenes_dir": {
+            "type": "string",
+            "default": "scenes",
+            "description": "Directory containing .py CAD scene scripts (relative to project root)."
+        },
+        "default_scene": {
+            "type": "string",
+            "description": "Stem or class name of default scene to load automatically."
+        },
+        "units": {
+            "type": "string",
+            "enum": ["mm", "cm", "m", "in"],
+            "default": "mm",
+            "description": "Linear measurement units."
+        },
+        "export_dir": {
+            "type": "string",
+            "default": "output",
+            "description": "Directory for headless 3D export files (.stl, .glb, etc.)."
+        },
+        "printer_bed": {
+            "description": "Target 3D printer build envelope preset or dimensions (e.g. 'bambu', 'prusa', '300x300x300', or {width, depth, height}).",
+            "oneOf": [
+                {"type": "string"},
+                {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
+                {
+                    "type": "object",
+                    "properties": {
+                        "width": {"type": "number"},
+                        "depth": {"type": "number"},
+                        "height": {"type": "number"},
+                        "name": {"type": "string"}
+                    }
+                }
+            ],
+            "default": "bambu"
+        },
+        "bridge_port": {
+            "type": "integer",
+            "default": 8765,
+            "description": "TCP port for CollabBridge HTTP / REST IPC service."
+        }
+    }
+}
+
+
+def find_workspace_config_file(
+    start_path: Optional[Union[str, Path]] = None,
+    config_dir: Optional[Union[str, Path]] = None,
+    config_file: Optional[Union[str, Path]] = None,
+) -> Optional[Path]:
+    """Find the exact path of the active workspace configuration file, if one exists."""
+    if config_file:
+        cf = Path(config_file).expanduser().resolve()
+        if cf.is_file():
+            return cf
+        return None
+
+    if config_dir:
+        cd = Path(config_dir).expanduser().resolve()
+        if cd.is_file():
+            return cd
+        if cd.is_dir():
+            for fname in CONFIG_FILENAMES:
+                candidate = cd / fname
+                if candidate.is_file():
+                    return candidate
+            return None
+
+    current = Path(start_path or Path.cwd()).resolve()
+    if current.is_file():
+        current = current.parent
+
+    for parent in [current, *current.parents]:
+        for fname in CONFIG_FILENAMES:
+            candidate = parent / fname
+            if candidate.is_file():
+                return candidate
+        if (parent / ".git").exists():
+            break
+
+    return None
+
+
 def get_default_scene(
     cli_scene: Optional[str] = None,
     config_dir: Optional[Union[str, Path]] = None,
     config_file: Optional[Union[str, Path]] = None,
 ) -> Optional[str]:
-    """Resolve default scene name or path checking CLI override then workspace config."""
+    """Resolve default scene name or path checking CLI override then workspace config with zero-config auto-discovery."""
     if cli_scene:
         return cli_scene
     cfg = load_workspace_config(config_dir=config_dir, config_file=config_file)
-    return cfg.get("default_scene")
+    scene = cfg.get("default_scene")
+    if scene:
+        return scene
+
+    # Zero-config heuristic: inspect discovered scenes directory
+    s_dir = resolve_scenes_dir(config_dir=config_dir, config_file=config_file)
+    if s_dir and s_dir.is_dir():
+        py_files = sorted(s_dir.glob("*.py"))
+        ignored_substrings = ("backup", "test", "err", "__", "check", "save", "view", "bridge", "remesh")
+        candidates = [f for f in py_files if not any(sub in f.stem.lower() for sub in ignored_substrings)]
+        if candidates:
+            return candidates[0].stem
+        non_dunder = [f for f in py_files if not f.stem.startswith("__")]
+        if non_dunder:
+            return non_dunder[0].stem
+
+    return None
 
 
 def get_printer_bed(
     cli_bed: Optional[str] = None,
     config_dir: Optional[Union[str, Path]] = None,
     config_file: Optional[Union[str, Path]] = None,
-) -> str:
+) -> Union[str, Dict[str, Any], Sequence[float]]:
     """Resolve printer bed specifier checking CLI override, config file, then fallback to 'bambu'."""
     if cli_bed:
         return cli_bed
     cfg = load_workspace_config(config_dir=config_dir, config_file=config_file)
     return cfg.get("printer_bed") or cfg.get("print_bed") or "bambu"
+
 

@@ -45,6 +45,13 @@ class PrinterBedSpec:
             return val
         if isinstance(val, (list, tuple)) and len(val) >= 3:
             return cls(name="Custom Bed", size_x=float(val[0]), size_y=float(val[1]), size_z=float(val[2]))
+        if isinstance(val, dict):
+            sx = float(val.get("width", val.get("size_x", val.get("x", 256.0))))
+            sy = float(val.get("depth", val.get("size_y", val.get("y", 256.0))))
+            sz = float(val.get("height", val.get("size_z", val.get("z", 256.0))))
+            name = str(val.get("name", f"Custom ({sx:g}x{sy:g}x{sz:g})"))
+            shape = str(val.get("shape", "rect")).lower()
+            return cls(name=name, size_x=sx, size_y=sy, size_z=sz, shape=shape)
         
         s = str(val).lower().strip()
         if "bambu" in s:
@@ -229,7 +236,8 @@ def analyze_printability(
 
     if not fits_bed:
         warnings.append(
-            f"Object dimensions ({extents[0]:.1f} x {extents[1]:.1f} x {extents[2]:.1f} mm) exceed build bed limits ({spec.size_x} x {spec.size_y} x {spec.size_z} mm)."
+            f"Object dimensions ({extents[0]:.1f} x {extents[1]:.1f} x {extents[2]:.1f} mm) exceed build bed limits ({spec.size_x:g} x {spec.size_y:g} x {spec.size_z:g} mm). "
+            "Hint: Pass --bed <preset|WxHxD> or set 'printer_bed' in cad.config.json."
         )
 
     # 3. Overhang Analysis (Build direction: +Z)
