@@ -63,12 +63,12 @@ class SceneScratchpad:
     def get_color_name(self, color: Tuple[int, int, int, int]) -> str: ...
     def set_active_scene(self, scene: Any) -> None: ...
     def set_model(self, model: Optional[Any]) -> None: ...
-    def start_stroke(
+    def on_mouse_down(
         self,
-        screen_pos: Tuple[float, float] = ...,
-        camera: Any = ...,
-        view_width: float = ...,
-        view_height: float = ...,
+        screen_pos: Tuple[float, float],
+        camera: Any,
+        view_width: float,
+        view_height: float,
         origin_x: float = ...,
         origin_y: float = ...,
         model: Optional[Any] = ...,
@@ -83,9 +83,18 @@ class SceneScratchpad:
         origin_y: float = ...,
         model: Optional[Any] = ...,
     ) -> bool: ...
-    def end_stroke(self) -> Optional[DrawStroke]: ...
+    def on_mouse_up(self) -> None: ...
     def clear(self) -> None: ...
-    def undo_last_stroke(self) -> Optional[DrawStroke]: ...
+    def undo_last_stroke(self) -> bool: ...
+    def render(
+        self,
+        camera: Any,
+        view_width: float,
+        view_height: float,
+        origin_x: float = ...,
+        origin_y: float = ...,
+        drawlist_tag: str = ...,
+    ) -> None: ...
     def get_annotations_summary(self) -> Dict[str, Any]: ...
     def stroke_to_polyline(
         self,
