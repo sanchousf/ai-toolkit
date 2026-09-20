@@ -68,13 +68,19 @@ def parse_stroke_color(val: Any) -> Tuple[int, int, int, int]:
         arr = list(val)
         if len(arr) < 3 or len(arr) > 4:
             raise ValueError(f"Color tuple must have 3 or 4 components, got {len(arr)}")
-        is_float = any(isinstance(x, float) and 0.0 <= x <= 1.0 for x in arr) and all(x <= 1.0 for x in arr)
-        if is_float:
-            c = [int(round(float(x) * 255.0)) for x in arr]
+        if any(float(x) > 1.0 for x in arr):
+            # Explicit uint8 range (0..255), as emitted by DearPyGui and standard RGB
+            c = [int(max(0, min(255, round(float(x))))) for x in arr]
+        elif any(isinstance(x, (float, np.floating)) for x in arr) and all(0.0 <= float(x) <= 1.0 for x in arr):
+            # Normalized float range (0.0..1.0)
+            c = [int(max(0, min(255, round(float(x) * 255.0)))) for x in arr]
         else:
-            c = [int(x) for x in arr]
+            c = [int(max(0, min(255, round(float(x))))) for x in arr]
         if len(c) == 3:
             c.append(255)
+        # Ensure alpha is solid if zero alpha was passed for an opaque stroke
+        if len(c) == 4 and c[3] == 0 and any(c[:3]):
+            c[3] = 255
         return (c[0], c[1], c[2], c[3])
 
     raise TypeError(f"Cannot parse color of type {type(val).__name__}: {val}")

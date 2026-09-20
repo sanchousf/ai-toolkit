@@ -236,10 +236,13 @@ def test_viewer_color_callbacks_dpg_signatures():
         btn_cb("btn_tag", None, "cyan")
         assert viewer.renderer.scratchpad.active_color_name == "cyan"
 
-        # 2. Test _on_scratchpad_color_picker_changed with DPG 3-arg signature
-        viewer._on_scratchpad_color_picker_changed("picker_tag", [1.0, 0.0, 0.0, 1.0], None)
+        # 2. Test _on_scratchpad_color_picker_changed with DPG 3-arg signature (uint8 0..255 and normalized floats)
+        viewer._on_scratchpad_color_picker_changed("picker_tag", [255.0, 0.0, 0.0, 255.0], None)
         assert viewer.renderer.scratchpad.stroke_color == (255, 0, 0, 255)
         assert viewer.renderer.scratchpad.active_color_name == "#FF0000"
+
+        viewer._on_scratchpad_color_picker_changed("picker_tag", [0.0, 1.0, 0.0, 1.0], None)
+        assert viewer.renderer.scratchpad.stroke_color == (0, 255, 0, 255)
 
         # Fallback when app_data is None
         viewer._on_scratchpad_color_picker_changed("picker_tag", None, None)

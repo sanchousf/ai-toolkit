@@ -1472,7 +1472,7 @@ class SceneViewerApp:
             dpg.set_value("text_scratchpad_color", f"Color: {col_name}")
             dpg.configure_item("text_scratchpad_color", color=col_rgba)
         if not skip_picker and dpg.does_item_exist("picker_scratchpad_color"):
-            dpg.set_value("picker_scratchpad_color", [c / 255.0 for c in col_rgba])
+            dpg.set_value("picker_scratchpad_color", [float(c) for c in col_rgba])
 
     def _on_scratchpad_color_selected(self, color_name: Any = "yellow", *args: Any, **kwargs: Any) -> None:
         """Callback when a color preset chip is clicked."""
@@ -2122,10 +2122,11 @@ class SceneViewerApp:
 
                         with dpg.group(horizontal=True):
                             dpg.add_color_edit(
-                                default_value=[1.0, 0.843, 0.0, 1.0],
+                                default_value=[255.0, 215.0, 0.0, 255.0],
                                 tag="picker_scratchpad_color",
                                 no_inputs=True,
                                 no_label=True,
+                                no_alpha=True,
                                 width=40,
                                 callback=self._on_scratchpad_color_picker_changed
                             )
