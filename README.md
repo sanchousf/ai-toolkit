@@ -21,7 +21,8 @@ The **[CAD Toolkit](cad/README.md)** provides a complete 3D modeling and visuali
 - **Procedural Modeling**: Parametric primitives, CSG booleans (union, difference, intersection, chamfer, fillet) powered by Manifold3D, assemblies, and exploded views.
 - **Signed Distance Fields (SDF)**: Smooth mathematical CSG blending and high-resolution Marching Cubes meshing.
 - **3D Print Preparation**: Overhang detection, support volume estimation, bed boundary checks (Bambu, Prusa, Ender, Voron), and automatic print orientation optimization.
-- **Automated Testing & CI**: Comprehensive 222-test suite enforcing >=90% code coverage across Linux, Windows, and macOS.
+- **3D Scratchpad & Annotations**: Freehand 3D surface polyline drawings with multi-color palette markers, JSON extraction, and instant solid sweep / polyline conversions.
+- **Automated Testing & CI**: Comprehensive 314-test suite enforcing >=90% code coverage across Linux, Windows, and macOS.
 
 For full setup instructions, CLI parameters, and developer guides, refer to the **[CAD Toolkit Documentation](cad/README.md)**.
 
@@ -43,7 +44,7 @@ ai-toolkit/
 │   ├── scenes/               # Demo procedural scenes
 │   ├── scripts/              # Cross-platform environment & setup helpers
 │   ├── ci/                   # Tool-specific CI composite action
-│   └── tests/                # 222 unit and integration tests (95% coverage)
+│   └── tests/                # 314 unit and integration tests (>=90% coverage)
 └── LICENSE                   # Repository license
 ```
 

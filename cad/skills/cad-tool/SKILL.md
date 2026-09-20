@@ -109,6 +109,13 @@ cad --opengl
 cad --cpu
 ```
 
+**Interactive 3D Scratchpad & Drawing Annotations**:
+- `Ctrl + Left Drag`: Draw 3D polyline annotations directly onto object surfaces or in 3D view space.
+- `C`: Cycle active stroke color (`Yellow`, `Red`, `Green`, `Blue`, `Cyan`, `Purple`, `Orange`, `White`).
+- `1` – `8`: Quick-select preset stroke colors (1: Yellow, 2: Red, 3: Green, 4: Blue, 5: Cyan, 6: Purple, 7: Orange, 8: White).
+- `Ctrl + Z`: Undo the last drawn stroke.
+- Scratchpad panel: Live color preview swatch, `0..255` RGBA color picker, `Recolor Last Stroke`, `Sweep to Solid`, and `Stroke to Polyline`.
+
 ### 4. Headless Exporter (`cad-save`)
 Generate 3D files headlessly from scenes without opening any GUI window:
 ```bash
@@ -150,6 +157,15 @@ cad-bridge drawings --json
 cad-bridge color
 cad-bridge color red
 cad-bridge color green 1   # Recolor stroke #1 to green
+
+# Clear all scratchpad drawings
+cad-bridge clear-drawings
+
+# Convert last stroke to a 3D swept solid CADPart (or specify index and radius)
+cad-bridge sweep -1 2.5
+
+# Convert stroke to a PolylineModel
+cad-bridge polyline -1 1.5
 ```
 
 ### 6. PEP 484/561 Type Stubs (`.pyi`) & Static Autocompletion

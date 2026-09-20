@@ -139,6 +139,86 @@ Sends runtime commands to the active viewport:
 
 CLI subcommands also support `--json` (e.g. `cad-bridge scenes --json`, `cad-bridge selected --json`).
 
+#### `GET /drawings`
+Queries all active 3D scratchpad annotations, including stroke count, point count, 3D lengths, bounds, colors, and the available palette:
+```json
+{
+  "stroke_count": 2,
+  "active_stroke_color": [255, 69, 58, 255],
+  "active_color_name": "red",
+  "available_palette": {
+    "yellow": [255, 215, 0, 255],
+    "red": [255, 69, 58, 255],
+    "green": [50, 215, 75, 255],
+    "blue": [10, 132, 255, 255],
+    "cyan": [0, 220, 255, 255],
+    "purple": [191, 90, 242, 255],
+    "orange": [255, 159, 10, 255],
+    "white": [255, 255, 255, 255]
+  },
+  "strokes": [
+    {
+      "stroke_id": 1,
+      "color": [255, 215, 0, 255],
+      "color_rgba": [255, 215, 0, 255],
+      "color_hex": "#FFD700",
+      "color_name": "yellow",
+      "point_count": 28,
+      "length_mm": 64.2,
+      "closed": false,
+      "bounds_min": [-12.0, 5.0, 0.0],
+      "bounds_max": [15.0, 32.0, 10.0]
+    }
+  ]
+}
+```
+
+#### `GET /scratchpad/color` & `POST /scratchpad/color`
+- `GET /scratchpad/color`: Returns active stroke color name, RGBA tuple, and palette.
+- `POST /scratchpad/color`: Sets active drawing color or retroactively recolors an existing stroke:
+  ```json
+  { "color": "green" }
+  { "color": "#00FFCC", "stroke_index": 0 }
+  ```
+
+#### `POST /scratchpad/sweep` & `POST /scratchpad/polyline`
+Converts 3D drawn strokes into persistent scene mesh objects:
+```json
+// Sweep stroke to 3D solid tube
+{ "stroke_index": -1, "radius": 2.5, "segments": 16 }
+
+// Convert stroke to PolylineModel
+{ "stroke_index": -1, "thickness": 1.5 }
+```
+
+### CLI Subcommands for Drawings & Annotations
+```bash
+# Query all annotations formatted with colored badge indicators
+cad-bridge drawings
+
+# Machine-readable drawings JSON
+cad-bridge drawings --json
+
+# Query current active stroke color and available palette
+cad-bridge color
+
+# Set active stroke color
+cad-bridge color red
+cad-bridge color "#3399FF"
+
+# Recolor existing stroke by index (e.g. stroke #0 to green)
+cad-bridge color green 0
+
+# Clear all scratchpad annotations
+cad-bridge clear-drawings
+
+# Convert last stroke to swept solid tube CADPart
+cad-bridge sweep -1 2.5
+
+# Convert last stroke to a PolylineModel
+cad-bridge polyline -1 1.5
+```
+
 ---
 
 ## 4. Dedicated Headless Validator (`cad check` / `cad validate` / `cad-check`)
