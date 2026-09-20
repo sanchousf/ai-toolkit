@@ -104,6 +104,14 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
         elif path in ("/drawings", "/annotations", "/scratchpad"):
             snapshot = bridge.get_snapshot()
             self._send_json_response(200, snapshot.get("drawings", {"stroke_count": 0, "strokes": []}))
+        elif path in ("/scratchpad/color", "/drawings/color", "/color"):
+            snapshot = bridge.get_snapshot()
+            drawings = snapshot.get("drawings", {})
+            self._send_json_response(200, {
+                "active_stroke_color": drawings.get("active_stroke_color", [255, 215, 0, 255]),
+                "active_color_name": drawings.get("active_color_name", "yellow"),
+                "available_palette": drawings.get("available_palette", {}),
+            })
         elif path in ("/measurements", "/measures"):
             snapshot = bridge.get_snapshot()
             self._send_json_response(200, {
@@ -244,6 +252,16 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             self._send_json_response(200, {
                 "status": "queued",
                 "action": "clear_drawings"
+            })
+        elif path in ("/scratchpad/color", "/drawings/color", "/color"):
+            color_val = post_data.get("color") or post_data.get("value") or "yellow"
+            stroke_idx = post_data.get("stroke_index", None)
+            bridge.queue_action({"type": "set_stroke_color", "color": color_val, "stroke_index": stroke_idx})
+            self._send_json_response(200, {
+                "status": "queued",
+                "action": "set_stroke_color",
+                "color": color_val,
+                "stroke_index": stroke_idx
             })
         elif path in ("/gizmo/mode", "/tool"):
             mode = post_data.get("mode") or post_data.get("tool_mode") or "select"
@@ -974,6 +992,21 @@ class CollabBridge:
                             self.app._sync_scratchpad_ui()
                         print("[CollabBridge] Cleared all scratchpad drawings")
 
+                elif atype == "set_stroke_color":
+                    c_val = action.get("color", "yellow")
+                    s_idx = action.get("stroke_index")
+                    if hasattr(self.app, "renderer") and hasattr(self.app.renderer, "scratchpad"):
+                        sp = self.app.renderer.scratchpad
+                        if s_idx is not None:
+                            sp.recolor_stroke(int(s_idx), c_val)
+                            print(f"[CollabBridge] Recolored stroke {s_idx} to {c_val}")
+                        else:
+                            new_col = sp.set_color(c_val)
+                            print(f"[CollabBridge] Set active stroke color to '{sp.active_color_name}' ({new_col})")
+                        if hasattr(self.app, "_sync_scratchpad_color_ui"):
+                            self.app._sync_scratchpad_color_ui()
+                        self.app.renderer.mark_dirty(False)
+
                 elif atype == "set_tool_mode":
                     mode = action.get("mode", "select")
                     if hasattr(self.app, "renderer"):
@@ -1236,7 +1269,7 @@ def main(argv: Optional[List[str]] = None):
         "command",
         choices=[
             "status", "scenes", "selected", "tweaks", "scene", "select", "deselect",
-            "reload", "camera", "drawings", "clear-drawings", "get", "inspect",
+            "reload", "camera", "drawings", "clear-drawings", "color", "get", "inspect",
             "tool", "measure", "translate", "rotate", "scale", "sweep", "polyline",
             "explode", "print-check", "auto-orient", "export",
             "schema", "tree", "last-error", "diagnostics", "validate"
@@ -1359,7 +1392,9 @@ def main(argv: Optional[List[str]] = None):
                         uv = s.get("floor_uv", {})
                         zones = s.get("intersected_zones", [])
                         closed_str = " (closed loop)" if s.get("closed") else ""
-                        print(f"Stroke #{sid}{closed_str}:")
+                        col_name = s.get("color_name") or "yellow"
+                        col_hex = s.get("color_hex") or "#FFD700"
+                        print(f"Stroke #{sid} [{col_name} {col_hex}]{closed_str}:")
                         print(f"  Points: {pts} | Length: {length} mm")
                         print(f"  Size (dx, dy): {size[0]} x {size[1]} mm")
                         print(f"  Centroid (3D): X={centroid[0]}, Y={centroid[1]}, Z={centroid[2]} mm")
@@ -1370,6 +1405,21 @@ def main(argv: Optional[List[str]] = None):
         elif args.command == "clear-drawings":
             res = send_command("drawings/clear", {}, port=args.port)
             print(f"Result: {res}")
+        elif args.command == "color":
+            if args.target:
+                s_idx = int(args.value) if args.value is not None else None
+                res = send_command("scratchpad/color", {"color": args.target, "stroke_index": s_idx}, port=args.port)
+                print(f"Result: {res}")
+            else:
+                url = f"http://127.0.0.1:{args.port}/scratchpad/color"
+                req = urllib.request.Request(url, headers={"User-Agent": "CollabBridgeClient/1.0"})
+                with urllib.request.urlopen(req, timeout=5.0) as resp:
+                    res = json.loads(resp.read().decode("utf-8"))
+                if getattr(args, "json", False):
+                    print(json.dumps(res, indent=2))
+                else:
+                    print(f"Active Stroke Color: {res.get('active_color_name')} ({res.get('active_stroke_color')})")
+                    print(f"Available Palette: {', '.join(res.get('available_palette', {}).keys())}")
         elif args.command == "tool":
             mode = args.target or "select"
             res = send_command("tool", {"mode": mode}, port=args.port)

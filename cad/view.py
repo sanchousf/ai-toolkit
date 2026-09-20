@@ -1311,7 +1311,7 @@ class SceneViewerApp:
             self.renderer.mark_dirty(False)
             self._sync_scratchpad_ui()
 
-    def _on_sweep_stroke_to_solid(self) -> None:
+    def _on_sweep_stroke_to_solid(self, *args: Any, **kwargs: Any) -> None:
         """Convert the last drawn scratchpad stroke into a 3D CAD sweep solid."""
         if not hasattr(self.renderer, "scratchpad") or not self.renderer.scratchpad.strokes:
             self.status_message = "No scratchpad strokes to convert."
@@ -1336,7 +1336,7 @@ class SceneViewerApp:
             if dpg.does_item_exist("text_status"):
                 dpg.set_value("text_status", self.status_message)
 
-    def _on_stroke_to_polyline(self) -> None:
+    def _on_stroke_to_polyline(self, *args: Any, **kwargs: Any) -> None:
         """Convert the last drawn scratchpad stroke into a PolylineModel."""
         if not hasattr(self.renderer, "scratchpad") or not self.renderer.scratchpad.strokes:
             return
@@ -1459,6 +1459,76 @@ class SceneViewerApp:
         if dpg.does_item_exist("text_scratchpad_count") and hasattr(self.renderer, "scratchpad"):
             count = len(self.renderer.scratchpad.strokes)
             dpg.set_value("text_scratchpad_count", f"Strokes: {count}")
+        self._sync_scratchpad_color_ui()
+
+    def _sync_scratchpad_color_ui(self, skip_picker: bool = False) -> None:
+        """Update UI indicators for the active scratchpad color."""
+        if not hasattr(self.renderer, "scratchpad"):
+            return
+        sp = self.renderer.scratchpad
+        col_name = getattr(sp, "active_color_name", "yellow").title()
+        col_rgba = getattr(sp, "stroke_color", (255, 215, 0, 255))
+        if dpg.does_item_exist("text_scratchpad_color"):
+            dpg.set_value("text_scratchpad_color", f"Color: {col_name}")
+            dpg.configure_item("text_scratchpad_color", color=col_rgba)
+        if not skip_picker and dpg.does_item_exist("picker_scratchpad_color"):
+            dpg.set_value("picker_scratchpad_color", [c / 255.0 for c in col_rgba])
+
+    def _on_scratchpad_color_selected(self, color_name: Any = "yellow", *args: Any, **kwargs: Any) -> None:
+        """Callback when a color preset chip is clicked."""
+        if not color_name:
+            color_name = "yellow"
+        if hasattr(self.renderer, "scratchpad"):
+            self.renderer.scratchpad.set_color(color_name)
+            self._sync_scratchpad_color_ui()
+            self.renderer.mark_dirty(False)
+            self.status_message = f"Scratchpad Stroke Color: {str(color_name).title()}"
+            if dpg.does_item_exist("text_status"):
+                dpg.set_value("text_status", self.status_message)
+
+    def _on_scratchpad_color_picker_changed(self, sender: Any = None, app_data: Any = None, user_data: Any = None, *args: Any, **kwargs: Any) -> None:
+        """Callback when the color picker widget changes."""
+        val = app_data
+        if val is None and sender and dpg.does_item_exist(sender):
+            val = dpg.get_value(sender)
+        if hasattr(self.renderer, "scratchpad") and val:
+            self.renderer.scratchpad.set_color(val)
+            self._sync_scratchpad_color_ui(skip_picker=True)
+            self.renderer.mark_dirty(False)
+            col_name = getattr(self.renderer.scratchpad, "active_color_name", "custom").title()
+            self.status_message = f"Scratchpad Stroke Color: {col_name}"
+            if dpg.does_item_exist("text_status"):
+                dpg.set_value("text_status", self.status_message)
+
+    def _on_recolor_last_stroke_clicked(self, *args: Any, **kwargs: Any) -> None:
+        """Recolor the most recent stroke with the currently active color."""
+        if hasattr(self.renderer, "scratchpad") and self.renderer.scratchpad.strokes:
+            active_col = self.renderer.scratchpad.stroke_color
+            self.renderer.scratchpad.recolor_stroke(-1, active_col)
+            self.renderer.mark_dirty(False)
+            self.status_message = f"Recolored last stroke to {self.renderer.scratchpad.active_color_name.title()}."
+            if dpg.does_item_exist("text_status"):
+                dpg.set_value("text_status", self.status_message)
+
+    def _on_key_c_pressed(self) -> None:
+        """Handler for 'C' key to cycle scratchpad stroke colors."""
+        if self._is_text_input_or_modifier():
+            return
+        if hasattr(self.renderer, "scratchpad"):
+            color_name, _ = self.renderer.scratchpad.cycle_color()
+            self._sync_scratchpad_color_ui()
+            self.renderer.mark_dirty(False)
+            self.status_message = f"Scratchpad Stroke Color: {color_name.title()} (C)"
+            if dpg.does_item_exist("text_status"):
+                dpg.set_value("text_status", self.status_message)
+
+    def _on_key_digit_pressed(self, digit: int) -> None:
+        """Handler for digit keys 1-8 to quick-select stroke color."""
+        if self._is_text_input_or_modifier():
+            return
+        palette_keys = ["yellow", "red", "green", "blue", "cyan", "purple", "orange", "white"]
+        if 1 <= digit <= len(palette_keys):
+            self._on_scratchpad_color_selected(palette_keys[digit - 1])
 
 
     def _set_stl_status(self, msg: str, color: Tuple[int, int, int, int] = (120, 230, 150, 255)) -> None:
@@ -2025,6 +2095,42 @@ class SceneViewerApp:
                             dpg.add_text("Strokes: 0", tag="text_scratchpad_count", color=(255, 220, 100, 255))
                             dpg.add_button(label="Clear All", callback=self._on_clear_scratchpad_clicked)
                             dpg.add_button(label="Undo (Ctrl+Z)", callback=self._on_undo_scratchpad_clicked)
+
+                        # Color Palette & Active Swatch
+                        with dpg.group(horizontal=True):
+                            dpg.add_text("Color: Yellow", tag="text_scratchpad_color", color=(255, 215, 0, 255))
+                            dpg.add_text("(C to cycle, 1-7)", color=(140, 160, 185, 255))
+
+                        palette_chips = [
+                            ("Yel", "yellow"),
+                            ("Red", "red"),
+                            ("Grn", "green"),
+                            ("Blu", "blue"),
+                            ("Cyn", "cyan"),
+                            ("Pur", "purple"),
+                            ("Org", "orange"),
+                            ("Wht", "white"),
+                        ]
+                        with dpg.group(horizontal=True):
+                            for chip_lbl, chip_name in palette_chips:
+                                dpg.add_button(
+                                    label=chip_lbl,
+                                    width=38,
+                                    user_data=chip_name,
+                                    callback=lambda s, a, u, name=chip_name: self._on_scratchpad_color_selected(u if u is not None else name)
+                                )
+
+                        with dpg.group(horizontal=True):
+                            dpg.add_color_edit(
+                                default_value=[1.0, 0.843, 0.0, 1.0],
+                                tag="picker_scratchpad_color",
+                                no_inputs=True,
+                                no_label=True,
+                                width=40,
+                                callback=self._on_scratchpad_color_picker_changed
+                            )
+                            dpg.add_button(label="Recolor Last Stroke", callback=self._on_recolor_last_stroke_clicked)
+
                         with dpg.group(horizontal=True):
                             dpg.add_button(label="Sweep to Solid", width=160, callback=self._on_sweep_stroke_to_solid)
                             dpg.add_button(label="Stroke to Polyline", width=160, callback=self._on_stroke_to_polyline)
@@ -2127,6 +2233,15 @@ class SceneViewerApp:
             dpg.add_key_press_handler(key=dpg.mvKey_Q, callback=self._on_key_q_pressed)
             dpg.add_key_press_handler(key=dpg.mvKey_M, callback=self._on_key_m_pressed)
             dpg.add_key_press_handler(key=dpg.mvKey_G, callback=self._on_key_g_pressed)
+            dpg.add_key_press_handler(key=dpg.mvKey_C, callback=self._on_key_c_pressed)
+            dpg.add_key_press_handler(key=dpg.mvKey_1, callback=lambda: self._on_key_digit_pressed(1))
+            dpg.add_key_press_handler(key=dpg.mvKey_2, callback=lambda: self._on_key_digit_pressed(2))
+            dpg.add_key_press_handler(key=dpg.mvKey_3, callback=lambda: self._on_key_digit_pressed(3))
+            dpg.add_key_press_handler(key=dpg.mvKey_4, callback=lambda: self._on_key_digit_pressed(4))
+            dpg.add_key_press_handler(key=dpg.mvKey_5, callback=lambda: self._on_key_digit_pressed(5))
+            dpg.add_key_press_handler(key=dpg.mvKey_6, callback=lambda: self._on_key_digit_pressed(6))
+            dpg.add_key_press_handler(key=dpg.mvKey_7, callback=lambda: self._on_key_digit_pressed(7))
+            dpg.add_key_press_handler(key=dpg.mvKey_8, callback=lambda: self._on_key_digit_pressed(8))
 
         # Real-time smooth live window resizing callback
         dpg.set_viewport_resize_callback(self.on_viewport_resize)

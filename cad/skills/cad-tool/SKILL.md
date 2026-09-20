@@ -142,6 +142,14 @@ cad-bridge last-error
 
 # Validate a scene change or transform before execution
 cad-bridge validate scenes/my_scene.py
+
+# Query scratchpad 3D annotations with colors, lengths, and bounds (JSON)
+cad-bridge drawings --json
+
+# Query or set active scratchpad drawing color
+cad-bridge color
+cad-bridge color red
+cad-bridge color green 1   # Recolor stroke #1 to green
 ```
 
 ### 6. PEP 484/561 Type Stubs (`.pyi`) & Static Autocompletion

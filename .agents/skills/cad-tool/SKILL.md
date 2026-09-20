@@ -33,7 +33,23 @@ This skill teaches agents how to design 3D parts, write parametric scenes, perfo
 
 ## 🛠️ CLI Tools & Introspection Cheat Sheet
 
-### 1. Introspection & Template Generator (`cad info`, `cad schema`, `cad new-scene`)
+### 1. Project Scaffolder & Configuration (`cad init`, `cad config`, `cad schema config`)
+Initialize projects atomically, inspect workspace config, or dump schema contracts:
+```bash
+# Initialize a CAD project with auto-detected folders, config, and launchers
+cad init [dir] [--bed 300x300x300] [--json]
+
+# Validate active workspace configuration
+cad config validate
+
+# Inspect active workspace settings
+cad config show --json
+
+# Dump workspace configuration schema (supported keys, types, defaults)
+cad schema config --json
+```
+
+### 2. Introspection & Template Generator (`cad info`, `cad schema`, `cad new-scene`)
 Discover API parameters, primitive capabilities, or scaffold starter scenes:
 ```bash
 # List all 10 primitives and their required/optional parameters
@@ -126,6 +142,14 @@ cad-bridge last-error
 
 # Validate a scene change or transform before execution
 cad-bridge validate scenes/my_scene.py
+
+# Query scratchpad 3D annotations with colors, lengths, and bounds (JSON)
+cad-bridge drawings --json
+
+# Query or set active scratchpad drawing color
+cad-bridge color
+cad-bridge color red
+cad-bridge color green 1   # Recolor stroke #1 to green
 ```
 
 ### 6. PEP 484/561 Type Stubs (`.pyi`) & Static Autocompletion

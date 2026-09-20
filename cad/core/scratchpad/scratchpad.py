@@ -8,7 +8,7 @@ semantic object intersection detection, and collaborative AI querying via Collab
 from __future__ import annotations
 import time
 import math
-from typing import List, Dict, Any, Optional, Tuple, Sequence
+from typing import List, Dict, Any, Optional, Tuple, Sequence, Union
 import numpy as np
 
 try:
@@ -20,6 +20,74 @@ try:
     from ..spatial.raycast import raycast_scene_geometry, raycast_camera_plane
 except ImportError:
     from core.spatial.raycast import raycast_scene_geometry, raycast_camera_plane
+
+
+DEFAULT_STROKE_PALETTE: Dict[str, Tuple[int, int, int, int]] = {
+    "yellow": (255, 215, 0, 255),   # Default / Highlight
+    "red": (255, 69, 58, 255),      # Cuts, errors, deletions, stop
+    "green": (50, 215, 75, 255),    # Additions, positive features, OK
+    "blue": (10, 132, 255, 255),    # Guides, reference axes, dimensions
+    "cyan": (0, 220, 255, 255),     # Annotations, inspect, info
+    "purple": (191, 90, 242, 255),  # Assemblies, secondary components
+    "orange": (255, 159, 10, 255),  # Warnings, clearances
+    "white": (255, 255, 255, 255),  # Neutral outlines
+}
+
+
+def parse_stroke_color(val: Any) -> Tuple[int, int, int, int]:
+    """
+    Parse a color representation into an RGBA integer tuple (0-255).
+    Accepts:
+    - Palette name: "red", "yellow", "cyan", etc.
+    - Hex string: "#FF0000", "#FF0000FF", "FF0000"
+    - Sequence of 3 or 4 numbers (ints 0-255 or floats 0.0-1.0)
+    """
+    if val is None:
+        return DEFAULT_STROKE_PALETTE["yellow"]
+
+    if isinstance(val, str):
+        cleaned = val.strip().lower()
+        if cleaned in DEFAULT_STROKE_PALETTE:
+            return DEFAULT_STROKE_PALETTE[cleaned]
+        if cleaned.startswith("#"):
+            cleaned = cleaned[1:]
+        if len(cleaned) == 6:
+            r = int(cleaned[0:2], 16)
+            g = int(cleaned[2:4], 16)
+            b = int(cleaned[4:6], 16)
+            return (r, g, b, 255)
+        elif len(cleaned) == 8:
+            r = int(cleaned[0:2], 16)
+            g = int(cleaned[2:4], 16)
+            b = int(cleaned[4:6], 16)
+            a = int(cleaned[6:8], 16)
+            return (r, g, b, a)
+        raise ValueError(f"Unknown color name or invalid hex: {val}")
+
+    if isinstance(val, (tuple, list, np.ndarray)):
+        arr = list(val)
+        if len(arr) < 3 or len(arr) > 4:
+            raise ValueError(f"Color tuple must have 3 or 4 components, got {len(arr)}")
+        is_float = any(isinstance(x, float) and 0.0 <= x <= 1.0 for x in arr) and all(x <= 1.0 for x in arr)
+        if is_float:
+            c = [int(round(float(x) * 255.0)) for x in arr]
+        else:
+            c = [int(x) for x in arr]
+        if len(c) == 3:
+            c.append(255)
+        return (c[0], c[1], c[2], c[3])
+
+    raise TypeError(f"Cannot parse color of type {type(val).__name__}: {val}")
+
+
+def color_to_name(color: Tuple[int, int, int, int], palette: Optional[Dict[str, Tuple[int, int, int, int]]] = None) -> str:
+    """Find matching palette color name, or return hex string #RRGGBB."""
+    pal = palette or DEFAULT_STROKE_PALETTE
+    c_rgb = tuple(color[:3])
+    for name, p_col in pal.items():
+        if tuple(p_col[:3]) == c_rgb:
+            return name
+    return f"#{color[0]:02X}{color[1]:02X}{color[2]:02X}"
 
 
 class DrawStroke:
@@ -130,7 +198,7 @@ class SceneScratchpad:
     of annotations drawn with Ctrl + Left Mouse Button.
     """
 
-    DEFAULT_COLOR = (255, 215, 0, 255)  # Vivid Highlighter Yellow / Amber
+    DEFAULT_COLOR = DEFAULT_STROKE_PALETTE["yellow"]  # Vivid Highlighter Yellow / Amber
     SHADOW_COLOR = (20, 20, 25, 200)
 
     def __init__(self, ground_z: float = 1.0):
@@ -140,11 +208,67 @@ class SceneScratchpad:
         self._next_stroke_id: int = 1
         self.is_drawing: bool = False
         self.is_enabled: bool = True
+        self.palette: Dict[str, Tuple[int, int, int, int]] = dict(DEFAULT_STROKE_PALETTE)
         self.stroke_color: Tuple[int, int, int, int] = self.DEFAULT_COLOR
+        self.active_color_name: str = "yellow"
         self.stroke_thickness: float = 3.0
         self.min_screen_distance: float = 3.0  # Min pixel spacing between samples
         self._active_scene_ref: Optional[Any] = None
         self._model: Optional[Any] = None
+
+    def set_color(self, color: Any) -> Tuple[int, int, int, int]:
+        """
+        Set active stroke color for new drawings.
+        Accepts palette name ('red', 'blue'), hex string ('#FF0000'), or RGBA tuple/list.
+        """
+        parsed = parse_stroke_color(color)
+        self.stroke_color = parsed
+        self.active_color_name = color_to_name(parsed, self.palette)
+        return self.stroke_color
+
+    def cycle_color(self, reverse: bool = False) -> Tuple[str, Tuple[int, int, int, int]]:
+        """
+        Cycle through standard palette colors and update active drawing color.
+        Returns (color_name, rgba_tuple).
+        """
+        keys = list(self.palette.keys())
+        if not keys:
+            return ("yellow", self.DEFAULT_COLOR)
+        try:
+            curr_idx = keys.index(self.active_color_name)
+        except ValueError:
+            curr_idx = 0
+        step = -1 if reverse else 1
+        next_idx = (curr_idx + step) % len(keys)
+        next_name = keys[next_idx]
+        self.active_color_name = next_name
+        self.stroke_color = self.palette[next_name]
+        return (self.active_color_name, self.stroke_color)
+
+    def recolor_stroke(self, stroke_idx_or_id: int, color: Any) -> bool:
+        """
+        Change the color of an existing stroke by index (0-based / negative) or stroke_id (1-based).
+        """
+        if not self.strokes:
+            return False
+        parsed = parse_stroke_color(color)
+
+        # 1. Try matching by index
+        if -len(self.strokes) <= stroke_idx_or_id < len(self.strokes):
+            idx = stroke_idx_or_id if stroke_idx_or_id >= 0 else len(self.strokes) + stroke_idx_or_id
+            self.strokes[idx].color = parsed
+            return True
+
+        # 2. Try matching by stroke_id
+        for s in self.strokes:
+            if s.stroke_id == stroke_idx_or_id:
+                s.color = parsed
+                return True
+        return False
+
+    def get_color_name(self, color: Tuple[int, int, int, int]) -> str:
+        """Get friendly color name or hex representation for a color."""
+        return color_to_name(color, self.palette)
 
     def set_active_scene(self, scene: Any) -> None:
         """Associate active scene instance for UV conversion and object lookup."""
@@ -474,6 +598,10 @@ class SceneScratchpad:
 
             stroke_dict: Dict[str, Any] = {
                 "stroke_id": stroke.stroke_id,
+                "color": list(stroke.color),
+                "color_rgba": list(stroke.color),
+                "color_hex": f"#{stroke.color[0]:02X}{stroke.color[1]:02X}{stroke.color[2]:02X}",
+                "color_name": color_to_name(stroke.color, self.palette),
                 "point_count": stroke.point_count,
                 "length_mm": round(stroke.total_length_mm(), 2),
                 "closed": stroke.closed,
@@ -532,6 +660,9 @@ class SceneScratchpad:
         return {
             "stroke_count": len(self.strokes),
             "is_drawing_active": self.is_drawing,
+            "active_stroke_color": list(self.stroke_color),
+            "active_color_name": self.active_color_name,
+            "available_palette": {k: list(v) for k, v in self.palette.items()},
             "strokes": stroke_summaries,
             "last_updated": time.time(),
         }
