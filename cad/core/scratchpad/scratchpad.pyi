@@ -2,6 +2,14 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
+DEFAULT_STROKE_PALETTE: Dict[str, Tuple[int, int, int, int]]
+
+def parse_stroke_color(val: Any) -> Tuple[int, int, int, int]: ...
+def color_to_name(
+    color: Tuple[int, int, int, int],
+    palette: Optional[Dict[str, Tuple[int, int, int, int]]] = ...,
+) -> str: ...
+
 class DrawStroke:
     stroke_id: int
     color: Tuple[int, int, int, int]
@@ -36,28 +44,66 @@ class DrawStroke:
 
 class SceneScratchpad:
     strokes: List[DrawStroke]
+    active_stroke: Optional[DrawStroke]
     is_drawing: bool
-    color: Tuple[int, int, int, int]
-    thickness: float
+    is_enabled: bool
+    ground_z: float
+    palette: Dict[str, Tuple[int, int, int, int]]
+    stroke_color: Tuple[int, int, int, int]
+    active_color_name: str
+    stroke_thickness: float
+    min_screen_distance: float
     def __init__(
         self,
-        color: Tuple[int, int, int, int] = ...,
-        thickness: float = ...,
+        ground_z: float = ...,
     ) -> None: ...
-    def start_stroke(self) -> DrawStroke: ...
-    def add_sample(
+    def set_color(self, color: Any) -> Tuple[int, int, int, int]: ...
+    def cycle_color(self, reverse: bool = ...) -> Tuple[str, Tuple[int, int, int, int]]: ...
+    def recolor_stroke(self, stroke_idx_or_id: int, color: Any) -> bool: ...
+    def get_color_name(self, color: Tuple[int, int, int, int]) -> str: ...
+    def set_active_scene(self, scene: Any) -> None: ...
+    def set_model(self, model: Optional[Any]) -> None: ...
+    def start_stroke(
         self,
-        screen_x: float,
-        screen_y: float,
-        camera: Any,
-        root_object: Optional[Any] = ...,
-        width: int = ...,
-        height: int = ...,
+        screen_pos: Tuple[float, float] = ...,
+        camera: Any = ...,
+        view_width: float = ...,
+        view_height: float = ...,
+        origin_x: float = ...,
+        origin_y: float = ...,
+        model: Optional[Any] = ...,
     ) -> None: ...
+    def on_mouse_drag(
+        self,
+        screen_pos: Tuple[float, float],
+        camera: Any,
+        view_width: float,
+        view_height: float,
+        origin_x: float = ...,
+        origin_y: float = ...,
+        model: Optional[Any] = ...,
+    ) -> bool: ...
     def end_stroke(self) -> Optional[DrawStroke]: ...
     def clear(self) -> None: ...
-    def undo(self) -> Optional[DrawStroke]: ...
+    def undo_last_stroke(self) -> Optional[DrawStroke]: ...
+    def get_annotations_summary(self) -> Dict[str, Any]: ...
+    def stroke_to_polyline(
+        self,
+        stroke_idx_or_id: int = ...,
+        thickness: float = ...,
+    ) -> Optional[Any]: ...
+    def stroke_to_sweep(
+        self,
+        stroke_idx_or_id: int = ...,
+        radius: float = ...,
+        segments: int = ...,
+    ) -> Optional[Any]: ...
     def to_dict(self) -> Dict[str, Any]: ...
 
-__all__ = ["DrawStroke", "SceneScratchpad"]
-
+__all__ = [
+    "DrawStroke",
+    "SceneScratchpad",
+    "DEFAULT_STROKE_PALETTE",
+    "parse_stroke_color",
+    "color_to_name",
+]
