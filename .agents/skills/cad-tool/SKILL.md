@@ -33,7 +33,23 @@ This skill teaches agents how to design 3D parts, write parametric scenes, perfo
 
 ## 🛠️ CLI Tools & Introspection Cheat Sheet
 
-### 1. Introspection & Template Generator (`cad info`, `cad schema`, `cad new-scene`)
+### 1. Project Scaffolder & Configuration (`cad init`, `cad config`, `cad schema config`)
+Initialize projects atomically, inspect workspace config, or dump schema contracts:
+```bash
+# Initialize a CAD project with auto-detected folders, config, and launchers
+cad init [dir] [--bed 300x300x300] [--json]
+
+# Validate active workspace configuration
+cad config validate
+
+# Inspect active workspace settings
+cad config show --json
+
+# Dump workspace configuration schema (supported keys, types, defaults)
+cad schema config --json
+```
+
+### 2. Introspection & Template Generator (`cad info`, `cad schema`, `cad new-scene`)
 Discover API parameters, primitive capabilities, or scaffold starter scenes:
 ```bash
 # List all 10 primitives and their required/optional parameters
@@ -93,6 +109,13 @@ cad --opengl
 cad --cpu
 ```
 
+**Interactive 3D Scratchpad & Drawing Annotations**:
+- `Ctrl + Left Drag`: Draw 3D polyline annotations directly onto object surfaces or in 3D view space.
+- `C`: Cycle active stroke color (`Yellow`, `Red`, `Green`, `Blue`, `Cyan`, `Purple`, `Orange`, `White`).
+- `1` – `8`: Quick-select preset stroke colors (1: Yellow, 2: Red, 3: Green, 4: Blue, 5: Cyan, 6: Purple, 7: Orange, 8: White).
+- `Ctrl + Z`: Undo the last drawn stroke.
+- Scratchpad panel: Live color preview swatch, `0..255` RGBA color picker, `Recolor Last Stroke`, `Sweep to Solid`, and `Stroke to Polyline`.
+
 ### 4. Headless Exporter (`cad-save`)
 Generate 3D files headlessly from scenes without opening any GUI window:
 ```bash
@@ -126,6 +149,23 @@ cad-bridge last-error
 
 # Validate a scene change or transform before execution
 cad-bridge validate scenes/my_scene.py
+
+# Query scratchpad 3D annotations with colors, lengths, and bounds (JSON)
+cad-bridge drawings --json
+
+# Query or set active scratchpad drawing color
+cad-bridge color
+cad-bridge color red
+cad-bridge color green 1   # Recolor stroke #1 to green
+
+# Clear all scratchpad drawings
+cad-bridge clear-drawings
+
+# Convert last stroke to a 3D swept solid CADPart (or specify index and radius)
+cad-bridge sweep -1 2.5
+
+# Convert stroke to a PolylineModel
+cad-bridge polyline -1 1.5
 ```
 
 ### 6. PEP 484/561 Type Stubs (`.pyi`) & Static Autocompletion

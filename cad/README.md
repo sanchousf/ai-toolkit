@@ -86,7 +86,7 @@ cad/
 ├── ci/                      # Continuous Integration
 │   └── action.yml           # GitHub Actions composite action for CAD
 │
-└── tests/                   # Test suite (223 unit & integration tests)
+└── tests/                   # Test suite (314 unit & integration tests)
 ```
 
 ---
@@ -195,7 +195,11 @@ Load a specific scene:
 - **Left Mouse Click / Drag**: Rotate camera around focal point / select objects in pick mode.
 - **Right Mouse Drag**: Pan camera horizontally and vertically.
 - **Mouse Wheel / Scroll**: Zoom in and out.
-- **Toolbar**: Switch between Move, Rotate, Scale, and Measure tools; toggle shaded and wireframe modes; inspect object geometry.
+- **Ctrl + Left Mouse Drag**: Draw 3D polyline annotations directly onto object surfaces or in 3D scene space.
+- **C**: Cycle active stroke color through palette (`Yellow`, `Red`, `Green`, `Blue`, `Cyan`, `Purple`, `Orange`, `White`).
+- **1 – 8**: Quick-select stroke colors (1: Yellow, 2: Red, 3: Green, 4: Blue, 5: Cyan, 6: Purple, 7: Orange, 8: White).
+- **Ctrl + Z**: Undo the last drawn scratchpad stroke.
+- **Toolbar & Panels**: Switch between Move, Rotate, Scale, and Measure tools; toggle shaded and wireframe modes; inspect object geometry; recolor strokes; sweep strokes to solid tubes (`Sweep to Solid`) or polylines.
 
 ---
 
@@ -253,6 +257,21 @@ When `view.py` is running, the viewer hosts an HTTP JSON endpoint on port `8765`
 
 # Request a 3D printability check
 ./bridge.sh print-check
+
+# Query scratchpad 3D drawings with lengths, bounds, and colors
+./bridge.sh drawings --json
+
+# Query or set active stroke color
+./bridge.sh color
+./bridge.sh color red
+./bridge.sh color green 0   # Recolor stroke #0 to green
+
+# Clear all annotations
+./bridge.sh clear-drawings
+
+# Sweep last stroke to a 3D solid tube or PolylineModel
+./bridge.sh sweep -1 2.5
+./bridge.sh polyline -1 1.5
 
 # Export current viewer model to disk
 ./bridge.sh export "exported_model.stl"

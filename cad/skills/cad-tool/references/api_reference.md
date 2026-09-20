@@ -249,3 +249,49 @@ print("Volume (cm3):", report.volume_cm3)
 print("Overhang face count:", len(report.overhang_faces))
 print("Overhang area %:", report.overhang_area_percent)
 ```
+
+---
+
+## 10. Scratchpad & 3D Drawing Annotations API
+
+Provides 3D spatial stroke capture, surface raycasting, multi-color palette management, and CAD geometry conversions.
+
+```python
+from cad.core.scratchpad import (
+    DrawStroke,
+    SceneScratchpad,
+    DEFAULT_STROKE_PALETTE,
+    parse_stroke_color,
+    color_to_name,
+)
+
+# 1. Palette and Color Parsing
+print(list(DEFAULT_STROKE_PALETTE.keys()))
+# ['yellow', 'red', 'green', 'blue', 'cyan', 'purple', 'orange', 'white']
+
+rgba = parse_stroke_color("red")         # (255, 69, 58, 255)
+rgba = parse_stroke_color("#00FFCC")      # (0, 255, 204, 255)
+rgba = parse_stroke_color([1.0, 0.0, 0])  # (255, 0, 0, 255)
+name = color_to_name((255, 69, 58, 255)) # "red"
+
+# 2. Scratchpad Instance
+sp = SceneScratchpad(ground_z=1.0)
+sp.set_color("blue")                      # Set active stroke color
+color_name, rgba = sp.cycle_color()       # Cycle to next palette color
+
+# 3. Stroke Lifecycle & Surface Raycasting
+# (Handled automatically by the viewer on Ctrl + Left Mouse Drag)
+sp.on_mouse_down(screen_pos=(100, 200), camera=cam, view_width=800, view_height=600, model=scene_model)
+sp.on_mouse_drag(screen_pos=(110, 215), camera=cam, view_width=800, view_height=600, model=scene_model)
+sp.on_mouse_up()
+
+# 4. Stroke Operations & Conversions
+sp.recolor_stroke(stroke_idx_or_id=-1, color="purple") # Recolor last stroke
+poly_model = sp.stroke_to_polyline(stroke_idx_or_id=-1, thickness=2.0)
+cad_solid = sp.stroke_to_sweep(stroke_idx_or_id=-1, radius=2.5, segments=16)
+
+# 5. Inspection Summary (JSON-serializable)
+summary = sp.get_annotations_summary()
+# Returns dict with stroke_count, active_color_name, available_palette, and stroke details
+```
+
