@@ -319,15 +319,18 @@ class SDFMesher:
             else:
                 c_scalars = np.asarray(sdf_func(c_pts), dtype=np.float32).reshape(cx, cy, cz)
 
-            if np.min(c_scalars) > iso_level or np.max(c_scalars) < iso_level:
+            if not (np.any(c_scalars < iso_level) and np.any(c_scalars > iso_level)):
                 return None
 
-            if HAS_SKIMAGE:
-                v_c, f_c, _, _ = _skimage_marching_cubes(c_scalars, level=iso_level, spacing=spacing)
-                v_c = (v_c + c_min).astype(np.float32)
-                f_c = f_c.astype(np.int32)
-            else:
-                v_c, f_c = self._fallback_marching_cubes(c_scalars, c_min, spacing, iso_level)
+            try:
+                if HAS_SKIMAGE:
+                    v_c, f_c, _, _ = _skimage_marching_cubes(c_scalars, level=iso_level, spacing=spacing)
+                    v_c = (v_c + c_min).astype(np.float32)
+                    f_c = f_c.astype(np.int32)
+                else:
+                    v_c, f_c = self._fallback_marching_cubes(c_scalars, c_min, spacing, iso_level)
+            except (RuntimeError, ValueError):
+                return None
 
             if len(v_c) == 0 or len(f_c) == 0:
                 return None
@@ -493,6 +496,8 @@ class SDFMesher:
                         faces.append([base_idx, base_idx + 1, base_idx + 2])
                         faces.append([base_idx, base_idx + 2, base_idx + 3])
 
+        if not verts:
+            return np.empty((0, 3), dtype=np.float32), np.empty((0, 3), dtype=np.int32)
         return np.array(verts, dtype=np.float32), np.array(faces, dtype=np.int32)
 
 

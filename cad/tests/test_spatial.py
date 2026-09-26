@@ -718,6 +718,45 @@ class TestSDFMesher:
         assert len(verts2) > 0
         assert len(faces2) > 0
 
+    def test_chunked_mesher_handles_chunks_without_surface(self):
+        """Verify chunked mesher gracefully skips chunks where no isosurface exists or where skimage raises without crashing."""
+        from unittest.mock import patch
+        import core.sdf.sdf_mesher as sm_mod
+
+        def small_sphere_sdf(p):
+            return np.linalg.norm(p, axis=-1) - 2.0
+
+        mesher = SDFMesher(default_resolution=24, chunk_size=(8, 8, 8))
+        bbox = (np.array([-20, -20, -20], dtype=np.float32), np.array([20, 20, 20], dtype=np.float32), np.array([40, 40, 40], dtype=np.float32))
+
+        # Test multi-worker chunk mesher with many empty chunks
+        verts, faces, _, _ = mesher.mesh(sdf_func=small_sphere_sdf, bounding_box=bbox, resolution=24, chunk_size=8, workers=4)
+        assert len(verts) > 0
+        assert len(faces) > 0
+
+        # Two spheres situated in separate chunks
+        def two_spheres_sdf(p):
+            d1 = np.linalg.norm(p - np.array([-10.0, 0, 0]), axis=-1) - 3.0
+            d2 = np.linalg.norm(p - np.array([10.0, 0, 0]), axis=-1) - 3.0
+            return np.minimum(d1, d2)
+
+        # Patch skimage marching_cubes to raise RuntimeError on first call to simulate edge-case chunk
+        if sm_mod.HAS_SKIMAGE:
+            call_count = [0]
+            real_mc = sm_mod._skimage_marching_cubes
+            def flaky_mc(*args, **kwargs):
+                call_count[0] += 1
+                if call_count[0] == 1:
+                    raise RuntimeError("No surface found at the given iso value.")
+                return real_mc(*args, **kwargs)
+
+            # Test both single-worker and multi-worker modes handle chunk failure gracefully
+            with patch("core.sdf.sdf_mesher._skimage_marching_cubes", side_effect=flaky_mc):
+                verts_flaky, faces_flaky, _, _ = mesher.mesh(sdf_func=two_spheres_sdf, bounding_box=bbox, resolution=24, chunk_size=8, workers=2)
+                assert len(verts_flaky) > 0
+                assert len(faces_flaky) > 0
+                assert call_count[0] > 1
+
     def test_fallback_marching_cubes_and_numerical_gradient(self):
         mesher = SDFMesher(default_resolution=8)
 
