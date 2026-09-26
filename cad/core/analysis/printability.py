@@ -60,6 +60,10 @@ class PrinterBedSpec:
             return cls(name="Prusa Mini", size_x=180.0, size_y=180.0, size_z=180.0)
         elif "prusa" in s:
             return cls(name="Prusa MK3/MK4", size_x=250.0, size_y=210.0, size_z=220.0)
+        elif "k1 max" in s:
+            return cls(name="Creality K1 Max", size_x=300.0, size_y=300.0, size_z=300.0)
+        elif "k1" in s:
+            return cls(name="Creality K1", size_x=220.0, size_y=220.0, size_z=250.0)
         elif "ender" in s:
             return cls(name="Creality Ender-3", size_x=220.0, size_y=220.0, size_z=250.0)
         elif "voron" in s:
@@ -83,6 +87,8 @@ class PrinterBedSpec:
 
 # Standard Printer Presets
 PRINTER_PRESETS = {
+    "k1": PrinterBedSpec("Creality K1", 220.0, 220.0, 250.0),
+    "k1_max": PrinterBedSpec("Creality K1 Max", 300.0, 300.0, 300.0),
     "bambu": PrinterBedSpec("Bambu Lab X1/P1/A1", 256.0, 256.0, 256.0),
     "prusa": PrinterBedSpec("Prusa MK3/MK4", 250.0, 210.0, 220.0),
     "prusa_mini": PrinterBedSpec("Prusa Mini", 180.0, 180.0, 180.0),
