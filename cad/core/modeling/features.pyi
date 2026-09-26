@@ -4,7 +4,7 @@ import manifold3d
 from ..geometry.object import MeshObject, CADPart
 from .sketch import Sketch2D
 
-def to_manifold(obj: MeshObject) -> manifold3d.Manifold: ...
+def to_manifold(obj: MeshObject, parent_transform: Optional[Any] = None) -> manifold3d.Manifold: ...
 
 def exact_mesh_merge(
     model: MeshObject,

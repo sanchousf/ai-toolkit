@@ -127,7 +127,11 @@ class CADExporter:
         return bytes(res)
 
     @classmethod
-    def _to_trimesh(cls, model: Union[MeshObject, trimesh.Trimesh]) -> trimesh.Trimesh:
+    def _to_trimesh(
+        cls,
+        model: Union[MeshObject, trimesh.Trimesh],
+        parent_transform: Optional[np.ndarray] = None,
+    ) -> trimesh.Trimesh:
         """Convert any MeshObject, CADPart, or ObjectGroup into a merged Trimesh."""
         if isinstance(model, trimesh.Trimesh):
             return model
@@ -135,7 +139,7 @@ class CADExporter:
         if isinstance(model, ObjectGroup):
             # If model is an SDFGroup or has a synthesized merged mesh cached, use its own mesh directly
             if hasattr(model, "_op") or (hasattr(model, "_mesh_cached") and getattr(model, "_vertices", None) is not None and len(model._vertices) > 0):
-                verts = model.get_vertices()
+                verts = model.get_vertices(parent_transform)
                 faces = model.get_faces()
                 if len(verts) > 0 and len(faces) > 0:
                     tm = trimesh.Trimesh(vertices=verts, faces=faces, process=False)
@@ -143,21 +147,20 @@ class CADExporter:
                         tm.visual.vertex_colors = model.color
                     return tm
 
-            # Merge all meshes from container group
+            # Merge all meshes from container group recursively passing compound parent transform
+            child_M = model.get_child_transform(parent_transform)
             meshes = []
             for child in model.children:
-                verts = child.get_vertices()
-                faces = child.get_faces()
-                if len(verts) > 0 and len(faces) > 0:
-                    child_tm = trimesh.Trimesh(vertices=verts, faces=faces, process=False)
-                    if hasattr(child, "color") and child.color is not None:
-                        child_tm.visual.vertex_colors = child.color
+                if child is None:
+                    continue
+                child_tm = cls._to_trimesh(child, parent_transform=child_M)
+                if len(child_tm.faces) > 0:
                     meshes.append(child_tm)
             if meshes:
                 return trimesh.util.concatenate(meshes)
             return trimesh.Trimesh()
 
-        verts = model.get_vertices()
+        verts = model.get_vertices(parent_transform)
         faces = model.get_faces()
         if len(verts) == 0 or len(faces) == 0:
             return trimesh.Trimesh()

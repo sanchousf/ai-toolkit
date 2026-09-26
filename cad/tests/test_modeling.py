@@ -301,6 +301,23 @@ def test_to_manifold_conversions():
     m_grp_multi = to_manifold(grp_multi)
     assert m_grp_multi.num_vert() > m_box.num_vert()
 
+    # Nested ObjectGroup with group transform
+    child_box = BoxModel(10.0, 10.0, 10.0)
+    nested_group = ObjectGroup("NestedGroup", [child_box])
+    nested_group.position = np.array([50.0, 100.0, 20.0], dtype=np.float32)
+    root_group = ObjectGroup("RootGroup", [nested_group])
+    m_nested = to_manifold(root_group)
+    mesh_nested = m_nested.to_mesh()
+    v = mesh_nested.vert_properties
+    assert np.all(v[:, 0] >= 45.0) and np.all(v[:, 0] <= 55.0)
+    assert np.all(v[:, 1] >= 95.0) and np.all(v[:, 1] <= 105.0)
+    assert np.all(v[:, 2] >= 20.0) and np.all(v[:, 2] <= 30.0)
+
+    # exact_mesh_merge on nested group
+    merged_part = exact_mesh_merge(root_group)
+    mv = merged_part.vertices
+    assert np.all(mv[:, 0] >= 45.0) and np.all(mv[:, 0] <= 55.0)
+
 
 def test_mesh_boolean_operations():
     """Verify exact Manifold3D booleans and smooth SDF blending booleans."""

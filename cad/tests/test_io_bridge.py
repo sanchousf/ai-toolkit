@@ -537,4 +537,21 @@ class TestSaveCLIMerge:
         m = trimesh.load(str(out_stl))
         assert m.is_watertight is True
 
+    def test_exporter_nested_group_transforms(self):
+        from cad.core.io.exporter import CADExporter
+        from cad.core.primitives import BoxModel
+        from cad.core.geometry import ObjectGroup
+        import numpy as np
+
+        box = BoxModel(10.0, 10.0, 10.0)
+        pod = ObjectGroup("Pod", [box])
+        pod.position = np.array([100.0, 200.0, 50.0], dtype=np.float32)
+        root = ObjectGroup("Root", [pod])
+
+        tm = CADExporter._to_trimesh(root)
+        v = tm.vertices
+        assert np.all(v[:, 0] >= 95.0) and np.all(v[:, 0] <= 105.0)
+        assert np.all(v[:, 1] >= 195.0) and np.all(v[:, 1] <= 205.0)
+        assert np.all(v[:, 2] >= 50.0) and np.all(v[:, 2] <= 60.0)
+
 

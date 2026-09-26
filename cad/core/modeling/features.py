@@ -26,23 +26,34 @@ except ImportError:
 
 
 
-def to_manifold(obj: MeshObject) -> manifold3d.Manifold:
+def to_manifold(obj: MeshObject, parent_transform: Optional[np.ndarray] = None) -> manifold3d.Manifold:
     """
     Convert a MeshObject (or ObjectGroup) into a Manifold3D geometry representation
-    taking into account world transformations.
+    taking into account compound world transformations.
     """
     if isinstance(obj, ObjectGroup):
         # If obj has a synthesized mesh (e.g. SDFGroup), use its own mesh directly
         if hasattr(obj, "_op") or (hasattr(obj, "_mesh_cached") and getattr(obj, "_vertices", None) is not None and len(obj._vertices) > 0):
-            verts = np.asarray(obj.vertices, dtype=np.float32)
+            verts = np.asarray(obj.get_vertices(parent_transform), dtype=np.float32)
             faces = np.asarray(obj.faces, dtype=np.int32)
             if len(verts) == 0 or len(faces) == 0:
                 return manifold3d.Manifold()
-            mesh = manifold3d.Mesh(vert_properties=verts, tri_verts=faces)
-            return manifold3d.Manifold(mesh)
+            try:
+                mesh = manifold3d.Mesh(vert_properties=verts, tri_verts=faces)
+                return manifold3d.Manifold(mesh)
+            except Exception:
+                return manifold3d.Manifold()
 
-        # Merge all child manifolds
-        manis = [to_manifold(child) for child in obj.children if len(child.faces) > 0]
+        # Cumulative transform for children of this group
+        child_M = obj.get_child_transform(parent_transform)
+        manis: List[manifold3d.Manifold] = []
+        for child in obj.children:
+            if child is None or getattr(child, "face_count", 0) == 0:
+                continue
+            m = to_manifold(child, parent_transform=child_M)
+            if not m.is_empty():
+                manis.append(m)
+
         if not manis:
             # Empty dummy manifold
             return manifold3d.Manifold()
@@ -57,13 +68,16 @@ def to_manifold(obj: MeshObject) -> manifold3d.Manifold:
                 res = res + m
             return res
 
-    verts = np.asarray(obj.vertices, dtype=np.float32)
+    verts = np.asarray(obj.get_vertices(parent_transform), dtype=np.float32)
     faces = np.asarray(obj.faces, dtype=np.int32)
     if len(verts) == 0 or len(faces) == 0:
         return manifold3d.Manifold()
 
-    mesh = manifold3d.Mesh(vert_properties=verts, tri_verts=faces)
-    return manifold3d.Manifold(mesh)
+    try:
+        mesh = manifold3d.Mesh(vert_properties=verts, tri_verts=faces)
+        return manifold3d.Manifold(mesh)
+    except Exception:
+        return manifold3d.Manifold()
 
 
 def exact_mesh_merge(
