@@ -37,6 +37,7 @@ from core.modeling.operations import (
 )
 from core.modeling.features import (
     to_manifold,
+    exact_mesh_merge,
     mesh_boolean,
     Feature,
     BaseBodyFeature,
@@ -916,4 +917,37 @@ def test_remesh_edge_cases_and_vtk_monitor():
     simplifier_prog = MeshSimplifier(target_reduction=0.2)
     v_out, f_out = simplifier_prog.simplify(cube.vertices, cube.faces, show_progress=True, verbose=True)
     assert len(v_out) > 0
+
+
+def test_exact_mesh_merge():
+    """Verify exact_mesh_merge performs exact 2-manifold boolean union across objects."""
+    box = BoxModel(10.0, 10.0, 10.0)
+    cyl = CylinderModel(radius=3.0, height=15.0).translate(z=-2.0)
+    group = ObjectGroup("AssemblyGroup", [box, cyl])
+
+    # Total faces of individual parts (overlapping)
+    raw_faces_count = len(box.faces) + len(cyl.faces)
+
+    merged_part = exact_mesh_merge(group, name="MergedAssembly")
+    assert isinstance(merged_part, CADPart)
+    assert merged_part.name == "MergedAssembly"
+    assert merged_part.is_watertight is True
+    assert len(merged_part.faces) > 0
+    # Overlapping volume should be fused without duplication
+    assert box.volume < merged_part.volume < (box.volume + cyl.volume)
+
+
+def test_cad_exporter_with_sdf_group():
+    """Verify CADExporter exports synthesized SDFGroup mesh instead of unmerged child meshes."""
+    from core.sdf import SDFGroup
+    from core.io.exporter import CADExporter
+
+    b = BoxModel(10.0, 10.0, 10.0)
+    s = SphereModel(5.0).translate(x=5.0)
+    grp = SDFGroup("TestSDF", [b, s], resolution=16)
+
+    tm = CADExporter._to_trimesh(grp)
+    # The merged SDF mesh has ~1838 faces, while unmerged children have 828
+    assert len(tm.faces) == len(grp.faces)
+    assert len(tm.faces) != (len(b.faces) + len(s.faces))
 

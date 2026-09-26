@@ -405,7 +405,21 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=True,
         help="Disable live terminal progress bar."
     )
-    # 5. SDF Group Merge & Remesh
+    # 5. Exact Mesh Boolean & Scene Merging
+    exact_group = parser.add_argument_group("Exact Mesh Boolean Merging (Manifold3D)")
+    exact_group.add_argument(
+        "-m", "--merge", "--boolean-merge", "--exact-merge",
+        dest="boolean_merge",
+        action="store_true",
+        default=None,
+        help=(
+            "Perform exact 2-manifold CSG boolean union across all objects using Manifold3D.\n"
+            "Unlike --sdf-merge, this does NOT voxelize or use Marching Cubes: geometry remains\n"
+            "mathematically exact with 0 loss of precision, crisp planar/curved faces, and fast execution."
+        )
+    )
+
+    # 6. SDF Group Merge & Remesh
     sdf_group = parser.add_argument_group("SDF Group Meshing & CSG Operations")
     sdf_group.add_argument(
         "--sdf-merge", "--merge-sdf",
@@ -441,8 +455,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--sdf-voxel-size", "--voxel-size",
         dest="sdf_voxel_size",
         type=float,
-        default=1.0,
-        help="Voxel sampling step size in millimeters (e.g. 1.0, 0.5, 2.0 mm). Default: 1.0 mm."
+        default=None,
+        help="Voxel sampling step size in millimeters (e.g. 0.08, 0.2, 0.5, 1.0 mm). Default: from config or 0.5 mm."
     )
     sdf_group.add_argument(
         "--sdf-res", "--sdf-resolution",
@@ -535,9 +549,11 @@ def main(argv: Optional[List[str]] = None):
 
     # Discover scenes using config fallback
     try:
-        from .core.config import resolve_scene_and_dir, get_printer_bed
+        from .core.config import resolve_scene_and_dir, get_printer_bed, load_workspace_config
     except (ImportError, ValueError):
-        from core.config import resolve_scene_and_dir, get_printer_bed
+        from core.config import resolve_scene_and_dir, get_printer_bed, load_workspace_config
+
+    cfg = load_workspace_config(config_dir=args.config_dir, config_file=args.config)
 
     is_debug = bool(args.debug or args.trace)
     if is_debug:
@@ -685,6 +701,9 @@ def main(argv: Optional[List[str]] = None):
     if is_debug:
         print(f"[DEBUG] Model ready: '{model.name}' ({model.face_count:,} faces, {model.vertex_count:,} vertices)")
 
+    # Resolve exact boolean merge vs SDF merge
+    do_boolean_merge = bool(args.boolean_merge) if args.boolean_merge is not None else bool(cfg.get("merge") or cfg.get("boolean_merge", False))
+
     # Check if SDF merge is requested
     sdf_merge_op = None
     if args.sdf_op:
@@ -693,11 +712,28 @@ def main(argv: Optional[List[str]] = None):
         sdf_merge_op = CSGOperation.from_value(args.sdf_merge)
 
     with ProgressManager(description="OfficePlan Pipeline", enabled=args.progress) as pm:
-        if sdf_merge_op is not None:
+        if do_boolean_merge:
+            print(f"[INFO] Merging scene objects via exact Manifold3D boolean union...")
+            try:
+                from .core.modeling.features import exact_mesh_merge
+            except (ImportError, ValueError):
+                from core.modeling.features import exact_mesh_merge
+            model = exact_mesh_merge(model, name=f"{model.name}_Merged")
+            print(f"[SUCCESS] Exact boolean union complete: {model.face_count:,} faces, {model.vertex_count:,} vertices.")
+        elif sdf_merge_op is not None:
             print(f"[INFO] Putting scene objects into SDFGroup and merging via {sdf_merge_op.value.upper()}...")
             # Parse explicit resolution or voxel size in mm
             explicit_res = None
             voxel_sz = args.sdf_voxel_size
+            if voxel_sz is None:
+                cfg_vs = cfg.get("voxel_size") or cfg.get("sdf_voxel_size")
+                if cfg_vs is not None:
+                    try:
+                        voxel_sz = float(cfg_vs)
+                    except (ValueError, TypeError):
+                        voxel_sz = 0.5
+                else:
+                    voxel_sz = 0.5
             if args.sdf_res:
                 res_str = str(args.sdf_res).lower().replace("mm", "").strip()
                 if "x" in res_str:

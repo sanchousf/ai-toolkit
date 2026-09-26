@@ -312,6 +312,24 @@ WORKSPACE_CONFIG_SCHEMA: Dict[str, Any] = {
             "type": "integer",
             "default": 8765,
             "description": "TCP port for CollabBridge HTTP / REST IPC service."
+        },
+        "merge": {
+            "type": "boolean",
+            "default": False,
+            "description": "Whether to perform exact Manifold3D boolean union merge on export by default."
+        },
+        "boolean_merge": {
+            "type": "boolean",
+            "default": False,
+            "description": "Alias for merge (exact Manifold3D boolean union)."
+        },
+        "voxel_size": {
+            "type": "number",
+            "description": "Default voxel grid sampling size in millimeters for SDF meshing."
+        },
+        "sdf_voxel_size": {
+            "type": "number",
+            "description": "Alias for voxel_size in millimeters for SDF meshing."
         }
     }
 }

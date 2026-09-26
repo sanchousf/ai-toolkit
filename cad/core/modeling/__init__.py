@@ -35,6 +35,7 @@ from .modifiers import (
 from .features import (
     mesh_boolean,
     to_manifold,
+    exact_mesh_merge,
     Feature,
     BaseBodyFeature,
     ExtrudeFeature,
@@ -88,6 +89,7 @@ __all__ = [
     # Feature Tree & Booleans
     "mesh_boolean",
     "to_manifold",
+    "exact_mesh_merge",
     "Feature",
     "BaseBodyFeature",
     "ExtrudeFeature",

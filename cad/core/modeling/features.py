@@ -32,6 +32,15 @@ def to_manifold(obj: MeshObject) -> manifold3d.Manifold:
     taking into account world transformations.
     """
     if isinstance(obj, ObjectGroup):
+        # If obj has a synthesized mesh (e.g. SDFGroup), use its own mesh directly
+        if hasattr(obj, "_op") or (hasattr(obj, "_mesh_cached") and getattr(obj, "_vertices", None) is not None and len(obj._vertices) > 0):
+            verts = np.asarray(obj.vertices, dtype=np.float32)
+            faces = np.asarray(obj.faces, dtype=np.int32)
+            if len(verts) == 0 or len(faces) == 0:
+                return manifold3d.Manifold()
+            mesh = manifold3d.Mesh(vert_properties=verts, tri_verts=faces)
+            return manifold3d.Manifold(mesh)
+
         # Merge all child manifolds
         manis = [to_manifold(child) for child in obj.children if len(child.faces) > 0]
         if not manis:
@@ -39,11 +48,14 @@ def to_manifold(obj: MeshObject) -> manifold3d.Manifold:
             return manifold3d.Manifold()
         if len(manis) == 1:
             return manis[0]
-        # Batch union of children
-        res = manis[0]
-        for m in manis[1:]:
-            res = res + m
-        return res
+        # Batch union of children via C++ Manifold3D engine
+        try:
+            return manifold3d.Manifold.batch_boolean(manis, manifold3d.OpType.Add)
+        except Exception:
+            res = manis[0]
+            for m in manis[1:]:
+                res = res + m
+            return res
 
     verts = np.asarray(obj.vertices, dtype=np.float32)
     faces = np.asarray(obj.faces, dtype=np.int32)
@@ -52,6 +64,45 @@ def to_manifold(obj: MeshObject) -> manifold3d.Manifold:
 
     mesh = manifold3d.Mesh(vert_properties=verts, tri_verts=faces)
     return manifold3d.Manifold(mesh)
+
+
+def exact_mesh_merge(
+    model: MeshObject,
+    op: Union[CSGOperation, str] = CSGOperation.UNION,
+    name: Optional[str] = None,
+) -> CADPart:
+    """
+    Perform exact 2-manifold CSG boolean merge across all objects in a model or ObjectGroup
+    using Manifold3D (no voxelization, no resolution loss, preserving crisp edges and planar faces).
+
+    Args:
+        model: MeshObject or ObjectGroup to merge.
+        op: CSG operation (defaults to CSGOperation.UNION).
+        name: Optional name for the resulting CADPart.
+
+    Returns:
+        Watertight CADPart containing the exact merged geometry.
+    """
+    csg_op = CSGOperation.from_value(op, default=CSGOperation.UNION)
+    mani = to_manifold(model)
+    status = mani.status()
+    if status != manifold3d.Error.NoError:
+        import warnings
+        warnings.warn(f"Manifold3D exact boolean merge reported status: {status.name}", RuntimeWarning)
+
+    mesh = mani.to_mesh()
+    res_verts = np.asarray(mesh.vert_properties[:, :3], dtype=np.float32)
+    res_faces = np.asarray(mesh.tri_verts, dtype=np.int32)
+
+    part_name = name or f"{getattr(model, 'name', 'Model')}_Exact_Merged"
+    part = CADPart(
+        name=part_name,
+        vertices=res_verts,
+        faces=res_faces,
+        color=getattr(model, "color", (200, 200, 210, 255)),
+        material=getattr(model, "material", "Generic"),
+    )
+    return part
 
 
 def mesh_boolean(
@@ -433,6 +484,7 @@ class FeatureTree:
 
 __all__ = [
     "to_manifold",
+    "exact_mesh_merge",
     "mesh_boolean",
     "Feature",
     "BaseBodyFeature",

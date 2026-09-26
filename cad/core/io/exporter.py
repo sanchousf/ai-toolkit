@@ -133,7 +133,17 @@ class CADExporter:
             return model
 
         if isinstance(model, ObjectGroup):
-            # Merge all meshes from group
+            # If model is an SDFGroup or has a synthesized merged mesh cached, use its own mesh directly
+            if hasattr(model, "_op") or (hasattr(model, "_mesh_cached") and getattr(model, "_vertices", None) is not None and len(model._vertices) > 0):
+                verts = model.get_vertices()
+                faces = model.get_faces()
+                if len(verts) > 0 and len(faces) > 0:
+                    tm = trimesh.Trimesh(vertices=verts, faces=faces, process=False)
+                    if hasattr(model, "color") and model.color is not None:
+                        tm.visual.vertex_colors = model.color
+                    return tm
+
+            # Merge all meshes from container group
             meshes = []
             for child in model.children:
                 verts = child.get_vertices()
