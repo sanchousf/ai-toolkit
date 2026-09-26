@@ -2,8 +2,8 @@
 OfficePlan & CAD CLI Tool: Scene Exporter, Snapshot Previewer, and Viewer Launcher.
 
 Command-line operations:
-  * Select scene to start (--scene / -s)
-  * Export scene to STL (--stl / -o)
+  * Select scene to start (--scene / -s / -f)
+  * Export scene to CAD/STL (--export / -e / --output / -o)
   * Render high-resolution preview snapshots (--image / -i)
     - Auto camera fitting & rules:
       * If position & orientation not set -> top-down view exactly fitting bounding box
@@ -190,7 +190,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
     # 1. Scene selection
     parser.add_argument(
-        "-s", "--scene",
+        "-s", "-f", "--scene", "--scene-file",
+        dest="scene",
         type=str,
         default=None,
         help="Scene name, stem, or direct file path (.py) to start or load."
@@ -200,12 +201,6 @@ def build_arg_parser() -> argparse.ArgumentParser:
         type=str,
         default=None,
         help="Directory to scan for scene files (default: cad/scenes)."
-    )
-    parser.add_argument(
-        "-f", "--scene-file",
-        type=str,
-        default=None,
-        help="Direct path to a standalone scene file anywhere on disk."
     )
     parser.add_argument(
         "--primitive", "--primitives",
@@ -224,25 +219,22 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Output results, scene lists, and diagnostics in structured JSON format."
     )
 
-    # 2. STL & Multi-Format CAD Export
+    # 2. Universal CAD Model Export
     parser.add_argument(
-        "-o", "--stl", "--save-stl",
-        dest="stl_path",
+        "-o", "-e", "--output", "--export",
+        dest="export_path",
         type=str,
         default=None,
-        help="Save scene model to an STL file (e.g. 'output.stl', 'export.stl')."
+        help=(
+            "Output file path to export scene model.\n"
+            "Format is auto-detected from file extension (.stl, .obj, .glb, .gltf, .ply, .dxf, .svg).\n"
+            "Aliases: -o, -e, --output, --export"
+        )
     )
     parser.add_argument(
         "--ascii-stl",
         action="store_true",
         help="Export STL in ASCII format instead of default binary."
-    )
-    parser.add_argument(
-        "-e", "--export",
-        dest="export_path",
-        type=str,
-        default=None,
-        help="Export scene model to CAD format (STL, OBJ, PLY, GLB, DXF) auto-detected from file extension."
     )
     parser.add_argument(
         "--format",
@@ -260,8 +252,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--printer-bed",
         type=str,
-        default="bambu",
-        help="Target 3D printer bed preset or dimensions ('bambu', 'prusa', 'ender3', 'voron350', or '250x210x220'). Default: bambu."
+        default=None,
+        help="Target 3D printer bed preset or dimensions ('bambu', 'prusa', 'k1', 'k1_max', 'ender3', 'voron350', or '250x210x220'). Default: from config or bambu."
     )
     parser.add_argument(
         "--auto-orient",
@@ -422,7 +414,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     # 6. SDF Group Merge & Remesh
     sdf_group = parser.add_argument_group("SDF Group Meshing & CSG Operations")
     sdf_group.add_argument(
-        "--sdf-merge", "--merge-sdf",
+        "--sdf-merge", "--merge-sdf", "--sdf-op", "--sdf-operation",
         dest="sdf_merge",
         nargs="?",
         const="union",
@@ -442,14 +434,6 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "  * blend                 - Linear morph / interpolation\n"
             "  * xor                   - Symmetric difference"
         )
-    )
-    sdf_group.add_argument(
-        "--sdf-op", "--sdf-operation",
-        dest="sdf_op",
-        type=str,
-        default=None,
-        help="Explicit CSG operation name (e.g. 'union', 'smooth_union', 'difference', 'intersection').\n"
-             "If specified, automatically activates SDF Group merging."
     )
     sdf_group.add_argument(
         "--sdf-voxel-size", "--voxel-size",
@@ -567,7 +551,21 @@ def main(argv: Optional[List[str]] = None):
         default_dir=WORKSPACE_ROOT,
     )
 
-    explicit_files = [Path(args.scene_file).resolve()] if args.scene_file else []
+    scene_val = getattr(args, "scene", None)
+    explicit_files = []
+    if scene_val and (Path(scene_val).is_file() or str(scene_val).endswith(".py")):
+        explicit_files = [Path(scene_val).resolve()]
+    elif getattr(args, "scene_file", None):
+        explicit_files = [Path(args.scene_file).resolve()]
+
+    # Backwards compatibility attributes
+    if not hasattr(args, "scene_file"):
+        args.scene_file = str(explicit_files[0]) if explicit_files else None
+    if not hasattr(args, "stl_path"):
+        args.stl_path = getattr(args, "export_path", None)
+    if not hasattr(args, "sdf_op"):
+        args.sdf_op = getattr(args, "sdf_merge", None)
+
     scene_entries = discover_scenes(
         directories=[scenes_dir] if scenes_dir.is_dir() else [],
         explicit_files=explicit_files,
@@ -706,10 +704,9 @@ def main(argv: Optional[List[str]] = None):
 
     # Check if SDF merge is requested
     sdf_merge_op = None
-    if args.sdf_op:
-        sdf_merge_op = CSGOperation.from_value(args.sdf_op)
-    elif args.sdf_merge is not None:
-        sdf_merge_op = CSGOperation.from_value(args.sdf_merge)
+    sdf_val = getattr(args, "sdf_merge", None) or getattr(args, "sdf_op", None)
+    if sdf_val is not None:
+        sdf_merge_op = CSGOperation.from_value(sdf_val)
 
     with ProgressManager(description="OfficePlan Pipeline", enabled=args.progress) as pm:
         if do_boolean_merge:
@@ -811,42 +808,15 @@ def main(argv: Optional[List[str]] = None):
                 print("\n" + report.summary_text() + "\n")
             did_save_action = True
 
-        # 1. Save STL file
-        if args.stl_path:
-            stl_target = Path(args.stl_path).resolve()
-            is_binary = not args.ascii_stl
-            format_str = "binary" if is_binary else "ASCII"
+        # Export CAD Model (STL, OBJ, PLY, GLB, DXF, SVG, etc.)
+        target_export = args.export_path or getattr(args, "stl_path", None)
+        if target_export:
+            export_target = Path(target_export).resolve()
+            fmt = args.format or export_target.suffix.lower().lstrip(".") or "stl"
+            fmt_desc = f"{fmt.upper()} (ASCII)" if (fmt == "stl" and args.ascii_stl) else fmt.upper()
             try:
-                pm.set_stage(f"Exporting STL ({format_str})", total=1, unit="files")
-                print(f"[INFO] Saving STL to: {stl_target} ({format_str})...")
-                STLHelper.save_model(stl_target, model, binary=is_binary)
-                pm.update(completed=1, message="Saved STL file", unit="files")
-                size_kb = os.path.getsize(stl_target) / 1024.0
-                print(f"[SUCCESS] Saved STL file: {stl_target} ({size_kb:.1f} KB)")
-                did_save_action = True
-            except Exception as e:
-                loc = extract_location_from_exc(e)
-                cad_err = CADExportError(
-                    code=501,
-                    title="STL Export Failed",
-                    message=f"Failed to save STL file '{stl_target}': {e}",
-                    location=loc,
-                    hint="Check file path, write permissions, and disk space.",
-                    original_exc=e,
-                )
-                if args.json:
-                    print(json.dumps({"status": "error", "error": cad_err.to_dict()}, indent=2))
-                else:
-                    print(cad_err.format_diagnostic(show_traceback=is_debug), file=sys.stderr)
-                sys.exit(1)
-
-        # 2. Universal CAD Exporter (OBJ, PLY, GLB, DXF, STL)
-        if args.export_path:
-            export_target = Path(args.export_path).resolve()
-            try:
-                fmt = args.format or export_target.suffix.lower().lstrip(".") or "stl"
-                pm.set_stage(f"Exporting CAD ({fmt.upper()})", total=1, unit="files")
-                print(f"[INFO] Exporting CAD to: {export_target} ({fmt.upper()})...")
+                pm.set_stage(f"Exporting CAD ({fmt_desc})", total=1, unit="files")
+                print(f"[INFO] Exporting CAD to: {export_target} ({fmt_desc})...")
                 CADExporter.export(model, export_target, file_format=args.format, ascii=args.ascii_stl)
                 pm.update(completed=1, message="Exported CAD file", unit="files")
                 size_kb = os.path.getsize(export_target) / 1024.0
@@ -855,11 +825,11 @@ def main(argv: Optional[List[str]] = None):
             except Exception as e:
                 loc = extract_location_from_exc(e)
                 cad_err = CADExportError(
-                    code=502,
-                    title="CAD Export Failed",
+                    code=501 if fmt == "stl" else 502,
+                    title=f"{fmt.upper()} Export Failed",
                     message=f"Failed to export CAD file '{export_target}': {e}",
                     location=loc,
-                    hint="Check file path, target format compatibility, and write permissions.",
+                    hint="Check file path, target format compatibility, write permissions, and disk space.",
                     original_exc=e,
                 )
                 if args.json:
@@ -946,7 +916,7 @@ def main(argv: Optional[List[str]] = None):
                 sys.exit(1)
 
         # Output structured JSON summary if exporting in --json mode
-        if args.json and (args.stl_path or args.export_path or args.image_path):
+        if args.json and (target_export or args.image_path):
             summary = {
                 "status": "success",
                 "scene": scene_display_name,
@@ -960,10 +930,11 @@ def main(argv: Optional[List[str]] = None):
                 },
                 "exports": {},
             }
-            if args.stl_path:
-                summary["exports"]["stl"] = str(Path(args.stl_path).resolve())
-            if args.export_path:
-                summary["exports"]["cad"] = str(Path(args.export_path).resolve())
+            if target_export:
+                p_str = str(Path(target_export).resolve())
+                summary["exports"]["cad"] = p_str
+                if target_export.lower().endswith(".stl"):
+                    summary["exports"]["stl"] = p_str
             if args.image_path:
                 summary["exports"]["preview"] = str(Path(args.image_path).resolve())
             print(json.dumps(summary, indent=2))

@@ -116,7 +116,7 @@ cad --cpu
 - `Ctrl + Z`: Undo the last drawn stroke.
 - Scratchpad panel: Live color preview swatch, `0..255` RGBA color picker, `Recolor Last Stroke`, `Sweep to Solid`, and `Stroke to Polyline`.
 
-### 4. Headless Exporter (`cad-save`)
+### 4. Headless Exporter (`cad-save` or `cad save`)
 Generate 3D files headlessly from scenes without opening any GUI window:
 ```bash
 # Exact 2-Manifold CSG Boolean Merge (lossless precision, crisp faces, instant via Manifold3D)
@@ -125,16 +125,19 @@ cad save -s assembly_demo -e output/model.stl --merge
 # Volumetric SDF Mesh Merge (for smooth organic fillets / blends via Marching Cubes)
 cad save -s assembly_demo -e output/model.stl --sdf-merge smooth_union --sdf-k 2.0 --voxel-size 0.2
 
-# Export scene to GLB with progress bar
+# Universal Export (auto-detects .stl, .obj, .glb, .ply, .dxf, .svg)
 cad save -s my_scene -e output/model.glb --progress
 
 # Enable debug mode to print full tracebacks if a scene crashes
 cad save -s my_scene -e output/model.stl --debug
 ```
 
-> **Merging Strategy**:
-> - Use `--merge` (or `-m`, `--boolean-merge`) for mechanical assemblies and solid CAD models. It performs an exact 2-manifold CSG boolean union using `manifold3d` with **zero voxelization**, zero precision loss, crisp edges, and near-instant execution.
-> - Use `--sdf-merge [op]` for organic shapes or procedural smooth blending (e.g. `smooth_union`, `smooth_difference`) with `--sdf-k` blend radius. Set `--voxel-size` (e.g. `0.2` or `0.08`) for fine features.
+> **Unified CLI Options**:
+> - **Scene Selection**: `-s`, `-f`, `--scene`, `--scene-file` (accepts scene stem name, display name, or direct `.py` path).
+> - **Unified Export Target**: `-e`, `-o`, `--export`, `--output` (auto-detects format from `.stl`, `.obj`, `.glb`, `.ply`, `.dxf`, `.svg`).
+> - **Merging Strategy**:
+>   - Use `--merge` (or `-m`, `--boolean-merge`) for mechanical assemblies and solid CAD models. It performs an exact 2-manifold CSG boolean union using `manifold3d` with **zero voxelization**, zero precision loss, crisp edges, and near-instant execution.
+>   - Use `--sdf-merge [op]` (aliases: `--merge-sdf`, `--sdf-op`) for organic shapes or procedural smooth blending (e.g. `smooth_union`, `smooth_difference`) with `--sdf-k` blend radius. Set `--voxel-size` (e.g. `0.2` or `0.08`) for fine features.
 
 
 ### 5. Collab Bridge (`cad-bridge`)

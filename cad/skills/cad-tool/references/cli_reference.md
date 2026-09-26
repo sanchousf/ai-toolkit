@@ -78,8 +78,7 @@ cad save -s my_part.py -e output/my_part.stl --analyze-print
 | Option | Short | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `--scene STEM / --scene-file PATH` | `-s`, `-f` | *auto* | Scene name stem or path to python scene file. |
-| `--export PATH` | `-e` | | Export CAD model (STL, OBJ, GLB, PLY, DXF). |
-| `--stl PATH` | `-o` | | Export binary or ASCII STL file. |
+| `--export PATH` / `--output PATH` | `-e`, `-o` | | Export CAD model (auto-detects STL, OBJ, GLB, PLY, DXF, SVG). |
 | `--merge` / `--boolean-merge` | `-m` | `False` | **Exact 2-manifold CSG boolean union** via Manifold3D (lossless, zero voxelization, fast). |
 | `--sdf-merge [OP]` | | `None` | Volumetric SDF merge via Marching Cubes (`union`, `smooth_union`, `difference`, `intersection`). |
 | `--voxel-size MM` | | `0.5` | Voxel sampling step size in millimeters for SDF meshing (e.g. `0.2`, `0.08`). |
