@@ -6,6 +6,12 @@ from .sketch import Sketch2D
 
 def to_manifold(obj: MeshObject) -> manifold3d.Manifold: ...
 
+def exact_mesh_merge(
+    model: MeshObject,
+    op: Union[str, Any] = ...,
+    name: Optional[str] = ...,
+) -> CADPart: ...
+
 def mesh_boolean(
     op: str,
     a: MeshObject,

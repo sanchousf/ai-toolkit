@@ -508,3 +508,33 @@ class TestProgressManager:
                 pm.finish_task()
                 pm.close()
 
+
+class TestSaveCLIMerge:
+    """Test cad-save CLI merging options: exact Manifold3D boolean vs SDF merge."""
+
+    def test_save_cli_exact_boolean_merge(self, tmp_path):
+        import save
+        out_stl = tmp_path / "merged.stl"
+        save.main(["-s", "assembly_demo", "-e", str(out_stl), "--merge", "--no-progress"])
+        assert out_stl.exists()
+        import trimesh
+        m = trimesh.load(str(out_stl))
+        assert m.is_watertight is True
+        assert len(m.faces) > 0
+
+    def test_save_cli_config_merge_and_voxel_size(self, tmp_path):
+        import save
+        cadrc_file = tmp_path / ".cadrc"
+        cadrc_file.write_text(json.dumps({
+            "merge": True,
+            "voxel_size": 0.2
+        }), encoding="utf-8")
+
+        out_stl = tmp_path / "from_config.stl"
+        save.main(["-s", "assembly_demo", "-e", str(out_stl), "--config", str(cadrc_file), "--no-progress"])
+        assert out_stl.exists()
+        import trimesh
+        m = trimesh.load(str(out_stl))
+        assert m.is_watertight is True
+
+

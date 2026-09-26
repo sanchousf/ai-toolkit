@@ -116,21 +116,29 @@ cad --cpu
 - `Ctrl + Z`: Undo the last drawn stroke.
 - Scratchpad panel: Live color preview swatch, `0..255` RGBA color picker, `Recolor Last Stroke`, `Sweep to Solid`, and `Stroke to Polyline`.
 
-### 4. Headless Exporter (`cad-save`)
+### 4. Headless Exporter (`cad-save` or `cad save`)
 Generate 3D files headlessly from scenes without opening any GUI window:
 ```bash
-# Export active scene to binary STL
-cad-save -f scenes/my_scene.py -o output/model.stl --json
+# Exact 2-Manifold CSG Boolean Merge (lossless precision, crisp faces, instant via Manifold3D)
+cad save -s assembly_demo -e output/model.stl --merge
 
-# Export scene to GLB with high-resolution SDF meshing & progress bar
-cad-save -f scenes/my_scene.py -o output/model.glb --sdf-res 128 --progress
+# Volumetric SDF Mesh Merge (for smooth organic fillets / blends via Marching Cubes)
+cad save -s assembly_demo -e output/model.stl --sdf-merge smooth_union --sdf-k 2.0 --voxel-size 0.2
 
-# Export with automatic mesh decimation (simplification)
-cad-save -f scenes/my_scene.py -o output/model.stl --decimate-ratio 0.5
+# Universal Export (auto-detects .stl, .obj, .glb, .ply, .dxf, .svg)
+cad save -s my_scene -e output/model.glb --progress
 
 # Enable debug mode to print full tracebacks if a scene crashes
-cad-save -f scenes/my_scene.py -o output/model.stl --debug
+cad save -s my_scene -e output/model.stl --debug
 ```
+
+> **Unified CLI Options**:
+> - **Scene Selection**: `-s`, `-f`, `--scene`, `--scene-file` (accepts scene stem name, display name, or direct `.py` path).
+> - **Unified Export Target**: `-e`, `-o`, `--export`, `--output` (auto-detects format from `.stl`, `.obj`, `.glb`, `.ply`, `.dxf`, `.svg`).
+> - **Merging Strategy**:
+>   - Use `--merge` (or `-m`, `--boolean-merge`) for mechanical assemblies and solid CAD models. It performs an exact 2-manifold CSG boolean union using `manifold3d` with **zero voxelization**, zero precision loss, crisp edges, and near-instant execution.
+>   - Use `--sdf-merge [op]` (aliases: `--merge-sdf`, `--sdf-op`) for organic shapes or procedural smooth blending (e.g. `smooth_union`, `smooth_difference`) with `--sdf-k` blend radius. Set `--voxel-size` (e.g. `0.2` or `0.08`) for fine features.
+
 
 ### 5. Collab Bridge (`cad-bridge`)
 REST/WebSocket IPC bridge for programmatic inspection and control of a running viewer instance:

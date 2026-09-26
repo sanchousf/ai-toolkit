@@ -70,6 +70,8 @@ from .modeling import (
     CustomMeshSimplifier,
     PlanarPolygon,
     simplify_mesh,
+    to_manifold,
+    exact_mesh_merge,
 )
 from .spatial import (
     ray_triangles_intersection,
@@ -210,6 +212,8 @@ __all__ = [
     "CustomMeshSimplifier",
     "PlanarPolygon",
     "simplify_mesh",
+    "to_manifold",
+    "exact_mesh_merge",
     # Spatial
     "ray_triangles_intersection",
     "ray_aabb_intersection",

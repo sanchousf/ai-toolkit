@@ -31,6 +31,7 @@ from .modifiers import (
 from .features import (
     mesh_boolean as mesh_boolean,
     to_manifold as to_manifold,
+    exact_mesh_merge as exact_mesh_merge,
     Feature as Feature,
     BaseBodyFeature as BaseBodyFeature,
     ExtrudeFeature as ExtrudeFeature,

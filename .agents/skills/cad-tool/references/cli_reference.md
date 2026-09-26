@@ -61,28 +61,30 @@ cad-save -f <SCENE_FILE> -o <OUTPUT_PATH> [OPTIONS]
 
 ### Common Commands
 ```bash
-# Export scene to binary STL
-cad-save -f scenes/my_part.py -o output/my_part.stl
+# Exact 2-manifold CSG boolean union (no voxelization, instant via Manifold3D)
+cad save -s assembly_demo -e output/model.stl --merge
+
+# Volumetric SDF merge with smooth union and custom voxel size
+cad save -s organic_demo -e output/model.stl --sdf-merge smooth_union --sdf-k 2.0 --voxel-size 0.2
 
 # Export to GLB with colored materials and animations
-cad-save -f scenes/assembly.py -o output/assembly.glb
+cad save -s assembly.py -e output/assembly.glb
 
-# Export with 50% mesh decimation (reduces polygon count)
-cad-save -f scenes/dense_model.py -o output/optimized.stl --decimate-ratio 0.5
-
-# High-resolution SDF Marching Cubes meshing with Rich progress bar
-cad-save -f scenes/organic_sdf.py -o output/organic.stl --sdf-res 128 --progress --workers 8
+# Export scene to binary STL with printability analysis
+cad save -s my_part.py -e output/my_part.stl --analyze-print
 ```
 
 ### Options
 | Option | Short | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `--scene-file PATH` | `-f` | *required* | Path to python scene file. |
-| `--output PATH` | `-o` | *required* | Output file path (format deduced from extension: `.stl`, `.obj`, `.glb`, `.ply`, `.dxf`, `.svg`). |
+| `--scene STEM / --scene-file PATH` | `-s`, `-f` | *auto* | Scene name stem or path to python scene file. |
+| `--export PATH` / `--output PATH` | `-e`, `-o` | | Export CAD model (auto-detects STL, OBJ, GLB, PLY, DXF, SVG). |
+| `--merge` / `--boolean-merge` | `-m` | `False` | **Exact 2-manifold CSG boolean union** via Manifold3D (lossless, zero voxelization, fast). |
+| `--sdf-merge [OP]` | | `None` | Volumetric SDF merge via Marching Cubes (`union`, `smooth_union`, `difference`, `intersection`). |
+| `--voxel-size MM` | | `0.5` | Voxel sampling step size in millimeters for SDF meshing (e.g. `0.2`, `0.08`). |
+| `--sdf-k MM` | | `4.0` | Blend radius (k) in mm for `smooth_union`, `smooth_difference`. |
 | `--format FMT` | | *auto* | Explicitly force format (`stl`, `obj`, `glb`, `ply`, `dxf`, `svg`). |
-| `--progress` | `-p` | `False` | Render multi-stage Rich progress bar during processing. |
-| `--decimate-ratio R` | | `1.0` | Target triangle reduction ratio between `0.0` and `1.0` (e.g. `0.5` = 50% reduction). |
-| `--sdf-res N` | | `64` | Voxel resolution grid density along longest axis for Marching Cubes meshing. |
+| `--progress` | | `True` | Render multi-stage Rich progress bar during processing (`--no-progress` to disable). |
 | `--sdf-origin-mode M`| | `ground` | Origin alignment: `ground` (flush on Z=0) or `center` (centered at origin). |
 | `--workers N` | | `auto` | Number of parallel worker threads for multi-threaded chunk meshing. |
 | `--analyze-print` | | `False` | Run printability diagnostics (watertight, volume, bounding box, bed fit). |
