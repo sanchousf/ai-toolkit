@@ -181,7 +181,24 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="cad-save",
         description="3D CAD Toolkit CLI: Scene Exporter, Snapshot Generator & Viewer Launcher",
-        formatter_class=argparse.RawTextHelpFormatter
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""\
+examples:
+  # Export scene file to STL using exact Manifold3D boolean merge
+  cad-save -s assembly_demo -o output/model.stl --merge
+
+  # Export directly from an in-memory Python script (zero files created on disk)
+  cad-save --code "from cad.scene import BoxModel; model = BoxModel(20, 20, 10)" -o box.stl
+
+  # Read in-memory scene from standard input
+  cat my_script.py | cad-save --code - -o output/piped.stl
+
+  # Export to GLB with smooth organic SDF blend
+  cad-save -s organic_demo -o output/model.glb --sdf-merge smooth_union --sdf-k 2.0 --voxel-size 0.2
+
+  # Generate preview snapshot image with print analysis
+  cad-save -s my_scene -i preview.png --analyze-print
+"""
     )
     parser.add_argument(
         "-v", "-V", "--version",

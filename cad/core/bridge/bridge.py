@@ -1343,7 +1343,63 @@ def main(argv: Optional[List[str]] = None):
     import argparse
     parser = argparse.ArgumentParser(
         prog="cad-bridge",
-        description="CollabBridge CLI: Query & Control Running 3D CAD Viewer"
+        description="CollabBridge CLI: Query & Control Running 3D CAD Viewer",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""\
+commands:
+  # Scene & In-Memory Code Management
+  code, get-code            Fetch Python source code of the active scene
+  push-code, load-code      Inject / update in-memory scene code in running viewer (or '-' for stdin)
+  new-scene, create-scene   Create a new isolated in-memory scene without modifying on-disk scenes
+  scene <name>              Switch to a specific scene (on-disk or in-memory)
+  scenes                    List active scene and all available scenes
+  tree                      Inspect hierarchical scene graph / object tree
+
+  # Status & Diagnostics
+  status                    Query viewer state, bounding box, face counts, and camera
+  selected                  Inspect currently selected object
+  get, inspect <obj>        Inspect detailed geometry bounds and properties for an object
+  last-error, diagnostics   Show last runtime error or exception traceback
+  validate <scene>          Validate a scene file before switching
+
+  # Interaction & Transform
+  select <name>             Select an object by name
+  deselect                  Clear object selection
+  translate <dx,dy,dz>      Translate selected object (or target object)
+  rotate <rx,ry,rz>         Rotate selected object in degrees
+  scale <factor>            Scale selected object
+  camera <preset>           Reset or set camera view ('iso', 'top', 'front', etc.)
+  reload                    Force reload active scene from disk or memory
+
+  # 3D Scratchpad & Annotations
+  drawings                  List 3D drawn strokes, bounds, lengths, and colors
+  clear-drawings            Clear all 3D drawn annotations
+  color [name] [idx]        Query or set stroke color
+  sweep [idx] [radius]      Sweep 3D stroke into a solid tube CADPart
+  polyline [idx] [thick]    Convert stroke into a PolylineModel
+
+  # Analysis & Export
+  print-check [bed]         Run 3D printability analysis on current scene model
+  auto-orient [bed]         Find optimal print orientation to minimize overhangs
+  export <path> [fmt]       Export current scene model to STL, OBJ, GLB, etc.
+
+examples:
+  # Create a new in-memory scene tab
+  cad-bridge new-scene "My Animated Part"
+
+  # Push in-memory Python code into the active viewer (zero files created)
+  cad-bridge push-code "from cad.scene import CylinderModel; model = CylinderModel(10, 30)" my_part
+
+  # Push code from stdin
+  cat scene.py | cad-bridge push-code - my_part
+
+  # Read active scene's source code
+  cad-bridge code
+
+  # Switch between scenes (both on-disk and in-memory)
+  cad-bridge scene "in_memory_scene"
+  cad-bridge scene "parametric_demo"
+"""
     )
     parser.add_argument(
         "-v", "-V", "--version",

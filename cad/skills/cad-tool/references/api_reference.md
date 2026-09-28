@@ -295,3 +295,65 @@ summary = sp.get_annotations_summary()
 # Returns dict with stroke_count, active_color_name, available_palette, and stroke details
 ```
 
+---
+
+## 11. In-Memory Scene Evaluation, Multi-Scene Management & Animation API
+
+### In-Memory Scene Loader
+```python
+from cad.scene import load_scene_from_code, load_scene_from_file, SceneEntry
+
+# 1. Evaluate scene directly from Python source string (zero disk files)
+code_str = """
+from cad.scene import BaseScene, BoxModel, OriginMode
+class MyBox(BaseScene):
+    name = "Direct Memory Box"
+    def construct_model(self):
+        return BoxModel(20, 20, 10, origin_mode=OriginMode.CENTER)
+    def get_model(self):
+        return self.construct_model()
+"""
+entry: SceneEntry = load_scene_from_code(code_str, name="memory_box")
+assert entry.is_in_memory is True
+assert entry.code == code_str
+scene_instance = entry.instantiate()
+model = scene_instance.get_model()
+```
+
+### SceneEntry Attributes
+| Attribute | Type | Description |
+| :--- | :--- | :--- |
+| `name` | `str` | Internal identifier stem. |
+| `display_name` | `str` | Human-readable name displayed in the viewer UI dropdown. |
+| `file_path` | `Optional[Path]` | File path on disk, or `None` if in-memory. |
+| `scene_class` | `Type[BaseScene]` | The loaded Python subclass of `BaseScene`. |
+| `is_in_memory` | `bool` | `True` for in-memory scenes, `False` for file-backed scenes. |
+| `code` | `Optional[str]` | Python source code string for in-memory scenes. |
+
+### Live 60 FPS Viewport Animation Protocol
+To animate geometry smoothly in the viewer without restarting:
+```python
+class AnimatedScene(BaseScene):
+    name = "Wagging Fox"
+    is_animated = True  # Required: flags renderer to update geometry at 60 FPS
+
+    def __init__(self):
+        super().__init__()
+        # Initialize sub-parts and ObjectGroup
+        # IMPORTANT: name is first argument to ObjectGroup: ObjectGroup("Fox", [...])
+        self.body = ...
+        self.tail = ...
+        self.model = ObjectGroup("Fox", [self.body, self.tail])
+
+    def construct_model(self):
+        # Update vertex transforms or child orientations dynamically
+        t = time.perf_counter()
+        self.tail.rotate_z(np.sin(t * 4.0) * 20.0)
+        return self.model
+
+    def get_model(self):
+        return self.construct_model()
+```
+When `is_animated = True`, the CAD viewer rendering loop executes `get_model()` every frame and forces OpenGL VBO invalidation (`reload_geometry=True`), pushing transformed vertex buffers directly to the GPU in real time.
+
+

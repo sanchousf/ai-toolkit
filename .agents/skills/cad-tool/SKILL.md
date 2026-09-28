@@ -24,6 +24,9 @@ This skill teaches agents how to design 3D parts, write parametric scenes, perfo
 | **Exact Manifold Booleans** | `obj.union(other)`, `obj.difference(other)`, `obj.intersection(other)` | `MeshObject` (via `manifold3d`) |
 | **Assemblies & Constraints** | `CADAssembly`, `CADPart`, mate constraints | `cad.scene` or `cad.core.modeling.assembly` |
 | **Procedural SDF Meshing** | `SDFModel`, `SDFGroup`, `SDFOps`, `SDFMesher` | `cad.scene` or `cad.core.sdf` |
+| **In-Memory Scene Evaluation** | `load_scene_from_code(code, name)` | `cad.scene` or `cad.scene.loader` |
+| **Live 60 FPS Animation** | `is_animated = True`, dynamic VBO invalidation | `cad.scene.BaseScene` |
+| **Multi-Scene Management** | `register_in_memory_scene`, `switch_scene` | `cad.view` / `CollabBridge` |
 | **File Export** | `CADExporter.export(model, path, format="stl"\|"obj"\|"glb"...)` | `cad.core.io.exporter` |
 | **Mesh Simplification** | `MeshSimplifier` (PyVista VTK & Custom fallback) | `cad.core.modeling.remesh` |
 | **Printability Inspection** | `PrintabilityAnalyzer.analyze(mesh, max_overhang=45.0)` | `cad.core.analysis.printability` |
@@ -77,11 +80,13 @@ cad check scenes/parametric_demo.py --json
 cad check scenes/parametric_demo.py --debug
 
 # Validate all scenes in workspace with strict watertight/bed check
-# Validate all scenes in workspace with strict watertight/bed check
 cad check --all --strict
 
 # Validate in-memory Python script string without creating any file on disk
 cad check --code "from cad.scene import BoxModel; model = BoxModel(20, 20, 20)" --json
+
+# Read in-memory scene from standard input pipeline
+cat my_scene.py | cad check --code - --strict
 
 # Test parameter overrides headlessly
 cad check scenes/parametric_demo.py --param "plate_length=120" --json
@@ -99,8 +104,11 @@ Launch interactive Dear PyGui 3D CAD viewer:
 # Launch default viewer scanning current directory for scenes
 cad
 
-# Launch viewer with an in-memory scene script (no file created)
+# Launch viewer with an in-memory scene script (zero files created on disk)
 cad --code "from cad.scene import BoxModel; model = BoxModel(20, 20, 20)"
+
+# Pipe in-memory scene script via standard input
+cat my_script.py | cad --code -
 
 # Launch specific scene file
 cad -f scenes/my_scene.py
@@ -116,6 +124,11 @@ cad --opengl
 cad --cpu
 ```
 
+**Multi-Scene Coexistence & In-Memory Tabs in Viewer**:
+- The viewer displays all scenes in a single synchronized dropdown selector (`combo_scene_select`).
+- In-memory scenes are tagged as `[Memory] SceneName` and coexist peacefully with on-disk scenes (`scenes/*.py`). Switching between them retains all states.
+- Click **`+ New In-Memory Scene`** in the control panel to create a new blank in-memory scene without altering any files on disk.
+
 **Interactive 3D Scratchpad & Drawing Annotations**:
 - `Ctrl + Left Drag`: Draw 3D polyline annotations directly onto object surfaces or in 3D view space.
 - `C`: Cycle active stroke color (`Yellow`, `Red`, `Green`, `Blue`, `Cyan`, `Purple`, `Orange`, `White`).
@@ -126,8 +139,11 @@ cad --cpu
 ### 4. Headless Exporter (`cad-save` or `cad save`)
 Generate 3D files headlessly from scenes without opening any GUI window:
 ```bash
-# Export STL directly from an in-memory Python script (no scene file created)
+# Export STL directly from an in-memory Python script (zero files created on disk)
 cad save --code "from cad.scene import BoxModel, CylinderModel; model = BoxModel(30, 20, 10).difference(CylinderModel(4, 14))" -o output/model.stl
+
+# Export STL from standard input pipeline
+cat my_script.py | cad save --code - -o output/piped.stl --merge
 
 # Exact 2-Manifold CSG Boolean Merge (lossless precision, crisp faces, instant via Manifold3D)
 cad save -s assembly_demo -e output/model.stl --merge
@@ -144,6 +160,7 @@ cad save -s my_scene -e output/model.stl --debug
 
 > **Unified CLI Options**:
 > - **Scene Selection**: `-s`, `-f`, `--scene`, `--scene-file` (accepts scene stem name, display name, or direct `.py` path).
+> - **In-Memory Scene**: `--code "<code>"` or `--code -` (stdin).
 > - **Unified Export Target**: `-e`, `-o`, `--export`, `--output` (auto-detects format from `.stl`, `.obj`, `.glb`, `.ply`, `.dxf`, `.svg`).
 > - **Merging Strategy**:
 >   - Use `--merge` (or `-m`, `--boolean-merge`) for mechanical assemblies and solid CAD models. It performs an exact 2-manifold CSG boolean union using `manifold3d` with **zero voxelization**, zero precision loss, crisp edges, and near-instant execution.
@@ -156,6 +173,25 @@ REST/WebSocket IPC bridge for programmatic inspection and control of a running v
 # Query active scene, selection, and viewport stats
 cad-bridge status --json
 
+# List active scene and all available scenes (on-disk and in-memory)
+cad-bridge scenes
+
+# Switch between scenes in the running viewer
+cad-bridge scene "in_memory_fox"
+cad-bridge scene "parametric_demo"
+
+# Create a brand new isolated in-memory scene without modifying on-disk scenes
+cad-bridge new-scene "Minecraft Fox"
+
+# Inject or hot-reload in-memory Python script code into running viewer (zero files created)
+cad-bridge push-code "from cad.scene import CylinderModel; model = CylinderModel(10, 30)" my_part
+
+# Pipe Python scene code directly from stdin into running viewer
+cat scene.py | cad-bridge push-code - my_part
+
+# Fetch and inspect the active scene's Python source code
+cad-bridge code
+
 # Inspect object hierarchy tree
 cad-bridge tree --json
 
@@ -167,12 +203,6 @@ cad-bridge last-error
 
 # Validate a scene change or transform before execution
 cad-bridge validate scenes/my_scene.py
-
-# Inject or hot-reload an in-memory Python script into the running viewer (zero files created)
-cad-bridge push-code "from cad.scene import CylinderModel; model = CylinderModel(10, 30)"
-
-# Fetch and inspect the active scene's Python source code
-cad-bridge code
 
 # Export active model directly from running viewer to STL/GLB
 cad-bridge export output/model.stl
@@ -255,6 +285,12 @@ When writing scenes that inherit from `BaseScene`, adhere to the 3 distinct engi
 4. **Zero-Thickness / Infinitesimal Geometry**:
    * *Anti-pattern*: Extrusions with height <= 0 or sketch offsets that collapse geometry to zero area.
    * *Fix*: Enforce minimum feature size: `height = max(0.1, requested_height)`.
+5. **`ObjectGroup` Constructor Signature**:
+   * *Anti-pattern*: Calling `ObjectGroup(body, head, name="Fox")`. The first positional parameter of `ObjectGroup` is `name`, so passing `body` positionally and `name="Fox"` as a keyword argument causes Python to raise `TypeError: ObjectGroup.__init__() got multiple values for argument 'name'`.
+   * *Fix*: Always initialize with `ObjectGroup("Fox", [body, head])` or `group = ObjectGroup("Fox")` followed by `group.add(child)`.
+6. **Animated Scenes Without `is_animated` Flag**:
+   * *Anti-pattern*: Updating child transforms in a loop without setting `is_animated = True`. The CAD viewer caches OpenGL VBO vertex buffers for stationary scenes and will not re-upload geometry.
+   * *Fix*: Declare `is_animated: bool = True` on the `BaseScene` class. The viewer then queries `get_model()` every frame and forces GPU VBO buffer recreation (`reload_geometry=True`).
 
 ---
 
@@ -345,6 +381,41 @@ class ParametricHousingScene(BaseScene):
         dpg.add_slider_float(label="Width", tag="housing_width", default_value=self.width, min_value=20.0, max_value=80.0, callback=on_param_change, user_data="width", parent=parent_tag)
         dpg.add_slider_float(label="Height", tag="housing_height", default_value=self.height, min_value=10.0, max_value=50.0, callback=on_param_change, user_data="height", parent=parent_tag)
         dpg.add_slider_float(label="Hole Radius", tag="housing_radius", default_value=self.hole_radius, min_value=2.0, max_value=18.0, callback=on_param_change, user_data="hole_radius", parent=parent_tag)
+```
+
+### Recipe 4: Dynamic 60 FPS Animated Scene & In-Memory Bridge Control
+Scenes declare `is_animated = True` to enable smooth 60 FPS live animation in the viewer. The rendering loop evaluates `get_model()` every frame and invalidates the OpenGL VBO geometry cache:
+```python
+import time
+import numpy as np
+from cad.scene import BaseScene, BoxModel, CylinderModel, ObjectGroup, OriginMode
+
+class AnimatedRobotScene(BaseScene):
+    name: str = "Animated Robot"
+    is_animated: bool = True  # Tells viewport renderer to refresh geometry at 60 FPS
+
+    def __init__(self):
+        super().__init__()
+        self.base = CylinderModel(radius=15, height=6, origin_mode=OriginMode.GROUND)
+        self.base.color = (0.2, 0.4, 0.8, 1.0)
+        self.arm = BoxModel(length=30, width=6, height=6, origin_mode=OriginMode.CENTER)
+        self.arm.color = (0.9, 0.5, 0.1, 1.0)
+        self.model = ObjectGroup("RobotArm", [self.base, self.arm])
+
+    def construct_model(self):
+        t = time.perf_counter()
+        angle = np.sin(t * 3.0) * 45.0  # Oscillate between -45 and +45 deg
+        self.arm.rotate_z(angle)
+        return self.model
+
+    def get_model(self):
+        return self.construct_model()
+```
+Load directly into the running viewer with zero disk footprint:
+```bash
+cad-bridge push-code - my_robot << 'EOF'
+# (Paste scene Python code here)
+EOF
 ```
 
 ---

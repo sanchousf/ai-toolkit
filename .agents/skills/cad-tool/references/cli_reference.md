@@ -25,13 +25,21 @@ cad-view [OPTIONS] [TARGET]
 | `--scene-file PATH` | `-f` | Direct path to a standalone scene `.py` script anywhere on disk. |
 | `--scenes-dir PATH` | `-d` | Directory to discover and load scene scripts from (default: active workspace). |
 | `--scene NAME` | `-s` | Initial scene class name to activate upon launch. |
+| `--code CODE` | | In-memory Python scene code string, or `-` to read from standard input (zero files on disk). |
 | `--opengl` | | Force hardware OpenGL 3.3+ offscreen Z-buffer rendering. |
 | `--cpu` | | Force CPU Painter's algorithm software rendering (recommended for PRoot / Termux / WSL without GPU pass-through). |
 | `--no-bridge` | | Disable automatic CollabBridge HTTP/REST server startup on port 8765. |
+| `--bridge-port PORT` | | Port for CollabBridge HTTP/REST server (default: from config or 8765). |
 | `--install-skill [DEST]`| | Install premade agent skill. `DEST` is `workspace` (default), `global`, `print`, or a custom directory path. Use `--agent` to target a specific AI agent convention and `--folder-name` to override the subfolder name. |
 | `--agent AGENT` | | AI agent convention for `--install-skill`: `antigravity` (default), `claude`, `cursor`, `windsurf`, `copilot`. |
 | `--folder-name NAME` | | Skill sub-folder name for `--install-skill` (default: `cad-tool`). |
 | `--help` | `-h` | Display command usage and available arguments. |
+
+### In-Memory Scenes & Multi-Scene Coexistence
+- **Zero Disk Footprint**: Launching with `--code "..."` or piping `cat script.py | cad --code -` evaluates and renders Python scene code without writing temporary `.py` files.
+- **Unified Scene Dropdown**: The UI dropdown selector (`combo_scene_select`) lists on-disk files alongside in-memory scenes prefixed with `[Memory] SceneName`.
+- **New In-Memory Scene Button**: Clicking `+ New In-Memory Scene` in the viewer sidebar creates a new blank in-memory tab without disturbing any open files.
+- **State Preservation**: Switching scenes seamlessly retains and isolates memory scenes and parameter tweaks.
 
 ### Viewport Navigation & Keyboard Shortcuts
 
@@ -61,6 +69,12 @@ cad-save -f <SCENE_FILE> -o <OUTPUT_PATH> [OPTIONS]
 
 ### Common Commands
 ```bash
+# Export STL directly from an in-memory Python script (zero files created on disk)
+cad save --code "from cad.scene import BoxModel; model = BoxModel(20, 20, 10)" -o output/model.stl
+
+# Export from standard input pipeline
+cat my_script.py | cad save --code - -o output/piped.stl --merge
+
 # Exact 2-manifold CSG boolean union (no voxelization, instant via Manifold3D)
 cad save -s assembly_demo -e output/model.stl --merge
 
@@ -78,6 +92,7 @@ cad save -s my_part.py -e output/my_part.stl --analyze-print
 | Option | Short | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `--scene STEM / --scene-file PATH` | `-s`, `-f` | *auto* | Scene name stem or path to python scene file. |
+| `--code CODE` | | `None` | In-memory Python scene code string, or `-` for stdin. |
 | `--export PATH` / `--output PATH` | `-e`, `-o` | | Export CAD model (auto-detects STL, OBJ, GLB, PLY, DXF, SVG). |
 | `--merge` / `--boolean-merge` | `-m` | `False` | **Exact 2-manifold CSG boolean union** via Manifold3D (lossless, zero voxelization, fast). |
 | `--sdf-merge [OP]` | | `None` | Volumetric SDF merge via Marching Cubes (`union`, `smooth_union`, `difference`, `intersection`). |
@@ -193,6 +208,59 @@ Converts 3D drawn strokes into persistent scene mesh objects:
 { "stroke_index": -1, "thickness": 1.5 }
 ```
 
+#### `GET /scene/code` & `POST /scene/code`
+- `GET /scene/code`: Returns the Python source code of the active scene:
+  ```json
+  { "name": "in_memory_scene", "code": "from cad.scene import ..." }
+  ```
+- `POST /scene/code`: Injects or hot-reloads in-memory Python scene code into the running viewer with zero disk footprint:
+  ```json
+  {
+    "code": "from cad.scene import BoxModel; model = BoxModel(30, 20, 10)",
+    "name": "my_in_memory_part"
+  }
+  ```
+
+#### `POST /scene/new`
+Creates a brand-new blank in-memory scene tab in the viewer without overwriting or mutating any on-disk scenes:
+```json
+{
+  "name": "Minecraft Fox"
+}
+```
+
+### CLI Subcommands for In-Memory Scenes & Bridge IPC
+```bash
+# Query active scene and list all available scenes (on-disk and in-memory)
+cad-bridge scenes
+cad-bridge scenes --json
+
+# Switch to a specific scene in the running viewer
+cad-bridge scene "in_memory_fox"
+cad-bridge scene "parametric_demo"
+
+# Create a new isolated in-memory scene tab
+cad-bridge new-scene "Minecraft Fox"
+
+# Push in-memory scene Python code string into the active viewer
+cad-bridge push-code "from cad.scene import CylinderModel; model = CylinderModel(10, 30)" my_part
+
+# Pipe Python code from stdin into the active viewer
+cat scene.py | cad-bridge push-code - my_part
+
+# Fetch and print active scene's Python source code
+cad-bridge code
+cad-bridge code --json
+
+# Inspect scene tree hierarchy
+cad-bridge tree
+cad-bridge tree --json
+
+# Query latest runtime error or traceback
+cad-bridge last-error
+cad-bridge last-error --json
+```
+
 ### CLI Subcommands for Drawings & Annotations
 ```bash
 # Query all annotations formatted with colored badge indicators
@@ -246,6 +314,12 @@ cad check scenes/parametric_demo.py
 # Validate scene with machine-readable JSON output
 cad check scenes/parametric_demo.py --json
 
+# Validate in-memory Python script string (zero files created on disk)
+cad check --code "from cad.scene import BoxModel; model = BoxModel(20, 20, 20)" --json
+
+# Read in-memory scene from standard input pipeline
+cat my_scene.py | cad check --code - --strict
+
 # Validate all scenes found in the workspace or scenes/ directory
 cad check --all --json
 
@@ -263,6 +337,7 @@ cad check scenes/parametric_demo.py --strict
 | Option | Short | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `target` | | `None` | Path to a scene script (`.py`), directory, or scene name. |
+| `--code CODE` | | `None` | In-memory Python scene code string, or `-` for stdin. |
 | `--all` | `-a` | `False` | Validate all scene scripts found in the discovered scenes directory. |
 | `--json` | | `False` | Output results as structured JSON to stdout. |
 | `--strict` | | `False` | Exit with status code 1 if any scene geometry is non-watertight or fails bed check. |

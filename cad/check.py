@@ -418,7 +418,24 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="cad-check",
         description="Headless 3D CAD Scene Validator & Geometry Health Analyzer",
-        formatter_class=argparse.RawTextHelpFormatter,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""\
+examples:
+  # Validate scene file with structured JSON summary
+  cad-check scenes/parametric_demo.py --json
+
+  # Validate in-memory Python scene code string (zero files created on disk)
+  cad-check --code "from cad.scene import BoxModel; model = BoxModel(20, 20, 20)" --json
+
+  # Read in-memory scene from standard input
+  cat my_scene.py | cad-check --code - --strict
+
+  # Validate all scenes with strict watertight/manifold enforcement
+  cad-check --all --strict
+
+  # Headlessly test parameter overrides
+  cad-check scenes/parametric_demo.py --param "plate_length=120"
+"""
     )
     parser.add_argument(
         "-v", "-V", "--version",

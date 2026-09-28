@@ -190,3 +190,83 @@ with headless_ui(scene=scene) as mock_dpg:
     assert scene.length == 95.0
 ```
 
+---
+
+## 4. Live 60 FPS Viewport Animation (`is_animated = True`)
+
+Scenes that change dynamically over time (oscillating robotic arms, rotating fans, animated animals) can declare `is_animated = True`:
+
+```python
+import time
+import numpy as np
+from cad.scene import BaseScene, BoxModel, CylinderModel, ObjectGroup, OriginMode
+
+class PendulumScene(BaseScene):
+    name = "Animated Pendulum"
+    is_animated = True  # Activates continuous 60 FPS evaluation in the viewer
+
+    def __init__(self):
+        super().__init__()
+        self.pivot = SphereModel(radius=4.0, origin_mode=OriginMode.CENTER)
+        self.rod = CylinderModel(radius=1.5, height=40.0, origin_mode=OriginMode.CENTER)
+        self.bob = SphereModel(radius=8.0, origin_mode=OriginMode.CENTER)
+        self.bob.translate([0, 0, -20.0])
+        # Always initialize ObjectGroup with (name, objects_list)
+        self.arm_assembly = ObjectGroup("Arm", [self.rod, self.bob])
+        self.model = ObjectGroup("Pendulum", [self.pivot, self.arm_assembly])
+
+    def construct_model(self):
+        t = time.perf_counter()
+        angle = np.sin(t * 3.5) * 35.0  # Oscillate +/- 35 degrees
+        self.arm_assembly.rotate_y(angle)
+        return self.model
+
+    def get_model(self):
+        return self.construct_model()
+```
+
+### Animation Execution Mechanics
+1. **Frame Loop**: When `is_animated` is `True`, the Dear PyGui render loop calls `get_model()` every frame (~60 FPS) without requiring user slider input.
+2. **GPU VBO Invalidation**: The OpenGL renderer invalidates and updates GPU vertex buffer objects (`reload_geometry=True`), guaranteeing that translated or rotated vertices appear immediately on screen.
+3. **Compound Object Groups**: When transforming sub-parts of an `ObjectGroup`, ensure you return the group from `construct_model()`.
+
+---
+
+## 5. In-Memory Scene Authoring & Zero-Disk Workflows
+
+Scenes do not need to exist as `.py` files on disk. You can create, evaluate, export, and animate scenes entirely in memory:
+
+### 1. In-Memory Validator
+```bash
+cad check --code "from cad.scene import BoxModel; model = BoxModel(20, 20, 10)" --json
+```
+
+### 2. In-Memory Exporter
+```bash
+cad save --code "from cad.scene import BoxModel; model = BoxModel(20, 20, 10)" -o box.stl
+```
+
+### 3. Piped Stdin Execution
+```bash
+cat my_script.py | cad save --code - -o output/piped.stl --merge
+```
+
+### 4. Live Bridge Injection & Multi-Scene Management
+When the CAD viewer is running:
+```bash
+# Create a fresh isolated in-memory scene tab (preserves existing open files)
+cad-bridge new-scene "Fox Model"
+
+# Push in-memory scene code directly into the active scene tab
+cat fox.py | cad-bridge push-code - in_memory_fox
+
+# Switch between on-disk and in-memory scenes at will
+cad-bridge scene "in_memory_fox"
+cad-bridge scene "parametric_demo"
+
+# Read back active scene's Python source code
+cad-bridge code
+```
+In the viewer GUI, in-memory scenes appear in the scene dropdown tagged as `[Memory] SceneName` and can be switched back and forth seamlessly.
+
+

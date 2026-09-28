@@ -2522,7 +2522,39 @@ def main(argv: Optional[Sequence[str]] = None):
             except ImportError:
                 __version__ = "invalid"
 
-    parser = argparse.ArgumentParser(prog="cad", description="3D CAD & Scene Viewer")
+    parser = argparse.ArgumentParser(
+        prog="cad",
+        description="3D CAD & Scene Viewer",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""\
+subcommands:
+  check, validate     Run headless scene validator and geometry health analyzer
+  save, export        Export scene models to 3D files (STL, OBJ, GLB, etc.) or images
+  bridge              Query and control running CAD viewer via CollabBridge IPC
+  init                Initialize a new CAD project with structure and config
+  config              Inspect and validate workspace configuration
+  info, schema        Inspect primitive and operation schemas
+  new-scene           Scaffold starter scene template
+
+examples:
+  # Launch viewer scanning workspace for scene files
+  cad
+
+  # Launch viewer with an in-memory scene script (zero files created on disk)
+  cad --code "from cad.scene import BoxModel; model = BoxModel(20, 20, 20)"
+
+  # Read in-memory scene script from standard input
+  cat my_script.py | cad --code -
+
+  # Launch viewer for a specific scene file or directory
+  cad -f scenes/my_scene.py
+  cad -d scenes/ -s MyScene
+
+  # Force rendering backend (use --cpu for environments without hardware GPU)
+  cad --opengl
+  cad --cpu
+"""
+    )
     parser.add_argument(
         "-v", "-V", "--version",
         action="version",
