@@ -65,6 +65,14 @@ try:
         get_schema_for_type,
         generate_scene_template,
     )
+    try:
+        from ..save import save_scene, save_to_memory
+    except (ImportError, ValueError):
+        try:
+            from save import save_scene, save_to_memory
+        except ImportError:
+            save_scene = None  # type: ignore
+            save_to_memory = None  # type: ignore
 except (ImportError, ValueError):
     try:
         from core.geometry import (
@@ -172,4 +180,7 @@ __all__ = [
     "SDFModel",
     "SDFGroup",
     "SDFOps",
+    # In-memory save tool
+    "save_scene",
+    "save_to_memory",
 ]

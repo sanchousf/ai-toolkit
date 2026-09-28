@@ -85,7 +85,11 @@ cad save -s organic_demo -e output/model.stl --sdf-merge smooth_union --sdf-k 2.
 cad save -s assembly.py -e output/assembly.glb
 
 # Export scene to binary STL with printability analysis
-cad save -s my_part.py -e output/my_part.stl --analyze-print
+# Export STL directly to memory without writing to disk (returns base64 JSON)
+cad save --code "from cad.scene import BoxModel; model = BoxModel(20, 20, 20)" --memory --format stl --json
+
+# Pipe raw binary STL directly to standard output
+cad save --code "from cad.scene import BoxModel; model = BoxModel(20, 20, 20)" -o - --format stl > output.stl
 ```
 
 ### Options
@@ -93,17 +97,20 @@ cad save -s my_part.py -e output/my_part.stl --analyze-print
 | :--- | :--- | :--- | :--- |
 | `--scene STEM / --scene-file PATH` | `-s`, `-f` | *auto* | Scene name stem or path to python scene file. |
 | `--code CODE` | | `None` | In-memory Python scene code string, or `-` for stdin. |
-| `--export PATH` / `--output PATH` | `-e`, `-o` | | Export CAD model (auto-detects STL, OBJ, GLB, PLY, DXF, SVG). |
+| `--export PATH` / `--output PATH` | `-e`, `-o` | | Export CAD model (auto-detects STL, OBJ, GLB, PLY, DXF, SVG). Pass `-` for stdout. |
+| `--memory` / `--bytes` / `--to-bytes` | | `False` | Serialize CAD geometry directly to memory as raw bytes without writing to disk. |
+| `--stdout` | | `False` | Stream raw binary/text export data directly to stdout stream (alias for `-o -`). |
+| `--ascii` / `--ascii-stl` | | `False` | Export STL in human-readable ASCII format instead of default binary. |
 | `--merge` / `--boolean-merge` | `-m` | `False` | **Exact 2-manifold CSG boolean union** via Manifold3D (lossless, zero voxelization, fast). |
 | `--sdf-merge [OP]` | | `None` | Volumetric SDF merge via Marching Cubes (`union`, `smooth_union`, `difference`, `intersection`). |
 | `--voxel-size MM` | | `0.5` | Voxel sampling step size in millimeters for SDF meshing (e.g. `0.2`, `0.08`). |
 | `--sdf-k MM` | | `4.0` | Blend radius (k) in mm for `smooth_union`, `smooth_difference`. |
-| `--format FMT` | | *auto* | Explicitly force format (`stl`, `obj`, `glb`, `ply`, `dxf`, `svg`). |
+| `--format FMT` | | *auto* | Explicitly force format (`stl`, `obj`, `glb`, `ply`, `dxf`, `svg`). Required if target is memory or stdout without extension. |
 | `--progress` | | `True` | Render multi-stage Rich progress bar during processing (`--no-progress` to disable). |
 | `--sdf-origin-mode M`| | `ground` | Origin alignment: `ground` (flush on Z=0) or `center` (centered at origin). |
 | `--workers N` | | `auto` | Number of parallel worker threads for multi-threaded chunk meshing. |
 | `--analyze-print` | | `False` | Run printability diagnostics (watertight, volume, bounding box, bed fit). |
-| `--json` | | `False` | Emit pure, machine-readable JSON output for automated agent tooling. |
+| `--json` | | `False` | Emit pure, machine-readable JSON output for automated agent tooling (includes `data_text` and `is_ascii: true` for text/ASCII formats, and `data_base64` for memory export). |
 
 ---
 
@@ -259,6 +266,10 @@ cad-bridge tree --json
 # Query latest runtime error or traceback
 cad-bridge last-error
 cad-bridge last-error --json
+
+# Export active viewer scene to file or directly to memory as base64 JSON
+cad-bridge export output/model.stl
+cad-bridge export memory --format stl --json
 ```
 
 ### CLI Subcommands for Drawings & Annotations

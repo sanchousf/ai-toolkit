@@ -28,6 +28,7 @@ This skill teaches agents how to design 3D parts, write parametric scenes, perfo
 | **Live 60 FPS Animation** | `is_animated = True`, dynamic VBO invalidation | `cad.scene.BaseScene` |
 | **Multi-Scene Management** | `register_in_memory_scene`, `switch_scene` | `cad.view` / `CollabBridge` |
 | **File Export** | `CADExporter.export(model, path, format="stl"\|"obj"\|"glb"...)` | `cad.core.io.exporter` |
+| **In-Memory CAD Export** | `save_to_memory(scene=..., code=..., format="stl")`, `cad save --memory` | `cad.save` or `cad` / `cad.scene` |
 | **Mesh Simplification** | `MeshSimplifier` (PyVista VTK & Custom fallback) | `cad.core.modeling.remesh` |
 | **Printability Inspection** | `PrintabilityAnalyzer.analyze(mesh, max_overhang=45.0)` | `cad.core.analysis.printability` |
 | **Runtime Introspection** | `get_primitives_schema()`, `get_operations_schema()`, `get_schema_for_type()` | `cad.core.introspection` |
@@ -154,6 +155,15 @@ cad save -s assembly_demo -e output/model.stl --sdf-merge smooth_union --sdf-k 2
 # Universal Export (auto-detects .stl, .obj, .glb, .ply, .dxf, .svg)
 cad save -s my_scene -e output/model.glb --progress
 
+# Export STL in human-readable ASCII format instead of default binary
+cad save -s my_scene -e output/model.stl --ascii
+
+# In-Memory Direct Export (zero files written to disk; returns raw bytes or base64 JSON)
+cad save --code "from cad.scene import BoxModel; model = BoxModel(20, 20, 20)" --memory --format stl --json
+
+# Pipe raw binary/text export stream directly to standard output
+cad save --code "from cad.scene import BoxModel; model = BoxModel(20, 20, 20)" -o - --format stl > output.stl
+
 # Enable debug mode to print full tracebacks if a scene crashes
 cad save -s my_scene -e output/model.stl --debug
 ```
@@ -161,6 +171,8 @@ cad save -s my_scene -e output/model.stl --debug
 > **Unified CLI Options**:
 > - **Scene Selection**: `-s`, `-f`, `--scene`, `--scene-file` (accepts scene stem name, display name, or direct `.py` path).
 > - **In-Memory Scene**: `--code "<code>"` or `--code -` (stdin).
+> - **In-Memory & Stdout Export**: `--memory` / `--bytes` / `--to-bytes` (serializes geometry to memory without disk write; returns raw bytes programmatically or base64 in `--json`); `-o -` / `--stdout` (pipes raw bytes to stdout).
+> - **ASCII STL Output**: `--ascii` / `--ascii-stl` (or format `stl_ascii` / `stla`) exports STL as human-readable ASCII text (`solid ... facet normal ... vertex ... endfacet ... endsolid`) instead of default binary.
 > - **Unified Export Target**: `-e`, `-o`, `--export`, `--output` (auto-detects format from `.stl`, `.obj`, `.glb`, `.ply`, `.dxf`, `.svg`).
 > - **Merging Strategy**:
 >   - Use `--merge` (or `-m`, `--boolean-merge`) for mechanical assemblies and solid CAD models. It performs an exact 2-manifold CSG boolean union using `manifold3d` with **zero voxelization**, zero precision loss, crisp edges, and near-instant execution.
@@ -204,8 +216,9 @@ cad-bridge last-error
 # Validate a scene change or transform before execution
 cad-bridge validate scenes/my_scene.py
 
-# Export active model directly from running viewer to STL/GLB
+# Export active model directly from running viewer to STL/GLB (file or memory)
 cad-bridge export output/model.stl
+cad-bridge export memory --format stl --json
 
 # Query scratchpad 3D annotations with colors, lengths, and bounds (JSON)
 cad-bridge drawings --json

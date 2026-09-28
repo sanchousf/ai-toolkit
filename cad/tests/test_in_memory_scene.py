@@ -28,7 +28,7 @@ from cad.scene import (
     CylinderModel,
 )
 from cad.core.bridge.bridge import CollabBridge, send_command, main as bridge_main
-from cad.save import main as save_main
+from cad.save import main as save_main, save_to_memory, save_scene
 from cad.check import main as check_main, validate_scene
 
 
@@ -116,6 +116,54 @@ class TestInMemoryCLI:
             ret = save_main(["--code", code, "-o", str(out_stl)])
             assert out_stl.exists()
             assert out_stl.stat().st_size > 0
+
+    def test_save_to_memory_programmatic(self):
+        code = "from cad.scene import BoxModel; model = BoxModel(10.0, 10.0, 10.0)"
+        raw_stl = save_to_memory(code=code, format="stl")
+        assert isinstance(raw_stl, bytes)
+        assert len(raw_stl) > 0
+
+        # Direct model instance with obj format
+        box = BoxModel(15.0, 15.0, 15.0)
+        raw_obj = save_to_memory(scene=box, format="obj")
+        assert isinstance(raw_obj, bytes)
+        assert b"v " in raw_obj
+
+        # save_scene wrapper
+        raw_stl2 = save_scene(scene=box, output_path=None, in_memory=True, format="stl")
+        assert isinstance(raw_stl2, bytes)
+        assert len(raw_stl2) > 0
+
+    def test_cad_save_cli_memory_json(self, capsys):
+        code = "from cad.scene import BoxModel; model = BoxModel(8.0, 8.0, 8.0)"
+        ret = save_main(["--code", code, "--memory", "--format", "stl", "--json"])
+        assert isinstance(ret, bytes)
+        assert len(ret) > 0
+
+        captured = capsys.readouterr().out
+        data = json.loads(captured)
+        assert data["status"] == "success"
+        assert data["in_memory"] is True
+        assert data["format"] == "stl"
+        assert data["size_bytes"] == len(ret)
+        assert "data_base64" in data
+        assert len(data["data_base64"]) > 0
+
+    def test_save_ascii_stl(self, capsys):
+        code = "from cad.scene import BoxModel; model = BoxModel(10.0, 10.0, 10.0)"
+        # Programmatic ascii export
+        ascii_bytes = save_to_memory(code=code, format="stl", ascii=True)
+        assert ascii_bytes.startswith(b"solid ")
+        assert b"endsolid" in ascii_bytes
+
+        # CLI ascii export
+        ret = save_main(["--code", code, "--memory", "--ascii", "--json"])
+        assert isinstance(ret, bytes)
+        assert ret.startswith(b"solid ")
+        captured = capsys.readouterr().out
+        data = json.loads(captured)
+        assert data["status"] == "success"
+        assert data["format"] == "stl"
 
     def test_cad_check_with_code(self, capsys):
         code = "from cad.scene import BoxModel; model = BoxModel(20.0, 20.0, 20.0)"

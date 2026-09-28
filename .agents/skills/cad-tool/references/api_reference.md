@@ -215,6 +215,10 @@ CADExporter.export(model=my_mesh, output_path="output/part.stl")
 
 # Binary in-memory bytes
 stl_bytes = CADExporter.to_bytes(model=my_mesh, format="stl")
+
+# ASCII STL export (human-readable text)
+CADExporter.export(model=my_mesh, output_path="output/part.stl", ascii=True)
+stl_ascii_bytes = CADExporter.export_to_bytes(model=my_mesh, file_format="stl", ascii=True)
 ```
 
 ---
@@ -355,5 +359,52 @@ class AnimatedScene(BaseScene):
         return self.construct_model()
 ```
 When `is_animated = True`, the CAD viewer rendering loop executes `get_model()` every frame and forces OpenGL VBO invalidation (`reload_geometry=True`), pushing transformed vertex buffers directly to the GPU in real time.
+
+---
+
+## 12. In-Memory CAD Export API (`save_to_memory`, `save_scene`)
+
+Serializes CAD geometry or scenes directly into raw `bytes` in memory without writing any files to disk.
+
+```python
+from cad import save_to_memory, save_scene, BoxModel
+
+# 1. Direct model export to in-memory bytes
+box = BoxModel(20, 20, 20)
+stl_bytes: bytes = save_to_memory(scene=box, format="stl")
+stl_ascii_bytes: bytes = save_to_memory(scene=box, format="stl", ascii=True)
+obj_bytes: bytes = save_to_memory(scene=box, format="obj")
+
+# 2. Export from Python source code string (zero disk footprints)
+code = "from cad.scene import CylinderModel; model = CylinderModel(10, 30)"
+glb_bytes: bytes = save_to_memory(code=code, format="glb")
+
+# 3. Flexible save_scene wrapper (in_memory=True or output_path=None / "-")
+ply_bytes: bytes = save_scene(
+    scene=box,
+    output_path=None,
+    in_memory=True,
+    format="ply",
+    boolean_merge=True,
+)
+```
+
+### Signature
+```python
+def save_to_memory(
+    scene: Union[BaseScene, MeshObject, str, Path, None] = None,
+    *,
+    code: Optional[str] = None,
+    format: str = "stl",
+    boolean_merge: bool = False,
+    sdf_merge_op: Optional[str] = None,
+    voxel_size: float = 0.5,
+    sdf_k: float = 4.0,
+    printer_bed: Optional[str] = None,
+    auto_orient: bool = False,
+    explode_ratio: Optional[float] = None,
+) -> bytes:
+    ...
+```
 
 

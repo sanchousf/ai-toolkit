@@ -2455,7 +2455,8 @@ def main(argv: Optional[Sequence[str]] = None):
                 from save import main as save_main
             except ImportError:
                 from cad.save import main as save_main
-        sys.exit(save_main(args_list[1:]))
+        res = save_main(args_list[1:])
+        sys.exit(0 if not isinstance(res, int) else res)
 
     if args_list and args_list[0] in ("bridge", "collab-bridge"):
         try:

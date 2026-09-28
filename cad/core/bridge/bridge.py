@@ -364,10 +364,31 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             bridge.queue_action({"type": "auto_orient", "bed_spec": bed})
             self._send_json_response(200, {"status": "queued", "action": "auto_orient", "bed_spec": bed})
         elif path in ("/export", "/export_cad"):
-            file_path = post_data.get("file_path", "export.stl")
-            fmt = post_data.get("format")
-            bridge.queue_action({"type": "export_cad", "file_path": file_path, "format": fmt})
-            self._send_json_response(200, {"status": "queued", "action": "export_cad", "file_path": file_path, "format": fmt})
+            file_path = post_data.get("file_path")
+            fmt = post_data.get("format") or (Path(file_path).suffix.lstrip(".") if file_path and file_path not in ("-", "memory") else "stl")
+            in_mem = bool(post_data.get("in_memory") or file_path in ("-", "memory", None))
+            is_ascii = bool(post_data.get("ascii") or post_data.get("ascii_stl") or fmt in ("stl_ascii", "stla"))
+            if in_mem and bridge.app and getattr(bridge.app, "active_scene", None):
+                try:
+                    model = bridge.app.active_scene.get_model()
+                    from core.io import CADExporter
+                    data_b = CADExporter.export_to_bytes(model, file_format=fmt, ascii=is_ascii)
+                    import base64
+                    self._send_json_response(200, {
+                        "status": "success",
+                        "in_memory": True,
+                        "format": fmt,
+                        "ascii": is_ascii,
+                        "size_bytes": len(data_b),
+                        "data_base64": base64.b64encode(data_b).decode("ascii"),
+                    })
+                    return
+                except Exception as e:
+                    self._send_json_response(500, {"status": "error", "error": str(e)})
+                    return
+            file_path = file_path or "export.stl"
+            bridge.queue_action({"type": "export_cad", "file_path": file_path, "format": fmt, "ascii": is_ascii})
+            self._send_json_response(200, {"status": "queued", "action": "export_cad", "file_path": file_path, "format": fmt, "ascii": is_ascii})
         elif path in ("/scene/code", "/load_code"):
             code_str = post_data.get("code")
             if not code_str:
@@ -1235,7 +1256,7 @@ class CollabBridge:
                     model = self.app.active_scene.get_model() if self.app and self.app.active_scene else None
                     if model is not None:
                         from core.io import CADExporter
-                        out_path = CADExporter.export(model, fpath, file_format=fmt)
+                        out_path = CADExporter.export(model, fpath, file_format=fmt, ascii=action.get("ascii", False))
                         print(f"[CollabBridge] Exported CAD file: {out_path}")
 
                 executed.append(action)
@@ -1423,6 +1444,7 @@ examples:
     parser.add_argument("target", nargs="?", default=None, help="Target scene name, object name, tool mode, or command parameter")
     parser.add_argument("value", nargs="?", default=None, help="Secondary parameter (e.g. delta [x,y,z], factor, or radius)")
     parser.add_argument("--json", action="store_true", help="Output raw JSON response")
+    parser.add_argument("--ascii", "--ascii-stl", dest="ascii_stl", action="store_true", help="Export STL in ASCII format")
     parser.add_argument("-p", "--port", type=int, default=None, help=f"Bridge HTTP port (default: from config or {DEFAULT_PORT})")
     parser.add_argument("--config-dir", type=str, default=None, help="Directory containing CAD workspace configuration")
     parser.add_argument("--config", type=str, default=None, help="Path to CAD configuration file (.cadrc, .json, .toml)")
@@ -1662,11 +1684,20 @@ examples:
             res = send_command("analysis/auto_orient", {"bed_spec": bed}, port=args.port)
             print(f"Result: {res}")
         elif args.command == "export":
-            if not args.target:
-                print("Error: Specify output file path, e.g.: bridge.bat export model.glb")
-                sys.exit(1)
-            res = send_command("export", {"file_path": args.target, "format": args.value}, port=args.port)
-            print(f"Result: {res}")
+            target_p = args.target
+            is_ascii = getattr(args, "ascii_stl", False) or getattr(args, "value", "") in ("ascii", "stl_ascii")
+            if not target_p or target_p in ("-", "memory"):
+                res = send_command("export", {"in_memory": True, "format": args.value or "stl", "ascii": is_ascii}, port=args.port)
+            else:
+                res = send_command("export", {"file_path": target_p, "format": args.value, "ascii": is_ascii}, port=args.port)
+            if getattr(args, "json", False):
+                print(json.dumps(res, indent=2))
+            else:
+                if res.get("in_memory"):
+                    fmt_desc = f"{res.get('format', '').upper()} (ASCII)" if res.get("ascii") else res.get("format", "").upper()
+                    print(f"Exported in memory: {res.get('size_bytes')} bytes ({fmt_desc})")
+                else:
+                    print(f"Result: {res}")
         elif args.command == "schema":
             url = f"http://127.0.0.1:{args.port}/schema"
             if args.target:

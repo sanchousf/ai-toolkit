@@ -24,6 +24,7 @@ from ..core.introspection import (
     get_schema_for_type,
     generate_scene_template,
 )
+from ..save import save_scene as save_scene, save_to_memory as save_to_memory
 
 __all__: List[str]
 
