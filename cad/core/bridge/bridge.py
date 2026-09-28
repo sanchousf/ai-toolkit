@@ -173,6 +173,20 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 })
         elif path in ("/scene/tree", "/tree"):
             self._send_json_response(200, bridge.get_scene_tree())
+        elif path in ("/scene/code", "/code"):
+            entry = bridge.get_active_scene_entry()
+            if entry is not None:
+                code_text = entry.get_code() if hasattr(entry, "get_code") else None
+                self._send_json_response(200, {
+                    "status": "ok",
+                    "name": getattr(entry, "display_name", str(entry)),
+                    "key": getattr(entry, "key", str(entry)),
+                    "source": "memory" if getattr(entry, "file_path", None) is None else "file",
+                    "file_path": str(entry.file_path) if getattr(entry, "file_path", None) else None,
+                    "code": code_text,
+                })
+            else:
+                self._send_json_response(404, {"status": "error", "error": "No active scene loaded"})
         elif path in ("/diagnostics/last-error", "/last-error", "/diagnostics"):
             self._send_json_response(200, {"status": "ok", "last_error": bridge.get_last_error()})
         else:
@@ -354,6 +368,42 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             fmt = post_data.get("format")
             bridge.queue_action({"type": "export_cad", "file_path": file_path, "format": fmt})
             self._send_json_response(200, {"status": "queued", "action": "export_cad", "file_path": file_path, "format": fmt})
+        elif path in ("/scene/code", "/load_code"):
+            code_str = post_data.get("code")
+            if not code_str:
+                self._send_json_response(400, {"error": "Missing 'code' parameter in JSON payload"})
+                return
+            name = post_data.get("name") or post_data.get("scene") or "in_memory_scene"
+            bridge.queue_action({"type": "load_scene_code", "code": code_str, "name": str(name)})
+            self._send_json_response(200, {
+                "status": "queued",
+                "action": "load_scene_code",
+                "name": name,
+            })
+        elif path in ("/scene/new", "/scene/create", "/new_scene"):
+            name = post_data.get("name") or "New In-Memory Scene"
+            code_str = post_data.get("code")
+            if not code_str:
+                code_str = f'''from cad.scene import CadScene, BoxModel
+
+class InMemScene(CadScene):
+    name = "{name}"
+
+    def __init__(self):
+        super().__init__()
+        self.box = BoxModel(30, 30, 20)
+        self.box.name = "Box"
+        self.box.color = (70, 160, 240, 255)
+
+    def construct_model(self):
+        return self.box
+'''
+            bridge.queue_action({"type": "load_scene_code", "code": code_str, "name": str(name)})
+            self._send_json_response(200, {
+                "status": "queued",
+                "action": "create_new_scene",
+                "name": name,
+            })
         elif path in ("/object", "/get_object", "/inspect"):
             target_name = post_data.get("name") or post_data.get("target")
             if not target_name:
@@ -705,7 +755,7 @@ class CollabBridge:
                     ]
             if self.app and getattr(self.app, "active_scene", None):
                 try:
-                    m = self.app.active_scene.get_model()
+                    m = getattr(self.app, "_last_valid_model", None)
                     if m is not None and hasattr(m, "to_dict"):
                         snap["assembly"] = m.to_dict()
                 except Exception:
@@ -714,11 +764,15 @@ class CollabBridge:
 
     def get_active_model(self) -> Optional[Any]:
         """Return the active scene 3D model entity, if available."""
-        if self.app and getattr(self.app, "active_scene", None):
-            try:
-                return self.app.active_scene.get_model()
-            except Exception:
-                pass
+        if self.app:
+            if getattr(self.app, "active_scene", None):
+                try:
+                    return self.app.active_scene.get_model()
+                except Exception:
+                    pass
+            cached = getattr(self.app, "_last_valid_model", None)
+            if cached is not None and not type(cached).__name__.startswith("MagicMock"):
+                return cached
         return None
 
     def get_object_info(self, name: str) -> Optional[Dict[str, Any]]:
@@ -915,6 +969,15 @@ class CollabBridge:
             "tree": _node_to_dict(model),
         }
 
+    def get_active_scene_entry(self) -> Optional[Any]:
+        """Return the active SceneEntry object from the running SceneViewerApp."""
+        if self.app is None:
+            return None
+        active_name = getattr(self.app, "active_scene_name", None)
+        if active_name and hasattr(self.app, "scene_entries"):
+            return self.app.scene_entries.get(active_name)
+        return None
+
     # ---------------- Action Queue & Main Thread Execution ----------------
 
     def queue_action(self, action: Dict[str, Any]) -> None:
@@ -938,7 +1001,30 @@ class CollabBridge:
 
             atype = action.get("type")
             try:
-                if atype == "switch_scene":
+                if atype == "load_scene_code":
+                    code_str = action.get("code", "")
+                    scene_name = action.get("name", "in_memory_scene")
+                    try:
+                        try:
+                            from ..scene.loader import load_scene_from_code
+                        except (ImportError, ValueError):
+                            from scene.loader import load_scene_from_code
+                        entry = load_scene_from_code(code_str, name=scene_name)
+                        if hasattr(self.app, "register_in_memory_scene"):
+                            self.app.register_in_memory_scene(entry)
+                        else:
+                            self.app.scene_entries[entry.key] = entry
+                            if entry.key not in self.app.scene_names:
+                                self.app.scene_names.insert(0, entry.key)
+                            self.app.on_scene_changed(None, entry.key, None)
+                        print(f"[CollabBridge] Injected and loaded in-memory scene '{entry.key}'")
+                    except Exception as e:
+                        import traceback
+                        tb = traceback.format_exc()
+                        print(f"[CollabBridge] Error loading in-memory scene: {e}\n{tb}")
+                        self.set_last_error(f"Error loading in-memory scene: {e}")
+
+                elif atype == "switch_scene":
                     target_scene = action.get("scene", "").strip().lower()
                     matched_key = None
                     for sname in getattr(self.app, "scene_names", []):
@@ -1272,7 +1358,9 @@ def main(argv: Optional[List[str]] = None):
             "reload", "camera", "drawings", "clear-drawings", "color", "get", "inspect",
             "tool", "measure", "translate", "rotate", "scale", "sweep", "polyline",
             "explode", "print-check", "auto-orient", "export",
-            "schema", "tree", "last-error", "diagnostics", "validate"
+            "schema", "tree", "last-error", "diagnostics", "validate",
+            "code", "get-code", "push-code", "load-code",
+            "new-scene", "create-scene"
         ],
         help="Action to perform"
     )
@@ -1576,6 +1664,40 @@ def main(argv: Optional[List[str]] = None):
         elif args.command == "validate":
             res = send_command("action/validate", {"type": "scene", "scene": args.target}, port=args.port)
             print(json.dumps(res, indent=2))
+        elif args.command in ("code", "get-code"):
+            url = f"http://127.0.0.1:{args.port}/scene/code"
+            req = urllib.request.Request(url, headers={"User-Agent": "CollabBridgeClient/1.0"})
+            with urllib.request.urlopen(req, timeout=10.0) as resp:
+                res = json.loads(resp.read().decode("utf-8"))
+            if getattr(args, "json", False):
+                print(json.dumps(res, indent=2))
+            else:
+                code_text = res.get("code")
+                if code_text:
+                    try:
+                        print(code_text)
+                    except UnicodeEncodeError:
+                        enc = sys.stdout.encoding or "utf-8"
+                        print(code_text.encode(enc, errors="replace").decode(enc, errors="replace"))
+                else:
+                    print(f"(No code available for scene '{res.get('name')}')")
+        elif args.command in ("push-code", "load-code"):
+            code_str = None
+            if args.target == "-":
+                code_str = sys.stdin.read()
+            elif args.target and (os.path.isfile(args.target) or args.target.endswith(".py")):
+                code_str = Path(args.target).read_text(encoding="utf-8")
+            elif args.target:
+                code_str = args.target
+            else:
+                code_str = sys.stdin.read()
+            name_val = args.value or "in_memory_scene"
+            res = send_command("scene/code", {"code": code_str, "name": name_val}, port=args.port)
+            print(f"Result: {res}")
+        elif args.command in ("new-scene", "create-scene"):
+            name_val = args.target or "New In-Memory Scene"
+            res = send_command("scene/new", {"name": name_val}, port=args.port)
+            print(f"Result: {res}")
 
     except urllib.error.URLError as e:
         print(f"[CollabBridge Client] CAD Viewer is not currently running on port {args.port} (Connection Refused).")

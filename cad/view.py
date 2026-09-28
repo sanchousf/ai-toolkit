@@ -20,6 +20,17 @@ WORKSPACE_ROOT = Path(__file__).resolve().parent
 if str(WORKSPACE_ROOT) not in sys.path:
     sys.path.insert(0, str(WORKSPACE_ROOT))
 
+# On Windows, attach to interactive Default desktop before DPG initializes any window hooks
+if sys.platform == "win32":
+    try:
+        import ctypes
+        _user32 = ctypes.windll.user32
+        _h_default = _user32.OpenDesktopW("default", 0, False, 0x1FF)
+        if _h_default:
+            _user32.SetThreadDesktop(_h_default)
+    except Exception:
+        pass
+
 import dearpygui.dearpygui as dpg
 import dearpygui._dearpygui as _internal_dpg
 
@@ -63,6 +74,7 @@ try:
         discover_scenes,
         resolve_scene,
         load_scene_from_file,
+        load_scene_from_code,
     )
     from .core.geometry import MeshObject, ObjectGroup, STLHelper
     from .core.sdf import SDFGroup
@@ -80,6 +92,7 @@ except (ImportError, ValueError):
         discover_scenes,
         resolve_scene,
         load_scene_from_file,
+        load_scene_from_code,
     )
     from core.geometry import MeshObject, ObjectGroup, STLHelper
     from core.sdf import SDFGroup
@@ -148,6 +161,7 @@ class SceneViewerApp:
         config_dir: Optional[Union[str, Path]] = None,
         config_file: Optional[Union[str, Path]] = None,
         debug: bool = False,
+        in_memory_code: Optional[str] = None,
     ):
         self.window_width: int = window_width
         self.window_height: int = window_height
@@ -190,6 +204,15 @@ class SceneViewerApp:
             explicit_files=explicit_files,
         )
 
+        # In-memory scene injection from startup code
+        if in_memory_code:
+            try:
+                mem_entry = load_scene_from_code(in_memory_code, name="in_memory_scene")
+                self.scene_entries[mem_entry.key] = mem_entry
+                initial_scene = mem_entry.key
+            except Exception as e:
+                print(f"[ERROR] Failed to compile in-memory scene code: {e}")
+
         # Fallback to EmptyScene if no scene files exist in the target directory
         if not self.scene_entries:
             empty_entry = SceneEntry(
@@ -209,8 +232,8 @@ class SceneViewerApp:
         self._last_model_err_log_time: float = 0.0
         self._last_frame_err_time: float = 0.0
 
-        # Resolve initial scene (direct file, name match, or first available)
-        query = scene_file if scene_file else initial_scene
+        # Resolve initial scene (in-memory, direct file, name match, or first available)
+        query = initial_scene if in_memory_code else (scene_file if scene_file else initial_scene)
         try:
             self.active_scene_name, entry = resolve_scene(self.scene_entries, str(query) if query else None)
         except Exception as e:
@@ -501,6 +524,44 @@ class SceneViewerApp:
                 self._safe_setup_ui(self.active_scene, "group_scene_controls")
             self.renderer.mark_dirty(reload_geometry=True)
 
+    def register_in_memory_scene(self, entry: SceneEntry) -> None:
+        """Register a dynamically loaded in-memory scene and update UI controls."""
+        self.scene_entries[entry.key] = entry
+        if entry.key not in self.scene_names:
+            self.scene_names.insert(0, entry.key)
+        for tag in ("combo_scene_select", "combo_scenes"):
+            if dpg.does_item_exist(tag):
+                dpg.configure_item(tag, items=self.scene_names, default_value=entry.key)
+        self.on_scene_changed(None, entry.key, None)
+
+    def _on_create_new_in_memory_scene(self) -> None:
+        """Create and switch to a new blank in-memory CAD scene without creating any files on disk."""
+        idx = 1
+        existing_keys = set(self.scene_names)
+        while any(f"Scene {idx}" in k for k in existing_keys):
+            idx += 1
+        scene_title = f"[Memory] New Scene {idx}"
+        code = f'''from cad.scene import CadScene, BoxModel
+
+class InMemScene(CadScene):
+    name = "{scene_title}"
+
+    def __init__(self):
+        super().__init__()
+        self.box = BoxModel(30, 30, 20)
+        self.box.name = "Box"
+        self.box.color = (70, 160, 240, 255)
+
+    def construct_model(self):
+        return self.box
+'''
+        try:
+            from .scene.loader import load_scene_from_code
+        except (ImportError, ValueError):
+            from scene.loader import load_scene_from_code
+        entry = load_scene_from_code(code, name=f"memory_{idx}")
+        self.register_in_memory_scene(entry)
+
     def check_active_scene_file_changes(self) -> None:
         """Auto hot-reload geometry when the active scene file on disk is modified."""
         if not self.auto_reload_enabled:
@@ -533,12 +594,18 @@ class SceneViewerApp:
 
     def on_model_modified(self) -> None:
         """Callback invoked by scenes whenever their 3D model geometry updates."""
+        if getattr(self, "_is_updating_model", False):
+            return
+        self._is_updating_model = True
         try:
             self.renderer.mark_dirty(reload_geometry=True)
             self.check_scene_hierarchy_changes(force=True)
             self.update_stats_ui()
         except Exception as e:
-            print(f"[WARN] on_model_modified error: {e}")
+            import traceback
+            print(f"[WARN] on_model_modified error: {e}\n{traceback.format_exc()}")
+        finally:
+            self._is_updating_model = False
 
     def update_stats_ui(self, force: bool = False) -> None:
         """Update statistics displayed in the ImGui control panel with throttled volume/area calculation."""
@@ -684,10 +751,12 @@ class SceneViewerApp:
         Captures object identity, name, parent identity, child count, and class type.
         """
         items = []
+        visited = set()
 
         def _walk(node):
-            if node is None:
+            if node is None or id(node) in visited:
                 return
+            visited.add(id(node))
             pid = id(getattr(node, "_parent", None))
             name = getattr(node, "name", "")
             cls_name = getattr(node, "__class__", type(node)).__name__
@@ -784,10 +853,14 @@ class SceneViewerApp:
             return
 
         filter_q = self._filter_scene_query.lower().strip()
+        filter_visited = set()
 
         def matches_filter(node: Any) -> bool:
             if not filter_q:
                 return True
+            if id(node) in filter_visited:
+                return False
+            filter_visited.add(id(node))
             n_name = (getattr(node, "name", "") or "").lower()
             c_name = getattr(node, "__class__", type(node)).__name__.lower()
             u_data = str(getattr(node, "user_data", "") or "").lower()
@@ -799,10 +872,12 @@ class SceneViewerApp:
             return False
 
         total_count = [0]
+        render_visited = set()
 
         def _render_node(node: Any, parent_ui_tag: Any) -> None:
-            if not dpg.does_item_exist(parent_ui_tag):
+            if not dpg.does_item_exist(parent_ui_tag) or id(node) in render_visited:
                 return
+            render_visited.add(id(node))
 
             total_count[0] += 1
             node_id = id(node)
@@ -1759,6 +1834,17 @@ class SceneViewerApp:
 
     def setup_ui(self) -> None:
         """Construct Dear ImGui interface layout and widgets."""
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                user32 = ctypes.windll.user32
+                DESKTOP_ALL = 0x1FF
+                h_default = user32.OpenDesktopW("default", 0, False, DESKTOP_ALL)
+                if h_default:
+                    user32.SetThreadDesktop(h_default)
+            except Exception:
+                pass
+
         dpg.create_context()
         self._setup_fonts()
         dpg.create_viewport(
@@ -1792,12 +1878,19 @@ class SceneViewerApp:
                             width=100,
                             callback=lambda: self.reload_active_scene(force_file_reload=True, reset_camera=False)
                         )
-                    dpg.add_checkbox(
-                        label="Auto-reload on file change",
-                        tag="chk_auto_reload",
-                        default_value=True,
-                        callback=self._on_auto_reload_toggled
-                    )
+                    with dpg.group(horizontal=True):
+                        dpg.add_button(
+                            label="+ New In-Memory Scene",
+                            tag="btn_new_memory_scene",
+                            width=180,
+                            callback=lambda: self._on_create_new_in_memory_scene()
+                        )
+                        dpg.add_checkbox(
+                            label="Auto-reload",
+                            tag="chk_auto_reload",
+                            default_value=True,
+                            callback=self._on_auto_reload_toggled
+                        )
                     dpg.add_spacer(height=6)
                     dpg.add_separator()
 
@@ -2264,6 +2357,20 @@ class SceneViewerApp:
         dpg.show_viewport()
         dpg.set_primary_window("main_window", True)
 
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                user32 = ctypes.windll.user32
+                hwnd = user32.FindWindowW(None, "3D CAD & Scene Viewer - Creality Ready")
+                if hwnd:
+                    SW_RESTORE = 9
+                    SW_SHOW = 5
+                    user32.ShowWindow(hwnd, SW_RESTORE)
+                    user32.ShowWindow(hwnd, SW_SHOW)
+                    user32.SetForegroundWindow(hwnd)
+            except Exception:
+                pass
+
         # Initial camera framing & scene tree construction
         model = self.get_model_safe()
         if model is not None:
@@ -2295,6 +2402,8 @@ class SceneViewerApp:
                 self.check_active_scene_file_changes()
                 model = self.get_model_safe()
                 if model is not None:
+                    if getattr(self.active_scene, "is_animated", False) or getattr(model, "is_animated", False):
+                        self.renderer.mark_dirty(reload_geometry=True)
                     self.check_scene_hierarchy_changes(model)
                     self.renderer.update_and_render(model)
                 if hasattr(self.renderer, "scratchpad"):
@@ -2484,6 +2593,12 @@ def main(argv: Optional[Sequence[str]] = None):
         help="Alias for --debug."
     )
     parser.add_argument(
+        "--code",
+        type=str,
+        default=None,
+        help="In-memory Python scene code string, or '-' to read from standard input"
+    )
+    parser.add_argument(
         "--config-dir",
         type=str,
         default=None,
@@ -2569,6 +2684,13 @@ def main(argv: Optional[Sequence[str]] = None):
     if args.scene_file:
         args.scene_file = str(Path(args.scene_file).expanduser().resolve())
 
+    in_memory_code = None
+    if getattr(args, "code", None):
+        if args.code == "-":
+            in_memory_code = sys.stdin.read()
+        else:
+            in_memory_code = args.code
+
     use_gl = True if args.opengl else (False if args.cpu else None)
     app = SceneViewerApp(
         initial_scene=args.scene,
@@ -2580,6 +2702,7 @@ def main(argv: Optional[Sequence[str]] = None):
         config_dir=args.config_dir,
         config_file=args.config,
         debug=(args.debug or args.trace),
+        in_memory_code=in_memory_code,
     )
     app.run()
 

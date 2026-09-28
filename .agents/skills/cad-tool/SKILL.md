@@ -77,7 +77,11 @@ cad check scenes/parametric_demo.py --json
 cad check scenes/parametric_demo.py --debug
 
 # Validate all scenes in workspace with strict watertight/bed check
+# Validate all scenes in workspace with strict watertight/bed check
 cad check --all --strict
+
+# Validate in-memory Python script string without creating any file on disk
+cad check --code "from cad.scene import BoxModel; model = BoxModel(20, 20, 20)" --json
 
 # Test parameter overrides headlessly
 cad check scenes/parametric_demo.py --param "plate_length=120" --json
@@ -94,6 +98,9 @@ Launch interactive Dear PyGui 3D CAD viewer:
 ```bash
 # Launch default viewer scanning current directory for scenes
 cad
+
+# Launch viewer with an in-memory scene script (no file created)
+cad --code "from cad.scene import BoxModel; model = BoxModel(20, 20, 20)"
 
 # Launch specific scene file
 cad -f scenes/my_scene.py
@@ -119,6 +126,9 @@ cad --cpu
 ### 4. Headless Exporter (`cad-save` or `cad save`)
 Generate 3D files headlessly from scenes without opening any GUI window:
 ```bash
+# Export STL directly from an in-memory Python script (no scene file created)
+cad save --code "from cad.scene import BoxModel, CylinderModel; model = BoxModel(30, 20, 10).difference(CylinderModel(4, 14))" -o output/model.stl
+
 # Exact 2-Manifold CSG Boolean Merge (lossless precision, crisp faces, instant via Manifold3D)
 cad save -s assembly_demo -e output/model.stl --merge
 
@@ -157,6 +167,15 @@ cad-bridge last-error
 
 # Validate a scene change or transform before execution
 cad-bridge validate scenes/my_scene.py
+
+# Inject or hot-reload an in-memory Python script into the running viewer (zero files created)
+cad-bridge push-code "from cad.scene import CylinderModel; model = CylinderModel(10, 30)"
+
+# Fetch and inspect the active scene's Python source code
+cad-bridge code
+
+# Export active model directly from running viewer to STL/GLB
+cad-bridge export output/model.stl
 
 # Query scratchpad 3D annotations with colors, lengths, and bounds (JSON)
 cad-bridge drawings --json

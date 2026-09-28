@@ -12,20 +12,64 @@ import inspect
 import importlib
 import importlib.util
 from pathlib import Path
+import types
 from typing import Dict, Any, Optional, Type, Callable, List, Tuple, Sequence, Union
 
-from .base import BaseScene, EmptyScene, ErrorScene
+from .base import BaseScene, EmptyScene, ErrorScene, ModelWrapperScene
 
 
 def _is_scene_class(attr: Any) -> bool:
     """Check if attr is a BaseScene subclass (supporting duck typing across packages)."""
     if not isinstance(attr, type):
         return False
-    if attr.__name__ in ("BaseScene", "ErrorScene", "EmptyScene"):
+    if attr.__name__ in ("BaseScene", "ErrorScene", "EmptyScene", "ModelWrapperScene"):
         return False
     if issubclass(attr, BaseScene):
         return True
     return any(base.__name__ == "BaseScene" for base in attr.__mro__)
+
+
+def _extract_scene_from_module(
+    mod: Any,
+    fallback_name: str,
+) -> Tuple[Optional[Type[BaseScene]], Callable[[], BaseScene], str]:
+    """Helper to extract a BaseScene subclass, create_scene factory, or model object from a module."""
+    scene_cls: Optional[Type[BaseScene]] = None
+    if hasattr(mod, "Scene") and _is_scene_class(mod.Scene):
+        scene_cls = mod.Scene
+    else:
+        for attr_name in dir(mod):
+            attr = getattr(mod, attr_name)
+            if _is_scene_class(attr):
+                scene_cls = attr
+                break
+
+    display_name = fallback_name
+    factory: Optional[Callable[[], BaseScene]] = None
+    if scene_cls is not None:
+        display_name = getattr(scene_cls, "name", fallback_name)
+        factory = getattr(mod, "create_scene", lambda cls=scene_cls: cls())
+    elif hasattr(mod, "create_scene") and callable(mod.create_scene):
+        display_name = getattr(mod.create_scene, "name", fallback_name)
+        orig_factory = mod.create_scene
+
+        def wrapped_factory() -> BaseScene:
+            res = orig_factory()
+            if isinstance(res, BaseScene):
+                return res
+            return ModelWrapperScene(res, name=display_name)
+
+        factory = wrapped_factory
+    elif hasattr(mod, "model"):
+        model_obj = getattr(mod, "model")
+        display_name = getattr(model_obj, "name", fallback_name)
+        factory = lambda: ModelWrapperScene(getattr(mod, "model"), name=display_name)
+    else:
+        raise ValueError(
+            f"Module '{fallback_name}' does not define a BaseScene subclass, 'create_scene()', or 'model' object."
+        )
+
+    return scene_cls, factory, display_name
 
 
 class SceneEntry:
@@ -40,6 +84,7 @@ class SceneEntry:
         file_path: Optional[Path],
         factory: Callable[[], BaseScene],
         scene_cls: Optional[Type[BaseScene]] = None,
+        code: Optional[str] = None,
     ):
         self.key: str = key
         self.display_name: str = display_name
@@ -48,8 +93,11 @@ class SceneEntry:
         self.file_path: Optional[Path] = file_path
         self.factory: Callable[[], BaseScene] = factory
         self.scene_cls: Optional[Type[BaseScene]] = scene_cls
+        self.code: Optional[str] = code
         self.last_mtime: float = (
-            file_path.stat().st_mtime if (file_path and file_path.exists()) else 0.0
+            file_path.stat().st_mtime
+            if (file_path and file_path.exists())
+            else (time.time() if code is not None else 0.0)
         )
 
     @property
@@ -57,8 +105,44 @@ class SceneEntry:
         """Convenience alias for self.scene_cls."""
         return self.scene_cls
 
+    def get_code(self) -> Optional[str]:
+        """Return the source code string of this scene (if loaded in-memory or from file on disk)."""
+        if self.code is not None:
+            return self.code
+        if self.file_path and self.file_path.exists():
+            try:
+                return self.file_path.read_text(encoding="utf-8")
+            except Exception:
+                return None
+        return None
+
+    def update_code(self, new_code: str) -> BaseScene:
+        """Update the in-memory Python code string and immediately reload scene geometry."""
+        self.code = new_code
+        return self.reload()
+
     def reload(self) -> BaseScene:
-        """Reload underlying python module from disk and return a fresh scene instance."""
+        """Reload underlying python module from disk or in-memory code and return a fresh scene instance."""
+        if self.code is not None:
+            mod = sys.modules.get(self.module_name)
+            if mod is None:
+                mod = types.ModuleType(self.module_name)
+                mod.__file__ = f"<in-memory:{self.stem}>"
+                mod.__loader__ = None
+                sys.modules[self.module_name] = mod
+            compiled = compile(self.code, f"<in-memory:{self.stem}>", "exec")
+            exec(compiled, mod.__dict__)
+
+            scene_cls, factory, disp_name = _extract_scene_from_module(mod, self.stem)
+            if scene_cls is not None:
+                self.scene_cls = scene_cls
+            if factory is not None:
+                self.factory = factory
+            if disp_name:
+                self.display_name = disp_name
+            self.last_mtime = time.time()
+            return self.factory()
+
         if not self.file_path or not self.file_path.exists():
             return self.factory()
 
@@ -98,21 +182,12 @@ class SceneEntry:
             else:
                 raise
 
-        scene_cls: Optional[Type[BaseScene]] = None
-        if hasattr(mod, "Scene") and isinstance(mod.Scene, type) and issubclass(mod.Scene, BaseScene):
-            scene_cls = mod.Scene
-        else:
-            for attr_name in dir(mod):
-                attr = getattr(mod, attr_name)
-                if isinstance(attr, type) and issubclass(attr, BaseScene) and attr is not BaseScene:
-                    scene_cls = attr
-                    break
-
+        scene_cls, factory, disp_name = _extract_scene_from_module(mod, self.stem)
         if scene_cls is not None:
             self.scene_cls = scene_cls
-            self.factory = getattr(mod, "create_scene", lambda cls=scene_cls: cls())
-        elif hasattr(mod, "create_scene") and callable(mod.create_scene):
-            self.factory = mod.create_scene
+            self.factory = factory
+        elif factory is not None:
+            self.factory = factory
 
         self.last_mtime = self.file_path.stat().st_mtime
         return self.factory()
@@ -187,29 +262,7 @@ def load_scene_from_file(file_path: Union[str, Path]) -> SceneEntry:
             sys.modules.pop(module_name, None)
             raise
 
-    scene_cls: Optional[Type[BaseScene]] = None
-    if hasattr(mod, "Scene") and _is_scene_class(mod.Scene):
-        scene_cls = mod.Scene
-    else:
-        for attr_name in dir(mod):
-            attr = getattr(mod, attr_name)
-            if _is_scene_class(attr):
-                scene_cls = attr
-                break
-
-    display_name = stem
-    factory = None
-    if scene_cls is not None:
-        display_name = getattr(scene_cls, "name", stem)
-        factory = getattr(mod, "create_scene", lambda cls=scene_cls: cls())
-    elif hasattr(mod, "create_scene") and callable(mod.create_scene):
-        display_name = getattr(mod.create_scene, "name", stem)
-        factory = mod.create_scene
-    else:
-        raise ValueError(
-            f"Scene file '{p.name}' does not define a BaseScene subclass or a 'create_scene()' function."
-        )
-
+    scene_cls, factory, display_name = _extract_scene_from_module(mod, stem)
     key = f"{display_name} ({stem})"
     return SceneEntry(
         key=key,
@@ -219,6 +272,48 @@ def load_scene_from_file(file_path: Union[str, Path]) -> SceneEntry:
         file_path=p,
         factory=factory,
         scene_cls=scene_cls,
+    )
+
+
+def load_scene_from_code(
+    code: str,
+    name: str = "in_memory_scene",
+    module_name: Optional[str] = None,
+) -> SceneEntry:
+    """
+    Compile and load a standalone scene from an in-memory Python script string.
+    
+    Args:
+        code: Python source code string defining a BaseScene subclass, create_scene() function,
+              or a model object.
+        name: Logical name/stem for the in-memory scene.
+        module_name: Optional custom module name in sys.modules.
+        
+    Returns:
+        SceneEntry wrapping the in-memory scene with live reload capability.
+    """
+    stem = name
+    mod_name = module_name or f"in_memory_{stem}_{abs(hash(code + stem)) % 1000000}"
+    mod = types.ModuleType(mod_name)
+    mod.__file__ = f"<in-memory:{stem}>"
+    mod.__loader__ = None
+    sys.modules[mod_name] = mod
+
+    compiled = compile(code, f"<in-memory:{stem}>", "exec")
+    exec(compiled, mod.__dict__)
+
+    scene_cls, factory, display_name = _extract_scene_from_module(mod, stem)
+    key = f"{display_name} ({stem})"
+
+    return SceneEntry(
+        key=key,
+        display_name=display_name,
+        stem=stem,
+        module_name=mod_name,
+        file_path=None,
+        factory=factory,
+        scene_cls=scene_cls,
+        code=code,
     )
 
 
@@ -421,12 +516,19 @@ class SceneLoader:
         self.scenes[entry.key] = entry
         return entry
 
+    def load_code(self, code: str, name: str = "in_memory_scene") -> SceneEntry:
+        """Dynamically load an in-memory scene from Python code string."""
+        entry = load_scene_from_code(code, name=name)
+        self.scenes[entry.key] = entry
+        return entry
+
     def resolve(self, query: Optional[str] = None) -> Tuple[str, SceneEntry]:
         """Resolve a scene entry matching query."""
         return resolve_scene(self.scenes, query)
 
     # Static convenience methods
     load_from_file = staticmethod(load_scene_from_file)
+    load_from_code = staticmethod(load_scene_from_code)
     discover_scenes = staticmethod(discover_scenes)
     resolve_scene = staticmethod(resolve_scene)
 
@@ -436,6 +538,7 @@ __all__ = [
     "SceneEntry",
     "SceneLoader",
     "load_scene_from_file",
+    "load_scene_from_code",
     "discover_scenes",
     "resolve_scene",
 ]

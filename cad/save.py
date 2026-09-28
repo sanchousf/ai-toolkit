@@ -32,6 +32,7 @@ try:
         discover_scenes,
         resolve_scene,
         load_scene_from_file,
+        load_scene_from_code,
     )
     from .core.geometry import (
         MeshObject,
@@ -66,6 +67,7 @@ except (ImportError, ValueError):
         discover_scenes,
         resolve_scene,
         load_scene_from_file,
+        load_scene_from_code,
     )
     from core.geometry import (
         MeshObject,
@@ -195,6 +197,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         type=str,
         default=None,
         help="Scene name, stem, or direct file path (.py) to start or load."
+    )
+    parser.add_argument(
+        "--code",
+        type=str,
+        default=None,
+        help="In-memory Python scene code string, or '-' to read from standard input."
     )
     parser.add_argument(
         "-d", "--scenes-dir",
@@ -594,24 +602,45 @@ def main(argv: Optional[List[str]] = None):
         sys.exit(0)
 
     # Resolve active scene
-    query = args.scene_file if args.scene_file else (args.scene or default_sc)
-    try:
-        scene_display_name, entry = resolve_scene(scene_entries, str(query) if query else None)
-    except Exception as e:
-        loc = extract_location_from_exc(e)
-        cad_err = CADSceneError(
-            code=100,
-            title="Scene Resolution Failed",
-            message=str(e),
-            location=loc,
-            hint="Check that the scene name is spelled correctly or that the .py file exists.",
-            original_exc=e,
-        )
-        if args.json:
-            print(json.dumps({"status": "error", "error": cad_err.to_dict()}, indent=2))
-        else:
-            print(cad_err.format_diagnostic(show_traceback=is_debug), file=sys.stderr)
-        sys.exit(1)
+    if args.code:
+        code_str = sys.stdin.read() if args.code == "-" else args.code
+        try:
+            entry = load_scene_from_code(code_str, name="in_memory_scene")
+            scene_entries[entry.key] = entry
+            scene_display_name = entry.display_name
+        except Exception as e:
+            loc = extract_location_from_exc(e)
+            cad_err = CADSceneError(
+                code=101,
+                title="In-Memory Scene Compilation Failed",
+                message=str(e),
+                location=loc,
+                original_exc=e,
+            )
+            if args.json:
+                print(json.dumps({"status": "error", "error": cad_err.to_dict()}, indent=2))
+            else:
+                print(cad_err.format_diagnostic(show_traceback=is_debug), file=sys.stderr)
+            sys.exit(1)
+    else:
+        query = args.scene_file if args.scene_file else (args.scene or default_sc)
+        try:
+            scene_display_name, entry = resolve_scene(scene_entries, str(query) if query else None)
+        except Exception as e:
+            loc = extract_location_from_exc(e)
+            cad_err = CADSceneError(
+                code=100,
+                title="Scene Resolution Failed",
+                message=str(e),
+                location=loc,
+                hint="Check that the scene name is spelled correctly or that the .py file exists.",
+                original_exc=e,
+            )
+            if args.json:
+                print(json.dumps({"status": "error", "error": cad_err.to_dict()}, indent=2))
+            else:
+                print(cad_err.format_diagnostic(show_traceback=is_debug), file=sys.stderr)
+            sys.exit(1)
 
     target_printer_bed = get_printer_bed(args.printer_bed, config_dir=args.config_dir, config_file=args.config)
     if not args.json:
