@@ -299,3 +299,75 @@ def test_view_cli_argument_resolution(tmp_path):
 
 
 
+
+
+# ==============================================================================
+# Domain Error and Traceback Extraction Coverage
+# ==============================================================================
+from unittest.mock import patch, MagicMock
+from core.common.errors import CADDomainError, extract_location_from_exc
+
+
+def test_errors_full_coverage():
+    # 1. code as string, no message
+    err1 = CADDomainError("only message", title="MyTitle")
+    assert err1.code == 100
+    assert err1.title == "MyTitle"
+    assert err1.message == "only message"
+
+    # Invalid code
+    err_bad = CADDomainError(code="not_int", message="msg")
+    assert err_bad.code == 100
+
+    # 2. no message at all
+    err2 = CADDomainError(code=102, title="T")
+    assert err2.message == ""
+
+    # 3. Class name not CAD...Error -> category is General
+    class OtherError(CADDomainError):
+        pass
+
+    assert OtherError("msg").category == "General"
+
+    class CADError(CADDomainError):
+        pass
+
+    assert CADError("msg").category == "General"
+
+    # 4. to_dict with __traceback__ on self
+    try:
+        raise CADDomainError(101, "Test", "Msg")
+    except CADDomainError as e:
+        d = e.to_dict()
+        assert d["traceback"] is not None
+        diag = e.format_diagnostic(show_traceback=True)
+        assert "Call Stack:" in diag
+
+    # 5. extract_location_from_exc branches
+    class DummyNoTB(Exception):
+        pass
+
+    e_notb = DummyNoTB()
+    assert extract_location_from_exc(e_notb) is None
+
+    # Traceback handling
+    try:
+        raise ValueError("inner")
+    except ValueError as exc:
+        e_tb = exc
+
+    with patch("traceback.extract_tb", return_value=[]):
+        assert extract_location_from_exc(e_tb) is None
+
+    # Only cad frames
+    fake_frame = MagicMock()
+    fake_frame.filename = "cad/core/something.py"
+    fake_frame.lineno = 42
+    with patch("traceback.extract_tb", return_value=[fake_frame]):
+        loc = extract_location_from_exc(e_tb)
+        assert loc == "cad/core/something.py: line 42"
+
+
+# ==============================================================================
+# 2. core.introspection
+# ==============================================================================

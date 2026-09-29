@@ -215,5 +215,29 @@ class ErrorScene(BaseScene):
         return self.model
 
 
-__all__ = ["BaseScene", "EmptyScene", "ErrorScene"]
+class ModelWrapperScene(BaseScene):
+    """
+    Wrapper scene adapter that turns any MeshObject, ObjectGroup, or geometry factory
+    into a fully compliant BaseScene for the viewer, exporters, and validators.
+    """
+
+    def __init__(self, model_or_factory: Union[Any, Callable[[], Any]], name: str = "In-Memory Model"):
+        super().__init__()
+        self.name = name
+        self._model_or_factory = model_or_factory
+        if callable(model_or_factory) and not hasattr(model_or_factory, "vertices"):
+            self.model = model_or_factory()
+        else:
+            self.model = model_or_factory
+
+    def get_model(self) -> Any:
+        if callable(self._model_or_factory) and not hasattr(self._model_or_factory, "vertices"):
+            return self._model_or_factory()
+        return self.model
+
+    def construct_model(self) -> Any:
+        return self.get_model()
+
+
+__all__ = ["BaseScene", "EmptyScene", "ErrorScene", "ModelWrapperScene"]
 

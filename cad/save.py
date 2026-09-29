@@ -16,9 +16,10 @@ from __future__ import annotations
 import os
 import sys
 import json
+import base64
 import argparse
 from pathlib import Path
-from typing import Dict, Callable, Optional, Sequence, List, Tuple
+from typing import Dict, Callable, Optional, Sequence, List, Tuple, Union, Any
 import numpy as np
 
 WORKSPACE_ROOT = Path(__file__).resolve().parent
@@ -32,6 +33,7 @@ try:
         discover_scenes,
         resolve_scene,
         load_scene_from_file,
+        load_scene_from_code,
     )
     from .core.geometry import (
         MeshObject,
@@ -66,6 +68,7 @@ except (ImportError, ValueError):
         discover_scenes,
         resolve_scene,
         load_scene_from_file,
+        load_scene_from_code,
     )
     from core.geometry import (
         MeshObject,
@@ -174,12 +177,269 @@ except (ImportError, ValueError):
             __version__ = "invalid"
 
 
+def save_scene(
+    scene: Optional[Union[str, Path, BaseScene, MeshObject, ObjectGroup]] = None,
+    output_path: Optional[Union[str, Path]] = None,
+    *,
+    code: Optional[str] = None,
+    format: Optional[str] = None,
+    file_format: Optional[str] = None,
+    in_memory: bool = False,
+    boolean_merge: Optional[bool] = None,
+    sdf_merge: Optional[Union[str, CSGOperation]] = None,
+    sdf_voxel_size: Optional[float] = None,
+    sdf_res: Optional[Any] = None,
+    sdf_k: float = 4.0,
+    sdf_simplify: bool = True,
+    sdf_backend: str = "auto",
+    sdf_origin_mode: Optional[str] = None,
+    sdf_chunk_size: Optional[int] = None,
+    workers: Optional[int] = None,
+    ascii_stl: bool = False,
+    ascii: bool = False,
+    auto_orient: bool = False,
+    explode_ratio: Optional[float] = None,
+    printer_bed: Optional[str] = None,
+    config_dir: Optional[str] = None,
+    config_file: Optional[str] = None,
+    scenes_dir: Optional[Union[str, Path]] = None,
+    debug: bool = False,
+    **kwargs: Any,
+) -> Union[Path, bytes]:
+    """
+    Save or export a 3D CAD model/scene either to disk or to in-memory bytes.
+
+    If `in_memory=True`, `output_path=None`, or `output_path="-"`, returns raw `bytes`
+    without writing any file to disk.
+    If `output_path` is specified (and not "-"), exports to file on disk and returns `Path`.
+    """
+    model = None
+    scene_display_name = "Model"
+
+    if code is not None:
+        entry = load_scene_from_code(code, name="in_memory_scene")
+        inst = entry.factory()
+        model = inst.get_model()
+        scene_display_name = entry.display_name
+    elif isinstance(scene, (MeshObject, ObjectGroup)):
+        model = scene
+        scene_display_name = getattr(scene, "name", "MeshObject")
+    elif isinstance(scene, BaseScene):
+        model = scene.get_model()
+        scene_display_name = getattr(scene, "name", type(scene).__name__)
+    elif scene is not None and (isinstance(scene, Path) or (isinstance(scene, str) and (Path(scene).is_file() or scene.endswith(".py")))):
+        entry = load_scene_from_file(Path(scene).resolve())
+        inst = entry.factory()
+        model = inst.get_model()
+        scene_display_name = entry.display_name
+    else:
+        try:
+            from .core.config import resolve_scene_and_dir, load_workspace_config
+        except (ImportError, ValueError):
+            from core.config import resolve_scene_and_dir, load_workspace_config
+
+        s_dir, default_sc = resolve_scene_and_dir(
+            scenes_dir=scenes_dir,
+            scene=str(scene) if scene else None,
+            config_dir=config_dir,
+            config_file=config_file,
+            default_dir=WORKSPACE_ROOT,
+        )
+        scene_entries = discover_scenes(
+            directories=[s_dir] if s_dir.is_dir() else [],
+        )
+        query = str(scene) if scene else default_sc
+        scene_display_name, entry = resolve_scene(scene_entries, query)
+        inst = entry.factory()
+        model = inst.get_model()
+
+    if model is None:
+        raise CADSceneError(
+            code=102,
+            title="Empty Scene Model",
+            message=f"Scene '{scene_display_name}' returned None from get_model().",
+        )
+
+    # Exploded view
+    if explode_ratio is not None and hasattr(model, "set_exploded_ratio"):
+        model.set_exploded_ratio(float(explode_ratio))
+
+    # Auto orientation
+    if auto_orient:
+        try:
+            from .core.config import get_printer_bed
+        except (ImportError, ValueError):
+            from core.config import get_printer_bed
+        bed = get_printer_bed(printer_bed, config_dir=config_dir, config_file=config_file)
+        _, model, _ = find_optimal_print_orientation(model, bed_spec=bed)
+
+    # Boolean merge vs SDF merge
+    if boolean_merge:
+        try:
+            from .core.modeling.features import exact_mesh_merge
+        except (ImportError, ValueError):
+            from core.modeling.features import exact_mesh_merge
+        model = exact_mesh_merge(model, name=f"{model.name}_Merged")
+    elif sdf_merge is not None:
+        op = CSGOperation.from_value(sdf_merge)
+        explicit_res = None
+        voxel_sz = sdf_voxel_size if sdf_voxel_size is not None else 0.5
+        if sdf_res:
+            res_str = str(sdf_res).lower().replace("mm", "").strip()
+            if "x" in res_str:
+                parts = res_str.split("x")
+                try:
+                    explicit_res = (int(parts[0]), int(parts[1]), int(parts[2]))
+                except ValueError:
+                    explicit_res = None
+            else:
+                try:
+                    val_num = float(res_str)
+                    if val_num.is_integer() and val_num >= 6:
+                        explicit_res = int(val_num)
+                    else:
+                        voxel_sz = val_num
+                except ValueError:
+                    pass
+
+        orig_m = (
+            OriginMode.from_value(sdf_origin_mode)
+            if sdf_origin_mode
+            else getattr(model, "origin_mode", OriginMode.GROUND)
+        )
+        backend = SimplifierBackend.from_value(sdf_backend)
+        simplifier = MeshSimplifier(backend=backend) if sdf_simplify else None
+
+        model = merge_to_sdf_group(
+            model=model,
+            op=op,
+            voxel_size=voxel_sz,
+            resolution=explicit_res,
+            k=sdf_k,
+            simplify=sdf_simplify,
+            simplifier=simplifier,
+            origin_mode=orig_m,
+            chunk_size=sdf_chunk_size,
+            workers=workers,
+            name=f"{model.name}_SDF_Merged",
+            verbose=debug,
+        )
+
+    # Determine format
+    fmt = (
+        format
+        or file_format
+        or (Path(output_path).suffix.lower().lstrip(".") if output_path and str(output_path) != "-" else "stl")
+    ).lower().strip().lstrip(".")
+    if not fmt:
+        fmt = "stl"
+
+    save_in_memory = in_memory or output_path is None or str(output_path) == "-"
+    is_ascii = bool(ascii_stl or ascii or kwargs.get("ascii", False))
+    if save_in_memory:
+        return CADExporter.export_to_bytes(model, file_format=fmt, ascii=is_ascii, **kwargs)
+    else:
+        out_p = Path(output_path).resolve()
+        CADExporter.export(model, out_p, file_format=fmt, ascii=is_ascii, **kwargs)
+        return out_p
+
+
+def save_to_memory(
+    scene: Optional[Union[str, Path, BaseScene, MeshObject, ObjectGroup]] = None,
+    *,
+    code: Optional[str] = None,
+    format: str = "stl",
+    file_format: Optional[str] = None,
+    boolean_merge: Optional[bool] = None,
+    sdf_merge: Optional[Union[str, CSGOperation]] = None,
+    sdf_voxel_size: Optional[float] = None,
+    sdf_res: Optional[Any] = None,
+    sdf_k: float = 4.0,
+    sdf_simplify: bool = True,
+    sdf_backend: str = "auto",
+    sdf_origin_mode: Optional[str] = None,
+    sdf_chunk_size: Optional[int] = None,
+    workers: Optional[int] = None,
+    ascii_stl: bool = False,
+    ascii: bool = False,
+    auto_orient: bool = False,
+    explode_ratio: Optional[float] = None,
+    printer_bed: Optional[str] = None,
+    config_dir: Optional[str] = None,
+    config_file: Optional[str] = None,
+    scenes_dir: Optional[Union[str, Path]] = None,
+    debug: bool = False,
+    **kwargs: Any,
+) -> bytes:
+    """
+    Save 3D CAD model or scene in memory and return serialized data bytes without writing to disk.
+
+    Returns:
+        bytes: Raw binary/text bytes of the exported CAD model in the requested format.
+    """
+    res = save_scene(
+        scene=scene,
+        output_path=None,
+        code=code,
+        format=format or file_format or "stl",
+        in_memory=True,
+        boolean_merge=boolean_merge,
+        sdf_merge=sdf_merge,
+        sdf_voxel_size=sdf_voxel_size,
+        sdf_res=sdf_res,
+        sdf_k=sdf_k,
+        sdf_simplify=sdf_simplify,
+        sdf_backend=sdf_backend,
+        sdf_origin_mode=sdf_origin_mode,
+        sdf_chunk_size=sdf_chunk_size,
+        workers=workers,
+        ascii_stl=bool(ascii_stl or ascii or kwargs.get("ascii", False)),
+        auto_orient=auto_orient,
+        explode_ratio=explode_ratio,
+        printer_bed=printer_bed,
+        config_dir=config_dir,
+        config_file=config_file,
+        scenes_dir=scenes_dir,
+        debug=debug,
+        **kwargs,
+    )
+    if isinstance(res, bytes):
+        return res
+    raise CADExportError(code=502, title="In-Memory Export Error", message=f"Expected bytes, got {type(res)}")
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     """Construct CLI argument parser."""
     parser = argparse.ArgumentParser(
         prog="cad-save",
         description="3D CAD Toolkit CLI: Scene Exporter, Snapshot Generator & Viewer Launcher",
-        formatter_class=argparse.RawTextHelpFormatter
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""\
+examples:
+  # Save to memory and return/stream bytes without writing to disk
+  cad-save --code "from cad.scene import BoxModel; model = BoxModel(20, 20, 10)" --memory --format stl
+
+  # Stream STL bytes directly to standard output
+  cad-save --code "from cad.scene import BoxModel; model = BoxModel(20, 20, 10)" -o - > model.stl
+
+  # Save in-memory model and return structured JSON with base64 data
+  cad-save --code "from cad.scene import BoxModel; model = BoxModel(20, 20, 10)" --memory --json
+
+  # Export scene file to STL using exact Manifold3D boolean merge
+  cad-save -s assembly_demo -o output/model.stl --merge
+
+  # Export directly from an in-memory Python script (zero files created on disk)
+  cad-save --code "from cad.scene import BoxModel; model = BoxModel(20, 20, 10)" -o box.stl
+
+  # Read in-memory scene from standard input
+  cat my_script.py | cad-save --code - -o output/piped.stl
+
+  # Export to GLB with smooth organic SDF blend
+  cad-save -s organic_demo -o output/model.glb --sdf-merge smooth_union --sdf-k 2.0 --voxel-size 0.2
+
+  # Generate preview snapshot image with print analysis
+  cad-save -s my_scene -i preview.png --analyze-print
+"""
     )
     parser.add_argument(
         "-v", "-V", "--version",
@@ -195,6 +455,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         type=str,
         default=None,
         help="Scene name, stem, or direct file path (.py) to start or load."
+    )
+    parser.add_argument(
+        "--code",
+        type=str,
+        default=None,
+        help="In-memory Python scene code string, or '-' to read from standard input."
     )
     parser.add_argument(
         "-d", "--scenes-dir",
@@ -226,13 +492,28 @@ def build_arg_parser() -> argparse.ArgumentParser:
         type=str,
         default=None,
         help=(
-            "Output file path to export scene model.\n"
+            "Output file path to export scene model, or '-' to stream to stdout without writing to disk.\n"
             "Format is auto-detected from file extension (.stl, .obj, .glb, .gltf, .ply, .dxf, .svg).\n"
             "Aliases: -o, -e, --output, --export"
         )
     )
     parser.add_argument(
-        "--ascii-stl",
+        "--memory", "--bytes", "--to-bytes",
+        dest="in_memory",
+        action="store_true",
+        default=False,
+        help="Save CAD model in memory and return/stream serialized bytes without writing to disk."
+    )
+    parser.add_argument(
+        "--stdout",
+        dest="stdout",
+        action="store_true",
+        default=False,
+        help="Stream saved CAD model bytes to standard output without writing to disk (alias for -o -)."
+    )
+    parser.add_argument(
+        "--ascii", "--ascii-stl",
+        dest="ascii_stl",
         action="store_true",
         help="Export STL in ASCII format instead of default binary."
     )
@@ -566,6 +847,12 @@ def main(argv: Optional[List[str]] = None):
     if not hasattr(args, "sdf_op"):
         args.sdf_op = getattr(args, "sdf_merge", None)
 
+    is_stdout_stream = bool(getattr(args, "stdout", False) or args.export_path == "-" or getattr(args, "stl_path", None) == "-")
+    orig_stdout = sys.stdout
+    if is_stdout_stream and not args.json:
+        # Route informational prints to stderr to keep stdout pure for CAD data streams
+        sys.stdout = sys.stderr
+
     scene_entries = discover_scenes(
         directories=[scenes_dir] if scenes_dir.is_dir() else [],
         explicit_files=explicit_files,
@@ -594,24 +881,45 @@ def main(argv: Optional[List[str]] = None):
         sys.exit(0)
 
     # Resolve active scene
-    query = args.scene_file if args.scene_file else (args.scene or default_sc)
-    try:
-        scene_display_name, entry = resolve_scene(scene_entries, str(query) if query else None)
-    except Exception as e:
-        loc = extract_location_from_exc(e)
-        cad_err = CADSceneError(
-            code=100,
-            title="Scene Resolution Failed",
-            message=str(e),
-            location=loc,
-            hint="Check that the scene name is spelled correctly or that the .py file exists.",
-            original_exc=e,
-        )
-        if args.json:
-            print(json.dumps({"status": "error", "error": cad_err.to_dict()}, indent=2))
-        else:
-            print(cad_err.format_diagnostic(show_traceback=is_debug), file=sys.stderr)
-        sys.exit(1)
+    if args.code:
+        code_str = sys.stdin.read() if args.code == "-" else args.code
+        try:
+            entry = load_scene_from_code(code_str, name="in_memory_scene")
+            scene_entries[entry.key] = entry
+            scene_display_name = entry.display_name
+        except Exception as e:
+            loc = extract_location_from_exc(e)
+            cad_err = CADSceneError(
+                code=101,
+                title="In-Memory Scene Compilation Failed",
+                message=str(e),
+                location=loc,
+                original_exc=e,
+            )
+            if args.json:
+                print(json.dumps({"status": "error", "error": cad_err.to_dict()}, indent=2))
+            else:
+                print(cad_err.format_diagnostic(show_traceback=is_debug), file=sys.stderr)
+            sys.exit(1)
+    else:
+        query = args.scene_file if args.scene_file else (args.scene or default_sc)
+        try:
+            scene_display_name, entry = resolve_scene(scene_entries, str(query) if query else None)
+        except Exception as e:
+            loc = extract_location_from_exc(e)
+            cad_err = CADSceneError(
+                code=100,
+                title="Scene Resolution Failed",
+                message=str(e),
+                location=loc,
+                hint="Check that the scene name is spelled correctly or that the .py file exists.",
+                original_exc=e,
+            )
+            if args.json:
+                print(json.dumps({"status": "error", "error": cad_err.to_dict()}, indent=2))
+            else:
+                print(cad_err.format_diagnostic(show_traceback=is_debug), file=sys.stderr)
+            sys.exit(1)
 
     target_printer_bed = get_printer_bed(args.printer_bed, config_dir=args.config_dir, config_file=args.config)
     if not args.json:
@@ -810,7 +1118,42 @@ def main(argv: Optional[List[str]] = None):
 
         # Export CAD Model (STL, OBJ, PLY, GLB, DXF, SVG, etc.)
         target_export = args.export_path or getattr(args, "stl_path", None)
-        if target_export:
+        in_memory_export = bool(getattr(args, "in_memory", False) or getattr(args, "stdout", False) or target_export == "-")
+        exported_bytes = None
+
+        if in_memory_export:
+            fmt = (args.format or (Path(target_export).suffix.lower().lstrip(".") if target_export and target_export != "-" else "stl")).lower().strip().lstrip(".")
+            fmt_desc = f"{fmt.upper()} (ASCII)" if (fmt == "stl" and args.ascii_stl) else fmt.upper()
+            try:
+                exported_bytes = CADExporter.export_to_bytes(model, file_format=fmt, ascii=args.ascii_stl)
+                did_save_action = True
+                if not args.json and not (getattr(args, "stdout", False) or target_export == "-"):
+                    print(f"[SUCCESS] Saved CAD model in memory: {len(exported_bytes):,} bytes ({fmt_desc}) without writing to disk.")
+                elif getattr(args, "stdout", False) or target_export == "-":
+                    if not args.json:
+                        sys.stdout = orig_stdout
+                        try:
+                            sys.stdout.buffer.write(exported_bytes)
+                            sys.stdout.buffer.flush()
+                        except Exception:
+                            sys.stdout.write(exported_bytes.decode("utf-8", errors="replace"))
+                            sys.stdout.flush()
+            except Exception as e:
+                loc = extract_location_from_exc(e)
+                cad_err = CADExportError(
+                    code=501 if fmt == "stl" else 502,
+                    title=f"{fmt.upper()} In-Memory Export Failed",
+                    message=f"Failed to export CAD model in memory: {e}",
+                    location=loc,
+                    hint="Check model geometry and target format compatibility.",
+                    original_exc=e,
+                )
+                if args.json:
+                    print(json.dumps({"status": "error", "error": cad_err.to_dict()}, indent=2))
+                else:
+                    print(cad_err.format_diagnostic(show_traceback=is_debug), file=sys.stderr)
+                sys.exit(1)
+        elif target_export:
             export_target = Path(target_export).resolve()
             fmt = args.format or export_target.suffix.lower().lstrip(".") or "stl"
             fmt_desc = f"{fmt.upper()} (ASCII)" if (fmt == "stl" and args.ascii_stl) else fmt.upper()
@@ -916,7 +1259,7 @@ def main(argv: Optional[List[str]] = None):
                 sys.exit(1)
 
         # Output structured JSON summary if exporting in --json mode
-        if args.json and (target_export or args.image_path):
+        if args.json and (in_memory_export or target_export or args.image_path):
             summary = {
                 "status": "success",
                 "scene": scene_display_name,
@@ -930,7 +1273,21 @@ def main(argv: Optional[List[str]] = None):
                 },
                 "exports": {},
             }
-            if target_export:
+            if in_memory_export and exported_bytes is not None:
+                summary["in_memory"] = True
+                summary["format"] = fmt
+                summary["size_bytes"] = len(exported_bytes)
+                is_text = False
+                try:
+                    text_str = exported_bytes.decode("utf-8")
+                    summary["data_text"] = text_str
+                    is_text = True
+                except UnicodeDecodeError:
+                    pass
+                summary["is_ascii"] = bool(getattr(args, "ascii_stl", False) or (is_text and fmt == "stl"))
+                summary["is_text"] = is_text
+                summary["data_base64"] = base64.b64encode(exported_bytes).decode("ascii")
+            if target_export and target_export != "-":
                 p_str = str(Path(target_export).resolve())
                 summary["exports"]["cad"] = p_str
                 if target_export.lower().endswith(".stl"):
@@ -958,8 +1315,13 @@ def main(argv: Optional[List[str]] = None):
         )
         app.run()
     else:
-        if not args.json:
+        if not args.json and not (in_memory_export and (getattr(args, "stdout", False) or target_export == "-")):
             print("[INFO] Done.")
+
+    sys.stdout = orig_stdout
+    if in_memory_export and exported_bytes is not None:
+        return exported_bytes
+    return 0
 
 
 if __name__ == "__main__":

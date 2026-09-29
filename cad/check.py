@@ -32,6 +32,7 @@ try:
         SceneEntry,
         discover_scenes,
         load_scene_from_file,
+        load_scene_from_code,
         headless_ui,
         MockDearPyGui,
     )
@@ -51,6 +52,7 @@ except (ImportError, ValueError):
         SceneEntry,
         discover_scenes,
         load_scene_from_file,
+        load_scene_from_code,
         headless_ui,
         MockDearPyGui,
     )
@@ -416,7 +418,24 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="cad-check",
         description="Headless 3D CAD Scene Validator & Geometry Health Analyzer",
-        formatter_class=argparse.RawTextHelpFormatter,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""\
+examples:
+  # Validate scene file with structured JSON summary
+  cad-check scenes/parametric_demo.py --json
+
+  # Validate in-memory Python scene code string (zero files created on disk)
+  cad-check --code "from cad.scene import BoxModel; model = BoxModel(20, 20, 20)" --json
+
+  # Read in-memory scene from standard input
+  cat my_scene.py | cad-check --code - --strict
+
+  # Validate all scenes with strict watertight/manifold enforcement
+  cad-check --all --strict
+
+  # Headlessly test parameter overrides
+  cad-check scenes/parametric_demo.py --param "plate_length=120"
+"""
     )
     parser.add_argument(
         "-v", "-V", "--version",
@@ -429,6 +448,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         nargs="?",
         default=None,
         help="Path to a scene file (.py), scene name, or directory to validate."
+    )
+    parser.add_argument(
+        "--code",
+        type=str,
+        default=None,
+        help="In-memory Python scene code string, or '-' to read from standard input."
     )
     parser.add_argument(
         "-a", "--all",
@@ -507,7 +532,32 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     results: List[SceneValidationResult] = []
 
-    if args.all or (not args.target and not args.scenes_dir):
+    if args.code or args.target == "-":
+        code_input = args.code if args.code else args.target
+        code_str = sys.stdin.read() if code_input == "-" else code_input
+        try:
+            entry = load_scene_from_code(code_str, name="in_memory_scene")
+            results = [validate_scene(
+                entry,
+                bed_spec=args.bed,
+                params_override=params_override,
+                config_dir=args.config_dir,
+                config_file=args.config,
+                debug=is_debug,
+            )]
+        except Exception as e:
+            res = SceneValidationResult(
+                scene_name="in_memory_scene",
+                file_path=None,
+                success=False,
+                import_ok=False,
+                instantiation_ok=False,
+                model_eval_ok=False,
+                ui_eval_ok=False,
+                errors=[f"In-memory scene compilation failed: {e}"],
+            )
+            results = [res]
+    elif args.all or (not args.target and not args.scenes_dir):
         results = validate_all_scenes(
             scenes_dir=args.scenes_dir,
             bed_spec=args.bed,

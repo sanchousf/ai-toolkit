@@ -76,6 +76,9 @@ from .core.sdf import (
     merge_to_sdf_group,
 )
 
+# In-memory & file saving tools
+from .save import save_scene, save_to_memory
+
 __all__ = [
     # Metadata
     "__version__",
@@ -84,6 +87,9 @@ __all__ = [
     "core",
     "scene",
     "skills",
+    # Save & Export
+    "save_scene",
+    "save_to_memory",
     # Scene interfaces & loading
     "BaseScene",
     "EmptyScene",

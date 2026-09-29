@@ -446,7 +446,13 @@ class MeshObject(ABC):
         n_f = len(self.faces)
         if n_f == 0:
             return np.empty((0, 4), dtype=np.uint8)
-        col = np.array(self.color, dtype=np.uint8)
+        c = getattr(self, "color", None) or (64, 150, 240, 255)
+        arr = np.asarray(c, dtype=np.float32)
+        if len(arr) == 3:
+            arr = np.array([arr[0], arr[1], arr[2], 1.0 if np.all(arr <= 1.0) else 255.0], dtype=np.float32)
+        if np.all(arr <= 1.0) and np.any(arr > 0.0):
+            arr = np.clip(arr * 255.0, 0, 255)
+        col = arr.astype(np.uint8)
         return np.tile(col, (n_f, 1))
 
     @property
@@ -569,8 +575,15 @@ class MeshObject(ABC):
         """
         MeshObject._global_transform_version = (MeshObject._global_transform_version + 1) & 0x7FFFFFFF
         p = getattr(self, "_parent", None)
-        if p is not None:
-            p.invalidate_transform_cache()
+        visited = {id(self)}
+        while p is not None and id(p) not in visited:
+            visited.add(id(p))
+            if hasattr(p, "_cached_world_verts"):
+                p._cached_world_verts = None
+                p._cached_normals = None
+                p._cached_vertex_normals = None
+                p._cached_bbox = None
+            p = getattr(p, "_parent", None)
 
     def invalidate_cache(self) -> None:
         """Invalidate the local canonical mesh and transformed geometry cache."""
@@ -775,13 +788,26 @@ class ObjectGroup(MeshObject):
     def invalidate_cache(self) -> None:
         """Invalidate the geometry cache and propagate up to parent if present."""
         self.invalidate_transform_cache()
-        super().invalidate_cache()
+        self._mesh_cached = False
         self._cached_faces = None
         self._cached_face_colors = None
         self._cached_volume = None
         self._cached_surface_area = None
         self._cached_face_count = None
         self._cached_vertex_count = None
+        p = getattr(self, "_parent", None)
+        visited = {id(self)}
+        while p is not None and id(p) not in visited:
+            visited.add(id(p))
+            if hasattr(p, "_cached_faces"):
+                p._cached_faces = None
+                p._cached_face_colors = None
+                p._cached_volume = None
+                p._cached_surface_area = None
+                p._cached_face_count = None
+                p._cached_vertex_count = None
+                p._mesh_cached = False
+            p = getattr(p, "_parent", None)
 
     # ---------------- Container Operations ----------------
 
@@ -795,6 +821,17 @@ class ObjectGroup(MeshObject):
                 or hasattr(obj, "get_vertices")
             )
             if is_mesh_obj and obj is not self and obj not in self.children:
+                # Prevent cyclic parenting: do not add if obj is an ancestor of self
+                curr = self
+                cycle = False
+                while curr is not None:
+                    if curr is obj:
+                        cycle = True
+                        break
+                    curr = getattr(curr, "_parent", None)
+                if cycle:
+                    continue
+
                 old_parent = getattr(obj, "_parent", None)
                 if old_parent is not None and old_parent is not self:
                     try:

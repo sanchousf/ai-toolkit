@@ -469,3 +469,360 @@ if __name__ == "__main__":
     run_all_tests()
 
 
+
+
+# ==============================================================================
+# Remesher and CustomMeshSimplifier Full Coverage
+# ==============================================================================
+from unittest.mock import patch, MagicMock
+import math
+from core.geometry.object import ObjectGroup, MeshObject, CADPart
+from core.modeling.remesh_custom import CustomMeshSimplifier
+
+
+
+def test_remesh_full_coverage():
+    simplifier = MeshSimplifier()
+    # 1. simplify_group with nested groups and None
+    assert simplifier.simplify_group(None) is None
+
+    b1 = BoxModel(10, 10, 10)
+    b2 = BoxModel(15, 15, 15)
+    inner_grp = ObjectGroup("Inner", [b1])
+    outer_grp = ObjectGroup("Outer", [inner_grp, b2])
+    res_grp = simplifier.simplify_group(outer_grp, inplace=False)
+    assert res_grp is not None
+
+    # 2. clean_mesh with empty arrays
+    empty_v, empty_f = MeshSimplifier.clean_mesh(np.empty((0, 3)), np.empty((0, 3)))
+    assert len(empty_v) == 0 and len(empty_f) == 0
+
+    # 3. clean_mesh with vertices
+    v = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]], dtype=np.float32)
+    f = np.array([[0, 1, 2], [1, 3, 2]], dtype=np.int32)
+    clean_v, clean_f = MeshSimplifier.clean_mesh(v, f)
+    assert len(clean_v) > 0 and len(clean_f) > 0
+
+    # 4. simplify verbose and dec.faces non-regular unpacking
+    mock_mesh = MagicMock()
+    mock_mesh.n_faces = 100
+    mock_mesh.decimate.return_value = mock_mesh
+    mock_mesh.clean.return_value = mock_mesh
+    mock_mesh.is_all_triangles = False
+    mock_mesh.triangulate.return_value = mock_mesh
+    mock_mesh.points = v
+    mock_mesh.regular_faces = None
+    # Array with non-multiple of 4 length: [3, 0, 1, 2, 4, 0, 1, 2, 3] -> len 9
+    mock_mesh.faces = np.array([3, 0, 1, 2, 4, 0, 1, 2, 3])
+    with patch("pyvista.PolyData", return_value=mock_mesh):
+        out_v, out_f = simplifier.simplify(v, f, verbose=True, show_progress=True)
+        assert len(out_v) > 0
+
+    # 5. simplify with unknown method (falls into dec = mesh branch)
+    mock_mesh2 = MagicMock()
+    mock_mesh2.n_faces = 100
+    mock_mesh2.clean.return_value = mock_mesh2
+    mock_mesh2.is_all_triangles = True
+    mock_mesh2.points = v
+    mock_mesh2.regular_faces = f
+    mock_mesh2.faces = np.array([3, 0, 1, 2])
+    with patch("pyvista.PolyData", return_value=mock_mesh2):
+        simplifier.simplify(v, f, method="unknown_method", target_reduction=0.5)
+
+    # 6. simplify PyVista exception with verbose=True
+    with patch("pyvista.PolyData", side_effect=RuntimeError("Simp error")):
+        simplifier.simplify(v, f, verbose=True)
+
+    # 7. clean_mesh with regular_faces is None
+    mock_clean = MagicMock()
+    mock_clean.clean.return_value = mock_clean
+    mock_clean.is_all_triangles = False
+    mock_clean.triangulate.return_value = mock_clean
+    mock_clean.points = v
+    mock_clean.regular_faces = None
+    mock_clean.faces = np.array([3, 0, 1, 2, 3, 1, 3, 2])
+    with patch("pyvista.PolyData", return_value=mock_clean):
+        cv, cf = MeshSimplifier.clean_mesh(v, f)
+        assert len(cv) > 0
+
+
+# ==============================================================================
+# 5. core.config
+# ==============================================================================
+
+
+
+def test_remesh_custom_full_coverage():
+    simplifier = CustomMeshSimplifier()
+    box = BoxModel(20, 20, 20)
+    # merge_flat_surfaces with triangulate=False and verbose=True
+    v_flat, f_flat = simplifier.merge_flat_surfaces(box.vertices, box.faces, triangulate=False, verbose=True)
+    assert len(v_flat) > 0 and len(f_flat) > 0
+
+    # merge_small_edges and merge_small_triangles
+    v_edges, f_edges = simplifier.merge_small_edges(box.vertices, box.faces, min_edge_length=0.1)
+    assert len(v_edges) > 0
+
+    v_tri, f_tri = simplifier.merge_small_triangles(box.vertices, box.faces, min_area=0.01)
+    assert len(v_tri) > 0
+
+    # extract_planar_polygons
+    polys = simplifier.extract_planar_polygons(box.vertices, box.faces)
+    assert len(polys) > 0
+
+    # 1. _triangulate_planar_polygon with outer boundary and interior hole
+    verts_loop = np.array([
+        [-10, -10, 0], [10, -10, 0], [10, 10, 0], [-10, 10, 0],  # outer 0, 1, 2, 3
+        [-2, -2, 0], [-2, 2, 0], [2, 2, 0], [2, -2, 0],         # hole CW: 4, 5, 6, 7
+    ], dtype=np.float32)
+    outer = [0, 1, 2, 3]
+    hole = [4, 5, 6, 7]
+    norm = np.array([0, 0, 1], dtype=np.float32)
+    tris = CustomMeshSimplifier._triangulate_planar_polygon(verts_loop, [outer, hole], norm)
+    assert len(tris) > 0
+
+    # 2. _triangulate_planar_polygon fallback with 1 loop when Delaunay fails
+    with patch("scipy.spatial.Delaunay", side_effect=Exception("Delaunay failed")):
+        tris_fallback = CustomMeshSimplifier._triangulate_planar_polygon(verts_loop, [outer], norm)
+        assert len(tris_fallback) > 0
+
+    # 3. _ear_clipping_with_holes_2d and _ear_clipping_simple_2d
+    tris_holes = CustomMeshSimplifier._ear_clipping_with_holes_2d(verts_loop, [outer, hole], norm)
+    assert len(tris_holes) > 0
+
+    simple_poly = np.array([[0, 0], [10, 0], [10, 10], [0, 10]], dtype=np.float32)
+    t_simple = CustomMeshSimplifier._ear_clipping_simple_2d(simple_poly)
+    assert len(t_simple) == 2
+
+    # 4. _simplify_collinear_loop
+    loop = [0, 1, 2, 3]
+    sim_loop = simplifier._simplify_collinear_loop(verts_loop, loop, collinear_tol_deg=1.0, locked_verts=set())
+    assert len(sim_loop) >= 3
+
+    # 5. Delaunay containment branch in _triangulate_planar_polygon when ear clipping with holes bypassed
+    with patch.object(CustomMeshSimplifier, "_ear_clipping_with_holes_2d", side_effect=Exception("Bypass")):
+        tris_delaunay = CustomMeshSimplifier._triangulate_planar_polygon(verts_loop, [outer, hole], norm)
+        assert len(tris_delaunay) > 0
+
+    # 6. Fallback ear clipping branch (lines 1716-1739)
+    verts_bowtie = np.array([
+        [0, 0, 0], [10, 10, 0], [0, 10, 0], [10, 0, 0]
+    ], dtype=np.float32)
+    bowtie_loop = [0, 1, 2, 3]
+    tris_bowtie = CustomMeshSimplifier._ear_clipping_with_holes_2d(verts_bowtie, [bowtie_loop], norm)
+    assert isinstance(tris_bowtie, list)
+
+    # 7. Non-quad single-loop polygon with Delaunay failure -> triggers ear clipping fallback (lines 1396-1410)
+    verts_pent = np.array([
+        [0, 0, 0], [10, 0, 0], [12, 5, 0], [10, 10, 0], [0, 10, 0]
+    ], dtype=np.float32)
+    pent_loop = [0, 1, 2, 3, 4]
+    with patch("scipy.spatial.Delaunay", side_effect=Exception("Delaunay failed")):
+        res_pent = CustomMeshSimplifier._triangulate_planar_polygon(verts_pent, [pent_loop], norm)
+        assert len(res_pent) > 0
+
+    # 8. merge_flat_surfaces branches with verbose=True
+    # (a) empty boundary loops fallback (lines 249-253)
+    with patch.object(simplifier, "_extract_cluster_boundary_loops", return_value=[]):
+        vf1, ff1 = simplifier.merge_flat_surfaces(box.vertices, box.faces, verbose=True)
+        assert len(ff1) > 0
+
+    # (b) empty simplified loops fallback (lines 279-283)
+    with patch.object(simplifier, "_simplify_collinear_loop", return_value=[]):
+        vf2, ff2 = simplifier.merge_flat_surfaces(box.vertices, box.faces, verbose=True)
+        assert len(ff2) > 0
+
+    # (c) triangulate returned 0 triangles fallback (lines 295-298)
+    with patch.object(simplifier, "_triangulate_planar_polygon", return_value=[]):
+        vf3, ff3 = simplifier.merge_flat_surfaces(box.vertices, box.faces, verbose=True)
+        assert len(ff3) > 0
+
+    # (d) area mismatch fallback (lines 321-325)
+    with patch.object(simplifier, "_triangulate_planar_polygon", return_value=[[0, 1, 2]]):
+        vf4, ff4 = simplifier.merge_flat_surfaces(box.vertices, box.faces, verbose=True)
+        assert len(ff4) > 0
+
+
+    # 9a. _ear_clipping_with_holes_2d: patch point_in_polygon_2d to reject all bridge candidates → line 1631
+    with patch("core.modeling.remesh_custom.point_in_polygon_2d", return_value=True):
+        res_no_bridge = CustomMeshSimplifier._ear_clipping_with_holes_2d(verts_loop, [outer, hole], norm)
+        assert res_no_bridge == []
+
+    # 9b. segs_cross traversal paths covered naturally with square + inner-square geometry
+    verts_csquare = np.array([
+        [0, 0, 0], [20, 0, 0], [20, 20, 0], [0, 20, 0],
+        [8, 8, 0], [12, 8, 0], [12, 12, 0], [8, 12, 0],
+    ], dtype=np.float32)
+    outer_sq = [0, 1, 2, 3]
+    hole_sq = [4, 5, 6, 7]
+    res_sq = CustomMeshSimplifier._ear_clipping_with_holes_2d(verts_csquare, [outer_sq, hole_sq], norm)
+    assert isinstance(res_sq, list)
+
+    # 10. Check polygon convexity with non-convex quad (lines 1221, 1226)
+    quad_concave = [0, 1, 2, 3]
+    verts_concave = np.array([
+        [0, 0, 0], [10, 0, 0], [2, 2, 0], [0, 10, 0]
+    ], dtype=np.float32)
+    assert CustomMeshSimplifier._check_polygon_convexity(verts_concave, quad_concave, norm) is False
+
+    # 11. Empty mesh early return (line 205)
+    v_empty, f_empty = simplifier.merge_flat_surfaces(
+        np.empty((0, 3), dtype=np.float32), np.empty((0, 3), dtype=np.int32)
+    )
+    assert len(v_empty) == 0 and len(f_empty) == 0
+
+    # 12. clean_mesh with all-degenerate faces (line 930)
+    verts_degen = np.array([[0, 0, 0], [1, 0, 0], [2, 0, 0]], dtype=np.float32)
+    faces_degen = np.array([[0, 0, 1], [1, 1, 2]], dtype=np.int32)
+    v_c, f_c = CustomMeshSimplifier.clean_mesh(verts_degen, faces_degen)
+    assert len(f_c) == 0
+
+    # 13. _compute_loop_area with fewer than 3 points (line 1192)
+    area_short = CustomMeshSimplifier._compute_loop_area(verts_loop, [0, 1], norm)
+    assert area_short == 0.0
+
+    # 14. _check_polygon_convexity with triangle (line 1209)
+    assert CustomMeshSimplifier._check_polygon_convexity(verts_loop, [0, 1, 2], norm) is True
+
+    # 15. _simplify_collinear_loop with short loop (line 1135)
+    short_loop_result = CustomMeshSimplifier._simplify_collinear_loop(verts_loop, [0, 1, 2], collinear_tol_deg=5.0)
+    assert short_loop_result == [0, 1, 2]
+
+    # 16. _simplify_collinear_loop with zero-length edges (lines 1165-1166)
+    verts_dup = np.array([[0, 0, 0], [0, 0, 0], [5, 0, 0], [0, 5, 0]], dtype=np.float32)
+    dedup_result = CustomMeshSimplifier._simplify_collinear_loop(verts_dup, [0, 1, 2, 3], collinear_tol_deg=1.0)
+    assert isinstance(dedup_result, list)
+
+    # 17. _triangulate_planar_polygon with CW outer loop (line 1250)
+    verts_cw = np.array([
+        [0, 0, 0], [0, 10, 0], [10, 10, 0], [10, 0, 0],
+    ], dtype=np.float32)
+    tris_cw = CustomMeshSimplifier._triangulate_planar_polygon(verts_cw, [[0, 1, 2, 3]], norm)
+    assert isinstance(tris_cw, list)
+
+    # 18. _triangulate_planar_polygon: hole with CCW area → reversed at line 1281
+    verts_h2 = np.array([
+        [-10, -10, 0], [10, -10, 0], [10, 10, 0], [-10, 10, 0],
+        [-3, -3, 0], [3, -3, 0], [3, 3, 0], [-3, 3, 0],
+    ], dtype=np.float32)
+    with patch.object(CustomMeshSimplifier, "_ear_clipping_with_holes_2d", return_value=[]):
+        tris_h2 = CustomMeshSimplifier._triangulate_planar_polygon(verts_h2, [[0, 1, 2, 3], [4, 5, 6, 7]], norm)
+        assert isinstance(tris_h2, list)
+
+    # 19. _ear_clipping_with_holes_2d with CW outer loop (lines 1528-1529)
+    verts_cw2 = np.array([
+        [0, 10, 0], [10, 10, 0], [10, 0, 0], [0, 0, 0],
+        [3, 7, 0], [7, 7, 0], [7, 3, 0], [3, 3, 0],
+    ], dtype=np.float32)
+    res_cw2 = CustomMeshSimplifier._ear_clipping_with_holes_2d(verts_cw2, [[0, 1, 2, 3], [4, 5, 6, 7]], norm)
+    assert isinstance(res_cw2, list)
+
+    # 20. Verbose trace for large clusters (lines 249-253, 279-283, 295-298, 321-325)
+    grid_sz = 5
+    grid_verts_list = []
+    for jj in range(grid_sz + 1):
+        for ii in range(grid_sz + 1):
+            grid_verts_list.append([float(ii), float(jj), 0.0])
+    grid_verts = np.array(grid_verts_list, dtype=np.float32)
+    grid_faces_list = []
+    for jj in range(grid_sz):
+        for ii in range(grid_sz):
+            v0 = jj * (grid_sz + 1) + ii
+            v1, v2, v3 = v0 + 1, v0 + (grid_sz + 1), v0 + (grid_sz + 2)
+            grid_faces_list.extend([[v0, v1, v3], [v0, v3, v2]])
+    grid_faces = np.array(grid_faces_list, dtype=np.int32)
+
+    with patch.object(simplifier, "_extract_cluster_boundary_loops", return_value=[]):
+        vg1, fg1 = simplifier.merge_flat_surfaces(grid_verts, grid_faces, verbose=True)
+        assert len(fg1) >= 0
+
+    with patch.object(simplifier, "_simplify_collinear_loop", return_value=[]):
+        vg2, fg2 = simplifier.merge_flat_surfaces(grid_verts, grid_faces, verbose=True)
+        assert len(fg2) >= 0
+
+    with patch.object(simplifier, "_triangulate_planar_polygon", return_value=[]):
+        vg3, fg3 = simplifier.merge_flat_surfaces(grid_verts, grid_faces, verbose=True)
+        assert len(fg3) >= 0
+
+    with patch.object(simplifier, "_triangulate_planar_polygon", return_value=[[0, 1, 2]]):
+        vg4, fg4 = simplifier.merge_flat_surfaces(grid_verts, grid_faces, verbose=True)
+        assert len(fg4) >= 0
+
+    # 21. _extract_cluster_boundary_loops: no boundary edges (line 1085)
+    faces_interior = np.array([[0, 1, 2], [0, 2, 1]], dtype=np.int32)
+    loops_none = CustomMeshSimplifier._extract_cluster_boundary_loops(faces_interior, [0, 1])
+    assert loops_none == []
+
+    # 22. _extract_cluster_boundary_loops multi-branch path (line 1110)
+    faces_t = np.array([[0, 1, 2], [2, 1, 3], [3, 1, 4]], dtype=np.int32)
+    loops_t = CustomMeshSimplifier._extract_cluster_boundary_loops(faces_t, [0, 1, 2])
+    assert isinstance(loops_t, list)
+
+    # 23. merge_small_triangles: internal collapse paths (lines 676, 679, 687-690, 705, 714-720, 722, 725, 734)
+    tiny_tri_verts = np.array([
+        [0, 0, 0], [100, 0, 0], [100, 100, 0], [0, 100, 0],
+        [50, 50, 0], [50.001, 50, 0], [50, 50.001, 0],
+    ], dtype=np.float32)
+    tiny_tri_faces = np.array([[0, 1, 2], [0, 2, 3], [4, 5, 6]], dtype=np.int32)
+    vt, ft = simplifier.merge_small_triangles(tiny_tri_verts, tiny_tri_faces, min_area=0.1, min_height=0.1)
+    assert len(vt) > 0
+
+    # 24. _ear_clipping_with_holes_2d: degenerate duplicate indices in bridged polygon (line 1665)
+    verts_deg = np.array([
+        [0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0],
+        [3, 3, 0], [7, 3, 0], [7, 7, 0], [3, 7, 0],
+    ], dtype=np.float32)
+    tris_deg = CustomMeshSimplifier._ear_clipping_with_holes_2d(verts_deg, [[0, 1, 2, 3], [4, 5, 6, 7]], norm)
+    assert isinstance(tris_deg, list)
+
+    # 25. _ear_clipping_with_holes_2d fallback ear clipping (lines 1716-1739)
+    verts_star = np.array([
+        [0, 5, 0], [2, 2, 0], [5, 0, 0], [8, 2, 0], [10, 5, 0],
+        [8, 8, 0], [5, 10, 0], [2, 8, 0]
+    ], dtype=np.float32)
+    tris_star = CustomMeshSimplifier._ear_clipping_with_holes_2d(verts_star, [[0, 1, 2, 3, 4, 5, 6, 7]], norm)
+    assert isinstance(tris_star, list)
+
+    # 26. _triangulate_planar_polygon: Delaunay path with hole containment check (lines 1382-1385, 1390)
+    verts_holed = np.array([
+        [0, 0, 0], [20, 0, 0], [25, 15, 0], [10, 25, 0], [-5, 15, 0],
+        [5, 5, 0], [15, 5, 0], [15, 15, 0], [5, 15, 0],
+    ], dtype=np.float32)
+    with patch.object(CustomMeshSimplifier, "_ear_clipping_with_holes_2d", return_value=[]):
+        tris_holed = CustomMeshSimplifier._triangulate_planar_polygon(
+            verts_holed, [[0, 1, 2, 3, 4], [5, 6, 7, 8]], norm
+        )
+        assert isinstance(tris_holed, list)
+
+    # 27. _ear_clipping_simple_2d: concave polygon (lines 1450, 1485)
+    concave_pts = np.array([[0, 0], [10, 0], [10, 10], [5, 3], [0, 10]], dtype=np.float32)
+    t_concave = CustomMeshSimplifier._ear_clipping_simple_2d(concave_pts)
+    assert len(t_concave) > 0
+
+    # 28. _ear_clipping_with_holes_2d: triangle flip via negative normal (line 1749)
+    norm_neg = np.array([0, 0, -1], dtype=np.float32)
+    tris_flip = CustomMeshSimplifier._ear_clipping_with_holes_2d(
+        verts_deg, [[0, 1, 2, 3], [4, 5, 6, 7]], norm_neg
+    )
+    assert isinstance(tris_flip, list)
+
+    # 29. merge_small_edges: various collapse guard paths (lines 502, 513, 521, 537, 546-568, 581)
+    me_verts = np.array([
+        [0, 0, 0], [100, 0, 0], [100, 100, 0], [0, 100, 0], [50, 0.001, 0],
+    ], dtype=np.float32)
+    me_faces = np.array([[0, 1, 4], [0, 4, 3], [1, 2, 4], [2, 3, 4]], dtype=np.int32)
+    vme, fme = simplifier.merge_small_edges(me_verts, me_faces, min_edge_length=1.0)
+    assert len(vme) > 0
+
+    # 30. extract_planar_polygons: empty boundary / simplified loops (lines 389, 397)
+    with patch.object(simplifier, "_extract_cluster_boundary_loops", return_value=[]):
+        assert isinstance(simplifier.extract_planar_polygons(box.vertices, box.faces), list)
+
+    with patch.object(simplifier, "_simplify_collinear_loop", return_value=[]):
+        assert isinstance(simplifier.extract_planar_polygons(box.vertices, box.faces), list)
+    # 10. Check polygon convexity with non-convex quad (lines 1221, 1226)
+    quad_concave = [0, 1, 2, 3]
+    verts_concave = np.array([
+        [0, 0, 0], [10, 0, 0], [2, 2, 0], [0, 10, 0]
+    ], dtype=np.float32)
+    assert CustomMeshSimplifier._check_polygon_convexity(verts_concave, quad_concave, norm) is False

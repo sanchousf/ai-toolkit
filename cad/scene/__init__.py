@@ -4,12 +4,13 @@ Provides the BaseScene authoring interface, universal SceneLoader for loading sc
 from anywhere on disk, and public CAD modeling primitives for scene authors.
 """
 
-from .base import BaseScene, EmptyScene, ErrorScene
+from .base import BaseScene, EmptyScene, ErrorScene, ModelWrapperScene
 from .mock_ui import MockDearPyGui, UIControlRecord, headless_ui
 from .loader import (
     SceneEntry,
     SceneLoader,
     load_scene_from_file,
+    load_scene_from_code,
     discover_scenes,
     resolve_scene,
 )
@@ -64,6 +65,14 @@ try:
         get_schema_for_type,
         generate_scene_template,
     )
+    try:
+        from ..save import save_scene, save_to_memory
+    except (ImportError, ValueError):
+        try:
+            from save import save_scene, save_to_memory
+        except ImportError:
+            save_scene = None  # type: ignore
+            save_to_memory = None  # type: ignore
 except (ImportError, ValueError):
     try:
         from core.geometry import (
@@ -121,12 +130,14 @@ __all__ = [
     "BaseScene",
     "EmptyScene",
     "ErrorScene",
+    "ModelWrapperScene",
     "MockDearPyGui",
     "UIControlRecord",
     "headless_ui",
     "SceneEntry",
     "SceneLoader",
     "load_scene_from_file",
+    "load_scene_from_code",
     "discover_scenes",
     "resolve_scene",
     # Introspection
@@ -169,4 +180,7 @@ __all__ = [
     "SDFModel",
     "SDFGroup",
     "SDFOps",
+    # In-memory save tool
+    "save_scene",
+    "save_to_memory",
 ]

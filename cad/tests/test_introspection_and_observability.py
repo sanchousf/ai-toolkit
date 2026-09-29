@@ -675,3 +675,46 @@ class TestSkillInstaller:
         assert "antigravity" in out
         assert "claude" in out
         assert "cursor" in out
+
+
+# ==============================================================================
+# Runtime Introspection CLI and Schema Coverage
+# ==============================================================================
+
+
+
+def test_introspection_full_coverage(capsys):
+    # 1. run_introspection_cli with empty argv
+    assert run_introspection_cli([]) == 1
+    capsys.readouterr()
+
+    # 2. run_introspection_cli info --json
+    assert run_introspection_cli(["info", "--json"]) == 0
+    captured = capsys.readouterr().out
+    assert "primitives" in json.loads(captured)
+
+    # 3. run_introspection_cli schema config formatted
+    assert run_introspection_cli(["schema", "config"]) == 0
+    captured = capsys.readouterr().out
+    assert "CAD Workspace Configuration" in captured
+
+    # 4. run_introspection_cli schema unknown entity
+    assert run_introspection_cli(["schema", "NonExistentThing"]) == 1
+
+    # 5. run_introspection_cli new-scene without output file (prints to stdout)
+    assert run_introspection_cli(["new-scene", "--type", "parametric"]) == 0
+    captured = capsys.readouterr().out
+    assert "class" in captured
+
+    # 6. run_introspection_cli unknown subcommand
+    assert run_introspection_cli(["bogus_cmd"]) == 1
+
+    # 7. get_schema_for_type for various keywords
+    assert get_schema_for_type("cad.config") is not None
+    assert get_schema_for_type("workspace") is not None
+    assert get_schema_for_type(".cadrc") is not None
+
+
+# ==============================================================================
+# 3. core.modeling.features
+# ==============================================================================

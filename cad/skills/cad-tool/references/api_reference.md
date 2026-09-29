@@ -215,6 +215,10 @@ CADExporter.export(model=my_mesh, output_path="output/part.stl")
 
 # Binary in-memory bytes
 stl_bytes = CADExporter.to_bytes(model=my_mesh, format="stl")
+
+# ASCII STL export (human-readable text)
+CADExporter.export(model=my_mesh, output_path="output/part.stl", ascii=True)
+stl_ascii_bytes = CADExporter.export_to_bytes(model=my_mesh, file_format="stl", ascii=True)
 ```
 
 ---
@@ -294,4 +298,113 @@ cad_solid = sp.stroke_to_sweep(stroke_idx_or_id=-1, radius=2.5, segments=16)
 summary = sp.get_annotations_summary()
 # Returns dict with stroke_count, active_color_name, available_palette, and stroke details
 ```
+
+---
+
+## 11. In-Memory Scene Evaluation, Multi-Scene Management & Animation API
+
+### In-Memory Scene Loader
+```python
+from cad.scene import load_scene_from_code, load_scene_from_file, SceneEntry
+
+# 1. Evaluate scene directly from Python source string (zero disk files)
+code_str = """
+from cad.scene import BaseScene, BoxModel, OriginMode
+class MyBox(BaseScene):
+    name = "Direct Memory Box"
+    def construct_model(self):
+        return BoxModel(20, 20, 10, origin_mode=OriginMode.CENTER)
+    def get_model(self):
+        return self.construct_model()
+"""
+entry: SceneEntry = load_scene_from_code(code_str, name="memory_box")
+assert entry.is_in_memory is True
+assert entry.code == code_str
+scene_instance = entry.instantiate()
+model = scene_instance.get_model()
+```
+
+### SceneEntry Attributes
+| Attribute | Type | Description |
+| :--- | :--- | :--- |
+| `name` | `str` | Internal identifier stem. |
+| `display_name` | `str` | Human-readable name displayed in the viewer UI dropdown. |
+| `file_path` | `Optional[Path]` | File path on disk, or `None` if in-memory. |
+| `scene_class` | `Type[BaseScene]` | The loaded Python subclass of `BaseScene`. |
+| `is_in_memory` | `bool` | `True` for in-memory scenes, `False` for file-backed scenes. |
+| `code` | `Optional[str]` | Python source code string for in-memory scenes. |
+
+### Live 60 FPS Viewport Animation Protocol
+To animate geometry smoothly in the viewer without restarting:
+```python
+class AnimatedScene(BaseScene):
+    name = "Wagging Fox"
+    is_animated = True  # Required: flags renderer to update geometry at 60 FPS
+
+    def __init__(self):
+        super().__init__()
+        # Initialize sub-parts and ObjectGroup
+        # IMPORTANT: name is first argument to ObjectGroup: ObjectGroup("Fox", [...])
+        self.body = ...
+        self.tail = ...
+        self.model = ObjectGroup("Fox", [self.body, self.tail])
+
+    def construct_model(self):
+        # Update vertex transforms or child orientations dynamically
+        t = time.perf_counter()
+        self.tail.rotate_z(np.sin(t * 4.0) * 20.0)
+        return self.model
+
+    def get_model(self):
+        return self.construct_model()
+```
+When `is_animated = True`, the CAD viewer rendering loop executes `get_model()` every frame and forces OpenGL VBO invalidation (`reload_geometry=True`), pushing transformed vertex buffers directly to the GPU in real time.
+
+---
+
+## 12. In-Memory CAD Export API (`save_to_memory`, `save_scene`)
+
+Serializes CAD geometry or scenes directly into raw `bytes` in memory without writing any files to disk.
+
+```python
+from cad import save_to_memory, save_scene, BoxModel
+
+# 1. Direct model export to in-memory bytes
+box = BoxModel(20, 20, 20)
+stl_bytes: bytes = save_to_memory(scene=box, format="stl")
+stl_ascii_bytes: bytes = save_to_memory(scene=box, format="stl", ascii=True)
+obj_bytes: bytes = save_to_memory(scene=box, format="obj")
+
+# 2. Export from Python source code string (zero disk footprints)
+code = "from cad.scene import CylinderModel; model = CylinderModel(10, 30)"
+glb_bytes: bytes = save_to_memory(code=code, format="glb")
+
+# 3. Flexible save_scene wrapper (in_memory=True or output_path=None / "-")
+ply_bytes: bytes = save_scene(
+    scene=box,
+    output_path=None,
+    in_memory=True,
+    format="ply",
+    boolean_merge=True,
+)
+```
+
+### Signature
+```python
+def save_to_memory(
+    scene: Union[BaseScene, MeshObject, str, Path, None] = None,
+    *,
+    code: Optional[str] = None,
+    format: str = "stl",
+    boolean_merge: bool = False,
+    sdf_merge_op: Optional[str] = None,
+    voxel_size: float = 0.5,
+    sdf_k: float = 4.0,
+    printer_bed: Optional[str] = None,
+    auto_orient: bool = False,
+    explode_ratio: Optional[float] = None,
+) -> bytes:
+    ...
+```
+
 

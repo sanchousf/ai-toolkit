@@ -250,3 +250,181 @@ class TestZeroConfigDiscovery:
         detected = get_default_scene(config_dir=tmp_path)
         # Should pick my_desk, ignoring backup
         assert detected == "my_desk"
+
+
+# ==============================================================================
+# Workspace Config and Project Scaffolding CLI Coverage
+# ==============================================================================
+from unittest.mock import patch
+from cad.core.config import _parse_file, get_bridge_port, resolve_scenes_dir
+
+
+
+def test_config_full_coverage(tmp_path):
+    # 1. _parse_file with empty file
+    empty_f = tmp_path / "empty.json"
+    empty_f.write_text("")
+    assert _parse_file(empty_f) == {}
+
+    # 2. _parse_file with invalid json and toml
+    bad_f = tmp_path / "bad.json"
+    bad_f.write_text("{invalid json")
+    assert _parse_file(bad_f) == {}
+
+    bad_toml = tmp_path / "bad.toml"
+    bad_toml.write_text("invalid = = toml")
+    assert _parse_file(bad_toml) == {}
+
+    # 3. pyproject.toml with tool.cad
+    pyproj = tmp_path / "pyproject.toml"
+    pyproj.write_text('[tool.cad]\ndefault_scene = "my_pyproj_scene"\nbridge_port = 8899\n')
+    parsed_pyproj = _parse_file(pyproj)
+    assert parsed_pyproj.get("default_scene") == "my_pyproj_scene"
+
+    # 4. load_workspace_config with explicit config_dir pointing to file
+    cfg_file = tmp_path / "cad.config.json"
+    cfg_file.write_text('{"default_scene": "dir_scene"}')
+    cfg = load_workspace_config(config_dir=str(cfg_file))
+    assert cfg.get("default_scene") == "dir_scene"
+
+    # 5. find_workspace_config_file with explicit file
+    assert find_workspace_config_file(config_file=str(cfg_file)) == cfg_file.resolve()
+    assert find_workspace_config_file(config_file=str(tmp_path / "nonexistent.json")) is None
+
+    # 6. find_workspace_config_file with config_dir
+    assert find_workspace_config_file(config_dir=str(tmp_path)) == cfg_file.resolve()
+    assert find_workspace_config_file(config_dir=str(cfg_file)) == cfg_file.resolve()
+    empty_dir = tmp_path / "empty_dir"
+    empty_dir.mkdir()
+    assert find_workspace_config_file(config_dir=str(empty_dir)) is None
+
+    # 7. get_bridge_port branches
+    assert get_bridge_port("9999") == 9999
+    assert get_bridge_port("invalid_port", default=8765) == 8765
+    cfg_port_file = tmp_path / ".cadrc"
+    cfg_port_file.write_text('{"bridge": {"port": 7788}}')
+    assert get_bridge_port(None, config_file=str(cfg_port_file)) == 7788
+    cfg_bad_port = tmp_path / "bad_port.json"
+    cfg_bad_port.write_text('{"port": "not_an_int"}')
+    assert get_bridge_port(None, config_file=str(cfg_bad_port), default=8765) == 8765
+
+    # 8. resolve_scenes_dir branches
+    assert resolve_scenes_dir(cli_scenes_dir=str(tmp_path)) == tmp_path.resolve()
+    scenes_folder = tmp_path / "scenes"
+    scenes_folder.mkdir()
+    assert resolve_scenes_dir(config_file=str(cfg_file)) == scenes_folder.resolve()
+    assert resolve_scenes_dir(config_dir=str(tmp_path)) == scenes_folder.resolve()
+
+    # 9. get_default_scene branches
+    assert get_default_scene(cli_scene="cli_override") == "cli_override"
+    assert get_default_scene(config_file=str(cfg_file)) == "dir_scene"
+
+    # zero-config scenes directory with non-dunder files
+    s_test = tmp_path / "scenes" / "test_model.py"
+    s_test.write_text("model = 1")
+    s_foo = tmp_path / "scenes" / "backup_foo.py"
+    s_foo.write_text("model = 2")
+    cfg_empty = tmp_path / "empty_cfg.json"
+    cfg_empty.write_text("{}")
+    res_sc = get_default_scene(config_file=str(cfg_empty))
+    assert res_sc in ("test_model", "backup_foo")
+
+    # 10. get_printer_bed branches
+    assert get_printer_bed(cli_bed="ender3") == "ender3"
+    cfg_bed = tmp_path / "bed.json"
+    cfg_bed.write_text('{"print_bed": "prusa"}')
+    assert get_printer_bed(config_file=str(cfg_bed)) == "prusa"
+
+    # 11. Additional config branches (TOML non-pyproject, file start_path, .git break, empty scenes)
+    cad_toml = tmp_path / "cad.toml"
+    cad_toml.write_text('default_scene = "toml_scene"\n')
+    assert _parse_file(cad_toml).get("default_scene") == "toml_scene"
+
+    file_for_start = tmp_path / "some_code.py"
+    file_for_start.write_text("print(1)")
+    cfg_start = load_workspace_config(start_path=str(file_for_start))
+    assert isinstance(cfg_start, dict)
+
+    iso_root = tmp_path / "iso_repo"
+    iso_sub = iso_root / "sub1" / "sub2"
+    iso_sub.mkdir(parents=True)
+    (iso_root / ".git").mkdir()
+    assert find_workspace_config_file(start_path=str(iso_sub)) is None
+
+    no_scenes_cfg = iso_root / "sub1" / "cfg.json"
+    no_scenes_cfg.write_text("{}")
+    assert resolve_scenes_dir(config_file=str(no_scenes_cfg)) is None
+    assert resolve_scenes_dir(config_dir=str(iso_sub)) is None
+
+    empty_scenes_proj = tmp_path / "empty_scenes_proj"
+    (empty_scenes_proj / "scenes").mkdir(parents=True)
+    assert get_default_scene(config_dir=str(empty_scenes_proj)) is None
+
+    with patch("pathlib.Path.is_dir", return_value=False):
+        assert resolve_scenes_dir() is None
+
+
+# ==============================================================================
+# 6. core.init
+# ==============================================================================
+
+
+
+def test_init_full_coverage(tmp_path, capsys):
+    # 1. run_init_cli with force and skipped files
+    proj_dir = tmp_path / "init_test"
+    assert run_init_cli([str(proj_dir), "--bed", "300x300x300", "--json"]) == 0
+    captured = capsys.readouterr().out
+    data = json.loads(captured)
+    assert "project_name" in data
+
+    # Re-run without force (has skipped files)
+    assert run_init_cli([str(proj_dir)]) == 0
+    captured = capsys.readouterr().out
+    assert "Kept existing" in captured
+
+    # Re-run with force
+    assert run_init_cli([str(proj_dir), "--force"]) == 0
+
+    # Error handling in run_init_cli
+    with patch("cad.core.init.init_project", side_effect=RuntimeError("Init boom")):
+        assert run_init_cli([str(proj_dir), "--json"]) == 1
+        assert run_init_cli([str(proj_dir)]) == 1
+
+    # 2. run_config_cli subcommands
+    # schema
+    assert run_config_cli(["schema"]) == 0
+    # path
+    with patch("cad.core.init.find_workspace_config_file", return_value=proj_dir / "cad.config.json"):
+        assert run_config_cli(["path"]) == 0
+    with patch("cad.core.init.find_workspace_config_file", return_value=None):
+        assert run_config_cli(["path"]) == 1
+        assert run_config_cli(["validate"]) == 1
+
+    # validate with valid config
+    valid_cfg_file = proj_dir / "cad.config.json"
+    with patch("cad.core.init.find_workspace_config_file", return_value=valid_cfg_file):
+        assert run_config_cli(["validate"]) == 0
+
+    # validate with invalid config (missing scenes_dir, bad scenes_dir)
+    bad_cfg_file = tmp_path / "bad_cfg.json"
+    bad_cfg_file.write_text('{"printer_bed": "bambu", "scenes_dir": "non_existent_dir_12345"}')
+    with patch("cad.core.init.find_workspace_config_file", return_value=bad_cfg_file):
+        assert run_config_cli(["validate"]) == 1
+
+    # show subcommand
+    with patch("cad.core.init.find_workspace_config_file", return_value=valid_cfg_file):
+        assert run_config_cli(["show", "--json"]) == 0
+        assert run_config_cli(["show"]) == 0
+    with patch("cad.core.init.find_workspace_config_file", return_value=None):
+        with patch("cad.core.init.load_workspace_config", return_value={}):
+            assert run_config_cli(["show"]) == 0
+
+    # install_skill branch in init_project
+    init_res = init_project(target_dir=tmp_path / "skill_init", install_skill="workspace")
+    assert init_res is not None
+
+
+# ==============================================================================
+# 7. core.rendering.preview
+# ==============================================================================
