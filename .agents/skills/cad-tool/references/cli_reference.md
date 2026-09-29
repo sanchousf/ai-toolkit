@@ -41,6 +41,13 @@ cad-view [OPTIONS] [TARGET]
 - **New In-Memory Scene Button**: Clicking `+ New In-Memory Scene` in the viewer sidebar creates a new blank in-memory tab without disturbing any open files.
 - **State Preservation**: Switching scenes seamlessly retains and isolates memory scenes and parameter tweaks.
 
+### Multi-Format CAD File Management
+- **Universal Save & Export**: The viewer sidebar features unified CAD file management supporting all major 3D and 2D CAD formats: **GLB**, **STL**, **OBJ**, **PLY**, **BLEND**, **GLTF**, **DXF**, and **SVG**.
+- **Format Dropdown**: Select `AUTO` (auto-detects format from file extension) or force any explicit format (`GLB`, `STL`, `OBJ`, `PLY`, `BLEND`, `GLTF`, `DXF`, `SVG`). Changing the dropdown automatically updates the extension in the path input.
+- **Browse Dialog**: Native file picker with color-coded extension filters for quickly locating any 3D mesh, Blender file, or scene script.
+- **Save / Export**: Exports the active scene model to the target path with collision and locked-file fallback protection (e.g. if open in an external slicer).
+- **Load / Import**: Loads any 3D CAD model (`.blend`, `.stl`, `.obj`, `.ply`, `.glb`, `.gltf`) or Python scene script directly into the viewport, resets the camera framing, and registers it as a selectable scene in the dropdown.
+
 ### Viewport Navigation & Keyboard Shortcuts
 
 | Input | Action |

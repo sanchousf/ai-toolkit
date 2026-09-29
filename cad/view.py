@@ -1,6 +1,6 @@
 """
 3D CAD & Scene Viewer - Creality Ready.
-Main application providing 3D viewport, camera controls, STL export/import,
+Main application providing 3D viewport, camera controls, multi-format CAD file management (save/load GLB, STL, OBJ, PLY, BLEND, DXF, SVG),
 and dynamic scene loading from 'scripts/scenes/'.
 """
 
@@ -70,6 +70,7 @@ try:
         BaseScene,
         EmptyScene,
         ErrorScene,
+        ModelWrapperScene,
         SceneEntry,
         discover_scenes,
         resolve_scene,
@@ -81,13 +82,14 @@ try:
     from .core.rendering import PreviewRenderer, GizmoMode, GizmoSpace, GridPlane, HAS_OPENGL
     from .core.primitives import get_system_fonts_map, resolve_font_path, get_available_fonts
     from .core.bridge import CollabBridge
-    from .core.io import CADExporter
+    from .core.io import CADExporter, CADLoader
     from .core.analysis import analyze_printability, find_optimal_print_orientation, PrinterBedSpec
 except (ImportError, ValueError):
     from scene import (
         BaseScene,
         EmptyScene,
         ErrorScene,
+        ModelWrapperScene,
         SceneEntry,
         discover_scenes,
         resolve_scene,
@@ -99,7 +101,7 @@ except (ImportError, ValueError):
     from core.rendering import PreviewRenderer, GizmoMode, GizmoSpace, GridPlane, HAS_OPENGL
     from core.primitives import get_system_fonts_map, resolve_font_path, get_available_fonts
     from core.bridge import CollabBridge
-    from core.io import CADExporter
+    from core.io import CADExporter, CADLoader
     from core.analysis import analyze_printability, find_optimal_print_orientation, PrinterBedSpec
 
 
@@ -288,6 +290,7 @@ class SceneViewerApp:
         )
         self.renderer.on_object_selected = self.on_object_selected
         self.default_stl_path: str = str((WORKSPACE_ROOT / "export.stl").resolve())
+        self.default_file_path: str = str((WORKSPACE_ROOT / "export.glb").resolve())
         if isinstance(self.active_scene, ErrorScene):
             self.status_message = f"⚠️ Script Error in {self.active_scene_name}"
         else:
@@ -1606,128 +1609,191 @@ class InMemScene(CadScene):
             self._on_scratchpad_color_selected(palette_keys[digit - 1])
 
 
-    def _set_stl_status(self, msg: str, color: Tuple[int, int, int, int] = (120, 230, 150, 255)) -> None:
-        """Update STL status label and global status label."""
+    def _set_file_status(self, msg: str, color: Tuple[int, int, int, int] = (120, 230, 150, 255)) -> None:
+        """Update file status label and global status label."""
         self.status_message = msg
-        if dpg.does_item_exist("text_stl_status"):
-            dpg.set_value("text_stl_status", msg)
-            dpg.configure_item("text_stl_status", color=color)
+        for tag in ("text_file_status", "text_stl_status"):
+            if dpg.does_item_exist(tag):
+                try:
+                    dpg.set_value(tag, msg)
+                    dpg.configure_item(tag, color=color)
+                except Exception:
+                    pass
         if dpg.does_item_exist("text_status"):
-            dpg.set_value("text_status", msg)
+            try:
+                dpg.set_value("text_status", msg)
+            except Exception:
+                pass
 
-    def _stl_file_selected(self, sender: str, app_data: Dict[str, Any]) -> None:
+    _set_stl_status = _set_file_status
+
+    def _file_selected(self, sender: str, app_data: Dict[str, Any]) -> None:
         """Handle selection from native file dialog."""
         selected = app_data.get("file_path_name", "")
         if not selected and "selections" in app_data and app_data["selections"]:
             selected = list(app_data["selections"].values())[0]
         if selected:
             clean_path = str(Path(selected).resolve())
-            if dpg.does_item_exist("input_stl_path"):
-                dpg.set_value("input_stl_path", clean_path)
-            self._set_stl_status(f"Selected: {Path(selected).name}", color=(180, 220, 255, 255))
+            for tag in ("input_file_path", "input_stl_path", "input_cad_export_path"):
+                if dpg.does_item_exist(tag):
+                    dpg.set_value(tag, clean_path)
+            ext = Path(selected).suffix.lower().lstrip(".")
+            if ext in ("glb", "stl", "obj", "ply", "blend", "gltf", "dxf", "svg"):
+                for combo_tag in ("combo_file_format", "combo_export_format"):
+                    if dpg.does_item_exist(combo_tag):
+                        dpg.set_value(combo_tag, ext.upper())
+            self._set_file_status(f"Selected: {Path(selected).name}", color=(180, 220, 255, 255))
 
-    def save_stl_callback(self, sender: Optional[str] = None, app_data: Optional[Any] = None, user_data: Optional[Any] = None) -> None:
-        """Save the active scene model to an STL file with path sanitization and locked-file fallback."""
-        raw_path = dpg.get_value("input_stl_path") if dpg.does_item_exist("input_stl_path") else ""
-        raw_path = raw_path.strip(' \t\r\n"\'') if raw_path else ""
+    _stl_file_selected = _file_selected
+
+    def _on_file_format_changed(self, sender: Optional[str] = None, app_data: Optional[str] = None, user_data: Optional[Any] = None) -> None:
+        """Update file extension in input field when format dropdown changes."""
+        fmt = (app_data or (dpg.get_value("combo_file_format") if dpg.does_item_exist("combo_file_format") else "")).strip().lower()
+        if not fmt or fmt == "auto":
+            return
+        for tag in ("input_file_path", "input_stl_path", "input_cad_export_path"):
+            if dpg.does_item_exist(tag):
+                cur = dpg.get_value(tag)
+                if cur:
+                    p = Path(cur)
+                    new_val = str(p.with_suffix(f".{fmt}"))
+                    dpg.set_value(tag, new_val)
+
+    def save_file_callback(self, sender: Optional[str] = None, app_data: Optional[Any] = None, user_data: Optional[Any] = None) -> None:
+        """Save the active scene model to any supported CAD format (.stl, .obj, .ply, .glb, .gltf, .blend, .dxf, .svg)."""
+        raw_path = ""
+        for tag in ("input_file_path", "input_stl_path", "input_cad_export_path"):
+            if dpg.does_item_exist(tag):
+                val = dpg.get_value(tag)
+                if val and str(val).strip():
+                    raw_path = str(val).strip(' \t\r\n"\'')
+                    break
         if not raw_path:
-            raw_path = self.default_stl_path
+            raw_path = self.default_file_path
+
+        combo_fmt = ""
+        for tag in ("combo_file_format", "combo_export_format"):
+            if dpg.does_item_exist(tag):
+                val = dpg.get_value(tag)
+                if val:
+                    combo_fmt = str(val).strip().lower()
+                    break
 
         dest = Path(raw_path)
-        if not dest.suffix or dest.suffix.lower() != ".stl":
-            dest = dest.with_suffix(".stl")
+        if combo_fmt and combo_fmt != "auto":
+            fmt_clean = combo_fmt
+            if not dest.suffix or dest.suffix.lower().lstrip(".") != fmt_clean:
+                dest = dest.with_suffix(f".{fmt_clean}")
+        else:
+            ext = dest.suffix.lower().lstrip(".")
+            if ext in CADExporter.supported_formats():
+                fmt_clean = ext
+            else:
+                fmt_clean = "glb"
+                dest = dest.with_suffix(".glb")
 
         try:
             dest.parent.mkdir(parents=True, exist_ok=True)
         except Exception as e:
-            self._set_stl_status(f"Invalid directory path: {e}", color=(255, 90, 90, 255))
+            self._set_file_status(f"Invalid directory path: {e}", color=(255, 90, 90, 255))
             return
 
         model = self.get_model_safe()
-        if model is None or model.face_count == 0:
-            self._set_stl_status("Error: No 3D model geometry to export!", color=(255, 90, 90, 255))
-            return
+        if model is None or getattr(model, "face_count", 0) == 0:
+            if not hasattr(model, "segments") and not hasattr(model, "vertices"):
+                self._set_file_status("Error: No 3D model geometry to export!", color=(255, 90, 90, 255))
+                return
 
         saved_path = dest
         try:
-            STLHelper.save_model(str(dest), model, binary=True)
+            out_path = CADExporter.export(model, dest, file_format=fmt_clean)
+            saved_path = Path(out_path)
         except PermissionError:
-            # Slicer or external viewer has locked dest file, fallback to alternate name
+            # Destination locked by external application, fallback to alternate timestamped filename
             timestamp = time.strftime("%H%M%S")
             alt_path = dest.with_stem(f"{dest.stem}_{timestamp}")
             try:
-                STLHelper.save_model(str(alt_path), model, binary=True)
-                saved_path = alt_path
-                file_size_kb = os.path.getsize(saved_path) / 1024.0
+                out_path = CADExporter.export(model, alt_path, file_format=fmt_clean)
+                saved_path = Path(out_path)
+                try:
+                    file_size_kb = os.path.getsize(saved_path) / 1024.0
+                except Exception:
+                    file_size_kb = 0.0
+                face_cnt = getattr(model, "face_count", 0)
                 msg = (
-                    f"Notice: '{dest.name}' was locked by external app (slicer).\n"
-                    f"Saved to: {saved_path.name} ({model.face_count} tris, {file_size_kb:.1f} KB)"
+                    f"Notice: '{dest.name}' was locked by external app.\n"
+                    f"Saved to: {saved_path.name} ({face_cnt} tris, {file_size_kb:.1f} KB)"
                 )
-                self._set_stl_status(msg, color=(255, 210, 80, 255))
-                if dpg.does_item_exist("input_stl_path"):
-                    dpg.set_value("input_stl_path", str(saved_path.resolve()))
+                self._set_file_status(msg, color=(255, 210, 80, 255))
+                for tag in ("input_file_path", "input_stl_path", "input_cad_export_path"):
+                    if dpg.does_item_exist(tag):
+                        dpg.set_value(tag, str(saved_path.resolve()))
                 return
             except Exception as e2:
-                self._set_stl_status(f"Permission error saving STL: {e2}", color=(255, 90, 90, 255))
+                self._set_file_status(f"Permission error saving {fmt_clean.upper()}: {e2}", color=(255, 90, 90, 255))
                 return
         except Exception as e:
-            self._set_stl_status(f"Error saving STL: {e}", color=(255, 90, 90, 255))
+            self._set_file_status(f"Error saving {fmt_clean.upper()}: {e}", color=(255, 90, 90, 255))
             return
 
-        file_size_kb = os.path.getsize(saved_path) / 1024.0
-        msg = f"Saved STL: {saved_path.name} ({model.face_count} tris, {file_size_kb:.1f} KB)\n{saved_path.resolve()}"
-        self._set_stl_status(msg, color=(120, 230, 150, 255))
+        try:
+            file_size_kb = os.path.getsize(saved_path) / 1024.0
+        except Exception:
+            file_size_kb = 0.0
+        face_info = f"{model.face_count} tris, " if hasattr(model, "face_count") and model.face_count > 0 else ""
+        msg = f"Saved {fmt_clean.upper()}: {saved_path.name} ({face_info}{file_size_kb:.1f} KB)\n{saved_path.resolve()}"
+        self._set_file_status(msg, color=(120, 230, 150, 255))
+        for tag in ("input_file_path", "input_stl_path", "input_cad_export_path"):
+            if dpg.does_item_exist(tag):
+                dpg.set_value(tag, str(saved_path.resolve()))
 
-    def load_stl_callback(self, sender: Optional[str] = None, app_data: Optional[Any] = None, user_data: Optional[Any] = None) -> None:
-        """Load an existing STL file into the 3D viewport."""
-        raw_path = dpg.get_value("input_stl_path") if dpg.does_item_exist("input_stl_path") else ""
-        raw_path = raw_path.strip(' \t\r\n"\'') if raw_path else ""
+    save_stl_callback = save_file_callback
+    export_cad_callback = save_file_callback
+
+    def load_file_callback(self, sender: Optional[str] = None, app_data: Optional[Any] = None, user_data: Optional[Any] = None) -> None:
+        """Load an existing CAD model or scene file into the 3D viewport (supports .blend, .stl, .obj, .ply, .glb, .gltf, .py)."""
+        raw_path = ""
+        for tag in ("input_file_path", "input_stl_path"):
+            if dpg.does_item_exist(tag):
+                val = dpg.get_value(tag)
+                if val and str(val).strip():
+                    raw_path = str(val).strip(' \t\r\n"\'')
+                    break
         if not raw_path:
-            raw_path = self.default_stl_path
+            raw_path = self.default_file_path
 
-        p = Path(raw_path)
+        p = Path(raw_path).expanduser().resolve()
         if not p.is_file():
-            self._set_stl_status(f"Error: File not found: {raw_path}", color=(255, 90, 90, 255))
+            self._set_file_status(f"Error: File not found: {raw_path}", color=(255, 90, 90, 255))
             return
 
-        model = self.get_model_safe()
         try:
-            verts, faces = STLHelper.load_stl(str(p))
-            if model is not None:
-                model.set_mesh(verts, faces, name=p.stem)
-                _, _, size = model.bounding_box
-                extent = float(max(size)) if not np.all(size == 0) else 50.0
-                self.renderer.camera.reset_view(model.centroid, extent=extent)
-                self.renderer.mark_dirty(reload_geometry=True)
-            msg = f"Loaded STL: {len(faces)} tris from {p.name}"
-            self._set_stl_status(msg, color=(120, 230, 150, 255))
-            self.update_stats_ui()
+            ext = p.suffix.lower()
+            if ext == ".py" or ext in (".blend", ".stl", ".obj", ".ply", ".glb", ".gltf"):
+                entry = load_scene_from_file(p)
+            else:
+                loaded_cad = CADLoader.load(p)
+                display_name = getattr(loaded_cad, "name", p.stem) or p.stem
+                key = f"{display_name} ({p.name})"
+                entry = SceneEntry(
+                    key=key,
+                    display_name=display_name,
+                    stem=p.stem,
+                    module_name=f"mesh_{p.stem}_{abs(hash(str(p))) % 100000}",
+                    file_path=p,
+                    factory=lambda p=p, dn=display_name: ModelWrapperScene(CADLoader.load(p), name=dn),
+                )
+            self.register_in_memory_scene(entry)
+            model = self.get_model_safe()
+            tri_count = getattr(model, "face_count", 0) if model is not None else 0
+            fmt_label = ext.upper().lstrip(".") if ext else "FILE"
+            msg = f"Loaded {fmt_label}: {p.name} ({tri_count} tris)"
+            self._set_file_status(msg, color=(120, 230, 150, 255))
+            self.update_stats_ui(force=True)
         except Exception as e:
-            self._set_stl_status(f"Error loading STL: {e}", color=(255, 90, 90, 255))
+            self._set_file_status(f"Error loading {p.name}: {e}", color=(255, 90, 90, 255))
 
-    def export_cad_callback(self, sender: Optional[str] = None, app_data: Optional[Any] = None, user_data: Optional[Any] = None) -> None:
-        """Export model to chosen CAD format (STL, OBJ, PLY, GLB, DXF)."""
-        model = self.get_model_safe()
-        if model is None or getattr(model, "face_count", 0) == 0:
-            self._set_stl_status("Error: No 3D model geometry to export!", color=(255, 90, 90, 255))
-            return
-
-        fmt = dpg.get_value("combo_export_format") if dpg.does_item_exist("combo_export_format") else "GLB"
-        fmt_clean = str(fmt).lower().strip()
-        raw_path = dpg.get_value("input_cad_export_path") if dpg.does_item_exist("input_cad_export_path") else ""
-        raw_path = raw_path.strip(' \t\r\n"\'') if raw_path else ""
-        if not raw_path:
-            raw_path = f"export.{fmt_clean}"
-
-        dest = Path(raw_path).with_suffix(f".{fmt_clean}")
-        try:
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            out_path = CADExporter.export(model, dest, file_format=fmt_clean)
-            kb = os.path.getsize(out_path) / 1024.0
-            msg = f"Exported {fmt.upper()}: {out_path.name} ({kb:.1f} KB)"
-            self._set_stl_status(msg, color=(120, 230, 150, 255))
-        except Exception as e:
-            self._set_stl_status(f"Export error: {e}", color=(255, 90, 90, 255))
+    load_stl_callback = load_file_callback
 
     def on_exploded_ratio_changed(self, sender: Optional[str] = None, val: Optional[float] = None) -> None:
         """Handle real-time exploded view slider changes."""
@@ -2072,53 +2138,41 @@ class InMemScene(CadScene):
                     dpg.add_spacer(height=6)
                     dpg.add_separator()
 
-                    # 3. STL File Management
-                    dpg.add_text("STL File Management:", color=(220, 220, 220, 255))
+                    # 3. Universal CAD File Management (Save / Load Any Format)
+                    dpg.add_text("CAD File Management:", color=(220, 220, 220, 255))
                     with dpg.group(horizontal=True):
                         dpg.add_input_text(
-                            tag="input_stl_path",
-                            default_value=self.default_stl_path,
-                            hint="Path to .stl file",
-                            width=280
+                            tag="input_file_path",
+                            default_value=self.default_file_path,
+                            hint="Path (e.g. model.glb, part.stl, scene.blend)",
+                            width=275
                         )
                         dpg.add_button(
                             label="Browse...",
                             width=75,
-                            callback=lambda: dpg.show_item("stl_file_dialog")
+                            callback=lambda: dpg.show_item("cad_file_dialog")
                         )
                     with dpg.group(horizontal=True):
-                        dpg.add_button(
-                            label="Save to STL",
-                            width=175,
-                            height=28,
-                            callback=self.save_stl_callback
-                        )
-                        dpg.add_button(
-                            label="Load from STL",
-                            width=175,
-                            height=28,
-                            callback=self.load_stl_callback
-                        )
-                    dpg.add_text("", tag="text_stl_status", wrap=360, color=(120, 230, 150, 255))
-                    with dpg.group(horizontal=True):
-                        dpg.add_input_text(
-                            tag="input_cad_export_path",
-                            default_value="export.glb",
-                            width=240,
-                            hint="Path e.g. export.glb"
-                        )
                         dpg.add_combo(
-                            items=["GLB", "STL", "OBJ", "PLY", "DXF"],
-                            default_value="GLB",
-                            width=110,
-                            tag="combo_export_format"
+                            items=["AUTO", "GLB", "STL", "OBJ", "PLY", "BLEND", "GLTF", "DXF", "SVG"],
+                            default_value="AUTO",
+                            width=95,
+                            tag="combo_file_format",
+                            callback=self._on_file_format_changed,
                         )
-                    dpg.add_button(
-                        label="Universal CAD Export",
-                        width=355,
-                        height=26,
-                        callback=self.export_cad_callback
-                    )
+                        dpg.add_button(
+                            label="Save / Export",
+                            width=125,
+                            height=28,
+                            callback=self.save_file_callback
+                        )
+                        dpg.add_button(
+                            label="Load / Import",
+                            width=125,
+                            height=28,
+                            callback=self.load_file_callback
+                        )
+                    dpg.add_text("", tag="text_file_status", wrap=360, color=(120, 230, 150, 255))
                     dpg.add_separator()
 
                     # 4. Camera & Viewport Display Options
@@ -2340,12 +2394,32 @@ class InMemScene(CadScene):
         # Real-time smooth live window resizing callback
         dpg.set_viewport_resize_callback(self.on_viewport_resize)
 
-        # Native file dialog for STL file selection
+        # Native file dialog for multi-format CAD & scene file selection
+        with dpg.file_dialog(
+            tag="cad_file_dialog",
+            directory_selector=False,
+            show=False,
+            callback=self._file_selected,
+            width=700,
+            height=450,
+            default_path=str(WORKSPACE_ROOT.resolve())
+        ):
+            dpg.add_file_extension(".blend", color=(255, 160, 40, 255))
+            dpg.add_file_extension(".glb", color=(80, 180, 255, 255))
+            dpg.add_file_extension(".stl", color=(0, 255, 120, 255))
+            dpg.add_file_extension(".obj", color=(200, 120, 255, 255))
+            dpg.add_file_extension(".ply", color=(80, 230, 220, 255))
+            dpg.add_file_extension(".gltf", color=(100, 200, 255, 255))
+            dpg.add_file_extension(".dxf", color=(255, 220, 80, 255))
+            dpg.add_file_extension(".svg", color=(255, 120, 180, 255))
+            dpg.add_file_extension(".py", color=(120, 255, 120, 255))
+            dpg.add_file_extension(".*")
+
         with dpg.file_dialog(
             tag="stl_file_dialog",
             directory_selector=False,
             show=False,
-            callback=self._stl_file_selected,
+            callback=self._file_selected,
             width=700,
             height=450,
             default_path=str(WORKSPACE_ROOT.resolve())
