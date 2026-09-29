@@ -16,9 +16,11 @@ import trimesh
 try:
     from ..geometry.object import MeshObject, ObjectGroup, CADPart
     from ..common.errors import CADDomainError
+    from ..common.color import normalize_color
 except ImportError:
     from core.geometry.object import MeshObject, ObjectGroup, CADPart
     from core.common.errors import CADDomainError
+    from core.common.color import normalize_color
 
 
 def _trimesh_to_cad(
@@ -31,9 +33,7 @@ def _trimesh_to_cad(
         faces = np.array(tm_obj.faces, dtype=np.int32)
         color = None
         if hasattr(tm_obj.visual, "main_color") and tm_obj.visual.main_color is not None:
-            mc = tm_obj.visual.main_color
-            if len(mc) >= 3:
-                color = [float(c) / 255.0 for c in mc[:4]] if np.max(mc) > 1.0 else [float(c) for c in mc[:4]]
+            color = normalize_color(tm_obj.visual.main_color, default=None)
         return MeshObject(name=name, vertices=verts, faces=faces, color=color)
 
     elif isinstance(tm_obj, trimesh.Scene):

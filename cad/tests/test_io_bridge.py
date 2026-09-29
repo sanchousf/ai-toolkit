@@ -1199,3 +1199,70 @@ def test_blender_edge_branches(tmp_path):
                         assert found is not None
 
 
+def test_blender_load_hierarchy_collections_and_parents(tmp_path: Path):
+    """Verify that Blender collections and parent-child empty groups are preserved as ObjectGroups."""
+    if not has_bpy():
+        pytest.skip("bpy is not available")
+
+    import bpy
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+
+    # 1. Create a sub-collection
+    sub_col = bpy.data.collections.new("Armory")
+    bpy.context.scene.collection.children.link(sub_col)
+
+    # 2. Create an Empty object as a group node inside the collection
+    empty_obj = bpy.data.objects.new("BladeGroup", None)
+    sub_col.objects.link(empty_obj)
+
+    # 3. Create a child mesh parented to the Empty object
+    mesh_data = bpy.data.meshes.new("BladeMesh")
+    mesh_data.from_pydata(
+        [(0.0, 0.0, 0.0), (10.0, 0.0, 0.0), (10.0, 2.0, 0.0), (0.0, 2.0, 0.0)],
+        [],
+        [(0, 1, 2), (0, 2, 3)],
+    )
+    mesh_data.update()
+    mesh_obj = bpy.data.objects.new("Blade", mesh_data)
+    mesh_obj.parent = empty_obj
+    sub_col.objects.link(mesh_obj)
+
+    blend_file = tmp_path / "hierarchy_test.blend"
+    bpy.ops.wm.save_mainfile(filepath=str(blend_file))
+
+    loaded = load_blend(blend_file)
+    assert isinstance(loaded, ObjectGroup)
+    # When a blend file contains a single top-level collection, loaded is that collection
+    assert loaded.name == "Armory"
+
+    # Inside the collection group, the Empty object should be an ObjectGroup
+    empty_group = loaded.children[0]
+    assert empty_group.name == "BladeGroup"
+    assert isinstance(empty_group, ObjectGroup)
+
+    # Inside the empty group, the child mesh should be a MeshObject
+    blade_mesh = empty_group.children[0]
+    assert blade_mesh.name == "Blade"
+    assert isinstance(blade_mesh, MeshObject)
+    assert blade_mesh.face_count == 2
+    assert blade_mesh.vertex_count == 4
+
+    # Also test actual katana file if present on host machine
+    katana_path = Path(r"G:\Mon disque\3D Printing\SplitSoulKatana\SplitSoulKatana.blend")
+    if katana_path.is_file():
+        katana_model = load_blend(katana_path)
+        assert isinstance(katana_model, ObjectGroup)
+        child_names = [c.name for c in katana_model.children]
+        assert "Dimetions" in child_names
+        assert "HighPoly" in child_names
+
+        highpoly = next(c for c in katana_model.children if c.name == "HighPoly")
+        assert len(highpoly.children) == 1
+        sword_hp = highpoly.children[0]
+        assert sword_hp.name == "Sword_HighPoly"
+        assert len(sword_hp.children) == 5
+        sword_part_names = [p.name for p in sword_hp.children]
+        assert "Sword_Blade" in sword_part_names
+        assert "Sword_Handle0" in sword_part_names
+
+

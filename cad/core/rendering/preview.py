@@ -35,6 +35,7 @@ try:
         DEFAULT_CAD_COLOR,
         VIEWPORT_BG_COLOR,
     )
+    from ..common.color import normalize_color
     from ..spatial.raycast import (
         ray_triangles_intersection,
         ray_aabb_intersection,
@@ -60,6 +61,7 @@ except ImportError:
         DEFAULT_CAD_COLOR,
         VIEWPORT_BG_COLOR,
     )
+    from core.common.color import normalize_color
     from core.spatial.raycast import (
         ray_triangles_intersection,
         ray_aabb_intersection,
@@ -106,35 +108,6 @@ def find_object_parent_transform(
             if res is not None:
                 return res
     return None
-
-
-def _safe_color_tuple(c: Optional[Any], default: Tuple[int, int, int, int] = DEFAULT_CAD_COLOR) -> Tuple[int, int, int, int]:
-    """Safely convert any color representation to integer (R, G, B, A) 0..255 tuple."""
-    if c is None:
-        return default
-    try:
-        vals = [float(x) for x in c]
-        is_float_norm = max(vals) <= 1.0 and any(x > 0.0 for x in vals)
-        alpha = 1.0 if is_float_norm else 255.0
-
-        match vals:
-            case [l]:
-                vals = [l, l, l, alpha]
-            case [l, a]:
-                vals = [l, l, l, a]
-            case [r, g, b]:
-                vals = [r, g, b, alpha]
-            case [r, g, b, a, *_]:
-                vals = [r, g, b, a]
-            case _:
-                return default
-
-        if is_float_norm:
-            vals = [x * 255.0 for x in vals]
-
-        return tuple(int(np.clip(x, 0, 255)) for x in vals)
-    except Exception:
-        return default
 
 
 class PreviewRenderer:
@@ -555,7 +528,7 @@ class PreviewRenderer:
             base_b = face_cols[:, 2]
             base_a = face_cols[:, 3]
         else:
-            mr, mg, mb, ma = _safe_color_tuple(getattr(model, "color", None))
+            mr, mg, mb, ma = normalize_color(getattr(model, "color", None))
             n_sorted = len(sort_order)
             base_r = np.full(n_sorted, mr, dtype=np.float32)
             base_g = np.full(n_sorted, mg, dtype=np.float32)
@@ -695,7 +668,7 @@ class PreviewRenderer:
             "size": [float(s) for s in size_p],
             "min_xyz": [float(m) for m in min_p],
             "max_xyz": [float(m) for m in max_p],
-            "color": _safe_color_tuple(getattr(closest_obj, "color", None)),
+            "color": normalize_color(getattr(closest_obj, "color", None)),
             "face_count": int(closest_obj.face_count),
             "vertex_count": int(closest_obj.vertex_count),
             "user_data": getattr(closest_obj, "user_data", None),
@@ -761,7 +734,7 @@ class PreviewRenderer:
                     "size": [float(s) for s in size_p],
                     "min_xyz": [float(m) for m in min_p],
                     "max_xyz": [float(m) for m in max_p],
-                    "color": _safe_color_tuple(getattr(child, "color", None)),
+                    "color": normalize_color(getattr(child, "color", None)),
                     "face_count": int(child.face_count),
                     "vertex_count": int(child.vertex_count),
                     "user_data": getattr(child, "user_data", None),
@@ -796,7 +769,7 @@ class PreviewRenderer:
             "size": [float(s) for s in size_p],
             "min_xyz": [float(m) for m in min_p],
             "max_xyz": [float(m) for m in max_p],
-            "color": _safe_color_tuple(getattr(target_obj, "color", None)),
+            "color": normalize_color(getattr(target_obj, "color", None)),
             "face_count": int(target_obj.face_count),
             "vertex_count": int(target_obj.vertex_count),
             "user_data": getattr(target_obj, "user_data", None),

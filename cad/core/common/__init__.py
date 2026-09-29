@@ -39,8 +39,10 @@ from .errors import (
     CADExportError,
     extract_location_from_exc,
 )
+from .color import normalize_color
 
 __all__ = [
+    "normalize_color",
     "ProgressManager",
     "NullProgress",
     "ProgressCallback",

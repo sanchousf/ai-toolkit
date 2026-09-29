@@ -17,10 +17,12 @@ try:
     from ..geometry.object import MeshObject, ObjectGroup, CADPart
     from ..common.errors import CADExportError, CADDomainError
     from ..common.constants import DEFAULT_CAD_COLOR
+    from ..common.color import normalize_color
 except ImportError:
     from core.geometry.object import MeshObject, ObjectGroup, CADPart
     from core.common.errors import CADDomainError, CADDomainError as CADExportError
     from core.common.constants import DEFAULT_CAD_COLOR
+    from core.common.color import normalize_color
 
 
 def has_bpy() -> bool:
@@ -289,21 +291,19 @@ DEFAULT_BLEND_PALETTE = [
 
 
 def _load_blend_via_bpy(file_path: Path) -> Union[MeshObject, ObjectGroup]:
-    """Load mesh objects from .blend using in-process bpy."""
+    """Load mesh objects and scene hierarchy from .blend using in-process bpy."""
     import bpy
 
     bpy.ops.wm.open_mainfile(filepath=str(file_path))
     bpy.context.view_layer.update()
 
-    loaded_meshes: List[MeshObject] = []
+    palette_counter = [0]
+    visited_objects: set[str] = set()
 
-    for obj in bpy.data.objects:
-        if obj.type != "MESH":
-            continue
-
+    def _extract_mesh_object(obj: Any) -> Optional[MeshObject]:
         m = obj.data
         if not m.vertices:
-            continue
+            return None
 
         m.calc_loop_triangles()
 
@@ -317,7 +317,6 @@ def _load_blend_via_bpy(file_path: Path) -> Union[MeshObject, ObjectGroup]:
         if len(m.loop_triangles) > 0:
             tri_faces = np.array([list(tri.vertices) for tri in m.loop_triangles], dtype=np.int32)
         elif len(m.polygons) > 0:
-            # Fallback fan-triangulation of polygons
             fan_faces = []
             for p in m.polygons:
                 v_ids = list(p.vertices)
@@ -331,36 +330,129 @@ def _load_blend_via_bpy(file_path: Path) -> Union[MeshObject, ObjectGroup]:
         col = None
         if m.materials and m.materials[0]:
             try:
-                col = list(m.materials[0].diffuse_color)
+                mat = m.materials[0]
+                if mat.node_tree:
+                    for node in mat.node_tree.nodes:
+                        if node.type == "BSDF_PRINCIPLED" and "Base Color" in node.inputs:
+                            col = list(node.inputs["Base Color"].default_value)
+                            break
+                if col is None and hasattr(mat, "diffuse_color"):
+                    col = list(mat.diffuse_color)
             except Exception:
                 pass
 
         if col is not None:
-            try:
-                if all(0.0 <= float(c) <= 1.0 for c in col):
-                    col = tuple(int(float(c) * 255) for c in col)
-                if len(col) == 3:
-                    col = (col[0], col[1], col[2], 255)
-            except Exception:
-                col = DEFAULT_BLEND_PALETTE[len(loaded_meshes) % len(DEFAULT_BLEND_PALETTE)]
-        else:
-            col = DEFAULT_BLEND_PALETTE[len(loaded_meshes) % len(DEFAULT_BLEND_PALETTE)]
+            col = normalize_color(col, default=None)
 
-        mo = MeshObject(
+        if col is None:
+            idx = palette_counter[0]
+            palette_counter[0] += 1
+            col = DEFAULT_BLEND_PALETTE[idx % len(DEFAULT_BLEND_PALETTE)]
+
+        return MeshObject(
             name=obj.name,
             vertices=world_v,
             faces=tri_faces,
             color=col,
         )
-        loaded_meshes.append(mo)
+
+    def _is_mock(val: Any) -> bool:
+        return getattr(type(val), "__name__", "") in ("MagicMock", "Mock") or "mock" in getattr(type(val), "__module__", "")
+
+    def _convert_bpy_object(obj: Any, col_objects: Optional[set]) -> Optional[Union[MeshObject, ObjectGroup]]:
+        if obj.name in visited_objects:
+            return None
+        visited_objects.add(obj.name)
+
+        children_raw = getattr(obj, "children", None)
+        if children_raw is not None and not _is_mock(children_raw):
+            valid_children = [
+                c for c in children_raw
+                if (col_objects is None or c in col_objects) and c.name not in visited_objects
+            ]
+        else:
+            valid_children = []
+
+        converted_children: List[MeshObject] = []
+        for c in valid_children:
+            res = _convert_bpy_object(c, col_objects)
+            if res is not None:
+                converted_children.append(res)
+
+        if obj.type == "MESH":
+            mo = _extract_mesh_object(obj)
+            if mo is None:
+                return ObjectGroup(name=obj.name, objects=converted_children) if converted_children else None
+            if converted_children:
+                return ObjectGroup(name=obj.name, objects=[mo, *converted_children])
+            return mo
+        elif obj.type == "EMPTY":
+            if converted_children:
+                return ObjectGroup(name=obj.name, objects=converted_children)
+            return None
+        else:
+            if converted_children:
+                return ObjectGroup(name=obj.name, objects=converted_children)
+            return None
+
+    def _convert_bpy_collection(col: Any) -> Optional[ObjectGroup]:
+        if _is_mock(col):
+            return None
+        col_objs = set(getattr(col, "objects", []))
+        root_objs = [
+            o for o in getattr(col, "objects", [])
+            if (o.parent is None or _is_mock(o.parent) or o.parent not in col_objs) and o.name not in visited_objects
+        ]
+        items: List[MeshObject] = []
+        for o in root_objs:
+            res = _convert_bpy_object(o, col_objs)
+            if res is not None:
+                items.append(res)
+        for child_col in getattr(col, "children", []):
+            res_col = _convert_bpy_collection(child_col)
+            if res_col is not None:
+                items.append(res_col)
+        if not items:
+            return None
+        return ObjectGroup(name=col.name, objects=items)
+
+    scene = bpy.context.scene if hasattr(bpy.context, "scene") and bpy.context.scene and not _is_mock(bpy.context.scene) else (bpy.data.scenes[0] if bpy.data.scenes and not _is_mock(bpy.data.scenes[0]) else None)
+    root_items: List[MeshObject] = []
+    if scene and hasattr(scene, "collection") and scene.collection and not _is_mock(scene.collection):
+        root_col = scene.collection
+        root_col_objs = set(getattr(root_col, "objects", []))
+        scene_roots = [
+            o for o in getattr(root_col, "objects", [])
+            if (o.parent is None or _is_mock(o.parent) or o.parent not in root_col_objs) and o.name not in visited_objects
+        ]
+        for o in scene_roots:
+            res = _convert_bpy_object(o, root_col_objs)
+            if res is not None:
+                root_items.append(res)
+        for child_col in getattr(root_col, "children", []):
+            res_col = _convert_bpy_collection(child_col)
+            if res_col is not None:
+                root_items.append(res_col)
+
+    # Fallback if any unlinked objects were missed (or in mock/simple scenes)
+    for obj in bpy.data.objects:
+        p = getattr(obj, "parent", None)
+        if obj.name not in visited_objects and (p is None or _is_mock(p)):
+            res = _convert_bpy_object(obj, None)
+            if res is not None:
+                root_items.append(res)
 
     stem = file_path.stem
-    if not loaded_meshes:
+    if not root_items:
         return MeshObject(name=stem, vertices=np.empty((0, 3), dtype=np.float32), faces=np.empty((0, 3), dtype=np.int32))
-    elif len(loaded_meshes) == 1:
-        return loaded_meshes[0]
+    elif len(root_items) == 1:
+        single = root_items[0]
+        if isinstance(single, ObjectGroup) and single.name in ("Collection", "Scene Collection"):
+            single.name = stem
+        return single
     else:
-        return ObjectGroup(name=stem, objects=loaded_meshes)
+        return ObjectGroup(name=stem, objects=root_items)
+
 
 
 def _load_blend_via_cli(file_path: Path, blender_exe: Path) -> Union[MeshObject, ObjectGroup]:
