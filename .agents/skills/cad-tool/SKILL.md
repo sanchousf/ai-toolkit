@@ -27,8 +27,9 @@ This skill teaches agents how to design 3D parts, write parametric scenes, perfo
 | **In-Memory Scene Evaluation** | `load_scene_from_code(code, name)` | `cad.scene` or `cad.scene.loader` |
 | **Live 60 FPS Animation** | `is_animated = True`, dynamic VBO invalidation | `cad.scene.BaseScene` |
 | **Multi-Scene Management** | `register_in_memory_scene`, `switch_scene` | `cad.view` / `CollabBridge` |
-| **File Export** | `CADExporter.export(model, path, format="stl"\|"obj"\|"glb"...)` | `cad.core.io.exporter` |
-| **In-Memory CAD Export** | `save_to_memory(scene=..., code=..., format="stl")`, `cad save --memory` | `cad.save` or `cad` / `cad.scene` |
+| **File Export** | `CADExporter.export(model, path, format="stl"\|"obj"\|"glb"\|"blend"...)` | `cad.core.io.exporter` |
+| **Model & Scene Loading** | `CADLoader.load(path)`, `load_blend(path)`, `load_scene_from_file(path)` | `cad.core.io.loader` / `cad.scene` |
+| **In-Memory CAD Export** | `save_to_memory(scene=..., code=..., format="stl"\|"blend")`, `cad save --memory` | `cad.save` or `cad` / `cad.scene` |
 | **Mesh Simplification** | `MeshSimplifier` (PyVista VTK & Custom fallback) | `cad.core.modeling.remesh` |
 | **Printability Inspection** | `PrintabilityAnalyzer.analyze(mesh, max_overhang=45.0)` | `cad.core.analysis.printability` |
 | **Runtime Introspection** | `get_primitives_schema()`, `get_operations_schema()`, `get_schema_for_type()` | `cad.core.introspection` |

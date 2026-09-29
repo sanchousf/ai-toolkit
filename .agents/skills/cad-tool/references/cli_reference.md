@@ -97,7 +97,7 @@ cad save --code "from cad.scene import BoxModel; model = BoxModel(20, 20, 20)" -
 | :--- | :--- | :--- | :--- |
 | `--scene STEM / --scene-file PATH` | `-s`, `-f` | *auto* | Scene name stem or path to python scene file. |
 | `--code CODE` | | `None` | In-memory Python scene code string, or `-` for stdin. |
-| `--export PATH` / `--output PATH` | `-e`, `-o` | | Export CAD model (auto-detects STL, OBJ, GLB, PLY, DXF, SVG). Pass `-` for stdout. |
+| `--export PATH` / `--output PATH` | `-e`, `-o` | | Export CAD model (auto-detects STL, OBJ, GLB, PLY, BLEND, DXF, SVG). Pass `-` for stdout. |
 | `--memory` / `--bytes` / `--to-bytes` | | `False` | Serialize CAD geometry directly to memory as raw bytes without writing to disk. |
 | `--stdout` | | `False` | Stream raw binary/text export data directly to stdout stream (alias for `-o -`). |
 | `--ascii` / `--ascii-stl` | | `False` | Export STL in human-readable ASCII format instead of default binary. |
@@ -105,7 +105,7 @@ cad save --code "from cad.scene import BoxModel; model = BoxModel(20, 20, 20)" -
 | `--sdf-merge [OP]` | | `None` | Volumetric SDF merge via Marching Cubes (`union`, `smooth_union`, `difference`, `intersection`). |
 | `--voxel-size MM` | | `0.5` | Voxel sampling step size in millimeters for SDF meshing (e.g. `0.2`, `0.08`). |
 | `--sdf-k MM` | | `4.0` | Blend radius (k) in mm for `smooth_union`, `smooth_difference`. |
-| `--format FMT` | | *auto* | Explicitly force format (`stl`, `obj`, `glb`, `ply`, `dxf`, `svg`). Required if target is memory or stdout without extension. |
+| `--format FMT` | | *auto* | Explicitly force format (`stl`, `obj`, `glb`, `ply`, `blend`, `dxf`, `svg`). Required if target is memory or stdout without extension. |
 | `--progress` | | `True` | Render multi-stage Rich progress bar during processing (`--no-progress` to disable). |
 | `--sdf-origin-mode M`| | `ground` | Origin alignment: `ground` (flush on Z=0) or `center` (centered at origin). |
 | `--workers N` | | `auto` | Number of parallel worker threads for multi-threaded chunk meshing. |

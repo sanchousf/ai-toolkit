@@ -78,6 +78,7 @@ from .core.sdf import (
 
 # In-memory & file saving tools
 from .save import save_scene, save_to_memory
+from .core.io import CADExporter, CADLoader
 
 __all__ = [
     # Metadata
@@ -90,6 +91,8 @@ __all__ = [
     # Save & Export
     "save_scene",
     "save_to_memory",
+    "CADExporter",
+    "CADLoader",
     # Scene interfaces & loading
     "BaseScene",
     "EmptyScene",

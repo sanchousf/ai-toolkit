@@ -207,11 +207,31 @@ def load_scene_from_file(file_path: Union[str, Path]) -> SceneEntry:
     if not p.is_file():
         raise FileNotFoundError(f"Scene file not found: {p}")
 
+    stem = p.stem
+    ext = p.suffix.lower()
+
+    # Direct 3D mesh / Blender model loading into a scene
+    if ext in (".blend", ".stl", ".obj", ".ply", ".glb", ".gltf"):
+        try:
+            from ..core.io.loader import CADLoader
+        except (ImportError, ValueError):
+            from core.io.loader import CADLoader
+
+        model = CADLoader.load(p)
+        display_name = getattr(model, "name", stem) or stem
+        key = f"{display_name} ({p.name})"
+        return SceneEntry(
+            key=key,
+            display_name=display_name,
+            stem=stem,
+            module_name=f"mesh_{stem}_{abs(hash(str(p))) % 100000}",
+            file_path=p,
+            factory=lambda: ModelWrapperScene(CADLoader.load(p), name=display_name),
+        )
+
     parent_dir = str(p.parent)
     if parent_dir not in sys.path:
         sys.path.insert(0, parent_dir)
-
-    stem = p.stem
 
     # Check if this exact file is already imported in sys.modules
     existing_mod_name = None
@@ -414,7 +434,7 @@ def resolve_scene(
     """
     if query:
         q_path = Path(query.strip()).expanduser().resolve()
-        if q_path.is_file() or query.strip().endswith(".py"):
+        if q_path.is_file() or query.strip().endswith((".py", ".blend", ".stl", ".obj", ".ply", ".glb", ".gltf")):
             try:
                 entry = load_scene_from_file(q_path)
                 scene_entries[entry.key] = entry

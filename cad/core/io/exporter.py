@@ -26,7 +26,7 @@ class CADExporter:
     Supported formats: STL, OBJ, PLY, GLB, GLTF, DXF.
     """
 
-    SUPPORTED_3D_FORMATS = ["stl", "obj", "ply", "glb", "gltf"]
+    SUPPORTED_3D_FORMATS = ["stl", "obj", "ply", "glb", "gltf", "blend"]
     SUPPORTED_2D_FORMATS = ["dxf", "svg"]
 
     @classmethod
@@ -48,7 +48,7 @@ class CADExporter:
         Args:
             model: MeshObject, CADPart, ObjectGroup, Sketch2D, or trimesh.Trimesh.
             file_path: Target output file path.
-            file_format: Optional format string override (e.g. 'stl', 'obj', 'glb', 'dxf').
+            file_format: Optional format string override (e.g. 'stl', 'obj', 'glb', 'dxf', 'blend').
             **kwargs: Format-specific export options (e.g. ascii=True for ASCII STL).
             
         Returns:
@@ -61,7 +61,12 @@ class CADExporter:
         if not fmt:
             fmt = "stl"
 
-        # 1. 2D Sketch / DXF Export
+        # 1. Blender .blend Export
+        if fmt == "blend":
+            from .blender import export_blend
+            return export_blend(model, path, **kwargs)
+
+        # 2. 2D Sketch / DXF Export
         if fmt in ("dxf", "svg") or isinstance(model, Sketch2D):
             data = cls._export_2d(model, fmt=fmt, **kwargs)
             if isinstance(data, str):
@@ -70,7 +75,7 @@ class CADExporter:
                 path.write_bytes(data)
             return path
 
-        # 2. 3D Model Export
+        # 3. 3D Model Export
         tm = cls._to_trimesh(model)
         if fmt in ("stl", "stl_ascii", "stla"):
             # Handle STL ascii flag
@@ -105,6 +110,10 @@ class CADExporter:
     ) -> bytes:
         """Export model directly to in-memory bytes."""
         fmt = file_format.lower().strip().lstrip(".")
+        if fmt == "blend":
+            from .blender import export_blend_to_bytes
+            return export_blend_to_bytes(model, **kwargs)
+
         if fmt in ("dxf", "svg") or isinstance(model, Sketch2D):
             data = cls._export_2d(model, fmt=fmt, **kwargs)
             return data.encode("utf-8") if isinstance(data, str) else bytes(data)

@@ -814,5 +814,388 @@ def test_bridge_full_coverage(tmp_path):
 
 
 # ==============================================================================
-# 9. core.modeling.remesh_custom
+# Blender .blend Export & Import Unit Tests
 # ==============================================================================
+
+import trimesh
+from core.io.blender import (
+    has_bpy,
+    find_blender_executable,
+    is_blender_available,
+    get_blender_version,
+    export_blend,
+    export_blend_to_bytes,
+    load_blend,
+    load_blend_from_bytes,
+    _load_blend_via_bpy,
+    _export_blend_via_cli,
+    _load_blend_via_cli,
+)
+from core.io.loader import CADLoader, _trimesh_to_cad
+from core.io.exporter import CADExporter
+from core.geometry.object import MeshObject, ObjectGroup
+from core.primitives.primitives import BoxModel, CylinderModel
+from scene.loader import load_scene_from_file, resolve_scene
+from core.common.errors import CADDomainError
+
+
+def test_blender_runtime_detection():
+    # 1. Detection functions
+    assert has_bpy() is True
+    assert is_blender_available() is True
+    version = get_blender_version()
+    assert version is not None and ("5." in version or "4." in version or "bpy" in version)
+
+    # 2. find_blender_executable with custom env vars
+    with patch.dict(os.environ, {"BLENDER_PATH": "non_existent_blender_path_12345"}):
+        exe = find_blender_executable()
+        # Should gracefully return None or system fallback
+        assert exe is None or isinstance(exe, Path)
+
+    # 3. get_blender_version when bpy is absent
+    with patch("core.io.blender.has_bpy", return_value=False):
+        with patch("core.io.blender.find_blender_executable", return_value=Path("/mock/blender")):
+            with patch("subprocess.run") as mock_run:
+                mock_run.return_value = MagicMock(returncode=0, stdout="Blender 4.2.0\n")
+                assert "Blender" in get_blender_version()
+
+
+def test_blender_single_mesh_roundtrip(tmp_path):
+    out_blend = tmp_path / "single_cube.blend"
+    box = BoxModel(20, 30, 40, name="PrecisionCube", color=[0.2, 0.4, 0.8, 1.0])
+
+    # 1. Export via CADExporter
+    res_path = CADExporter.export(box, out_blend, file_format="blend")
+    assert res_path.is_file()
+    assert res_path.stat().st_size > 0
+
+    # 2. Load via CADLoader
+    loaded = CADLoader.load(out_blend)
+    assert isinstance(loaded, MeshObject)
+    assert loaded.name == "PrecisionCube"
+    assert len(loaded.vertices) == 8
+    assert len(loaded.faces) == 12
+
+    # Verify dimensions
+    min_b, max_b, dims = loaded.bounding_box
+    np.testing.assert_allclose(dims, [20, 30, 40], atol=1e-3)
+    assert loaded.color is not None
+
+
+def test_blender_multi_object_assembly_roundtrip(tmp_path):
+    out_blend = tmp_path / "assembly.blend"
+    b = BoxModel(20, 20, 10, name="BasePlate", color=[0.9, 0.1, 0.1, 1.0])
+    c = CylinderModel(radius=5, height=20, name="CylinderPeg", color=[0.1, 0.9, 0.1, 1.0])
+    c.translate([0, 0, 10])
+
+    grp = ObjectGroup("MyAssembly", [b, c])
+
+    # 1. Export group
+    CADExporter.export(grp, out_blend)
+    assert out_blend.is_file()
+
+    # 2. Load group via CADLoader
+    loaded = CADLoader.load_blend(out_blend)
+    assert isinstance(loaded, ObjectGroup)
+    assert len(loaded.children) == 2
+    names = {ch.name for ch in loaded.children}
+    assert "BasePlate" in names
+    assert "CylinderPeg" in names
+
+
+def test_blender_in_memory_export_and_load():
+    box = BoxModel(10, 10, 10, name="MemoryBox")
+
+    # 1. Export to in-memory bytes
+    blend_bytes = CADExporter.export_to_bytes(box, file_format="blend")
+    assert isinstance(blend_bytes, bytes)
+    assert len(blend_bytes) > 1000
+
+    # 2. Load back from in-memory bytes
+    loaded = CADLoader.load_from_bytes(blend_bytes, file_format="blend", name="ReloadedBox")
+    assert isinstance(loaded, MeshObject)
+    assert len(loaded.vertices) == 8
+    assert len(loaded.faces) == 12
+
+
+def test_blender_scene_loader_integration(tmp_path):
+    out_blend = tmp_path / "test_scene.blend"
+    box = BoxModel(15, 15, 15, name="SceneBox")
+    CADExporter.export(box, out_blend)
+
+    # 1. Load via load_scene_from_file
+    entry = load_scene_from_file(out_blend)
+    assert entry.stem == "test_scene"
+    assert entry.file_path == out_blend
+
+    scene_inst = entry.factory()
+    model = scene_inst.get_model()
+    assert len(model.vertices) == 8
+
+    # 2. Resolve scene via query path
+    scenes_dict = {}
+    key, resolved_entry = resolve_scene(scenes_dict, str(out_blend))
+    assert resolved_entry.file_path == out_blend
+
+
+def test_cad_loader_supported_formats():
+    formats = CADLoader.supported_formats()
+    assert "blend" in formats
+    assert "stl" in formats
+    assert "obj" in formats
+    assert "glb" in formats
+
+    exporter_fmts = CADExporter.supported_formats()
+    assert "blend" in exporter_fmts
+
+
+def test_cad_loader_error_handling(tmp_path):
+    # Non-existent file
+    with pytest.raises(FileNotFoundError):
+        CADLoader.load(tmp_path / "missing_file_xyz.blend")
+
+    # Corrupted / invalid / unsupported format file
+    bad_file = tmp_path / "bad.unsupported_cad_format"
+    bad_file.write_text("corrupted content not a valid format")
+    with pytest.raises(CADDomainError):
+        CADLoader.load(bad_file)
+
+
+def test_blender_missing_runtime_errors(tmp_path):
+    box = BoxModel(10, 10, 10)
+    test_target = tmp_path / "error_test.blend"
+
+    # Both bpy and blender executable missing
+    with patch("core.io.blender.has_bpy", return_value=False):
+        with patch("core.io.blender.find_blender_executable", return_value=None):
+            with pytest.raises(Exception) as excinfo:
+                export_blend(box, test_target)
+            assert "Blender Runtime Not Available" in str(excinfo.value) or "bpy" in str(excinfo.value)
+
+            # Test load error
+            test_target.write_bytes(b"dummy blend bytes")
+            with pytest.raises(Exception) as excinfo_load:
+                load_blend(test_target)
+            assert "Blender Runtime Not Available" in str(excinfo_load.value) or "bpy" in str(excinfo_load.value)
+
+
+def test_blender_cli_execution_paths(tmp_path):
+    # Mock CLI subprocess execution for coverage
+    mock_exe = Path(tmp_path / "mock_blender.exe")
+    mock_exe.touch()
+    out_blend = tmp_path / "cli_out.blend"
+    box = BoxModel(10, 10, 10)
+
+    # 1. Test CLI export success
+    def mock_run_export(cmd, **kwargs):
+        out_blend.write_bytes(b"BLENDER_V400_DATA")
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    with patch("subprocess.run", side_effect=mock_run_export):
+        _export_blend_via_cli(box, out_blend, mock_exe)
+        assert out_blend.is_file()
+
+    # 2. Test CLI export failure
+    with patch("subprocess.run", return_value=MagicMock(returncode=1, stderr="Blender crashed")):
+        with pytest.raises(RuntimeError):
+            _export_blend_via_cli(box, tmp_path / "fail.blend", mock_exe)
+
+
+def test_blender_and_loader_deep_coverage(tmp_path):
+    mock_exe = tmp_path / "mock_blender.exe"
+    mock_exe.touch()
+    box = BoxModel(10, 10, 10, color=[1.0, 0.5, 0.2])  # 3-element RGB
+
+    # 1. export_blend with has_bpy=False, using mock CLI
+    with patch("core.io.blender.has_bpy", return_value=False):
+        with patch("core.io.blender.find_blender_executable", return_value=mock_exe):
+            with patch("subprocess.run") as mock_run:
+                def fake_run(cmd, **kw):
+                    (tmp_path / "cli_exp.blend").write_bytes(b"DATA")
+                    return MagicMock(returncode=0)
+                mock_run.side_effect = fake_run
+                res = export_blend(box, tmp_path / "cli_exp.blend")
+                assert res.is_file()
+
+    # 2. _load_blend_via_cli
+    with patch("subprocess.run", return_value=MagicMock(returncode=0)):
+        with patch("trimesh.load", return_value=trimesh.Trimesh(vertices=[[0,0,0],[1,0,0],[0,1,0]], faces=[[0,1,2]])):
+            with patch("pathlib.Path.is_file", return_value=True):
+                with patch("pathlib.Path.stat") as mock_stat:
+                    mock_stat.return_value = MagicMock(st_size=100)
+                    res_load = _load_blend_via_cli(tmp_path / "model.blend", mock_exe)
+                    assert isinstance(res_load, MeshObject)
+
+    # 3. _load_blend_via_cli failure
+    with patch("subprocess.run", return_value=MagicMock(returncode=1, stderr="Corrupt")):
+        with pytest.raises(RuntimeError):
+            _load_blend_via_cli(tmp_path / "model.blend", mock_exe)
+
+    # 4. load_blend with has_bpy=False -> calls _load_blend_via_cli
+    with patch("core.io.blender.has_bpy", return_value=False):
+        with patch("core.io.blender.find_blender_executable", return_value=mock_exe):
+            with patch("core.io.blender._load_blend_via_cli", return_value=box):
+                dummy_f = tmp_path / "dummy.blend"
+                dummy_f.touch()
+                assert load_blend(dummy_f) is box
+
+    # 5. find_blender_executable branches: BLENDER_PATH dir, PATH, darwin, linux
+    with patch.dict(os.environ, {"BLENDER_PATH": str(tmp_path)}):
+        (tmp_path / "blender.exe").touch()
+        assert find_blender_executable() == (tmp_path / "blender.exe").resolve()
+        (tmp_path / "blender.exe").unlink()
+
+    with patch.dict(os.environ, {"BLENDER_PATH": ""}, clear=False):
+        with patch("shutil.which", return_value=str(mock_exe)):
+            assert find_blender_executable() == mock_exe.resolve()
+
+    with patch("shutil.which", return_value=None):
+        with patch("sys.platform", "darwin"):
+            with patch("pathlib.Path.is_file", return_value=True):
+                with patch("os.access", return_value=True):
+                    assert find_blender_executable() is not None
+
+        with patch("sys.platform", "linux"):
+            with patch("pathlib.Path.is_file", return_value=True):
+                with patch("os.access", return_value=True):
+                    assert find_blender_executable() is not None
+
+    # 6. load_blend_from_bytes
+    blend_bytes = export_blend_to_bytes(box)
+    reloaded = load_blend_from_bytes(blend_bytes, name="BytesModel")
+    assert reloaded.name == "BytesModel"
+
+    # 7. CADLoader with STL, OBJ, in-memory bytes, and Trimesh Scene
+    stl_path = tmp_path / "test.stl"
+    CADExporter.export(box, stl_path)
+    loaded_stl = CADLoader.load(stl_path)
+    assert len(loaded_stl.vertices) == 8
+
+    obj_path = tmp_path / "test.obj"
+    CADExporter.export(box, obj_path)
+    loaded_obj = CADLoader.load(obj_path)
+    assert len(loaded_obj.vertices) == 8
+
+    # load_from_bytes standard format
+    stl_bytes = CADExporter.export_to_bytes(box, file_format="stl")
+    loaded_from_bytes = CADLoader.load_from_bytes(stl_bytes, file_format="stl", name="FromBytes")
+    assert len(loaded_from_bytes.vertices) == 8
+
+    # _trimesh_to_cad with trimesh.Scene
+    tm1 = trimesh.Trimesh(vertices=[[0,0,0],[1,0,0],[0,1,0]], faces=[[0,1,2]])
+    tm2 = trimesh.Trimesh(vertices=[[0,0,1],[1,0,1],[0,1,1]], faces=[[0,1,2]])
+    tm_scene = trimesh.Scene([tm1, tm2])
+    cad_scene = _trimesh_to_cad(tm_scene, name="MultiGeom")
+    assert isinstance(cad_scene, ObjectGroup)
+    assert len(cad_scene.children) == 2
+
+    # Single-geometry scene
+    single_scene = trimesh.Scene([tm1])
+    cad_single = _trimesh_to_cad(single_scene, name="SingleGeom")
+    assert isinstance(cad_single, MeshObject)
+
+    # Empty scene
+    empty_scene = trimesh.Scene()
+    cad_empty = _trimesh_to_cad(empty_scene, name="EmptyGeom")
+    assert isinstance(cad_empty, MeshObject)
+
+    # CADExporter _to_trimesh edge cases: empty mesh, trimesh.Trimesh direct
+    empty_mo = MeshObject("EmptyMO", vertices=np.empty((0,3), dtype=np.float32), faces=np.empty((0,3), dtype=np.int32))
+    assert len(CADExporter._to_trimesh(empty_mo).vertices) == 0
+    assert CADExporter._to_trimesh(tm1) is tm1
+
+    # CADExporter export direct Trimesh object
+    out_tm_stl = tmp_path / "direct_tm.stl"
+    CADExporter.export(tm1, out_tm_stl)
+    assert out_tm_stl.is_file()
+
+    # CADLoader format determination failure
+    no_ext_file = tmp_path / "no_ext"
+    no_ext_file.touch()
+    with pytest.raises(ValueError):
+        CADLoader.load(no_ext_file)
+
+
+def test_blender_edge_branches(tmp_path):
+    import bpy
+
+    # 1. Export ObjectGroup with empty child mesh (line 150)
+    empty_child = MeshObject("EmptyChild", vertices=np.empty((0, 3), dtype=np.float32), faces=np.empty((0, 3), dtype=np.int32))
+    valid_box = BoxModel(10, 10, 10, name="RealBox", color=[1.0, 0.5, 0.2, 1.0])
+    grp = ObjectGroup("GrpWithEmpty", [empty_child, valid_box])
+    export_blend(grp, tmp_path / "grp_empty.blend")
+    assert (tmp_path / "grp_empty.blend").is_file()
+
+    # 2. Material creation exception handling during export (lines 169-170)
+    box_bad_col = BoxModel(10, 10, 10, name="BadCol", color="invalid_non_numeric_color")
+    export_blend(box_bad_col, tmp_path / "no_mat.blend")
+    assert (tmp_path / "no_mat.blend").is_file()
+
+    # 3. Load scene with non-mesh object (camera), empty mesh, and empty scene (lines 287, 291, 333)
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    cam_data = bpy.data.cameras.new("TestCam")
+    cam_obj = bpy.data.objects.new("TestCam", cam_data)
+    bpy.context.collection.objects.link(cam_obj)
+
+    empty_m = bpy.data.meshes.new("EmptyMesh")
+    empty_obj = bpy.data.objects.new("EmptyMesh", empty_m)
+    bpy.context.collection.objects.link(empty_obj)
+
+    empty_blend = tmp_path / "non_mesh_and_empty.blend"
+    bpy.ops.wm.save_mainfile(filepath=str(empty_blend))
+    loaded_empty = load_blend(empty_blend)
+    assert len(loaded_empty.vertices) == 0
+
+    # 4. Fallback polygon fan-triangulation, empty faces, and material exception (lines 304-321)
+    mock_obj = MagicMock()
+    mock_mesh = MagicMock()
+    mock_obj.type = "MESH"
+    mock_obj.name = "MockQuad"
+    mock_obj.data = mock_mesh
+    mock_mesh.vertices = [MagicMock(co=[0, 0, 0]), MagicMock(co=[1, 0, 0]), MagicMock(co=[1, 1, 0]), MagicMock(co=[0, 1, 0])]
+    mock_mesh.loop_triangles = []
+    mock_p = MagicMock(vertices=[0, 1, 2, 3])
+    mock_mesh.polygons = [mock_p]
+    # Test material color exception handling (lines 320-321)
+    mock_mat = MagicMock()
+    type(mock_mat).diffuse_color = property(lambda self: (_ for _ in ()).throw(RuntimeError("Mat read error")))
+    mock_mesh.materials = [mock_mat]
+    mock_obj.matrix_world = np.eye(4)
+
+    fake_bpy = MagicMock()
+    fake_bpy.data.objects = [mock_obj]
+
+    with patch.dict(sys.modules, {"bpy": fake_bpy}):
+        res_mock = _load_blend_via_bpy(Path("dummy.blend"))
+        assert res_mock.name == "MockQuad"
+        assert len(res_mock.faces) == 2
+
+        # Empty polygons branch (line 313)
+        mock_mesh.polygons = []
+        res_empty_f = _load_blend_via_bpy(Path("dummy2.blend"))
+        assert len(res_empty_f.faces) == 0
+
+    # 5. get_blender_version subprocess exception (lines 119-121)
+    with patch("core.io.blender.has_bpy", return_value=False):
+        with patch("core.io.blender.find_blender_executable", return_value=Path("/mock/blender")):
+            with patch("subprocess.run", side_effect=Exception("Failed")):
+                assert get_blender_version() == "blender"
+
+    # 6. load_blend file not found (line 387)
+    with pytest.raises(FileNotFoundError):
+        load_blend(tmp_path / "does_not_exist_98765.blend")
+
+    # 7. find_blender_executable Windows search roots traversal (lines 70-79)
+    with patch.dict(os.environ, {"BLENDER_PATH": ""}, clear=False):
+        with patch("shutil.which", return_value=None):
+            with patch("sys.platform", "win32"):
+                mock_win_root = tmp_path / "fake_program_files"
+                mock_sub = mock_win_root / "Blender 4.2"
+                mock_sub.mkdir(parents=True)
+                (mock_sub / "blender.exe").touch()
+                with patch("pathlib.Path.is_dir", return_value=True):
+                    with patch("pathlib.Path.glob", return_value=[mock_sub / "blender.exe"]):
+                        found = find_blender_executable()
+                        assert found is not None
+
+
