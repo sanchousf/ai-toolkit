@@ -968,3 +968,103 @@ def test_cad_exporter_with_sdf_group():
     assert len(tm.faces) == len(grp.faces)
     assert len(tm.faces) != (len(b.faces) + len(s.faces))
 
+
+
+# ==============================================================================
+# Modeling Features, Manifold Conversions, and FeatureTree Coverage
+# ==============================================================================
+from unittest.mock import patch, MagicMock
+from core.modeling.sketch import Sketch2D
+from core.modeling.features import (
+    to_manifold,
+    exact_mesh_merge,
+    RevolveFeature,
+    ExtrudeFeature,
+    CutFeature,
+    AddFeature,
+    FeatureTree,
+)
+
+
+
+
+def test_features_full_coverage():
+    # 1. to_manifold with ObjectGroup having cached mesh
+    box = BoxModel(10, 10, 10)
+    grp = ObjectGroup("CachedGroup", [box])
+    grp._mesh_cached = True
+    grp._vertices = box.vertices
+    grp._faces = box.faces
+    m = to_manifold(grp)
+    assert not m.is_empty()
+
+    # to_manifold with empty ObjectGroup
+    empty_grp = ObjectGroup("EmptyGroup", [])
+    m_empty = to_manifold(empty_grp)
+    assert m_empty.is_empty()
+
+    # to_manifold with ObjectGroup having empty children
+    empty_child = CADPart(name="EmptyPart")
+    grp_empty_child = ObjectGroup("GrpEmpty", [empty_child])
+    assert to_manifold(grp_empty_child).is_empty()
+
+    # to_manifold with single child
+    grp_single = ObjectGroup("GrpSingle", [box])
+    m_single = to_manifold(grp_single)
+    assert not m_single.is_empty()
+
+    # to_manifold exception fallback
+    with patch("manifold3d.Mesh", side_effect=Exception("Manifold failed")):
+        m_fallback = to_manifold(box)
+        assert m_fallback.is_empty()
+
+    # to_manifold ObjectGroup batch_boolean fallback
+    with patch("manifold3d.Manifold.batch_boolean", side_effect=Exception("Batch failed")):
+        grp_multi = ObjectGroup("Multi", [BoxModel(5, 5, 5), BoxModel(10, 10, 10)])
+        m_multi = to_manifold(grp_multi)
+        assert not m_multi.is_empty()
+
+    # 2. RevolveFeature with current_body
+    s = Sketch2D()
+    s.circle(5.0)
+    rev_feat = RevolveFeature("Rev", sketch=s, axis="Y", angle_deg=180.0, sections=16)
+    base = BoxModel(20, 20, 20)
+    res = rev_feat.apply(base)
+    assert res is not None
+
+    # 3. CutFeature and AddFeature branches
+    cut_feat = CutFeature("Cut", tool=SphereModel(5.0), radius=5.0)
+    assert cut_feat.apply(None).name == "Cut"
+
+    # tool_factory and attribute setting
+    tool_mock = SphereModel(4.0)
+    cut_feat2 = CutFeature("Cut2", tool_factory=lambda: tool_mock, radius=4.0)
+    res_cut = cut_feat2.apply(base)
+    assert res_cut is not None
+
+    add_feat = AddFeature("Add", tool=SphereModel(3.0), radius=3.0)
+    assert add_feat.apply(None) is not None
+
+    add_feat2 = AddFeature("Add2", tool_factory=lambda: SphereModel(2.0), radius=2.0)
+    res_add = add_feat2.apply(base)
+    assert res_add is not None
+
+    # FeatureTree operations
+    tree = FeatureTree()
+    ext_feat = ExtrudeFeature("Ext", sketch=s, height=10.0)
+    tree.add(ext_feat)
+    tree.add(cut_feat)
+    assert len(tree) == 2
+    assert list(tree) == [ext_feat, cut_feat]
+    assert tree.get("ext") == ext_feat
+    assert tree.get("nonexistent") is None
+    assert tree.set_param("ext", "height", 15.0, rebuild=False) is True
+    assert tree.set_param("nonexistent", "height", 15.0) is False
+    assert len(tree.to_dict()) == 2
+    model = tree.evaluate()
+    assert model is not None
+
+
+# ==============================================================================
+# 4. core.modeling.remesh
+# ==============================================================================

@@ -555,3 +555,264 @@ class TestSaveCLIMerge:
         assert np.all(v[:, 2] >= 50.0) and np.all(v[:, 2] <= 60.0)
 
 
+
+
+# ==============================================================================
+# CollabBridge Extended State, Action Processing, and CLI Coverage
+# ==============================================================================
+
+
+
+def test_bridge_full_coverage(tmp_path):
+    port = 8798
+    bridge = CollabBridge(host="127.0.0.1", port=port)
+    mock_app = MagicMock(spec=[])
+    mock_scene = MagicMock(spec=[])
+    mock_scene.name = "TestScene"
+    mock_scene.get_model = MagicMock(return_value=BoxModel(10, 10, 10))
+    mock_scene.floor_zones = []
+    mock_app.active_scene = mock_scene
+    mock_app._last_valid_model = None
+    mock_rend = MagicMock(spec=[])
+    mock_cam = MagicMock(spec=[])
+    mock_cam.pos = [0, 0, 0]
+    mock_cam.pitch = 0.0
+    mock_cam.yaw = 0.0
+    mock_rend.camera = mock_cam
+    mock_scratch = MagicMock(spec=[])
+    mock_scratch.get_annotations_summary = MagicMock(return_value={"stroke_count": 0, "strokes": []})
+    mock_scratch.stroke_to_polyline = MagicMock(return_value=BoxModel(2, 2, 2))
+    mock_rend.scratchpad = mock_scratch
+    mock_rend.tool_mode = "select"
+    mock_gizmo = MagicMock(spec=[])
+    mock_gizmo.mode = MagicMock(value="translate")
+    mock_gizmo.space = MagicMock(value="world")
+    mock_gizmo.snap_enabled = False
+    mock_gizmo.snap_step_translate = 1.0
+    mock_gizmo.snap_step_rotate_deg = 15.0
+    mock_rend.gizmo = mock_gizmo
+    mock_grid = MagicMock(spec=[])
+    mock_grid.plane = MagicMock(value="xy")
+    mock_grid.grid_step = 10.0
+    mock_grid.elevation = 0.0
+    mock_grid.visible = True
+    mock_grid.snap_enabled = False
+    mock_rend.grid = mock_grid
+    mock_measure = MagicMock(spec=[])
+    mock_measure.measurements = []
+    mock_rend.measure_tool = mock_measure
+    mock_app.renderer = mock_rend
+    bridge.app = mock_app
+    bridge.start()
+    time.sleep(0.15)
+    try:
+        # tree command
+        mock_tree_res = {
+            "active_scene": "Test",
+            "tree": {
+                "name": "Root",
+                "type": "BoxModel",
+                "face_count": 12,
+                "dimensions_mm": [10, 10, 10],
+                "children": [],
+            },
+        }
+        with patch("urllib.request.urlopen") as mock_open:
+            mock_resp = MagicMock()
+            mock_resp.read.return_value = json.dumps(mock_tree_res).encode("utf-8")
+            mock_open.return_value.__enter__.return_value = mock_resp
+            bridge_main(["tree", "--port", str(port)])
+            bridge_main(["tree", "--port", str(port), "--json"])
+
+        # last-error command
+        mock_err_res = {
+            "last_error": {
+                "code": 101,
+                "title": "Fail",
+                "message": "Failed test",
+                "location": "test.py:1",
+                "hint": "Fix it",
+            }
+        }
+        with patch("urllib.request.urlopen") as mock_open:
+            mock_resp = MagicMock()
+            mock_resp.read.return_value = json.dumps(mock_err_res).encode("utf-8")
+            mock_open.return_value.__enter__.return_value = mock_resp
+            bridge_main(["last-error", "--port", str(port)])
+            bridge_main(["last-error", "--port", str(port), "--json"])
+
+        # last-error empty
+        with patch("urllib.request.urlopen") as mock_open:
+            mock_resp = MagicMock()
+            mock_resp.read.return_value = json.dumps({"last_error": None}).encode("utf-8")
+            mock_open.return_value.__enter__.return_value = mock_resp
+            bridge_main(["last-error", "--port", str(port)])
+
+        # validate command
+        with patch("core.bridge.bridge.send_command", return_value={"status": "ok", "valid": True}):
+            bridge_main(["validate", "scenes/test.py", "--port", str(port)])
+
+        # code command
+        with patch("urllib.request.urlopen") as mock_open:
+            mock_resp = MagicMock()
+            mock_resp.read.return_value = json.dumps({"name": "Test", "code": "model = BoxModel(10, 10, 10)"}).encode("utf-8")
+            mock_open.return_value.__enter__.return_value = mock_resp
+            bridge_main(["code", "--port", str(port)])
+            bridge_main(["code", "--port", str(port), "--json"])
+
+        # push-code command
+        with patch("core.bridge.bridge.send_command", return_value={"status": "queued"}):
+            bridge_main(["push-code", "model = BoxModel(5, 5, 5)", "my_part", "--port", str(port)])
+
+            # from file
+            code_file = tmp_path / "push_test.py"
+            code_file.write_text("model = CylinderModel(5, 10)")
+            bridge_main(["push-code", str(code_file), "cyl_part", "--port", str(port)])
+
+        # new-scene command
+        with patch("core.bridge.bridge.send_command", return_value={"status": "queued"}):
+            bridge_main(["new-scene", "My In Mem", "--port", str(port)])
+
+        # color command (set and query)
+        with patch("core.bridge.bridge.send_command", return_value={"status": "ok"}):
+            bridge_main(["color", "red", "0", "--port", str(port)])
+        with patch("urllib.request.urlopen") as mock_open:
+            mock_resp = MagicMock()
+            mock_resp.read.return_value = json.dumps({"active_color_name": "red", "active_stroke_color": [1, 0, 0, 1], "available_palette": {"red": [1, 0, 0, 1]}}).encode("utf-8")
+            mock_open.return_value.__enter__.return_value = mock_resp
+            bridge_main(["color", "--port", str(port)])
+            bridge_main(["color", "--port", str(port), "--json"])
+
+        # export in-memory command
+        with patch("core.bridge.bridge.send_command", return_value={"in_memory": True, "size_bytes": 100, "format": "stl", "ascii": True}):
+            bridge_main(["export", "-", "stl", "--port", str(port)])
+            bridge_main(["export", "-", "stl", "--port", str(port), "--json"])
+
+        # push-code from stdin
+        with patch("core.bridge.bridge.send_command", return_value={"status": "queued"}), \
+             patch("sys.stdin.read", return_value="model = BoxModel(1, 1, 1)"):
+            bridge_main(["push-code", "-", "stdin_part", "--port", str(port)])
+            bridge_main(["push-code", "--port", str(port)])
+
+        # scenes, selected, tweaks, get CLI commands
+        bridge_main(["scenes", "--port", str(port)])
+        bridge_main(["scenes", "--port", str(port), "--json"])
+        bridge_main(["selected", "--port", str(port)])
+        bridge_main(["selected", "--port", str(port), "--json"])
+        bridge_main(["tweaks", "--port", str(port)])
+        bridge_main(["get", "Box", "--port", str(port)])
+        bridge_main(["get", "Box", "--port", str(port), "--json"])
+
+        with patch("core.bridge.bridge.send_command", return_value={"status": "ok"}):
+            bridge_main(["select", "Box", "--port", str(port)])
+            bridge_main(["deselect", "--port", str(port)])
+            bridge_main(["reload", "--port", str(port)])
+            bridge_main(["camera", "reset", "--port", str(port)])
+            bridge_main(["drawings", "--port", str(port)])
+            bridge_main(["drawings", "clear", "--port", str(port)])
+            bridge_main(["measure", "clear", "--port", str(port)])
+            bridge_main(["measure", "--port", str(port)])
+            bridge_main(["tool", "select", "--port", str(port)])
+
+        # POST /scene/new with default code
+        res_new_def = send_command("scene/new", {"name": "DefaultScene"}, port=port)
+        assert res_new_def.get("status") == "queued"
+
+        # schema command with target
+        with patch("urllib.request.urlopen") as mock_open:
+            mock_resp = MagicMock()
+            mock_resp.read.return_value = json.dumps({"schema": "box"}).encode("utf-8")
+            mock_open.return_value.__enter__.return_value = mock_resp
+            bridge_main(["schema", "box", "--port", str(port)])
+
+        # Client URLError & generic Exception handling
+        with patch("core.bridge.bridge.send_command", side_effect=urllib.error.URLError("Refused")):
+            with pytest.raises(SystemExit) as exc_info:
+                bridge_main(["select", "Box", "--port", str(port)])
+            assert exc_info.value.code == 2
+
+        with patch("core.bridge.bridge.send_command", side_effect=RuntimeError("Generic")):
+            with pytest.raises(SystemExit) as exc_info:
+                bridge_main(["select", "Box", "--port", str(port)])
+            assert exc_info.value.code == 1
+
+        # Server POST endpoints
+        # 1. POST /export with in_memory
+        res_exp = send_command("export", {"in_memory": True, "format": "stl", "ascii": True}, port=port)
+        assert res_exp.get("status") == "success"
+
+        # 2. POST /scene/code missing code
+        res_nocode = send_command("scene/code", {}, port=port)
+        assert "error" in res_nocode
+
+        # 3. POST /object missing name
+        res_noname = send_command("object", {}, port=port)
+        assert "error" in res_noname
+
+        # 4. POST /action/validate with translate
+        res_val = send_command("action/validate", {"type": "translate", "name": "Box"}, port=port)
+        assert res_val.get("valid") is True
+        res_val_bad = send_command("action/validate", {"type": "translate", "name": "NonExistent"}, port=port)
+        assert res_val_bad.get("valid") is False
+
+        # 5. POST /unknown_endpoint
+        res_unk = send_command("unknown_endpoint_xyz", {}, port=port)
+        assert "error" in res_unk
+
+        # Internal bridge methods:
+        # refresh_scene_objects None and valid
+        bridge.refresh_scene_objects(None)
+        box = BoxModel(10, 10, 10)
+        box.name = "RootBox"
+        child_part = CADPart(name="ChildPart")
+        box.children = [child_part]
+        saved_app = bridge.app
+        bridge.app = None
+        bridge.state_file = tmp_path / "state.json"
+        bridge.refresh_scene_objects(box)
+        assert bridge.state_file.exists()
+        bridge.app = saved_app
+
+        # get_object_info on object with bounding_box but not get_vertices
+        mock_bbox_obj = MagicMock()
+        mock_bbox_obj.name = "BBoxOnly"
+        mock_bbox_obj.bounding_box = (np.array([0, 0, 0]), np.array([10, 10, 10]), np.array([10, 10, 10]))
+        del mock_bbox_obj.get_vertices
+        with patch.object(bridge, "_find_object_by_name", return_value=mock_bbox_obj):
+            info = bridge.get_object_info("BBoxOnly")
+            assert info is not None
+            assert info["size"] == [10.0, 10.0, 10.0]
+
+        # _find_object_by_name exact and substring
+        assert bridge._find_object_by_name(box, "ChildPart") == child_part
+        assert bridge._find_object_by_name(box, "child") == child_part
+        assert bridge._find_object_by_name(box, "nonexistent") is None
+        assert bridge._find_object_by_name(None, "child") is None
+
+        # process_pending_actions handlers
+        mock_scratch = MagicMock()
+        mock_scratch.stroke_to_polyline.return_value = BoxModel(2, 2, 2)
+        bridge.app.renderer.scratchpad = mock_scratch
+        bridge.queue_action({"type": "stroke_to_polyline", "stroke_index": 0})
+        bridge.queue_action({"type": "set_exploded_ratio", "ratio": 0.5})
+        bridge.queue_action({"type": "auto_orient", "bed_spec": "bambu"})
+        bridge.queue_action({"type": "export_cad", "file_path": str(tmp_path / "out.stl"), "format": "stl"})
+        bridge.queue_action({"type": "broken_action", "invalid": 123})
+        # load_scene_code without register_in_memory_scene on app
+        if hasattr(bridge.app, "register_in_memory_scene"):
+            delattr(bridge.app, "register_in_memory_scene")
+        bridge.app.scene_entries = {}
+        bridge.app.scene_names = []
+        bridge.queue_action({"type": "load_scene_code", "code": "class S:\n    name='test'", "name": "custom_in_mem"})
+        # load_scene_code exception
+        bridge.queue_action({"type": "load_scene_code", "code": "def bad()", "name": "bad"})
+        executed = bridge.process_pending_actions()
+        assert len(executed) >= 4
+
+    finally:
+        bridge.stop()
+
+
+# ==============================================================================
+# 9. core.modeling.remesh_custom
+# ==============================================================================

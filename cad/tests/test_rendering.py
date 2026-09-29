@@ -623,3 +623,74 @@ def test_preview_renderer_features():
         assert mock_dpg["draw_text"].call_count > 0
         assert mock_dpg["draw_rectangle"].call_count > 0
 
+
+
+# ==============================================================================
+# Preview Renderer and OpenGL Fallback Coverage
+# ==============================================================================
+from core.rendering.preview import PreviewRenderer
+from core.rendering.camera import FlyingCamera
+
+
+
+
+def test_preview_renderer_full_coverage():
+    with patch("core.rendering.preview.dpg") as mock_dpg:
+        mock_dpg.does_item_exist.return_value = True
+        mock_dpg.get_item_rect_size.return_value = (400, 300)
+        mock_dpg.get_item_pos.return_value = (0, 0)
+        mock_dpg.get_mouse_pos.return_value = (200, 150)
+        mock_dpg.is_mouse_button_down.return_value = False
+        mock_dpg.is_key_down.return_value = False
+        # 1. draw_axes_labels
+        cam = FlyingCamera(eye=np.array([0, -100, 50], dtype=np.float32), target=np.array([0, 0, 0], dtype=np.float32))
+        renderer = PreviewRenderer(width=400, height=300, camera=cam)
+        renderer.scratchpad = MagicMock()
+        renderer.grid = MagicMock()
+        renderer.measure_tool = MagicMock()
+        renderer.gizmo = MagicMock()
+        renderer.draw_axes_labels(0.0, 0.0, length=30.0)
+
+        # 2. draw_bounding_box edge cases
+        box = BoxModel(10, 10, 10)
+        renderer.draw_bounding_box(0.0, 0.0, None)
+
+        # Empty/NaN bounding box
+        mock_bad_bbox = MagicMock()
+        mock_bad_bbox.bounding_box = (np.array([np.nan, 0, 0]), np.array([0, 0, 0]), np.array([0, 0, 0]))
+        renderer.draw_bounding_box(0.0, 0.0, mock_bad_bbox)
+
+        mock_zero_bbox = MagicMock()
+        mock_zero_bbox.bounding_box = (np.array([0, 0, 0]), np.array([0, 0, 0]), np.array([0, 0, 0]))
+        renderer.draw_bounding_box(0.0, 0.0, mock_zero_bbox)
+
+        # Normal bounding box
+        renderer.draw_bounding_box(0.0, 0.0, box)
+
+        # 3. Hardware OpenGL rendering branch in update_and_render (lines 988-1019)
+        renderer.use_opengl = True
+        mock_gl = MagicMock()
+        mock_pixels = np.zeros((renderer.width * renderer.height * 4,), dtype=np.uint8)
+        mock_gl.render.return_value = mock_pixels
+        renderer.gl_renderer = mock_gl
+        renderer.show_axes = True
+        renderer.mark_dirty()
+        renderer.update_and_render(box)
+        assert mock_gl.render.called
+
+        # When gl render returns None or invalid size -> falls back to CPU
+        renderer.mark_dirty()
+        mock_gl.render.return_value = None
+        renderer.update_and_render(box)
+
+        # When set_value raises exception -> falls back to CPU
+        renderer.mark_dirty()
+        mock_gl.render.return_value = mock_pixels
+        mock_dpg.set_value.side_effect = RuntimeError("DPG texture failed")
+        renderer.update_and_render(box)
+        mock_dpg.set_value.side_effect = None
+
+
+# ==============================================================================
+# 8. core.bridge.bridge
+# ==============================================================================
