@@ -11,9 +11,9 @@ import math
 import numpy as np
 
 try:
-    from ..common.constants import DEFAULT_GRADIENT_EPS
+    from ..common.constants import DEFAULT_GRADIENT_EPS, DEFAULT_CAD_COLOR
 except ImportError:
-    from core.common.constants import DEFAULT_GRADIENT_EPS
+    from core.common.constants import DEFAULT_GRADIENT_EPS, DEFAULT_CAD_COLOR
 
 
 from .transform import (
@@ -52,7 +52,7 @@ class MeshObject(ABC):
         user_data: Any = None,
     ):
         self.name: str = name
-        self.color: Tuple[int, int, int, int] = color
+        self._color: Any = color if color is not None else DEFAULT_CAD_COLOR
         self._position: np.ndarray = np.array([0.0, 0.0, 0.0], dtype=np.float32)
         self._rotation: np.ndarray = np.eye(3, dtype=np.float32)
         self._scale: np.ndarray = np.array([1.0, 1.0, 1.0], dtype=np.float32)
@@ -78,6 +78,17 @@ class MeshObject(ABC):
         if len(self._faces) > 0 and len(self._vertices) > 0:
             self._mesh_cached = True
             self.recompute_normals()
+
+    # ---------------- Color Property ----------------
+
+    @property
+    def color(self) -> Any:
+        """Object diffuse color tuple (R, G, B, A). Defaults to CAD silver/steel if unspecified."""
+        return getattr(self, "_color", None) or DEFAULT_CAD_COLOR
+
+    @color.setter
+    def color(self, val: Any) -> None:
+        self._color = val if val is not None else DEFAULT_CAD_COLOR
 
     # ---------------- User Data Property ----------------
 

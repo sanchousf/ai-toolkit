@@ -1010,7 +1010,10 @@ class InMemScene(CadScene):
         """Callback when an object or group is clicked in the scene hierarchy tree."""
         if user_data is not None:
             if hasattr(self.renderer, "select_by_object"):
-                self.renderer.select_by_object(user_data)
+                try:
+                    self.renderer.select_by_object(user_data)
+                except Exception as e:
+                    print(f"[WARN] Failed to select object from scene tree: {e}")
             self._sync_scene_tree_selection(user_data)
 
     def _on_filter_scene_objects_changed(self, sender: Any, app_data: Any, user_data: Any) -> None:

@@ -21,7 +21,20 @@ from .measure import MeasurementTool, Measurement
 try:
     from ..geometry.object import MeshObject, ObjectGroup
     from ..scratchpad.scratchpad import SceneScratchpad
-    from ..common.constants import GEOMETRIC_TOLERANCE
+    from ..common.constants import (
+        GEOMETRIC_TOLERANCE,
+        DEFAULT_BUILD_PLATE_SIZE,
+        DEFAULT_GRID_STEP,
+        DEFAULT_GRID_DIVISIONS,
+        DEFAULT_AXES_LENGTH,
+        ADAPTIVE_GRID_DISTANCE_THRESHOLD,
+        ADAPTIVE_GRID_SCALE_FACTOR,
+        ADAPTIVE_AXES_SCALE_FACTOR,
+        MIN_ADAPTIVE_GRID_SIZE,
+        MIN_ADAPTIVE_AXES_LENGTH,
+        DEFAULT_CAD_COLOR,
+        VIEWPORT_BG_COLOR,
+    )
     from ..spatial.raycast import (
         ray_triangles_intersection,
         ray_aabb_intersection,
@@ -33,7 +46,20 @@ try:
 except ImportError:
     from core.geometry.object import MeshObject, ObjectGroup
     from core.scratchpad.scratchpad import SceneScratchpad
-    from core.common.constants import GEOMETRIC_TOLERANCE
+    from core.common.constants import (
+        GEOMETRIC_TOLERANCE,
+        DEFAULT_BUILD_PLATE_SIZE,
+        DEFAULT_GRID_STEP,
+        DEFAULT_GRID_DIVISIONS,
+        DEFAULT_AXES_LENGTH,
+        ADAPTIVE_GRID_DISTANCE_THRESHOLD,
+        ADAPTIVE_GRID_SCALE_FACTOR,
+        ADAPTIVE_AXES_SCALE_FACTOR,
+        MIN_ADAPTIVE_GRID_SIZE,
+        MIN_ADAPTIVE_AXES_LENGTH,
+        DEFAULT_CAD_COLOR,
+        VIEWPORT_BG_COLOR,
+    )
     from core.spatial.raycast import (
         ray_triangles_intersection,
         ray_aabb_intersection,
@@ -80,6 +106,35 @@ def find_object_parent_transform(
             if res is not None:
                 return res
     return None
+
+
+def _safe_color_tuple(c: Optional[Any], default: Tuple[int, int, int, int] = DEFAULT_CAD_COLOR) -> Tuple[int, int, int, int]:
+    """Safely convert any color representation to integer (R, G, B, A) 0..255 tuple."""
+    if c is None:
+        return default
+    try:
+        vals = [float(x) for x in c]
+        is_float_norm = max(vals) <= 1.0 and any(x > 0.0 for x in vals)
+        alpha = 1.0 if is_float_norm else 255.0
+
+        match vals:
+            case [l]:
+                vals = [l, l, l, alpha]
+            case [l, a]:
+                vals = [l, l, l, a]
+            case [r, g, b]:
+                vals = [r, g, b, alpha]
+            case [r, g, b, a, *_]:
+                vals = [r, g, b, a]
+            case _:
+                return default
+
+        if is_float_norm:
+            vals = [x * 255.0 for x in vals]
+
+        return tuple(int(np.clip(x, 0, 255)) for x in vals)
+    except Exception:
+        return default
 
 
 class PreviewRenderer:
@@ -281,10 +336,20 @@ class PreviewRenderer:
                     parent=self.texture_registry_tag
                 )
 
-    def draw_grid(self, origin_x: float, origin_y: float, size: float = 220.0, step: float = 20.0) -> None:
+    def draw_grid(
+        self,
+        origin_x: float,
+        origin_y: float,
+        size: float = DEFAULT_BUILD_PLATE_SIZE,
+        step: float = DEFAULT_GRID_STEP,
+    ) -> None:
         """
         Draw ground plane build plate grid at Z=0 for CPU fallback (typical 220x220mm 3D printer bed).
         """
+        if size == DEFAULT_BUILD_PLATE_SIZE and self.camera.distance < ADAPTIVE_GRID_DISTANCE_THRESHOLD:
+            size = max(MIN_ADAPTIVE_GRID_SIZE, float(self.camera.distance * ADAPTIVE_GRID_SCALE_FACTOR))
+            step = size / DEFAULT_GRID_DIVISIONS
+
         grid_lines = []
         half = size / 2.0
 
@@ -309,10 +374,12 @@ class PreviewRenderer:
                 thickness = 1.5 if col == center_color else 1.0
                 dpg.draw_line(p1, p2, color=col, thickness=thickness, parent=self.drawlist_tag)
 
-    def draw_axes(self, origin_x: float, origin_y: float, length: float = 35.0) -> None:
+    def draw_axes(self, origin_x: float, origin_y: float, length: float = DEFAULT_AXES_LENGTH) -> None:
         """
         Draw RGB coordinate axes at (0,0,0) for CPU fallback: +X (Red), +Y (Green), +Z (Blue).
         """
+        if length == DEFAULT_AXES_LENGTH and self.camera.distance < ADAPTIVE_GRID_DISTANCE_THRESHOLD:
+            length = max(MIN_ADAPTIVE_AXES_LENGTH, float(self.camera.distance * ADAPTIVE_AXES_SCALE_FACTOR))
         origin = np.array([0.0, 0.0, 0.0], dtype=np.float32)
         axis_x = np.array([length, 0.0, 0.0], dtype=np.float32)
         axis_y = np.array([0.0, length, 0.0], dtype=np.float32)
@@ -488,7 +555,7 @@ class PreviewRenderer:
             base_b = face_cols[:, 2]
             base_a = face_cols[:, 3]
         else:
-            mr, mg, mb, ma = model.color
+            mr, mg, mb, ma = _safe_color_tuple(getattr(model, "color", None))
             n_sorted = len(sort_order)
             base_r = np.full(n_sorted, mr, dtype=np.float32)
             base_g = np.full(n_sorted, mg, dtype=np.float32)
@@ -628,7 +695,7 @@ class PreviewRenderer:
             "size": [float(s) for s in size_p],
             "min_xyz": [float(m) for m in min_p],
             "max_xyz": [float(m) for m in max_p],
-            "color": tuple(int(c) for c in closest_obj.color),
+            "color": _safe_color_tuple(getattr(closest_obj, "color", None)),
             "face_count": int(closest_obj.face_count),
             "vertex_count": int(closest_obj.vertex_count),
             "user_data": getattr(closest_obj, "user_data", None),
@@ -694,7 +761,7 @@ class PreviewRenderer:
                     "size": [float(s) for s in size_p],
                     "min_xyz": [float(m) for m in min_p],
                     "max_xyz": [float(m) for m in max_p],
-                    "color": tuple(int(c) for c in child.color),
+                    "color": _safe_color_tuple(getattr(child, "color", None)),
                     "face_count": int(child.face_count),
                     "vertex_count": int(child.vertex_count),
                     "user_data": getattr(child, "user_data", None),
@@ -729,7 +796,7 @@ class PreviewRenderer:
             "size": [float(s) for s in size_p],
             "min_xyz": [float(m) for m in min_p],
             "max_xyz": [float(m) for m in max_p],
-            "color": tuple(int(c) for c in target_obj.color),
+            "color": _safe_color_tuple(getattr(target_obj, "color", None)),
             "face_count": int(target_obj.face_count),
             "vertex_count": int(target_obj.vertex_count),
             "user_data": getattr(target_obj, "user_data", None),
@@ -915,8 +982,8 @@ class PreviewRenderer:
         dpg.draw_rectangle(
             (origin_x, origin_y),
             (origin_x + self.width, origin_y + self.height),
-            color=(22, 25, 32, 255),
-            fill=(22, 25, 32, 255),
+            color=VIEWPORT_BG_COLOR,
+            fill=VIEWPORT_BG_COLOR,
             parent=self.drawlist_tag
         )
 

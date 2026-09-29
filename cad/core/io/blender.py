@@ -16,9 +16,11 @@ import numpy as np
 try:
     from ..geometry.object import MeshObject, ObjectGroup, CADPart
     from ..common.errors import CADExportError, CADDomainError
+    from ..common.constants import DEFAULT_CAD_COLOR
 except ImportError:
     from core.geometry.object import MeshObject, ObjectGroup, CADPart
     from core.common.errors import CADDomainError, CADDomainError as CADExportError
+    from core.common.constants import DEFAULT_CAD_COLOR
 
 
 def has_bpy() -> bool:
@@ -273,6 +275,19 @@ def export_blend_to_bytes(
 # Load from .blend
 # =============================================================================
 
+# Default color palette for loaded Blender meshes lacking custom materials
+DEFAULT_BLEND_PALETTE = [
+    DEFAULT_CAD_COLOR,      # Slate / Steel
+    (80, 140, 220, 255),   # Cerulean Blue
+    (230, 140, 60, 255),   # Warm Orange
+    (70, 190, 140, 255),   # Emerald / Mint
+    (210, 80, 90, 255),    # Coral Red
+    (160, 110, 210, 255),  # Violet
+    (220, 190, 70, 255),   # Gold / Amber
+    (120, 170, 190, 255),  # Teal
+]
+
+
 def _load_blend_via_bpy(file_path: Path) -> Union[MeshObject, ObjectGroup]:
     """Load mesh objects from .blend using in-process bpy."""
     import bpy
@@ -319,6 +334,17 @@ def _load_blend_via_bpy(file_path: Path) -> Union[MeshObject, ObjectGroup]:
                 col = list(m.materials[0].diffuse_color)
             except Exception:
                 pass
+
+        if col is not None:
+            try:
+                if all(0.0 <= float(c) <= 1.0 for c in col):
+                    col = tuple(int(float(c) * 255) for c in col)
+                if len(col) == 3:
+                    col = (col[0], col[1], col[2], 255)
+            except Exception:
+                col = DEFAULT_BLEND_PALETTE[len(loaded_meshes) % len(DEFAULT_BLEND_PALETTE)]
+        else:
+            col = DEFAULT_BLEND_PALETTE[len(loaded_meshes) % len(DEFAULT_BLEND_PALETTE)]
 
         mo = MeshObject(
             name=obj.name,
