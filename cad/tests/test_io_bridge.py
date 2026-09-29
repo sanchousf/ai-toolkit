@@ -382,6 +382,20 @@ class TestCollabBridge:
             assert send_command("analysis/auto_orient", {"bed_spec": "bambu"}, port=port)["status"] == "queued"
             assert send_command("export", {"file_path": str(tmp_path / "test.stl")}, port=port)["status"] == "queued"
             assert send_command("get_object", {"name": "ActiveBox"}, port=port)["status"] == "ok"
+            assert send_command("visibility", {"name": "ActiveBox", "visible": False}, port=port)["status"] == "queued"
+            assert send_command("show", {"name": "ActiveBox"}, port=port)["status"] == "queued"
+            assert send_command("hide", {"name": "ActiveBox"}, port=port)["status"] == "queued"
+
+            # Missing name on /visibility -> 400
+            req_vis_bad = urllib.request.Request(
+                f"http://127.0.0.1:{port}/visibility",
+                data=b"{}",
+                headers={"Content-Type": "application/json"},
+                method="POST"
+            )
+            with pytest.raises(urllib.error.HTTPError) as exc_info:
+                urllib.request.urlopen(req_vis_bad)
+            assert exc_info.value.code == 400
 
             # 7. Action Queue Processing
             assert bridge._action_queue.qsize() >= 10
@@ -1264,5 +1278,197 @@ def test_blender_load_hierarchy_collections_and_parents(tmp_path: Path):
         sword_part_names = [p.name for p in sword_hp.children]
         assert "Sword_Blade" in sword_part_names
         assert "Sword_Handle0" in sword_part_names
+
+        dimetions = next(c for c in katana_model.children if c.name == "Dimetions")
+        assert dimetions.visible is False
+        assert dimetions.is_visible is False
+        assert highpoly.visible is True
+        assert highpoly.is_visible is True
+
+
+def test_blender_load_visibility(tmp_path: Path):
+    """Verify that Blender object and collection visibility flags are accurately loaded."""
+    if not has_bpy():
+        pytest.skip("bpy is not available")
+
+    import bpy
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+
+    # 1. Create a visible collection and a hidden collection
+    vis_col = bpy.data.collections.new("VisibleCol")
+    bpy.context.scene.collection.children.link(vis_col)
+
+    hidden_col = bpy.data.collections.new("HiddenCol")
+    bpy.context.scene.collection.children.link(hidden_col)
+    hidden_col.hide_viewport = True
+
+    # 2. Add a visible mesh in vis_col
+    m1_data = bpy.data.meshes.new("VisMesh")
+    m1_data.from_pydata([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [], [(0, 1, 2)])
+    m1_data.update()
+    m1 = bpy.data.objects.new("VisMeshObj", m1_data)
+    vis_col.objects.link(m1)
+
+    # 3. Add a hidden mesh in vis_col (object-level hidden)
+    m2_data = bpy.data.meshes.new("HiddenMesh")
+    m2_data.from_pydata([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [], [(0, 1, 2)])
+    m2_data.update()
+    m2 = bpy.data.objects.new("HiddenMeshObj", m2_data)
+    m2.hide_viewport = True
+    vis_col.objects.link(m2)
+
+    # 4. Add a mesh in hidden_col
+    m3_data = bpy.data.meshes.new("InHiddenColMesh")
+    m3_data.from_pydata([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [], [(0, 1, 2)])
+    m3_data.update()
+    m3 = bpy.data.objects.new("InHiddenColObj", m3_data)
+    hidden_col.objects.link(m3)
+
+    blend_file = tmp_path / "vis_test.blend"
+    bpy.ops.wm.save_mainfile(filepath=str(blend_file))
+
+    loaded = load_blend(blend_file)
+    assert isinstance(loaded, ObjectGroup)
+
+    # Check collections
+    col_names = {c.name: c for c in loaded.children}
+    assert "VisibleCol" in col_names
+    assert "HiddenCol" in col_names
+
+    vis_grp = col_names["VisibleCol"]
+    assert vis_grp.visible is True
+    assert vis_grp.is_visible is True
+
+    hidden_grp = col_names["HiddenCol"]
+    assert hidden_grp.visible is False
+    assert hidden_grp.is_visible is False
+
+    # Check meshes inside VisibleCol
+    vis_obj_map = {c.name: c for c in vis_grp.children}
+    assert vis_obj_map["VisMeshObj"].visible is True
+    assert vis_obj_map["VisMeshObj"].is_visible is True
+    assert vis_obj_map["HiddenMeshObj"].visible is False
+    assert vis_obj_map["HiddenMeshObj"].is_visible is False
+
+    # Check mesh inside HiddenCol: mesh itself might have visible=True, but is_visible is False due to parent
+    in_hidden = hidden_grp.children[0]
+    assert in_hidden.is_visible is False
+
+
+def test_object_visibility_geometry_and_hierarchy():
+    """Verify geometry, counts, bounds, and raycasting behavior when objects or groups are hidden."""
+    from core.spatial.raycast import collect_leaf_mesh_objects, raycast_scene_geometry
+
+    box1 = BoxModel(length=10.0, width=10.0, height=10.0)
+    box1.name = "Box1"
+    box2 = BoxModel(length=20.0, width=20.0, height=20.0)
+    box2.name = "Box2"
+    grp = ObjectGroup("TestGroup", objects=[box1, box2])
+
+    assert box1.visible is True
+    assert box1.is_visible is True
+    assert box2.visible is True
+    assert grp.visible is True
+    assert grp.is_visible is True
+
+    init_vcount = grp.vertex_count
+    init_fcount = grp.face_count
+    assert init_vcount == box1.vertex_count + box2.vertex_count
+    assert init_fcount == box1.face_count + box2.face_count
+
+    # Hide box1
+    box1.visible = False
+    assert box1.visible is False
+    assert box1.is_visible is False
+    assert len(box1.get_vertices()) == 0
+    assert len(box1.get_faces()) == 0
+    assert len(box1.get_normals()) == 0
+    assert len(box1.get_vertex_normals()) == 0
+
+    # Group geometry should now only include box2
+    assert grp.vertex_count == box2.vertex_count
+    assert grp.face_count == box2.face_count
+    assert len(grp.get_vertices()) == len(box2.get_vertices())
+    assert len(grp.get_faces()) == len(box2.get_faces())
+
+    # Raycast leaves should only contain box2
+    leaves = collect_leaf_mesh_objects(grp)
+    assert len(leaves) == 1
+    assert leaves[0][0].name == "Box2"
+
+    # Hide whole group
+    grp.visible = False
+    assert grp.visible is False
+    assert box2.is_visible is False
+    assert len(grp.get_vertices()) == 0
+    assert len(grp.get_faces()) == 0
+    bmin, bmax, bsize = grp.bounding_box
+    np.testing.assert_allclose(bsize, [0, 0, 0])
+    assert grp.surface_area == 0.0
+    assert grp.volume == 0.0
+
+    leaves_all_hidden = collect_leaf_mesh_objects(grp)
+    assert len(leaves_all_hidden) == 0
+
+    # Restore group
+    grp.visible = True
+    box1.visible = True
+    assert grp.vertex_count == init_vcount
+    assert len(collect_leaf_mesh_objects(grp)) == 2
+
+
+def test_bridge_visibility_endpoints_and_actions():
+    """Verify CollabBridge visibility REST endpoints, actions, and state reflection."""
+    from unittest.mock import MagicMock
+
+    app_mock = MagicMock()
+    box1 = BoxModel(10, 10, 10)
+    box1.name = "PartA"
+    box2 = BoxModel(10, 10, 10)
+    box2.name = "PartB"
+    model = ObjectGroup("Root", objects=[box1, box2])
+
+    app_mock.active_scene.get_model.return_value = model
+    bridge = CollabBridge(host="127.0.0.1", port=0, app=app_mock)
+
+    # 1. Test state snapshot reflection of visibility
+    bridge.refresh_scene_objects(model)
+    snap = bridge.get_snapshot()
+    objs = snap["scene_objects"]
+    assert len(objs) == 3  # Root, PartA, PartB
+    assert objs[1]["name"] == "PartA"
+    assert objs[1]["visible"] is True
+    assert objs[1]["is_visible"] is True
+
+    # 2. Test get_object_info includes visibility
+    info = bridge.get_object_info("PartA")
+    assert info is not None
+    assert info["visible"] is True
+    assert info["is_visible"] is True
+
+    # 3. Test bridge actions queue
+    bridge.queue_action({"type": "set_visibility", "name": "PartA", "visible": False})
+    bridge.process_pending_actions()
+    assert box1.visible is False
+
+    info_after = bridge.get_object_info("PartA")
+    assert info_after["visible"] is False
+
+    bridge.queue_action({"type": "show_object", "name": "PartA"})
+    bridge.process_pending_actions()
+    assert box1.visible is True
+
+    bridge.queue_action({"type": "hide_object", "name": "PartA"})
+    bridge.process_pending_actions()
+    assert box1.visible is False
+
+    # 4. Test app with _toggle_object_visibility helper
+    app_mock._toggle_object_visibility = MagicMock()
+    bridge.queue_action({"type": "set_visibility", "name": "PartB", "visible": False})
+    bridge.process_pending_actions()
+    app_mock._toggle_object_visibility.assert_called_once_with(box2, visible=False)
+
+    bridge.stop()
+
 
 

@@ -677,6 +677,8 @@ class InMemScene(CadScene):
                 dpg.set_value("prop_obj_color", str(info.get("color", "")))
             if dpg.does_item_exist("prop_obj_tris"):
                 dpg.set_value("prop_obj_tris", f"{info.get('face_count', 0)} faces ({info.get('vertex_count', 0)} verts)")
+            if dpg.does_item_exist("prop_obj_visible"):
+                dpg.set_value("prop_obj_visible", bool(getattr(obj, "visible", True)))
             if dpg.does_item_exist("prop_obj_userdata"):
                 ud = info.get("user_data", None)
                 if isinstance(ud, dict):
@@ -897,9 +899,10 @@ class InMemScene(CadScene):
                 else:
                     default_open = self._tree_node_open_states.get(node_id, True)
 
+                vis_indicator = "" if getattr(node, "visible", True) else " [Hidden]"
                 try:
                     tree_node = dpg.add_tree_node(
-                        label=f"{icon} {raw_name} [{len(children)}]",
+                        label=f"{icon} {raw_name} [{len(children)}]{vis_indicator}",
                         parent=parent_ui_tag,
                         default_open=default_open
                     )
@@ -910,14 +913,22 @@ class InMemScene(CadScene):
                     self._scene_tree_nodes[node_id] = tree_node
                     self._tree_node_open_states[node_id] = default_open
 
-                    # Selectable for selecting the group itself
+                    # Selectable and visibility toggle for the group itself
                     try:
-                        sel_item = dpg.add_selectable(
-                            label=f"  ↳ Select Group ({raw_name})",
-                            parent=tree_node,
-                            user_data=node,
-                            callback=self._on_scene_tree_item_clicked
-                        )
+                        with dpg.group(horizontal=True, parent=tree_node):
+                            is_vis = getattr(node, "visible", True)
+                            vis_lbl = "👁" if is_vis else "🚫"
+                            dpg.add_button(
+                                label=vis_lbl,
+                                user_data=node,
+                                callback=self._on_toggle_node_visibility,
+                                width=24,
+                            )
+                            sel_item = dpg.add_selectable(
+                                label=f"↳ Select Group ({raw_name})",
+                                user_data=node,
+                                callback=self._on_scene_tree_item_clicked
+                            )
                         self._scene_tree_items[node_id] = sel_item
                     except Exception:
                         pass
@@ -933,12 +944,20 @@ class InMemScene(CadScene):
                         _render_node(child, parent_ui_tag)
             else:
                 try:
-                    sel_item = dpg.add_selectable(
-                        label=f"{icon} {raw_name} ({cls_name})",
-                        parent=parent_ui_tag,
-                        user_data=node,
-                        callback=self._on_scene_tree_item_clicked
-                    )
+                    with dpg.group(horizontal=True, parent=parent_ui_tag):
+                        is_vis = getattr(node, "visible", True)
+                        vis_lbl = "👁" if is_vis else "🚫"
+                        dpg.add_button(
+                            label=vis_lbl,
+                            user_data=node,
+                            callback=self._on_toggle_node_visibility,
+                            width=24,
+                        )
+                        sel_item = dpg.add_selectable(
+                            label=f"{icon} {raw_name} ({cls_name})",
+                            user_data=node,
+                            callback=self._on_scene_tree_item_clicked
+                        )
                     self._scene_tree_items[node_id] = sel_item
                 except Exception:
                     pass
@@ -1016,6 +1035,47 @@ class InMemScene(CadScene):
                     print(f"[WARN] Failed to select object from scene tree: {e}")
             self._sync_scene_tree_selection(user_data)
 
+    def _on_toggle_node_visibility(self, sender: Any, app_data: Any, user_data: Any) -> None:
+        """Callback when the visibility toggle button (👁/🚫) is clicked in the Scene Objects tree."""
+        if user_data is None:
+            return
+        self._toggle_object_visibility(user_data)
+
+    def _on_prop_visible_changed(self, sender: Any, app_data: bool, user_data: Any = None) -> None:
+        """Checkbox callback from Selected Object Property Panel."""
+        obj = self.renderer.selected_object
+        if obj is None:
+            return
+        self._toggle_object_visibility(obj, bool(app_data))
+
+    def _toggle_object_visibility(self, obj: Any, visible: Optional[bool] = None) -> None:
+        """Toggle or set visibility of a scene graph object or group and update renderer and UI."""
+        if obj is None:
+            return
+        new_vis = not getattr(obj, "visible", True) if visible is None else bool(visible)
+        obj.visible = new_vis
+
+        if hasattr(self.renderer, "mark_dirty"):
+            self.renderer.mark_dirty(reload_geometry=True)
+
+        if hasattr(self.active_scene, "_cached_model"):
+            self.active_scene._cached_model = None
+
+        self.on_model_modified()
+
+        if dpg.does_item_exist("prop_obj_visible") and getattr(self.renderer, "selected_object", None) is obj:
+            dpg.set_value("prop_obj_visible", new_vis)
+
+        model = self.get_model_safe()
+        self.rebuild_scene_objects_tree(model)
+        self.update_stats_ui()
+
+        obj_name = getattr(obj, "name", "Object")
+        status_txt = "visible" if new_vis else "hidden"
+        self.status_message = f"Set '{obj_name}' to {status_txt}."
+        if dpg.does_item_exist("text_status"):
+            dpg.set_value("text_status", self.status_message)
+
     def _on_filter_scene_objects_changed(self, sender: Any, app_data: Any, user_data: Any) -> None:
         """Filter the scene hierarchy tree when the user types in the search box."""
         self._filter_scene_query = app_data if app_data is not None else ""
@@ -1074,6 +1134,8 @@ class InMemScene(CadScene):
                 dpg.set_value("prop_obj_color", str(obj.color))
             if dpg.does_item_exist("prop_obj_tris"):
                 dpg.set_value("prop_obj_tris", f"{obj.face_count} faces ({obj.vertex_count} verts)")
+            if dpg.does_item_exist("prop_obj_visible"):
+                dpg.set_value("prop_obj_visible", bool(getattr(obj, "visible", True)))
 
     def _build_dynamic_properties_ui(self, obj: Optional[MeshObject]) -> None:
         """Dynamically inspect and construct editable widgets for all properties of the selected object."""
@@ -2018,6 +2080,9 @@ class InMemScene(CadScene):
                             with dpg.group(horizontal=True):
                                 dpg.add_text("Mesh:", color=(150, 160, 180, 255))
                                 dpg.add_text("", tag="prop_obj_tris", color=(200, 200, 200, 255))
+                            with dpg.group(horizontal=True):
+                                dpg.add_text("Visibility:", color=(150, 160, 180, 255))
+                                dpg.add_checkbox(label="Visible", tag="prop_obj_visible", default_value=True, callback=self._on_prop_visible_changed)
 
                             dpg.add_text("User Data / Metadata:", color=(150, 160, 180, 255))
                             dpg.add_text("", tag="prop_obj_userdata", wrap=360, color=(240, 240, 160, 255))

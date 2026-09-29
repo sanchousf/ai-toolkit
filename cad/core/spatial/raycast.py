@@ -156,7 +156,7 @@ def collect_leaf_mesh_objects(
         from core.geometry.transform import combine_transforms
     results = []
 
-    if node is None:
+    if node is None or not getattr(node, "visible", True):
         return results
 
     has_children = isinstance(node, ObjectGroup) or (

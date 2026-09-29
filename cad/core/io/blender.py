@@ -300,6 +300,53 @@ def _load_blend_via_bpy(file_path: Path) -> Union[MeshObject, ObjectGroup]:
     palette_counter = [0]
     visited_objects: set[str] = set()
 
+    def _is_mock(val: Any) -> bool:
+        return getattr(type(val), "__name__", "") in ("MagicMock", "Mock") or "mock" in getattr(type(val), "__module__", "")
+
+    view_layer = getattr(bpy.context, "view_layer", None)
+    col_vis_map: Dict[str, bool] = {}
+
+    def _traverse_lc(lc: Any, parent_vis: bool = True) -> None:
+        if lc is None or _is_mock(lc):
+            return
+        exclude = bool(getattr(lc, "exclude", False))
+        hide_vp = bool(getattr(lc, "hide_viewport", False))
+        col = getattr(lc, "collection", None)
+        col_hide_vp = bool(getattr(col, "hide_viewport", False)) if col and not _is_mock(col) else False
+
+        is_vis = parent_vis and (not exclude) and (not hide_vp) and (not col_hide_vp)
+        col_name = getattr(col, "name", getattr(lc, "name", ""))
+        if col_name:
+            col_vis_map[col_name] = is_vis
+
+        for child in getattr(lc, "children", []):
+            _traverse_lc(child, is_vis)
+
+    if view_layer and not _is_mock(view_layer):
+        root_lc = getattr(view_layer, "layer_collection", None)
+        if root_lc and not _is_mock(root_lc):
+            _traverse_lc(root_lc, True)
+
+    def _is_collection_visible(col: Any) -> bool:
+        if col is None or _is_mock(col):
+            return True
+        if col.name in col_vis_map:
+            return col_vis_map[col.name]
+        return not bool(getattr(col, "hide_viewport", False))
+
+    def _is_object_visible(obj: Any) -> bool:
+        if obj is None or _is_mock(obj):
+            return True
+        try:
+            if hasattr(obj, "hide_get") and callable(obj.hide_get):
+                if obj.hide_get():
+                    return False
+        except Exception:
+            pass
+        if bool(getattr(obj, "hide_viewport", False)):
+            return False
+        return True
+
     def _extract_mesh_object(obj: Any) -> Optional[MeshObject]:
         m = obj.data
         if not m.vertices:
@@ -354,10 +401,8 @@ def _load_blend_via_bpy(file_path: Path) -> Union[MeshObject, ObjectGroup]:
             vertices=world_v,
             faces=tri_faces,
             color=col,
+            visible=_is_object_visible(obj),
         )
-
-    def _is_mock(val: Any) -> bool:
-        return getattr(type(val), "__name__", "") in ("MagicMock", "Mock") or "mock" in getattr(type(val), "__module__", "")
 
     def _convert_bpy_object(obj: Any, col_objects: Optional[set]) -> Optional[Union[MeshObject, ObjectGroup]]:
         if obj.name in visited_objects:
@@ -379,20 +424,21 @@ def _load_blend_via_bpy(file_path: Path) -> Union[MeshObject, ObjectGroup]:
             if res is not None:
                 converted_children.append(res)
 
+        obj_vis = _is_object_visible(obj)
         if obj.type == "MESH":
             mo = _extract_mesh_object(obj)
             if mo is None:
-                return ObjectGroup(name=obj.name, objects=converted_children) if converted_children else None
+                return ObjectGroup(name=obj.name, objects=converted_children, visible=obj_vis) if converted_children else None
             if converted_children:
-                return ObjectGroup(name=obj.name, objects=[mo, *converted_children])
+                return ObjectGroup(name=obj.name, objects=[mo, *converted_children], visible=obj_vis)
             return mo
         elif obj.type == "EMPTY":
             if converted_children:
-                return ObjectGroup(name=obj.name, objects=converted_children)
+                return ObjectGroup(name=obj.name, objects=converted_children, visible=obj_vis)
             return None
         else:
             if converted_children:
-                return ObjectGroup(name=obj.name, objects=converted_children)
+                return ObjectGroup(name=obj.name, objects=converted_children, visible=obj_vis)
             return None
 
     def _convert_bpy_collection(col: Any) -> Optional[ObjectGroup]:
@@ -414,7 +460,8 @@ def _load_blend_via_bpy(file_path: Path) -> Union[MeshObject, ObjectGroup]:
                 items.append(res_col)
         if not items:
             return None
-        return ObjectGroup(name=col.name, objects=items)
+        col_vis = _is_collection_visible(col)
+        return ObjectGroup(name=col.name, objects=items, visible=col_vis)
 
     scene = bpy.context.scene if hasattr(bpy.context, "scene") and bpy.context.scene and not _is_mock(bpy.context.scene) else (bpy.data.scenes[0] if bpy.data.scenes and not _is_mock(bpy.data.scenes[0]) else None)
     root_items: List[MeshObject] = []

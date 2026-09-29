@@ -50,9 +50,11 @@ class MeshObject(ABC):
         color: Tuple[int, int, int, int] = (64, 150, 240, 255),
         mesh_resolution: Union[int, Tuple[int, int, int]] = (32, 32, 32),
         user_data: Any = None,
+        visible: bool = True,
     ):
         self.name: str = name
         self._color: Any = color if color is not None else DEFAULT_CAD_COLOR
+        self._visible: bool = bool(visible)
         self._position: np.ndarray = np.array([0.0, 0.0, 0.0], dtype=np.float32)
         self._rotation: np.ndarray = np.eye(3, dtype=np.float32)
         self._scale: np.ndarray = np.array([1.0, 1.0, 1.0], dtype=np.float32)
@@ -78,6 +80,38 @@ class MeshObject(ABC):
         if len(self._faces) > 0 and len(self._vertices) > 0:
             self._mesh_cached = True
             self.recompute_normals()
+
+    # ---------------- Visibility Property ----------------
+
+    @property
+    def visible(self) -> bool:
+        """Whether this entity is visible in 3D viewports and rendering."""
+        return getattr(self, "_visible", True)
+
+    @visible.setter
+    def visible(self, val: bool) -> None:
+        val_b = bool(val)
+        if getattr(self, "_visible", True) != val_b:
+            self._visible = val_b
+            self.invalidate_transform_cache()
+            p = getattr(self, "_parent", None)
+            while p is not None:
+                if hasattr(p, "invalidate_cache"):
+                    p.invalidate_cache()
+                p = getattr(p, "_parent", None)
+            ObjectGroup._global_structure_version = (ObjectGroup._global_structure_version + 1) & 0x7FFFFFFF
+
+    @property
+    def is_visible(self) -> bool:
+        """Compound visibility: True only if this entity and all its ancestors are visible."""
+        if not getattr(self, "_visible", True):
+            return False
+        curr = getattr(self, "_parent", None)
+        while curr is not None:
+            if not getattr(curr, "_visible", True):
+                return False
+            curr = getattr(curr, "_parent", None)
+        return True
 
     # ---------------- Color Property ----------------
 
@@ -396,6 +430,8 @@ class MeshObject(ABC):
         Return object vertices transformed into world coordinate space.
         Applies self.transform_matrix and optional parent_transform.
         """
+        if not getattr(self, "visible", True):
+            return np.empty((0, 3), dtype=np.float32)
         if self._vertices is None or (not self._mesh_cached and len(self._vertices) == 0):
             self.construct_mesh()
         if self._vertices is None or len(self._vertices) == 0:
@@ -408,6 +444,8 @@ class MeshObject(ABC):
         """
         Return object face normals transformed into world coordinate space.
         """
+        if not getattr(self, "visible", True):
+            return np.empty((0, 3), dtype=np.float32)
         if self._normals is None or (not self._mesh_cached and len(self._normals) == 0):
             self.construct_mesh()
         if self._normals is None or len(self._normals) == 0:
@@ -420,6 +458,8 @@ class MeshObject(ABC):
         """
         Return object vertex normals transformed into world coordinate space.
         """
+        if not getattr(self, "visible", True):
+            return np.empty((0, 3), dtype=np.float32)
         if self._vertex_normals is None or (not self._mesh_cached and len(self._vertex_normals) == 0):
             self.construct_mesh()
         if self._vertex_normals is None or len(self._vertex_normals) == 0:
@@ -430,6 +470,8 @@ class MeshObject(ABC):
 
     def get_faces(self, offset: int = 0) -> np.ndarray:
         """Return faces array with optional vertex index offset."""
+        if not getattr(self, "visible", True):
+            return np.empty((0, 3), dtype=np.int32)
         if self._faces is None or (not self._mesh_cached and len(self._faces) == 0):
             self.construct_mesh()
         if self._faces is None or len(self._faces) == 0:
@@ -771,9 +813,10 @@ class ObjectGroup(MeshObject):
         objects: Optional[List[MeshObject]] = None,
         color: Tuple[int, int, int, int] = (64, 150, 240, 255),
         user_data: Any = None,
+        visible: bool = True,
     ):
         self.children: List[MeshObject] = []
-        super().__init__(name=name, color=color, user_data=user_data)
+        super().__init__(name=name, color=color, user_data=user_data, visible=visible)
         self._cached_world_verts: Optional[np.ndarray] = None
         self._cached_faces: Optional[np.ndarray] = None
         self._cached_normals: Optional[np.ndarray] = None
@@ -900,13 +943,16 @@ class ObjectGroup(MeshObject):
         Collect and transform vertices from all children using compound world transformation.
         Caches combined result in world space.
         """
+        if not getattr(self, "visible", True):
+            return np.empty((0, 3), dtype=np.float32)
+
         if parent_transform is None and self._cached_world_verts is not None:
             return self._cached_world_verts.copy()
 
         M = self.get_child_transform(parent_transform)
         child_verts = []
         for child in self.children:
-            if child is None:
+            if child is None or not getattr(child, "visible", True):
                 continue
             cv = child.get_vertices(M)
             if cv is not None and len(cv) > 0:
@@ -925,13 +971,16 @@ class ObjectGroup(MeshObject):
         """
         Collect and transform face normals from all children.
         """
+        if not getattr(self, "visible", True):
+            return np.empty((0, 3), dtype=np.float32)
+
         if parent_transform is None and self._cached_normals is not None:
             return self._cached_normals.copy()
 
         M = self.get_child_transform(parent_transform)
         child_norms = []
         for child in self.children:
-            if child is None:
+            if child is None or not getattr(child, "visible", True):
                 continue
             cn = child.get_normals(M)
             if cn is not None and len(cn) > 0:
@@ -950,13 +999,16 @@ class ObjectGroup(MeshObject):
         """
         Collect and transform vertex normals from all children.
         """
+        if not getattr(self, "visible", True):
+            return np.empty((0, 3), dtype=np.float32)
+
         if parent_transform is None and self._cached_vertex_normals is not None:
             return self._cached_vertex_normals.copy()
 
         M = self.get_child_transform(parent_transform)
         child_vnorms = []
         for child in self.children:
-            if child is None:
+            if child is None or not getattr(child, "visible", True):
                 continue
             cvn = child.get_vertex_normals(M)
             if cvn is not None and len(cvn) > 0:
@@ -975,13 +1027,16 @@ class ObjectGroup(MeshObject):
         """
         Merge triangular faces from all children with cascading vertex index offsets.
         """
+        if not getattr(self, "visible", True):
+            return np.empty((0, 3), dtype=np.int32)
+
         if offset == 0 and self._cached_faces is not None:
             return self._cached_faces.copy()
 
         all_faces = []
         curr_offset = offset
         for child in self.children:
-            if child is None:
+            if child is None or not getattr(child, "visible", True):
                 continue
             cf = child.get_faces(curr_offset)
             if cf is not None and len(cf) > 0:
@@ -1000,27 +1055,35 @@ class ObjectGroup(MeshObject):
     @property
     def vertex_count(self) -> int:
         """Total number of unique vertices aggregated across all child objects."""
+        if not getattr(self, "visible", True):
+            return 0
         if self._cached_vertex_count is not None:
             return self._cached_vertex_count
-        self._cached_vertex_count = sum(child.vertex_count for child in self.children)
+        self._cached_vertex_count = sum(child.vertex_count for child in self.children if child and getattr(child, "visible", True))
         return self._cached_vertex_count
 
     @property
     def face_count(self) -> int:
         """Total number of triangular faces aggregated across all child objects."""
+        if not getattr(self, "visible", True):
+            return 0
         if self._cached_face_count is not None:
             return self._cached_face_count
-        self._cached_face_count = sum(child.face_count for child in self.children)
+        self._cached_face_count = sum(child.face_count for child in self.children if child and getattr(child, "visible", True))
         return self._cached_face_count
 
     @property
     def face_colors(self) -> np.ndarray:
         """Array of (N_faces, 4) colors corresponding to each child object face."""
+        if not getattr(self, "visible", True):
+            return np.empty((0, 4), dtype=np.uint8)
         if self._cached_face_colors is not None:
             return self._cached_face_colors.copy()
 
         child_cols = []
         for child in self.children:
+            if child is None or not getattr(child, "visible", True):
+                continue
             fc = child.face_colors
             if len(fc) > 0:
                 child_cols.append(fc)
@@ -1038,6 +1101,10 @@ class ObjectGroup(MeshObject):
         """
         Unified bounding box encapsulating all child objects in world space: (min_xyz, max_xyz, size_xyz).
         """
+        if not getattr(self, "visible", True):
+            zeros = np.zeros(3, dtype=np.float32)
+            return (zeros, zeros, zeros)
+
         if self._cached_bbox is not None:
             return self._cached_bbox
 
@@ -1061,17 +1128,21 @@ class ObjectGroup(MeshObject):
     @property
     def surface_area(self) -> float:
         """Total surface area summed across all child objects."""
+        if not getattr(self, "visible", True):
+            return 0.0
         if self._cached_surface_area is not None:
             return self._cached_surface_area
-        self._cached_surface_area = float(sum(child.surface_area for child in self.children))
+        self._cached_surface_area = float(sum(child.surface_area for child in self.children if child and getattr(child, "visible", True)))
         return self._cached_surface_area
 
     @property
     def volume(self) -> float:
         """Total volume summed across all child objects."""
+        if not getattr(self, "visible", True):
+            return 0.0
         if self._cached_volume is not None:
             return self._cached_volume
-        self._cached_volume = float(sum(child.volume for child in self.children))
+        self._cached_volume = float(sum(child.volume for child in self.children if child and getattr(child, "visible", True)))
         return self._cached_volume
 
     def recompute_normals(self) -> None:
