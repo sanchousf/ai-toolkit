@@ -15,11 +15,13 @@ import numpy as np
 
 try:
     from ..geometry.object import MeshObject, ObjectGroup, CADPart
+    from ..geometry.transform import combine_transforms, local_to_world as local_to_world_fn
     from ..common.errors import CADExportError, CADDomainError
     from ..common.constants import DEFAULT_CAD_COLOR
     from ..common.color import normalize_color
 except ImportError:
     from core.geometry.object import MeshObject, ObjectGroup, CADPart
+    from core.geometry.transform import combine_transforms, local_to_world as local_to_world_fn
     from core.common.errors import CADDomainError, CADDomainError as CADExportError
     from core.common.constants import DEFAULT_CAD_COLOR
     from core.common.color import normalize_color
@@ -133,49 +135,188 @@ def _export_blend_via_bpy(
     model: Union[MeshObject, ObjectGroup, CADPart, Any],
     file_path: Path,
 ) -> Path:
-    """Export CAD model or assembly to .blend using in-process bpy."""
+    """Export CAD model or assembly to .blend using in-process bpy.
+
+    Preserves the ObjectGroup hierarchy:
+    - Top-level ObjectGroups become Blender collections.
+    - Nested ObjectGroups within a collection become Empty objects with
+      parent-child relationships.
+    - MeshObject leaf nodes become mesh objects linked to their parent
+      collection.
+    Visibility flags (``visible``) are mapped to Blender viewport
+    visibility (``hide_viewport``/``collection.hide_viewport``/
+    ``layer_collection.hide_viewport``).
+    """
     import bpy
 
     # Initialize empty Blender file
     bpy.ops.wm.read_factory_settings(use_empty=True)
 
-    def add_item_to_blender(item: Any, parent_transform: Optional[np.ndarray] = None) -> None:
-        if isinstance(item, ObjectGroup):
-            # Compound transformation for children
-            child_M = item.get_child_transform(parent_transform)
-            for child in item.children:
-                if child is not None:
-                    add_item_to_blender(child, child_M)
+    def _apply_material(mesh_data: Any, item: Any, name: str) -> None:
+        """Attach a diffuse-color material to *mesh_data* if *item* has a color."""
+        color = getattr(item, "color", None)
+        if color is None:
+            return
+        try:
+            # Normalize 0-255 int color to 0.0-1.0 float for Blender
+            r, g, b = float(color[0]), float(color[1]), float(color[2])
+            a = float(color[3]) if len(color) >= 4 else 1.0
+            if r > 1.0 or g > 1.0 or b > 1.0 or a > 1.0:
+                r, g, b, a = r / 255.0, g / 255.0, b / 255.0, a / 255.0
+            mat = bpy.data.materials.new(name=f"Mat_{name}")
+            mat.diffuse_color = (r, g, b, a)
+            mesh_data.materials.append(mat)
+        except Exception:
+            pass
+
+    def _create_mesh_object(
+        item: Any,
+        collection: Any,
+        parent_obj: Any = None,
+        parent_transform: Optional[np.ndarray] = None,
+    ) -> None:
+        """Create a Blender mesh object for a leaf *MeshObject*."""
+        # Access internal arrays directly to bypass visibility filtering.
+        verts = getattr(item, "_vertices", None)
+        faces = getattr(item, "_faces", None)
+        if verts is None or faces is None or len(verts) == 0 or len(faces) == 0:
             return
 
-        verts = item.get_vertices(parent_transform)
-        faces = item.get_faces()
-        if len(verts) == 0 or len(faces) == 0:
+        # If the object has a local transform, bake it into world-space verts
+        # the same way get_vertices() does, but without the visibility gate.
+        M = combine_transforms(parent_transform, item.transform_matrix)
+        world_verts = local_to_world_fn(verts, M)
+        if world_verts is None or len(world_verts) == 0:
             return
 
         name = getattr(item, "name", "Part") or "Part"
         mesh_data = bpy.data.meshes.new(name=name)
-        mesh_data.from_pydata(verts.tolist(), [], faces.tolist())
+        mesh_data.from_pydata(world_verts.tolist(), [], faces.tolist())
         mesh_data.update()
 
         obj = bpy.data.objects.new(name=name, object_data=mesh_data)
+        _apply_material(mesh_data, item, name)
+        collection.objects.link(obj)
 
-        # Apply diffuse color as material if present
-        color = getattr(item, "color", None)
-        if color is not None:
+        if parent_obj is not None:
+            obj.parent = parent_obj
+
+        # Visibility
+        if not getattr(item, "visible", True):
+            obj.hide_viewport = True
+            obj.hide_render = True
+
+    def _add_group_to_collection(
+        group: Any,
+        parent_collection: Any,
+        parent_obj: Any = None,
+        parent_transform: Optional[np.ndarray] = None,
+        as_collection: bool = True,
+    ) -> None:
+        """Recursively export an ObjectGroup.
+
+        *as_collection* = True  → create a Blender Collection for this group.
+        *as_collection* = False → create a Blender Empty and parent children
+                                  under it within *parent_collection*.
+        """
+        name = getattr(group, "name", "Group") or "Group"
+        child_M = combine_transforms(parent_transform, group.transform_matrix)
+
+        if as_collection:
+            col = bpy.data.collections.new(name)
+            parent_collection.children.link(col)
+            target_collection = col
+            empty_parent = None
+        else:
+            empty = bpy.data.objects.new(name, None)
+            parent_collection.objects.link(empty)
+            if parent_obj is not None:
+                empty.parent = parent_obj
+            # Visibility on the empty itself
+            if not getattr(group, "visible", True):
+                empty.hide_viewport = True
+                empty.hide_render = True
+            target_collection = parent_collection
+            empty_parent = empty
+
+        for child in getattr(group, "children", []):
+            if child is None:
+                continue
+            if isinstance(child, ObjectGroup):
+                # Nested ObjectGroups within a collection become empties
+                _add_group_to_collection(
+                    child,
+                    target_collection,
+                    parent_obj=empty_parent,
+                    parent_transform=child_M,
+                    as_collection=False,
+                )
+            else:
+                _create_mesh_object(
+                    child,
+                    target_collection,
+                    parent_obj=empty_parent,
+                    parent_transform=child_M,
+                )
+
+        # Set collection-level visibility after children are added
+        if as_collection and not getattr(group, "visible", True):
+            col.hide_viewport = True
+            # Also set the view layer's layer_collection hide flag
             try:
-                mat = bpy.data.materials.new(name=f"Mat_{name}")
-                if len(color) == 3:
-                    mat.diffuse_color = (float(color[0]), float(color[1]), float(color[2]), 1.0)
-                elif len(color) >= 4:
-                    mat.diffuse_color = (float(color[0]), float(color[1]), float(color[2]), float(color[3]))
-                mesh_data.materials.append(mat)
+                _set_layer_collection_hidden(col.name)
             except Exception:
                 pass
 
-        bpy.context.collection.objects.link(obj)
+    def _set_layer_collection_hidden(col_name: str) -> None:
+        """Find the LayerCollection for *col_name* and hide it."""
+        root_lc = bpy.context.view_layer.layer_collection
 
-    add_item_to_blender(model)
+        def _search(lc: Any) -> bool:
+            for child_lc in lc.children:
+                if child_lc.name == col_name:
+                    child_lc.hide_viewport = True
+                    return True
+                if _search(child_lc):
+                    return True
+            return False
+
+        _search(root_lc)
+
+    # --- Main export logic ---
+    scene_col = bpy.context.scene.collection
+
+    if isinstance(model, ObjectGroup):
+        children = getattr(model, "children", [])
+        if not children:
+            pass  # empty group, nothing to export
+        else:
+            # Each top-level child that is an ObjectGroup becomes a collection;
+            # leaf MeshObjects go directly into the scene collection.
+            has_group_children = any(isinstance(c, ObjectGroup) for c in children)
+            if has_group_children:
+                parent_M = model.transform_matrix
+                root_M = combine_transforms(None, parent_M)
+                for child in children:
+                    if child is None:
+                        continue
+                    if isinstance(child, ObjectGroup):
+                        _add_group_to_collection(
+                            child, scene_col,
+                            parent_transform=root_M,
+                            as_collection=True,
+                        )
+                    else:
+                        _create_mesh_object(child, scene_col, parent_transform=root_M)
+            else:
+                # Single-level group: just export leaf meshes
+                root_M = combine_transforms(None, model.transform_matrix)
+                for child in children:
+                    if child is not None:
+                        _create_mesh_object(child, scene_col, parent_transform=root_M)
+    else:
+        # Single MeshObject or CADPart
+        _create_mesh_object(model, scene_col)
 
     file_path.parent.mkdir(parents=True, exist_ok=True)
     bpy.ops.wm.save_mainfile(filepath=str(file_path))

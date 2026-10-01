@@ -1472,3 +1472,140 @@ def test_bridge_visibility_endpoints_and_actions():
 
 
 
+
+def test_blender_export_preserves_hierarchy_and_visibility(tmp_path: Path):
+    """Roundtrip: export ObjectGroup hierarchy to .blend and reload, verifying
+    that collections, parent-child empties, and visibility flags survive."""
+    if not has_bpy():
+        pytest.skip("bpy is not available")
+
+    from core.io.blender import export_blend, load_blend
+
+    # Build a model that mirrors a typical Blender scene:
+    #   Root
+    #   ├── VisibleCol (ObjectGroup, visible)
+    #   │   ├── Sword (MeshObject, visible)
+    #   │   └── Shield (MeshObject, hidden)
+    #   └── HiddenCol (ObjectGroup, hidden)
+    #       └── Gem (MeshObject, visible by itself, but parent hidden)
+
+    sword = MeshObject(
+        name="Sword",
+        vertices=np.array([[0, 0, 0], [10, 0, 0], [10, 2, 0], [0, 2, 0]], dtype=np.float32),
+        faces=np.array([[0, 1, 2], [0, 2, 3]], dtype=np.int32),
+        color=(200, 200, 200, 255),
+    )
+    shield = MeshObject(
+        name="Shield",
+        vertices=np.array([[0, 0, 0], [5, 0, 0], [5, 5, 0], [0, 5, 0]], dtype=np.float32),
+        faces=np.array([[0, 1, 2], [0, 2, 3]], dtype=np.int32),
+        color=(100, 100, 255, 255),
+        visible=False,
+    )
+    vis_col = ObjectGroup("VisibleCol", objects=[sword, shield], visible=True)
+
+    gem = MeshObject(
+        name="Gem",
+        vertices=np.array([[0, 0, 0], [1, 0, 0], [0.5, 1, 0]], dtype=np.float32),
+        faces=np.array([[0, 1, 2]], dtype=np.int32),
+        color=(255, 0, 0, 255),
+    )
+    hidden_col = ObjectGroup("HiddenCol", objects=[gem], visible=False)
+
+    root = ObjectGroup("Root", objects=[vis_col, hidden_col])
+
+    blend_file = tmp_path / "hierarchy_vis_test.blend"
+    export_blend(root, blend_file)
+    assert blend_file.is_file()
+
+    # Reload and verify
+    loaded = load_blend(blend_file)
+    assert isinstance(loaded, ObjectGroup)
+
+    col_map = {c.name: c for c in loaded.children}
+    assert "VisibleCol" in col_map, f"Expected VisibleCol in {list(col_map.keys())}"
+    assert "HiddenCol" in col_map, f"Expected HiddenCol in {list(col_map.keys())}"
+
+    # VisibleCol should be visible
+    vis_grp = col_map["VisibleCol"]
+    assert vis_grp.visible is True
+
+    # Inside VisibleCol: Sword is visible, Shield is hidden
+    child_map = {c.name: c for c in vis_grp.children}
+    assert "Sword" in child_map
+    assert "Shield" in child_map
+    assert child_map["Sword"].visible is True
+    assert child_map["Shield"].visible is False
+
+    # HiddenCol should be hidden
+    hidden_grp = col_map["HiddenCol"]
+    assert hidden_grp.visible is False
+
+    # Gem mesh should still exist (exported despite parent being hidden)
+    assert len(hidden_grp.children) >= 1
+    gem_child = hidden_grp.children[0]
+    assert gem_child.name == "Gem"
+    # Gem's compound visibility should be False because parent is hidden
+    assert gem_child.is_visible is False
+
+
+def test_blender_export_nested_groups_as_empties(tmp_path: Path):
+    """Verify nested ObjectGroups within a collection become Empty-based hierarchy."""
+    if not has_bpy():
+        pytest.skip("bpy is not available")
+
+    from core.io.blender import export_blend, load_blend
+
+    # Build: TopCol > ParentGroup > ChildMesh
+    child_mesh = MeshObject(
+        name="ChildMesh",
+        vertices=np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype=np.float32),
+        faces=np.array([[0, 1, 2]], dtype=np.int32),
+    )
+    parent_group = ObjectGroup("ParentGroup", objects=[child_mesh])
+    top_col = ObjectGroup("TopCol", objects=[parent_group])
+    root = ObjectGroup("Root", objects=[top_col])
+
+    blend_file = tmp_path / "nested_groups.blend"
+    export_blend(root, blend_file)
+    assert blend_file.is_file()
+
+    loaded = load_blend(blend_file)
+    assert isinstance(loaded, ObjectGroup)
+
+    # When there's a single top-level collection, the loader returns it directly as root.
+    assert loaded.name == "TopCol"
+
+    # Inside TopCol, ParentGroup should be an ObjectGroup (loaded from an Empty)
+    assert len(loaded.children) >= 1
+    pg = loaded.children[0]
+    assert pg.name == "ParentGroup"
+    assert isinstance(pg, ObjectGroup)
+
+    # Inside ParentGroup, ChildMesh should be present
+    assert len(pg.children) >= 1
+    cm = pg.children[0]
+    assert cm.name == "ChildMesh"
+    assert isinstance(cm, MeshObject)
+    assert cm.vertex_count == 3
+    assert cm.face_count == 1
+
+
+def test_blender_export_single_mesh(tmp_path: Path):
+    """Verify a single MeshObject (non-group) exports and roundtrips."""
+    if not has_bpy():
+        pytest.skip("bpy is not available")
+
+    from core.io.blender import export_blend, load_blend
+
+    box = BoxModel(length=10, width=10, height=10)
+    box.name = "SingleBox"
+
+    blend_file = tmp_path / "single_box.blend"
+    export_blend(box, blend_file)
+    assert blend_file.is_file()
+
+    loaded = load_blend(blend_file)
+    assert loaded.name == "SingleBox"
+    assert loaded.vertex_count > 0
+    assert loaded.face_count > 0
