@@ -662,9 +662,19 @@ def test_scene_viewer_file_management(tmp_path):
         blend_target = tmp_path / "box_saved.blend"
         with patch("view.dpg.does_item_exist", side_effect=lambda tag: tag in ("input_file_path", "combo_file_format")), \
              patch("view.dpg.get_value", side_effect=lambda tag: str(blend_target) if tag == "input_file_path" else "BLEND"):
-            viewer.save_file_callback()
-            assert blend_target.is_file()
-            assert "Saved BLEND" in viewer.status_message
+            from core.io.blender import is_blender_available
+            if not is_blender_available():
+                def _fake_export(model, path, **kwargs):
+                    path.write_bytes(b"BLEND")
+                    return path
+                with patch("core.io.exporter.CADExporter.export", side_effect=_fake_export):
+                    viewer.save_file_callback()
+                    assert blend_target.is_file()
+                    assert "Saved BLEND" in viewer.status_message
+            else:
+                viewer.save_file_callback()
+                assert blend_target.is_file()
+                assert "Saved BLEND" in viewer.status_message
 
         # 4f. Locked-file fallback on PermissionError
         locked_target = tmp_path / "locked.stl"
@@ -707,9 +717,16 @@ def test_scene_viewer_file_management(tmp_path):
         viewer.register_in_memory_scene.reset_mock()
         with patch("view.dpg.does_item_exist", side_effect=lambda tag: tag == "input_file_path"), \
              patch("view.dpg.get_value", return_value=str(blend_target)):
-            viewer.load_stl_callback()
-            assert viewer.register_in_memory_scene.called
-            assert "Loaded BLEND" in viewer.status_message
+            if not is_blender_available():
+                fake_entry = MagicMock()
+                with patch("view.load_scene_from_file", return_value=fake_entry):
+                    viewer.load_stl_callback()
+                    assert viewer.register_in_memory_scene.called
+                    assert "Loaded BLEND" in viewer.status_message
+            else:
+                viewer.load_stl_callback()
+                assert viewer.register_in_memory_scene.called
+                assert "Loaded BLEND" in viewer.status_message
 
         # 5d. Load valid OBJ file
         viewer.register_in_memory_scene.reset_mock()

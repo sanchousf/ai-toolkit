@@ -854,11 +854,13 @@ from core.common.errors import CADDomainError
 
 
 def test_blender_runtime_detection():
-    # 1. Detection functions
-    assert has_bpy() is True
-    assert is_blender_available() is True
-    version = get_blender_version()
-    assert version is not None and ("5." in version or "4." in version or "bpy" in version)
+    # 1. Detection functions reflect environment
+    if has_bpy():
+        assert is_blender_available() is True
+        version = get_blender_version()
+        assert version is not None and ("5." in version or "4." in version or "bpy" in version)
+    else:
+        assert is_blender_available() == (find_blender_executable() is not None)
 
     # 2. find_blender_executable with custom env vars
     with patch.dict(os.environ, {"BLENDER_PATH": "non_existent_blender_path_12345"}):
@@ -875,6 +877,8 @@ def test_blender_runtime_detection():
 
 
 def test_blender_single_mesh_roundtrip(tmp_path):
+    if not is_blender_available():
+        pytest.skip("Blender runtime (bpy or CLI) is not available")
     out_blend = tmp_path / "single_cube.blend"
     box = BoxModel(20, 30, 40, name="PrecisionCube", color=[0.2, 0.4, 0.8, 1.0])
 
@@ -897,6 +901,8 @@ def test_blender_single_mesh_roundtrip(tmp_path):
 
 
 def test_blender_multi_object_assembly_roundtrip(tmp_path):
+    if not is_blender_available():
+        pytest.skip("Blender runtime (bpy or CLI) is not available")
     out_blend = tmp_path / "assembly.blend"
     b = BoxModel(20, 20, 10, name="BasePlate", color=[0.9, 0.1, 0.1, 1.0])
     c = CylinderModel(radius=5, height=20, name="CylinderPeg", color=[0.1, 0.9, 0.1, 1.0])
@@ -918,6 +924,8 @@ def test_blender_multi_object_assembly_roundtrip(tmp_path):
 
 
 def test_blender_in_memory_export_and_load():
+    if not is_blender_available():
+        pytest.skip("Blender runtime (bpy or CLI) is not available")
     box = BoxModel(10, 10, 10, name="MemoryBox")
 
     # 1. Export to in-memory bytes
@@ -933,6 +941,8 @@ def test_blender_in_memory_export_and_load():
 
 
 def test_blender_scene_loader_integration(tmp_path):
+    if not is_blender_available():
+        pytest.skip("Blender runtime (bpy or CLI) is not available")
     out_blend = tmp_path / "test_scene.blend"
     box = BoxModel(15, 15, 15, name="SceneBox")
     CADExporter.export(box, out_blend)
@@ -1055,9 +1065,14 @@ def test_blender_and_loader_deep_coverage(tmp_path):
 
     # 5. find_blender_executable branches: BLENDER_PATH dir, PATH, darwin, linux
     with patch.dict(os.environ, {"BLENDER_PATH": str(tmp_path)}):
-        (tmp_path / "blender.exe").touch()
-        assert find_blender_executable() == (tmp_path / "blender.exe").resolve()
-        (tmp_path / "blender.exe").unlink()
+        b_target = tmp_path / ("blender.exe" if sys.platform == "win32" else "blender")
+        b_target.touch()
+        try:
+            os.chmod(b_target, 0o755)
+        except Exception:
+            pass
+        assert find_blender_executable() == b_target.resolve()
+        b_target.unlink()
 
     with patch.dict(os.environ, {"BLENDER_PATH": ""}, clear=False):
         with patch("shutil.which", return_value=str(mock_exe)):
@@ -1075,9 +1090,10 @@ def test_blender_and_loader_deep_coverage(tmp_path):
                     assert find_blender_executable() is not None
 
     # 6. load_blend_from_bytes
-    blend_bytes = export_blend_to_bytes(box)
-    reloaded = load_blend_from_bytes(blend_bytes, name="BytesModel")
-    assert reloaded.name == "BytesModel"
+    if is_blender_available():
+        blend_bytes = export_blend_to_bytes(box)
+        reloaded = load_blend_from_bytes(blend_bytes, name="BytesModel")
+        assert reloaded.name == "BytesModel"
 
     # 7. CADLoader with STL, OBJ, in-memory bytes, and Trimesh Scene
     stl_path = tmp_path / "test.stl"
@@ -1131,34 +1147,35 @@ def test_blender_and_loader_deep_coverage(tmp_path):
 
 
 def test_blender_edge_branches(tmp_path):
-    import bpy
+    if has_bpy():
+        import bpy
 
-    # 1. Export ObjectGroup with empty child mesh (line 150)
-    empty_child = MeshObject("EmptyChild", vertices=np.empty((0, 3), dtype=np.float32), faces=np.empty((0, 3), dtype=np.int32))
-    valid_box = BoxModel(10, 10, 10, name="RealBox", color=[1.0, 0.5, 0.2, 1.0])
-    grp = ObjectGroup("GrpWithEmpty", [empty_child, valid_box])
-    export_blend(grp, tmp_path / "grp_empty.blend")
-    assert (tmp_path / "grp_empty.blend").is_file()
+        # 1. Export ObjectGroup with empty child mesh (line 150)
+        empty_child = MeshObject("EmptyChild", vertices=np.empty((0, 3), dtype=np.float32), faces=np.empty((0, 3), dtype=np.int32))
+        valid_box = BoxModel(10, 10, 10, name="RealBox", color=[1.0, 0.5, 0.2, 1.0])
+        grp = ObjectGroup("GrpWithEmpty", [empty_child, valid_box])
+        export_blend(grp, tmp_path / "grp_empty.blend")
+        assert (tmp_path / "grp_empty.blend").is_file()
 
-    # 2. Material creation exception handling during export (lines 169-170)
-    box_bad_col = BoxModel(10, 10, 10, name="BadCol", color="invalid_non_numeric_color")
-    export_blend(box_bad_col, tmp_path / "no_mat.blend")
-    assert (tmp_path / "no_mat.blend").is_file()
+        # 2. Material creation exception handling during export (lines 169-170)
+        box_bad_col = BoxModel(10, 10, 10, name="BadCol", color="invalid_non_numeric_color")
+        export_blend(box_bad_col, tmp_path / "no_mat.blend")
+        assert (tmp_path / "no_mat.blend").is_file()
 
-    # 3. Load scene with non-mesh object (camera), empty mesh, and empty scene (lines 287, 291, 333)
-    bpy.ops.wm.read_factory_settings(use_empty=True)
-    cam_data = bpy.data.cameras.new("TestCam")
-    cam_obj = bpy.data.objects.new("TestCam", cam_data)
-    bpy.context.collection.objects.link(cam_obj)
+        # 3. Load scene with non-mesh object (camera), empty mesh, and empty scene (lines 287, 291, 333)
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        cam_data = bpy.data.cameras.new("TestCam")
+        cam_obj = bpy.data.objects.new("TestCam", cam_data)
+        bpy.context.collection.objects.link(cam_obj)
 
-    empty_m = bpy.data.meshes.new("EmptyMesh")
-    empty_obj = bpy.data.objects.new("EmptyMesh", empty_m)
-    bpy.context.collection.objects.link(empty_obj)
+        empty_m = bpy.data.meshes.new("EmptyMesh")
+        empty_obj = bpy.data.objects.new("EmptyMesh", empty_m)
+        bpy.context.collection.objects.link(empty_obj)
 
-    empty_blend = tmp_path / "non_mesh_and_empty.blend"
-    bpy.ops.wm.save_mainfile(filepath=str(empty_blend))
-    loaded_empty = load_blend(empty_blend)
-    assert len(loaded_empty.vertices) == 0
+        empty_blend = tmp_path / "non_mesh_and_empty.blend"
+        bpy.ops.wm.save_mainfile(filepath=str(empty_blend))
+        loaded_empty = load_blend(empty_blend)
+        assert len(loaded_empty.vertices) == 0
 
     # 4. Fallback polygon fan-triangulation, empty faces, and material exception (lines 304-321)
     mock_obj = MagicMock()

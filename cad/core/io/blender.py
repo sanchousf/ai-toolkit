@@ -45,16 +45,21 @@ def find_blender_executable() -> Optional[Path]:
       2. System PATH (shutil.which('blender')).
       3. Standard installation paths on Windows, macOS, and Linux.
     """
+    def _is_exec_candidate(cand: Path) -> bool:
+        if not cand.is_file():
+            return False
+        return sys.platform == "win32" or os.access(cand, os.X_OK) or cand.name in ("blender", "blender.exe")
+
     # 1. Environment variables
     for env_var in ("BLENDER_PATH", "BLENDER_BIN"):
         val = os.environ.get(env_var)
         if val:
             p = Path(val).expanduser().resolve()
-            if p.is_file() and os.access(p, os.X_OK):
+            if _is_exec_candidate(p):
                 return p
             elif p.is_dir():
                 for candidate in (p / "blender.exe", p / "blender"):
-                    if candidate.is_file() and os.access(candidate, os.X_OK):
+                    if _is_exec_candidate(candidate):
                         return candidate
 
     # 2. System PATH
