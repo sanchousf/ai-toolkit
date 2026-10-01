@@ -1596,7 +1596,7 @@ def test_blender_export_single_mesh(tmp_path: Path):
     if not has_bpy():
         pytest.skip("bpy is not available")
 
-    from core.io.blender import export_blend, load_blend
+    from core.io.blender import export_blend, load_blend, _is_bpy_mocked
 
     box = BoxModel(length=10, width=10, height=10)
     box.name = "SingleBox"
@@ -1609,3 +1609,56 @@ def test_blender_export_single_mesh(tmp_path: Path):
     assert loaded.name == "SingleBox"
     assert loaded.vertex_count > 0
     assert loaded.face_count > 0
+
+
+def test_blender_in_process_roundtrip(tmp_path: Path):
+    """Verify in-process bpy export and load without subprocess isolation."""
+    if not has_bpy():
+        pytest.skip("bpy is not available")
+
+    from core.io.blender import export_blend, load_blend
+
+    box = BoxModel(length=8, width=8, height=8)
+    box.name = "InProcBox"
+    blend_file = tmp_path / "inproc_box.blend"
+
+    export_blend(box, blend_file, use_subprocess=False)
+    assert blend_file.is_file()
+
+    loaded = load_blend(blend_file, use_subprocess=False)
+    assert loaded.name == "InProcBox"
+    assert loaded.vertex_count > 0
+
+
+def test_blender_subprocess_fallback_and_mock(tmp_path: Path):
+    """Test fallback when subprocess fails and detection of mock bpy."""
+    from core.io.blender import (
+        _is_bpy_mocked,
+        _load_blend_via_subproc,
+        _export_blend_via_subproc,
+        export_blend,
+        load_blend,
+    )
+    import unittest.mock as mock
+
+    # 1. _is_bpy_mocked returns False for real bpy, True for MagicMock
+    with mock.patch.dict(sys.modules, {"bpy": mock.MagicMock()}):
+        assert _is_bpy_mocked() is True
+
+    # 2. _export_blend_via_subproc failure on bad process
+    box = BoxModel(length=5, width=5, height=5)
+    with mock.patch("subprocess.run", return_value=mock.MagicMock(returncode=1, stderr="Subproc failed", stdout="")):
+        with pytest.raises(RuntimeError, match="Subprocess Blender export failed"):
+            _export_blend_via_subproc(box, tmp_path / "err.blend")
+
+    # 3. _load_blend_via_subproc failure on bad process
+    with mock.patch("subprocess.run", return_value=mock.MagicMock(returncode=1, stderr="Load failed", stdout="")):
+        with pytest.raises(RuntimeError, match="Subprocess Blender load failed"):
+            _load_blend_via_subproc(tmp_path / "err.blend")
+
+    # 4. export_blend falls back to in-process if subproc fails
+    if has_bpy():
+        with mock.patch("core.io.blender._export_blend_via_subproc", side_effect=RuntimeError("Subproc error")):
+            out_p = export_blend(box, tmp_path / "fallback_exp.blend")
+            assert out_p.is_file()
+

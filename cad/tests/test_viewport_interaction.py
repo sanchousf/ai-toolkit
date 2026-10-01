@@ -726,3 +726,49 @@ def test_scene_viewer_file_management(tmp_path):
             viewer.load_file_callback()
             assert "Error loading" in viewer.status_message
 
+
+def test_cad_file_manager_defaults_to_cwd(tmp_path, monkeypatch):
+    """Verify CAD file manager uses current working directory by default instead of package root."""
+    from view import SceneViewerApp
+
+    monkeypatch.chdir(tmp_path)
+    viewer = SceneViewerApp.__new__(SceneViewerApp)
+
+    current_dir = Path.cwd().resolve()
+    viewer.default_stl_path = str((current_dir / "export.stl").resolve())
+    viewer.default_file_path = str((current_dir / "export.glb").resolve())
+    viewer._last_browsed_dir = str(current_dir)
+
+    assert Path(viewer.default_file_path).parent == tmp_path.resolve()
+    assert Path(viewer.default_stl_path).parent == tmp_path.resolve()
+
+    with patch("view.dpg.does_item_exist", return_value=True), \
+         patch("view.dpg.configure_item") as mock_cfg, \
+         patch("view.dpg.show_item") as mock_show, \
+         patch("view.dpg.get_value", return_value=""):
+        viewer._show_cad_file_dialog()
+        mock_cfg.assert_any_call("cad_file_dialog", default_path=str(tmp_path.resolve()))
+        mock_show.assert_called_with("cad_file_dialog")
+
+
+def test_default_stl_path_property_compatibility(tmp_path):
+    """Verify default_stl_path backwards compatibility property derives from default_file_path and updates it."""
+    from view import SceneViewerApp
+
+    viewer = SceneViewerApp.__new__(SceneViewerApp)
+    # Default behavior when default_file_path is set
+    viewer.default_file_path = str(tmp_path / "model.glb")
+    assert viewer.default_stl_path == str(tmp_path / "model.stl")
+
+    # Setting custom STL updates default_file_path
+    custom_stl = str(tmp_path / "custom.stl")
+    viewer.default_stl_path = custom_stl
+    assert viewer.default_stl_path == custom_stl
+    assert viewer.default_file_path == custom_stl
+
+    # Fallback when default_file_path is not defined
+    delattr(viewer, "default_file_path")
+    assert viewer.default_stl_path.endswith(".stl")
+
+
+

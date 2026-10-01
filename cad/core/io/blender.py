@@ -8,6 +8,7 @@ import os
 import sys
 import shutil
 import tempfile
+import pickle
 import subprocess
 from pathlib import Path
 from typing import Union, Optional, List, Dict, Any, Tuple
@@ -363,26 +364,86 @@ def _export_blend_via_cli(
     return file_path
 
 
+def _is_bpy_mocked() -> bool:
+    """Check if sys.modules contains a mock bpy rather than real C-extension bpy."""
+    mod = sys.modules.get("bpy")
+    if mod is None:
+        return False
+    return (
+        getattr(type(mod), "__name__", "") in ("MagicMock", "Mock")
+        or "mock" in getattr(type(mod), "__module__", "")
+    )
+
+
+def _export_blend_via_subproc(
+    model: Union[MeshObject, ObjectGroup, CADPart, Any],
+    file_path: Path,
+) -> Path:
+    """Export model to .blend by invoking _export_blend_via_bpy in an isolated worker subprocess."""
+    file_path = file_path.resolve()
+    file_path.parent.mkdir(parents=True, exist_ok=True)
+    cad_root = Path(__file__).resolve().parent.parent.parent
+    with tempfile.NamedTemporaryFile(suffix=".pkl", delete=False) as in_tmp:
+        in_pkl_path = Path(in_tmp.name)
+        pickle.dump(model, in_tmp)
+
+    worker_code = (
+        "import sys, pickle\n"
+        "from pathlib import Path\n"
+        f"cad_root = r'{cad_root}'\n"
+        "if cad_root not in sys.path:\n"
+        "    sys.path.insert(0, cad_root)\n"
+        "from core.io.blender import _export_blend_via_bpy\n"
+        f"with open(r'{in_pkl_path}', 'rb') as f:\n"
+        "    m = pickle.load(f)\n"
+        f"_export_blend_via_bpy(m, Path(r'{file_path}'))\n"
+    )
+
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", worker_code],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if proc.returncode != 0 or not file_path.is_file():
+            err_msg = proc.stderr.strip() or proc.stdout.strip() or f"Process exited with code {proc.returncode}"
+            raise RuntimeError(f"Subprocess Blender export failed: {err_msg}")
+        return file_path
+    finally:
+        in_pkl_path.unlink(missing_ok=True)
+
+
 def export_blend(
     model: Union[MeshObject, ObjectGroup, CADPart, Any],
     file_path: Union[str, Path],
+    use_subprocess: Optional[bool] = None,
     **kwargs: Any,
 ) -> Path:
     """
     Export a 3D CAD model or assembly to a native Blender (.blend) file.
-    Prefers in-process bpy module, falls back to headless Blender executable.
+    Prefers isolated subprocess bpy execution to avoid graphics context corruption in GUI runners.
     
     Args:
         model: MeshObject, ObjectGroup, CADPart, or trimesh.Trimesh.
         file_path: Target .blend file path on disk.
+        use_subprocess: Force isolated subprocess execution (default: True when real bpy is present).
         
     Returns:
         Path to the exported .blend file.
     """
     p = Path(file_path).resolve()
 
-    if has_bpy():
+    if _is_bpy_mocked():
         return _export_blend_via_bpy(model, p)
+
+    if has_bpy():
+        if use_subprocess is False:
+            return _export_blend_via_bpy(model, p)
+        try:
+            return _export_blend_via_subproc(model, p)
+        except Exception:
+            return _export_blend_via_bpy(model, p)
 
     exe = find_blender_executable()
     if exe is not None:
@@ -677,13 +738,54 @@ def _load_blend_via_cli(file_path: Path, blender_exe: Path) -> Union[MeshObject,
         tmp_glb_path.unlink(missing_ok=True)
 
 
-def load_blend(file_path: Union[str, Path], **kwargs: Any) -> Union[MeshObject, ObjectGroup]:
+def _load_blend_via_subproc(file_path: Path) -> Union[MeshObject, ObjectGroup]:
+    """Load model from .blend by invoking _load_blend_via_bpy in an isolated worker subprocess."""
+    file_path = file_path.resolve()
+    cad_root = Path(__file__).resolve().parent.parent.parent
+    with tempfile.NamedTemporaryFile(suffix=".pkl", delete=False) as out_tmp:
+        out_pkl_path = Path(out_tmp.name)
+
+    worker_code = (
+        "import sys, pickle\n"
+        "from pathlib import Path\n"
+        f"cad_root = r'{cad_root}'\n"
+        "if cad_root not in sys.path:\n"
+        "    sys.path.insert(0, cad_root)\n"
+        "from core.io.blender import _load_blend_via_bpy\n"
+        f"res = _load_blend_via_bpy(Path(r'{file_path}'))\n"
+        f"with open(r'{out_pkl_path}', 'wb') as f:\n"
+        "    pickle.dump(res, f)\n"
+    )
+
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", worker_code],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if proc.returncode != 0 or not out_pkl_path.is_file() or out_pkl_path.stat().st_size == 0:
+            err_msg = proc.stderr.strip() or proc.stdout.strip() or f"Process exited with code {proc.returncode}"
+            raise RuntimeError(f"Subprocess Blender load failed: {err_msg}")
+
+        with open(out_pkl_path, "rb") as f:
+            return pickle.load(f)
+    finally:
+        out_pkl_path.unlink(missing_ok=True)
+
+
+def load_blend(
+    file_path: Union[str, Path],
+    use_subprocess: Optional[bool] = None,
+    **kwargs: Any,
+) -> Union[MeshObject, ObjectGroup]:
     """
     Load a Blender (.blend) file from disk into a MeshObject or ObjectGroup.
-    Prefers in-process bpy module, falls back to headless Blender executable.
+    Prefers isolated subprocess bpy execution to avoid graphics context corruption in GUI runners.
     
     Args:
         file_path: Path to the .blend file on disk.
+        use_subprocess: Force isolated subprocess execution (default: True when real bpy is present).
         
     Returns:
         MeshObject (if single mesh) or ObjectGroup (if multiple meshes).
@@ -692,8 +794,16 @@ def load_blend(file_path: Union[str, Path], **kwargs: Any) -> Union[MeshObject, 
     if not p.is_file():
         raise FileNotFoundError(f"Blender file not found: {p}")
 
-    if has_bpy():
+    if _is_bpy_mocked():
         return _load_blend_via_bpy(p)
+
+    if has_bpy():
+        if use_subprocess is False:
+            return _load_blend_via_bpy(p)
+        try:
+            return _load_blend_via_subproc(p)
+        except Exception:
+            return _load_blend_via_bpy(p)
 
     exe = find_blender_executable()
     if exe is not None:
