@@ -567,3 +567,225 @@ def test_progress_manager_branches():
         items = list(np_prog.track([1, 2, 3]))
         assert items == [1, 2, 3]
         np_prog.close()
+
+
+# ==============================================================================
+# 7. SceneViewerApp Multi-Format File Management Tests
+# ==============================================================================
+
+def test_scene_viewer_file_management(tmp_path):
+    """Verify SceneViewerApp multi-format file management (save/load GLB, STL, OBJ, BLEND, PLY, DXF)."""
+    from view import SceneViewerApp
+    from scene.base import ModelWrapperScene
+    from core.primitives import BoxModel
+    from core.io import CADExporter, CADLoader
+
+    viewer = SceneViewerApp.__new__(SceneViewerApp)
+    viewer.renderer = MagicMock()
+    viewer.status_message = ""
+    viewer.default_stl_path = str(tmp_path / "default.stl")
+    viewer.default_file_path = str(tmp_path / "default.glb")
+    viewer.scene_entries = {}
+    viewer.scene_names = []
+    viewer.active_scene = None
+    viewer.active_scene_name = "TestScene"
+    viewer.update_stats_ui = MagicMock()
+    viewer.get_model_safe = MagicMock(return_value=BoxModel(10, 10, 10))
+
+    with patch("view.dpg.set_value") as mock_set_val, \
+         patch("view.dpg.configure_item") as mock_cfg:
+
+        # 1. Status reporting
+        with patch("view.dpg.does_item_exist", return_value=True):
+            viewer._set_file_status("Ready", color=(100, 200, 100, 255))
+            assert viewer.status_message == "Ready"
+            viewer._set_stl_status("Legacy Ready")
+            assert viewer.status_message == "Legacy Ready"
+
+        # 2. File selection & extension auto-sync
+        with patch("view.dpg.does_item_exist", return_value=True):
+            # Single selection with .blend
+            viewer._file_selected("dialog", {"file_path_name": str(tmp_path / "robot.blend")})
+            assert any(call.args[1] == "BLEND" for call in mock_set_val.call_args_list)
+
+            # Dictionary selections with .stl
+            mock_set_val.reset_mock()
+            viewer._stl_file_selected("dialog", {"selections": {"0": str(tmp_path / "gear.stl")}})
+            assert any(call.args[1] == "STL" for call in mock_set_val.call_args_list)
+
+        # 3. Format dropdown changed
+        with patch("view.dpg.does_item_exist", return_value=True), \
+             patch("view.dpg.get_value", return_value=str(tmp_path / "model.glb")):
+            viewer._on_file_format_changed("combo", "OBJ")
+            assert any("model.obj" in str(call.args[1]) for call in mock_set_val.call_args_list)
+
+            mock_set_val.reset_mock()
+            viewer._on_file_format_changed("combo", "AUTO")
+            mock_set_val.assert_not_called()
+
+        # 4. Save file callback (STL, OBJ, GLB, BLEND, locked fallback, error handling)
+        # 4a. Error when no model geometry
+        viewer.get_model_safe.return_value = None
+        with patch("view.dpg.does_item_exist", return_value=False):
+            viewer.save_file_callback()
+            assert "Error: No 3D model geometry" in viewer.status_message
+
+        # Restore valid model
+        box = BoxModel(10, 10, 10)
+        viewer.get_model_safe.return_value = box
+
+        # 4b. Save to STL via save_file_callback and save_stl_callback
+        stl_target = tmp_path / "box_saved.stl"
+        with patch("view.dpg.does_item_exist", side_effect=lambda tag: tag in ("input_file_path", "combo_file_format")), \
+             patch("view.dpg.get_value", side_effect=lambda tag: str(stl_target) if tag == "input_file_path" else "STL"):
+            viewer.save_file_callback()
+            assert stl_target.is_file()
+            assert "Saved STL" in viewer.status_message
+
+        # 4c. Save to OBJ
+        obj_target = tmp_path / "box_saved.obj"
+        with patch("view.dpg.does_item_exist", side_effect=lambda tag: tag in ("input_file_path", "combo_file_format")), \
+             patch("view.dpg.get_value", side_effect=lambda tag: str(obj_target) if tag == "input_file_path" else "OBJ"):
+            viewer.save_file_callback()
+            assert obj_target.is_file()
+            assert "Saved OBJ" in viewer.status_message
+
+        # 4d. Save to GLB via export_cad_callback
+        glb_target = tmp_path / "box_saved.glb"
+        with patch("view.dpg.does_item_exist", side_effect=lambda tag: tag in ("input_file_path", "combo_file_format")), \
+             patch("view.dpg.get_value", side_effect=lambda tag: str(glb_target) if tag == "input_file_path" else "GLB"):
+            viewer.export_cad_callback()
+            assert glb_target.is_file()
+            assert "Saved GLB" in viewer.status_message
+
+        # 4e. Save to BLEND
+        blend_target = tmp_path / "box_saved.blend"
+        with patch("view.dpg.does_item_exist", side_effect=lambda tag: tag in ("input_file_path", "combo_file_format")), \
+             patch("view.dpg.get_value", side_effect=lambda tag: str(blend_target) if tag == "input_file_path" else "BLEND"):
+            from core.io.blender import is_blender_available
+            if not is_blender_available():
+                def _fake_export(model, path, **kwargs):
+                    path.write_bytes(b"BLEND")
+                    return path
+                with patch("core.io.exporter.CADExporter.export", side_effect=_fake_export):
+                    viewer.save_file_callback()
+                    assert blend_target.is_file()
+                    assert "Saved BLEND" in viewer.status_message
+            else:
+                viewer.save_file_callback()
+                assert blend_target.is_file()
+                assert "Saved BLEND" in viewer.status_message
+
+        # 4f. Locked-file fallback on PermissionError
+        locked_target = tmp_path / "locked.stl"
+        with patch("view.dpg.does_item_exist", side_effect=lambda tag: tag == "input_file_path"), \
+             patch("view.dpg.get_value", return_value=str(locked_target)), \
+             patch("core.io.exporter.CADExporter.export", side_effect=[PermissionError("File in use"), locked_target]):
+            viewer.save_file_callback()
+            assert "was locked by external app" in viewer.status_message
+
+        # 4g. PermissionError on alternate path failure
+        with patch("view.dpg.does_item_exist", side_effect=lambda tag: tag == "input_file_path"), \
+             patch("view.dpg.get_value", return_value=str(locked_target)), \
+             patch("core.io.exporter.CADExporter.export", side_effect=[PermissionError("File in use"), PermissionError("Alt failed")]):
+            viewer.save_file_callback()
+            assert "Permission error saving" in viewer.status_message
+
+        # 4h. Generic export error
+        with patch("view.dpg.does_item_exist", side_effect=lambda tag: tag == "input_file_path"), \
+             patch("view.dpg.get_value", return_value=str(locked_target)), \
+             patch("core.io.exporter.CADExporter.export", side_effect=RuntimeError("Disk failure")):
+            viewer.save_file_callback()
+            assert "Error saving" in viewer.status_message
+
+        # 5. Load file callback (STL, BLEND, OBJ, GLB, missing, error)
+        # 5a. File not found
+        with patch("view.dpg.does_item_exist", side_effect=lambda tag: tag == "input_file_path"), \
+             patch("view.dpg.get_value", return_value=str(tmp_path / "nonexistent.stl")):
+            viewer.load_file_callback()
+            assert "Error: File not found" in viewer.status_message
+
+        # 5b. Load valid STL file
+        viewer.register_in_memory_scene = MagicMock()
+        with patch("view.dpg.does_item_exist", side_effect=lambda tag: tag == "input_file_path"), \
+             patch("view.dpg.get_value", return_value=str(stl_target)):
+            viewer.load_file_callback()
+            assert viewer.register_in_memory_scene.called
+            assert "Loaded STL" in viewer.status_message
+
+        # 5c. Load valid BLEND file via load_stl_callback alias
+        viewer.register_in_memory_scene.reset_mock()
+        with patch("view.dpg.does_item_exist", side_effect=lambda tag: tag == "input_file_path"), \
+             patch("view.dpg.get_value", return_value=str(blend_target)):
+            if not is_blender_available():
+                fake_entry = MagicMock()
+                with patch("view.load_scene_from_file", return_value=fake_entry):
+                    viewer.load_stl_callback()
+                    assert viewer.register_in_memory_scene.called
+                    assert "Loaded BLEND" in viewer.status_message
+            else:
+                viewer.load_stl_callback()
+                assert viewer.register_in_memory_scene.called
+                assert "Loaded BLEND" in viewer.status_message
+
+        # 5d. Load valid OBJ file
+        viewer.register_in_memory_scene.reset_mock()
+        with patch("view.dpg.does_item_exist", side_effect=lambda tag: tag == "input_file_path"), \
+             patch("view.dpg.get_value", return_value=str(obj_target)):
+            viewer.load_file_callback()
+            assert viewer.register_in_memory_scene.called
+            assert "Loaded OBJ" in viewer.status_message
+
+        # 5e. Load error exception handling
+        with patch("view.dpg.does_item_exist", side_effect=lambda tag: tag == "input_file_path"), \
+             patch("view.dpg.get_value", return_value=str(stl_target)), \
+             patch("view.load_scene_from_file", side_effect=RuntimeError("Corrupt STL")):
+            viewer.load_file_callback()
+            assert "Error loading" in viewer.status_message
+
+
+def test_cad_file_manager_defaults_to_cwd(tmp_path, monkeypatch):
+    """Verify CAD file manager uses current working directory by default instead of package root."""
+    from view import SceneViewerApp
+
+    monkeypatch.chdir(tmp_path)
+    viewer = SceneViewerApp.__new__(SceneViewerApp)
+
+    current_dir = Path.cwd().resolve()
+    viewer.default_stl_path = str((current_dir / "export.stl").resolve())
+    viewer.default_file_path = str((current_dir / "export.glb").resolve())
+    viewer._last_browsed_dir = str(current_dir)
+
+    assert Path(viewer.default_file_path).parent == tmp_path.resolve()
+    assert Path(viewer.default_stl_path).parent == tmp_path.resolve()
+
+    with patch("view.dpg.does_item_exist", return_value=True), \
+         patch("view.dpg.configure_item") as mock_cfg, \
+         patch("view.dpg.show_item") as mock_show, \
+         patch("view.dpg.get_value", return_value=""):
+        viewer._show_cad_file_dialog()
+        mock_cfg.assert_any_call("cad_file_dialog", default_path=str(tmp_path.resolve()))
+        mock_show.assert_called_with("cad_file_dialog")
+
+
+def test_default_stl_path_property_compatibility(tmp_path):
+    """Verify default_stl_path backwards compatibility property derives from default_file_path and updates it."""
+    from view import SceneViewerApp
+
+    viewer = SceneViewerApp.__new__(SceneViewerApp)
+    # Default behavior when default_file_path is set
+    viewer.default_file_path = str(tmp_path / "model.glb")
+    assert viewer.default_stl_path == str(tmp_path / "model.stl")
+
+    # Setting custom STL updates default_file_path
+    custom_stl = str(tmp_path / "custom.stl")
+    viewer.default_stl_path = custom_stl
+    assert viewer.default_stl_path == custom_stl
+    assert viewer.default_file_path == custom_stl
+
+    # Fallback when default_file_path is not defined
+    delattr(viewer, "default_file_path")
+    assert viewer.default_stl_path.endswith(".stl")
+
+
+

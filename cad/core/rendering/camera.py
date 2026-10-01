@@ -8,6 +8,23 @@ import math
 from typing import Tuple, Optional
 import numpy as np
 
+try:
+    from ..common.constants import (
+        DEFAULT_CAMERA_FAR_CLIP,
+        DEFAULT_CAMERA_ZOOM_IN_FACTOR,
+        DEFAULT_CAMERA_ZOOM_OUT_FACTOR,
+        DEFAULT_CAMERA_YAW_DEG,
+        DEFAULT_CAMERA_PITCH_DEG,
+    )
+except ImportError:
+    from core.common.constants import (
+        DEFAULT_CAMERA_FAR_CLIP,
+        DEFAULT_CAMERA_ZOOM_IN_FACTOR,
+        DEFAULT_CAMERA_ZOOM_OUT_FACTOR,
+        DEFAULT_CAMERA_YAW_DEG,
+        DEFAULT_CAMERA_PITCH_DEG,
+    )
+
 
 class FlyingCamera:
     """
@@ -23,7 +40,7 @@ class FlyingCamera:
         move_speed: float = 60.0,  # mm/sec
         rotation_sensitivity: float = 0.005,
         near_clip: float = 1.0,
-        far_clip: float = 3000.0
+        far_clip: float = DEFAULT_CAMERA_FAR_CLIP
     ):
         self.target: np.ndarray = (
             np.array(target, dtype=np.float32)
@@ -132,8 +149,10 @@ class FlyingCamera:
         """
         Zoom camera in or out (modifies distance to target).
         """
-        zoom_factor = 0.88 if delta_scroll > 0 else 1.14
-        self.distance = max(5.0, min(2000.0, self.distance * zoom_factor))
+        zoom_factor = DEFAULT_CAMERA_ZOOM_IN_FACTOR if delta_scroll > 0 else DEFAULT_CAMERA_ZOOM_OUT_FACTOR
+        min_dist = max(1e-5, float(self.near_clip * 1.2))
+        max_dist = max(DEFAULT_CAMERA_FAR_CLIP, float(self.far_clip * 0.8))
+        self.distance = max(min_dist, min(max_dist, self.distance * zoom_factor))
         self.update_eye_from_orbit()
 
     def fly(self, forward: float, right: float, up: float, dt: float) -> None:
@@ -158,9 +177,15 @@ class FlyingCamera:
         else:
             self.target = np.array([0.0, 0.0, 10.0], dtype=np.float32)
 
-        self.distance = max(40.0, extent * 2.8)
-        self.yaw = math.radians(35.0)
-        self.pitch = math.radians(30.0)
+        safe_extent = max(1e-4, float(extent))
+        fov_rad = math.radians(self.fov_degrees)
+        fit_dist = (safe_extent * 0.6) / max(0.01, math.tan(fov_rad / 2.0))
+        self.distance = max(1e-4, float(fit_dist * 1.5))
+        self.near_clip = max(1e-5, min(1.0, float(self.distance * 0.005)))
+        self.far_clip = max(DEFAULT_CAMERA_FAR_CLIP, float(self.distance * 100.0))
+        self.move_speed = max(0.01, float(safe_extent * 0.8))
+        self.yaw = math.radians(DEFAULT_CAMERA_YAW_DEG)
+        self.pitch = math.radians(DEFAULT_CAMERA_PITCH_DEG)
         self.update_eye_from_orbit()
 
     def project_points(

@@ -22,6 +22,15 @@ from .errors import (
     CADExportError as CADExportError,
     extract_location_from_exc as extract_location_from_exc,
 )
+from .capabilities import (
+    is_blender_installed as is_blender_installed,
+    get_blender_info as get_blender_info,
+    is_remesh_installed as is_remesh_installed,
+    get_remesh_info as get_remesh_info,
+    get_installed_capabilities as get_installed_capabilities,
+    get_all_capabilities as get_all_capabilities,
+    get_available_formats as get_available_formats,
+)
 
 __all__: Sequence[str]
 

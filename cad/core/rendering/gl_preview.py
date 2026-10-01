@@ -22,9 +22,33 @@ except ImportError:
     HAS_OPENGL = False
 
 try:
-    from ..common.constants import GEOMETRIC_TOLERANCE
+    from ..common.constants import (
+        GEOMETRIC_TOLERANCE,
+        DEFAULT_BUILD_PLATE_SIZE,
+        DEFAULT_GRID_STEP,
+        DEFAULT_GRID_DIVISIONS,
+        DEFAULT_AXES_LENGTH,
+        ADAPTIVE_GRID_DISTANCE_THRESHOLD,
+        ADAPTIVE_GRID_SCALE_FACTOR,
+        ADAPTIVE_AXES_SCALE_FACTOR,
+        MIN_ADAPTIVE_GRID_SIZE,
+        MIN_ADAPTIVE_AXES_LENGTH,
+        DEFAULT_CAD_COLOR,
+    )
 except ImportError:
-    from core.common.constants import GEOMETRIC_TOLERANCE
+    from core.common.constants import (
+        GEOMETRIC_TOLERANCE,
+        DEFAULT_BUILD_PLATE_SIZE,
+        DEFAULT_GRID_STEP,
+        DEFAULT_GRID_DIVISIONS,
+        DEFAULT_AXES_LENGTH,
+        ADAPTIVE_GRID_DISTANCE_THRESHOLD,
+        ADAPTIVE_GRID_SCALE_FACTOR,
+        ADAPTIVE_AXES_SCALE_FACTOR,
+        MIN_ADAPTIVE_GRID_SIZE,
+        MIN_ADAPTIVE_AXES_LENGTH,
+        DEFAULT_CAD_COLOR,
+    )
 
 
 def _safe_get_current_glfw_context() -> Optional[Any]:
@@ -318,9 +342,16 @@ class OpenGLOffscreenRenderer:
             base_rgb = (face_colors[:, :3] / 255.0).astype(np.float32)
             base_a = (face_colors[:, 3] / 255.0).astype(np.float32)
         else:
-            c = getattr(model, "color", (180, 190, 205, 255))
-            base_rgb = np.tile(np.array(c[:3], dtype=np.float32) / 255.0, (n_faces, 1))
-            base_a = np.full(n_faces, c[3] / 255.0, dtype=np.float32)
+            raw_c = getattr(model, "color", None)
+            if raw_c is None:
+                c = (180.0, 190.0, 205.0, 255.0)
+            elif len(raw_c) == 3:
+                c = (float(raw_c[0]), float(raw_c[1]), float(raw_c[2]), 255.0)
+            else:
+                c = (float(raw_c[0]), float(raw_c[1]), float(raw_c[2]), float(raw_c[3]))
+            scale_fac = 255.0 if max(c) > 1.0 else 1.0
+            base_rgb = np.tile(np.array(c[:3], dtype=np.float32) / scale_fac, (n_faces, 1))
+            base_a = np.full(n_faces, c[3] / scale_fac, dtype=np.float32)
 
         # 4. Filled Shaded Colors: (n_faces, 4) -> unrolled to (n_faces * 3, 4)
         shaded_rgb = np.clip(base_rgb * intensities[:, None], 0.0, 1.0)
@@ -367,7 +398,7 @@ class OpenGLOffscreenRenderer:
                 self._vbo_supported = False
                 self._delete_vbos()
 
-    def draw_grid(self, size: float = 220.0, step: float = 20.0) -> None:
+    def draw_grid(self, size: float = DEFAULT_BUILD_PLATE_SIZE, step: float = DEFAULT_GRID_STEP) -> None:
         """
         Draw ground plane build plate grid at Z=0.
         Tested against depth buffer with depth writing disabled so it does not occlude models.
@@ -392,7 +423,7 @@ class OpenGLOffscreenRenderer:
         glEnd()
         glDepthMask(GL_TRUE)
 
-    def draw_axes(self, length: float = 35.0) -> None:
+    def draw_axes(self, length: float = DEFAULT_AXES_LENGTH) -> None:
         """Draw RGB coordinate axes at (0,0,0) in 3D: +X (Red), +Y (Green), +Z (Blue)."""
         glLineWidth(2.5)
         glBegin(GL_LINES)
@@ -592,11 +623,19 @@ class OpenGLOffscreenRenderer:
 
                 # 4. Ground Grid (tested against depth buffer)
                 if show_grid:
-                    self.draw_grid()
+                    grid_size = DEFAULT_BUILD_PLATE_SIZE
+                    grid_step = DEFAULT_GRID_STEP
+                    if getattr(camera, "distance", 100.0) < ADAPTIVE_GRID_DISTANCE_THRESHOLD:
+                        grid_size = max(MIN_ADAPTIVE_GRID_SIZE, float(camera.distance * ADAPTIVE_GRID_SCALE_FACTOR))
+                        grid_step = grid_size / DEFAULT_GRID_DIVISIONS
+                    self.draw_grid(size=grid_size, step=grid_step)
 
                 # 5. Coordinate RGB Axes
                 if show_axes:
-                    self.draw_axes()
+                    axes_len = DEFAULT_AXES_LENGTH
+                    if getattr(camera, "distance", 100.0) < ADAPTIVE_GRID_DISTANCE_THRESHOLD:
+                        axes_len = max(MIN_ADAPTIVE_AXES_LENGTH, float(camera.distance * ADAPTIVE_AXES_SCALE_FACTOR))
+                    self.draw_axes(length=axes_len)
 
                 # 6. Bounding Box
                 if show_bbox and model is not None:

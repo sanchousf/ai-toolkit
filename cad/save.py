@@ -521,7 +521,7 @@ examples:
         "--format",
         type=str,
         default=None,
-        help="Target format override for export (e.g. 'obj', 'ply', 'glb', 'stl', 'dxf')."
+        help="Target format override for export (e.g. 'obj', 'ply', 'glb', 'stl', 'dxf', 'blend')."
     )
 
     # 3. 3D Printability Analysis & Auto-Orientation
@@ -1116,7 +1116,7 @@ def main(argv: Optional[List[str]] = None):
                 print("\n" + report.summary_text() + "\n")
             did_save_action = True
 
-        # Export CAD Model (STL, OBJ, PLY, GLB, DXF, SVG, etc.)
+        # Export CAD Model (STL, OBJ, PLY, GLB, BLEND, DXF, SVG, etc.)
         target_export = args.export_path or getattr(args, "stl_path", None)
         in_memory_export = bool(getattr(args, "in_memory", False) or getattr(args, "stdout", False) or target_export == "-")
         exported_bytes = None

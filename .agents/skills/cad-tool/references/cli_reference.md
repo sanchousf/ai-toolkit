@@ -41,6 +41,13 @@ cad-view [OPTIONS] [TARGET]
 - **New In-Memory Scene Button**: Clicking `+ New In-Memory Scene` in the viewer sidebar creates a new blank in-memory tab without disturbing any open files.
 - **State Preservation**: Switching scenes seamlessly retains and isolates memory scenes and parameter tweaks.
 
+### Multi-Format CAD File Management
+- **Universal Save & Export**: The viewer sidebar features unified CAD file management supporting all major 3D and 2D CAD formats: **GLB**, **STL**, **OBJ**, **PLY**, **BLEND**, **GLTF**, **DXF**, and **SVG**.
+- **Format Dropdown**: Select `AUTO` (auto-detects format from file extension) or force any explicit format (`GLB`, `STL`, `OBJ`, `PLY`, `BLEND`, `GLTF`, `DXF`, `SVG`). Changing the dropdown automatically updates the extension in the path input.
+- **Browse Dialog**: Native file picker with color-coded extension filters for quickly locating any 3D mesh, Blender file, or scene script.
+- **Save / Export**: Exports the active scene model to the target path with collision and locked-file fallback protection (e.g. if open in an external slicer).
+- **Load / Import**: Loads any 3D CAD model (`.blend`, `.stl`, `.obj`, `.ply`, `.glb`, `.gltf`) or Python scene script directly into the viewport, resets the camera framing, and registers it as a selectable scene in the dropdown.
+
 ### Viewport Navigation & Keyboard Shortcuts
 
 | Input | Action |
@@ -97,7 +104,7 @@ cad save --code "from cad.scene import BoxModel; model = BoxModel(20, 20, 20)" -
 | :--- | :--- | :--- | :--- |
 | `--scene STEM / --scene-file PATH` | `-s`, `-f` | *auto* | Scene name stem or path to python scene file. |
 | `--code CODE` | | `None` | In-memory Python scene code string, or `-` for stdin. |
-| `--export PATH` / `--output PATH` | `-e`, `-o` | | Export CAD model (auto-detects STL, OBJ, GLB, PLY, DXF, SVG). Pass `-` for stdout. |
+| `--export PATH` / `--output PATH` | `-e`, `-o` | | Export CAD model (auto-detects STL, OBJ, GLB, PLY, BLEND, DXF, SVG). Pass `-` for stdout. |
 | `--memory` / `--bytes` / `--to-bytes` | | `False` | Serialize CAD geometry directly to memory as raw bytes without writing to disk. |
 | `--stdout` | | `False` | Stream raw binary/text export data directly to stdout stream (alias for `-o -`). |
 | `--ascii` / `--ascii-stl` | | `False` | Export STL in human-readable ASCII format instead of default binary. |
@@ -105,7 +112,7 @@ cad save --code "from cad.scene import BoxModel; model = BoxModel(20, 20, 20)" -
 | `--sdf-merge [OP]` | | `None` | Volumetric SDF merge via Marching Cubes (`union`, `smooth_union`, `difference`, `intersection`). |
 | `--voxel-size MM` | | `0.5` | Voxel sampling step size in millimeters for SDF meshing (e.g. `0.2`, `0.08`). |
 | `--sdf-k MM` | | `4.0` | Blend radius (k) in mm for `smooth_union`, `smooth_difference`. |
-| `--format FMT` | | *auto* | Explicitly force format (`stl`, `obj`, `glb`, `ply`, `dxf`, `svg`). Required if target is memory or stdout without extension. |
+| `--format FMT` | | *auto* | Explicitly force format (`stl`, `obj`, `glb`, `ply`, `blend`, `dxf`, `svg`). Required if target is memory or stdout without extension. |
 | `--progress` | | `True` | Render multi-stage Rich progress bar during processing (`--no-progress` to disable). |
 | `--sdf-origin-mode M`| | `ground` | Origin alignment: `ground` (flush on Z=0) or `center` (centered at origin). |
 | `--workers N` | | `auto` | Number of parallel worker threads for multi-threaded chunk meshing. |

@@ -1,0 +1,150 @@
+"""
+Universal CAD Model Loader.
+Supports loading .blend (Blender), .stl, .obj, .ply, .glb, .gltf files
+into MeshObject or ObjectGroup representations.
+"""
+
+from __future__ import annotations
+import os
+import io
+import tempfile
+from pathlib import Path
+from typing import Union, Optional, List, Dict, Any
+import numpy as np
+import trimesh
+
+try:
+    from ..geometry.object import MeshObject, ObjectGroup, CADPart
+    from ..common.errors import CADDomainError
+    from ..common.color import normalize_color
+except ImportError:
+    from core.geometry.object import MeshObject, ObjectGroup, CADPart
+    from core.common.errors import CADDomainError
+    from core.common.color import normalize_color
+
+
+def _trimesh_to_cad(
+    tm_obj: Union[trimesh.Trimesh, trimesh.Scene],
+    name: str = "Imported",
+) -> Union[MeshObject, ObjectGroup]:
+    """Convert a loaded trimesh.Trimesh or trimesh.Scene into a CAD MeshObject or ObjectGroup."""
+    if isinstance(tm_obj, trimesh.Trimesh):
+        verts = np.array(tm_obj.vertices, dtype=np.float32)
+        faces = np.array(tm_obj.faces, dtype=np.int32)
+        color = None
+        if hasattr(tm_obj.visual, "main_color") and tm_obj.visual.main_color is not None:
+            color = normalize_color(tm_obj.visual.main_color, default=None)
+        return MeshObject(name=name, vertices=verts, faces=faces, color=color)
+
+    elif isinstance(tm_obj, trimesh.Scene):
+        children: List[MeshObject] = []
+        for geom_name, geom in tm_obj.geometry.items():
+            if isinstance(geom, trimesh.Trimesh) and len(geom.faces) > 0:
+                try:
+                    matrix, _ = tm_obj.graph.get(geom_name)
+                    transformed_tm = geom.copy()
+                    if matrix is not None:
+                        transformed_tm.apply_transform(matrix)
+                except Exception:
+                    transformed_tm = geom
+                part_name = f"{name}_{geom_name}"
+                children.append(_trimesh_to_cad(transformed_tm, name=part_name))
+
+        if not children:
+            return MeshObject(name=name, vertices=np.empty((0, 3), dtype=np.float32), faces=np.empty((0, 3), dtype=np.int32))
+        elif len(children) == 1:
+            return children[0]
+        else:
+            return ObjectGroup(name=name, objects=children)
+
+    raise ValueError(f"Unsupported geometry type for CAD conversion: {type(tm_obj)}")
+
+
+class CADLoader:
+    """
+    Universal CAD File Loader.
+    Supported formats: BLEND, STL, OBJ, PLY, GLB, GLTF.
+    """
+
+    SUPPORTED_FORMATS = ["blend", "stl", "obj", "ply", "glb", "gltf"]
+
+    @classmethod
+    def supported_formats(cls) -> List[str]:
+        """Return list of supported file formats for loading."""
+        return list(cls.SUPPORTED_FORMATS)
+
+    @classmethod
+    def load(
+        cls,
+        file_path: Union[str, Path],
+        file_format: Optional[str] = None,
+        **kwargs: Any,
+    ) -> Union[MeshObject, ObjectGroup]:
+        """
+        Load a 3D CAD or Blender file from disk.
+        
+        Args:
+            file_path: Path to the target file.
+            file_format: Optional format string override (e.g. 'blend', 'stl', 'obj', 'glb').
+            
+        Returns:
+            MeshObject (for single mesh) or ObjectGroup (for assemblies / multi-mesh scenes).
+        """
+        p = Path(file_path).expanduser().resolve()
+        if not p.is_file():
+            raise FileNotFoundError(f"CAD file not found: {p}")
+
+        fmt = file_format.lower().strip().lstrip(".") if file_format else p.suffix.lower().lstrip(".")
+        if not fmt:
+            raise ValueError(f"Cannot determine file format for: {p}")
+
+        # 1. Blender .blend format
+        if fmt == "blend":
+            from .blender import load_blend
+            return load_blend(p, **kwargs)
+
+        # 2. Standard mesh formats via trimesh
+        try:
+            loaded = trimesh.load(str(p), file_type=fmt)
+            return _trimesh_to_cad(loaded, name=p.stem)
+        except Exception as e:
+            raise CADDomainError(
+                code=401,
+                title=f"{fmt.upper()} Import Failed",
+                message=f"Failed to load CAD file '{p.name}': {e}",
+            )
+
+    @classmethod
+    def load_blend(
+        cls,
+        file_path: Union[str, Path],
+        **kwargs: Any,
+    ) -> Union[MeshObject, ObjectGroup]:
+        """Convenience method to load a Blender (.blend) file directly."""
+        from .blender import load_blend
+        return load_blend(file_path, **kwargs)
+
+    @classmethod
+    def load_from_bytes(
+        cls,
+        data: bytes,
+        file_format: str,
+        name: str = "imported_model",
+        **kwargs: Any,
+    ) -> Union[MeshObject, ObjectGroup]:
+        """Load a CAD model directly from file bytes in memory."""
+        fmt = file_format.lower().strip().lstrip(".")
+        if fmt == "blend":
+            from .blender import load_blend_from_bytes
+            return load_blend_from_bytes(data, name=name, **kwargs)
+
+        # Standard formats
+        with io.BytesIO(data) as bio:
+            loaded = trimesh.load(bio, file_type=fmt)
+            return _trimesh_to_cad(loaded, name=name)
+
+
+__all__ = [
+    "CADLoader",
+    "_trimesh_to_cad",
+]

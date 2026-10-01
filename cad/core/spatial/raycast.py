@@ -156,7 +156,7 @@ def collect_leaf_mesh_objects(
         from core.geometry.transform import combine_transforms
     results = []
 
-    if node is None:
+    if node is None or not getattr(node, "visible", True):
         return results
 
     has_children = isinstance(node, ObjectGroup) or (
@@ -167,7 +167,7 @@ def collect_leaf_mesh_objects(
     if (
         not has_children
         and hasattr(node, "construct_mesh")
-        and (getattr(node, "_vertices", None) is None or not getattr(node, "_mesh_cached", False))
+        and (getattr(node, "_vertices", None) is None or len(getattr(node, "_vertices", [])) == 0)
     ):
         try:
             node.construct_mesh()

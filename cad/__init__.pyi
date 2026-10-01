@@ -67,6 +67,7 @@ from .core.sdf import (
 )
 
 from .save import save_scene as save_scene, save_to_memory as save_to_memory
+from .core.io import CADExporter as CADExporter, CADLoader as CADLoader
 
 __all__: List[str]
 

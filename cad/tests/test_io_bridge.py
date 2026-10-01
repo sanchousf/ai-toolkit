@@ -382,6 +382,20 @@ class TestCollabBridge:
             assert send_command("analysis/auto_orient", {"bed_spec": "bambu"}, port=port)["status"] == "queued"
             assert send_command("export", {"file_path": str(tmp_path / "test.stl")}, port=port)["status"] == "queued"
             assert send_command("get_object", {"name": "ActiveBox"}, port=port)["status"] == "ok"
+            assert send_command("visibility", {"name": "ActiveBox", "visible": False}, port=port)["status"] == "queued"
+            assert send_command("show", {"name": "ActiveBox"}, port=port)["status"] == "queued"
+            assert send_command("hide", {"name": "ActiveBox"}, port=port)["status"] == "queued"
+
+            # Missing name on /visibility -> 400
+            req_vis_bad = urllib.request.Request(
+                f"http://127.0.0.1:{port}/visibility",
+                data=b"{}",
+                headers={"Content-Type": "application/json"},
+                method="POST"
+            )
+            with pytest.raises(urllib.error.HTTPError) as exc_info:
+                urllib.request.urlopen(req_vis_bad)
+            assert exc_info.value.code == 400
 
             # 7. Action Queue Processing
             assert bridge._action_queue.qsize() >= 10
@@ -814,5 +828,854 @@ def test_bridge_full_coverage(tmp_path):
 
 
 # ==============================================================================
-# 9. core.modeling.remesh_custom
+# Blender .blend Export & Import Unit Tests
 # ==============================================================================
+
+import trimesh
+from core.io.blender import (
+    has_bpy,
+    find_blender_executable,
+    is_blender_available,
+    get_blender_version,
+    export_blend,
+    export_blend_to_bytes,
+    load_blend,
+    load_blend_from_bytes,
+    _load_blend_via_bpy,
+    _export_blend_via_cli,
+    _load_blend_via_cli,
+)
+from core.io.loader import CADLoader, _trimesh_to_cad
+from core.io.exporter import CADExporter
+from core.geometry.object import MeshObject, ObjectGroup
+from core.primitives.primitives import BoxModel, CylinderModel
+from scene.loader import load_scene_from_file, resolve_scene
+from core.common.errors import CADDomainError
+
+
+def test_blender_runtime_detection():
+    # 1. Detection functions reflect environment
+    if has_bpy():
+        assert is_blender_available() is True
+        version = get_blender_version()
+        assert version is not None and ("5." in version or "4." in version or "bpy" in version)
+    else:
+        assert is_blender_available() == (find_blender_executable() is not None)
+
+    # 2. find_blender_executable with custom env vars
+    with patch.dict(os.environ, {"BLENDER_PATH": "non_existent_blender_path_12345"}):
+        exe = find_blender_executable()
+        # Should gracefully return None or system fallback
+        assert exe is None or isinstance(exe, Path)
+
+    # 3. get_blender_version when bpy is absent
+    with patch("core.io.blender.has_bpy", return_value=False):
+        with patch("core.io.blender.find_blender_executable", return_value=Path("/mock/blender")):
+            with patch("subprocess.run") as mock_run:
+                mock_run.return_value = MagicMock(returncode=0, stdout="Blender 4.2.0\n")
+                assert "Blender" in get_blender_version()
+
+
+def test_blender_single_mesh_roundtrip(tmp_path):
+    if not is_blender_available():
+        pytest.skip("Blender runtime (bpy or CLI) is not available")
+    out_blend = tmp_path / "single_cube.blend"
+    box = BoxModel(20, 30, 40, name="PrecisionCube", color=[0.2, 0.4, 0.8, 1.0])
+
+    # 1. Export via CADExporter
+    res_path = CADExporter.export(box, out_blend, file_format="blend")
+    assert res_path.is_file()
+    assert res_path.stat().st_size > 0
+
+    # 2. Load via CADLoader
+    loaded = CADLoader.load(out_blend)
+    assert isinstance(loaded, MeshObject)
+    assert loaded.name == "PrecisionCube"
+    assert len(loaded.vertices) == 8
+    assert len(loaded.faces) == 12
+
+    # Verify dimensions
+    min_b, max_b, dims = loaded.bounding_box
+    np.testing.assert_allclose(dims, [20, 30, 40], atol=1e-3)
+    assert loaded.color is not None
+
+
+def test_blender_multi_object_assembly_roundtrip(tmp_path):
+    if not is_blender_available():
+        pytest.skip("Blender runtime (bpy or CLI) is not available")
+    out_blend = tmp_path / "assembly.blend"
+    b = BoxModel(20, 20, 10, name="BasePlate", color=[0.9, 0.1, 0.1, 1.0])
+    c = CylinderModel(radius=5, height=20, name="CylinderPeg", color=[0.1, 0.9, 0.1, 1.0])
+    c.translate([0, 0, 10])
+
+    grp = ObjectGroup("MyAssembly", [b, c])
+
+    # 1. Export group
+    CADExporter.export(grp, out_blend)
+    assert out_blend.is_file()
+
+    # 2. Load group via CADLoader
+    loaded = CADLoader.load_blend(out_blend)
+    assert isinstance(loaded, ObjectGroup)
+    assert len(loaded.children) == 2
+    names = {ch.name for ch in loaded.children}
+    assert "BasePlate" in names
+    assert "CylinderPeg" in names
+
+
+def test_blender_in_memory_export_and_load():
+    if not is_blender_available():
+        pytest.skip("Blender runtime (bpy or CLI) is not available")
+    box = BoxModel(10, 10, 10, name="MemoryBox")
+
+    # 1. Export to in-memory bytes
+    blend_bytes = CADExporter.export_to_bytes(box, file_format="blend")
+    assert isinstance(blend_bytes, bytes)
+    assert len(blend_bytes) > 1000
+
+    # 2. Load back from in-memory bytes
+    loaded = CADLoader.load_from_bytes(blend_bytes, file_format="blend", name="ReloadedBox")
+    assert isinstance(loaded, MeshObject)
+    assert len(loaded.vertices) == 8
+    assert len(loaded.faces) == 12
+
+
+def test_blender_scene_loader_integration(tmp_path):
+    if not is_blender_available():
+        pytest.skip("Blender runtime (bpy or CLI) is not available")
+    out_blend = tmp_path / "test_scene.blend"
+    box = BoxModel(15, 15, 15, name="SceneBox")
+    CADExporter.export(box, out_blend)
+
+    # 1. Load via load_scene_from_file
+    entry = load_scene_from_file(out_blend)
+    assert entry.stem == "test_scene"
+    assert entry.file_path == out_blend
+
+    scene_inst = entry.factory()
+    model = scene_inst.get_model()
+    assert len(model.vertices) == 8
+
+    # 2. Resolve scene via query path
+    scenes_dict = {}
+    key, resolved_entry = resolve_scene(scenes_dict, str(out_blend))
+    assert resolved_entry.file_path == out_blend
+
+
+def test_cad_loader_supported_formats():
+    formats = CADLoader.supported_formats()
+    assert "blend" in formats
+    assert "stl" in formats
+    assert "obj" in formats
+    assert "glb" in formats
+
+    exporter_fmts = CADExporter.supported_formats()
+    assert "blend" in exporter_fmts
+
+
+def test_cad_loader_error_handling(tmp_path):
+    # Non-existent file
+    with pytest.raises(FileNotFoundError):
+        CADLoader.load(tmp_path / "missing_file_xyz.blend")
+
+    # Corrupted / invalid / unsupported format file
+    bad_file = tmp_path / "bad.unsupported_cad_format"
+    bad_file.write_text("corrupted content not a valid format")
+    with pytest.raises(CADDomainError):
+        CADLoader.load(bad_file)
+
+
+def test_blender_missing_runtime_errors(tmp_path):
+    box = BoxModel(10, 10, 10)
+    test_target = tmp_path / "error_test.blend"
+
+    # Both bpy and blender executable missing
+    with patch("core.io.blender.has_bpy", return_value=False):
+        with patch("core.io.blender.find_blender_executable", return_value=None):
+            with pytest.raises(Exception) as excinfo:
+                export_blend(box, test_target)
+            assert "Blender Runtime Not Available" in str(excinfo.value) or "bpy" in str(excinfo.value)
+
+            # Test load error
+            test_target.write_bytes(b"dummy blend bytes")
+            with pytest.raises(Exception) as excinfo_load:
+                load_blend(test_target)
+            assert "Blender Runtime Not Available" in str(excinfo_load.value) or "bpy" in str(excinfo_load.value)
+
+
+def test_blender_cli_execution_paths(tmp_path):
+    # Mock CLI subprocess execution for coverage
+    mock_exe = Path(tmp_path / "mock_blender.exe")
+    mock_exe.touch()
+    out_blend = tmp_path / "cli_out.blend"
+    box = BoxModel(10, 10, 10)
+
+    # 1. Test CLI export success
+    def mock_run_export(cmd, **kwargs):
+        out_blend.write_bytes(b"BLENDER_V400_DATA")
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    with patch("subprocess.run", side_effect=mock_run_export):
+        _export_blend_via_cli(box, out_blend, mock_exe)
+        assert out_blend.is_file()
+
+    # 2. Test CLI export failure
+    with patch("subprocess.run", return_value=MagicMock(returncode=1, stderr="Blender crashed")):
+        with pytest.raises(RuntimeError):
+            _export_blend_via_cli(box, tmp_path / "fail.blend", mock_exe)
+
+
+def test_blender_and_loader_deep_coverage(tmp_path):
+    mock_exe = tmp_path / "mock_blender.exe"
+    mock_exe.touch()
+    box = BoxModel(10, 10, 10, color=[1.0, 0.5, 0.2])  # 3-element RGB
+
+    # 1. export_blend with has_bpy=False, using mock CLI
+    with patch("core.io.blender.has_bpy", return_value=False):
+        with patch("core.io.blender.find_blender_executable", return_value=mock_exe):
+            with patch("subprocess.run") as mock_run:
+                def fake_run(cmd, **kw):
+                    (tmp_path / "cli_exp.blend").write_bytes(b"DATA")
+                    return MagicMock(returncode=0)
+                mock_run.side_effect = fake_run
+                res = export_blend(box, tmp_path / "cli_exp.blend")
+                assert res.is_file()
+
+    # 2. _load_blend_via_cli
+    with patch("subprocess.run", return_value=MagicMock(returncode=0)):
+        with patch("trimesh.load", return_value=trimesh.Trimesh(vertices=[[0,0,0],[1,0,0],[0,1,0]], faces=[[0,1,2]])):
+            with patch("pathlib.Path.is_file", return_value=True):
+                with patch("pathlib.Path.stat") as mock_stat:
+                    mock_stat.return_value = MagicMock(st_size=100)
+                    res_load = _load_blend_via_cli(tmp_path / "model.blend", mock_exe)
+                    assert isinstance(res_load, MeshObject)
+
+    # 3. _load_blend_via_cli failure
+    with patch("subprocess.run", return_value=MagicMock(returncode=1, stderr="Corrupt")):
+        with pytest.raises(RuntimeError):
+            _load_blend_via_cli(tmp_path / "model.blend", mock_exe)
+
+    # 4. load_blend with has_bpy=False -> calls _load_blend_via_cli
+    with patch("core.io.blender.has_bpy", return_value=False):
+        with patch("core.io.blender.find_blender_executable", return_value=mock_exe):
+            with patch("core.io.blender._load_blend_via_cli", return_value=box):
+                dummy_f = tmp_path / "dummy.blend"
+                dummy_f.touch()
+                assert load_blend(dummy_f) is box
+
+    # 5. find_blender_executable branches: BLENDER_PATH dir, PATH, darwin, linux
+    with patch.dict(os.environ, {"BLENDER_PATH": str(tmp_path)}):
+        b_target = tmp_path / ("blender.exe" if sys.platform == "win32" else "blender")
+        b_target.touch()
+        try:
+            os.chmod(b_target, 0o755)
+        except Exception:
+            pass
+        assert find_blender_executable() == b_target.resolve()
+        b_target.unlink()
+
+    with patch.dict(os.environ, {"BLENDER_PATH": ""}, clear=False):
+        with patch("shutil.which", return_value=str(mock_exe)):
+            assert find_blender_executable() == mock_exe.resolve()
+
+    with patch("shutil.which", return_value=None):
+        with patch("sys.platform", "darwin"):
+            with patch("pathlib.Path.is_file", return_value=True):
+                with patch("os.access", return_value=True):
+                    assert find_blender_executable() is not None
+
+        with patch("sys.platform", "linux"):
+            with patch("pathlib.Path.is_file", return_value=True):
+                with patch("os.access", return_value=True):
+                    assert find_blender_executable() is not None
+
+    # 6. load_blend_from_bytes
+    if is_blender_available():
+        blend_bytes = export_blend_to_bytes(box)
+        reloaded = load_blend_from_bytes(blend_bytes, name="BytesModel")
+        assert reloaded.name == "BytesModel"
+
+    # 7. CADLoader with STL, OBJ, in-memory bytes, and Trimesh Scene
+    stl_path = tmp_path / "test.stl"
+    CADExporter.export(box, stl_path)
+    loaded_stl = CADLoader.load(stl_path)
+    assert len(loaded_stl.vertices) == 8
+
+    obj_path = tmp_path / "test.obj"
+    CADExporter.export(box, obj_path)
+    loaded_obj = CADLoader.load(obj_path)
+    assert len(loaded_obj.vertices) == 8
+
+    # load_from_bytes standard format
+    stl_bytes = CADExporter.export_to_bytes(box, file_format="stl")
+    loaded_from_bytes = CADLoader.load_from_bytes(stl_bytes, file_format="stl", name="FromBytes")
+    assert len(loaded_from_bytes.vertices) == 8
+
+    # _trimesh_to_cad with trimesh.Scene
+    tm1 = trimesh.Trimesh(vertices=[[0,0,0],[1,0,0],[0,1,0]], faces=[[0,1,2]])
+    tm2 = trimesh.Trimesh(vertices=[[0,0,1],[1,0,1],[0,1,1]], faces=[[0,1,2]])
+    tm_scene = trimesh.Scene([tm1, tm2])
+    cad_scene = _trimesh_to_cad(tm_scene, name="MultiGeom")
+    assert isinstance(cad_scene, ObjectGroup)
+    assert len(cad_scene.children) == 2
+
+    # Single-geometry scene
+    single_scene = trimesh.Scene([tm1])
+    cad_single = _trimesh_to_cad(single_scene, name="SingleGeom")
+    assert isinstance(cad_single, MeshObject)
+
+    # Empty scene
+    empty_scene = trimesh.Scene()
+    cad_empty = _trimesh_to_cad(empty_scene, name="EmptyGeom")
+    assert isinstance(cad_empty, MeshObject)
+
+    # CADExporter _to_trimesh edge cases: empty mesh, trimesh.Trimesh direct
+    empty_mo = MeshObject("EmptyMO", vertices=np.empty((0,3), dtype=np.float32), faces=np.empty((0,3), dtype=np.int32))
+    assert len(CADExporter._to_trimesh(empty_mo).vertices) == 0
+    assert CADExporter._to_trimesh(tm1) is tm1
+
+    # CADExporter export direct Trimesh object
+    out_tm_stl = tmp_path / "direct_tm.stl"
+    CADExporter.export(tm1, out_tm_stl)
+    assert out_tm_stl.is_file()
+
+    # CADLoader format determination failure
+    no_ext_file = tmp_path / "no_ext"
+    no_ext_file.touch()
+    with pytest.raises(ValueError):
+        CADLoader.load(no_ext_file)
+
+
+def test_blender_edge_branches(tmp_path):
+    if has_bpy():
+        import bpy
+
+        # 1. Export ObjectGroup with empty child mesh (line 150)
+        empty_child = MeshObject("EmptyChild", vertices=np.empty((0, 3), dtype=np.float32), faces=np.empty((0, 3), dtype=np.int32))
+        valid_box = BoxModel(10, 10, 10, name="RealBox", color=[1.0, 0.5, 0.2, 1.0])
+        grp = ObjectGroup("GrpWithEmpty", [empty_child, valid_box])
+        export_blend(grp, tmp_path / "grp_empty.blend")
+        assert (tmp_path / "grp_empty.blend").is_file()
+
+        # 2. Material creation exception handling during export (lines 169-170)
+        box_bad_col = BoxModel(10, 10, 10, name="BadCol", color="invalid_non_numeric_color")
+        export_blend(box_bad_col, tmp_path / "no_mat.blend")
+        assert (tmp_path / "no_mat.blend").is_file()
+
+        # 3. Load scene with non-mesh object (camera), empty mesh, and empty scene (lines 287, 291, 333)
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        cam_data = bpy.data.cameras.new("TestCam")
+        cam_obj = bpy.data.objects.new("TestCam", cam_data)
+        bpy.context.collection.objects.link(cam_obj)
+
+        empty_m = bpy.data.meshes.new("EmptyMesh")
+        empty_obj = bpy.data.objects.new("EmptyMesh", empty_m)
+        bpy.context.collection.objects.link(empty_obj)
+
+        empty_blend = tmp_path / "non_mesh_and_empty.blend"
+        bpy.ops.wm.save_mainfile(filepath=str(empty_blend))
+        loaded_empty = load_blend(empty_blend)
+        assert len(loaded_empty.vertices) == 0
+
+    # 4. Fallback polygon fan-triangulation, empty faces, and material exception (lines 304-321)
+    mock_obj = MagicMock()
+    mock_mesh = MagicMock()
+    mock_obj.type = "MESH"
+    mock_obj.name = "MockQuad"
+    mock_obj.data = mock_mesh
+    mock_mesh.vertices = [MagicMock(co=[0, 0, 0]), MagicMock(co=[1, 0, 0]), MagicMock(co=[1, 1, 0]), MagicMock(co=[0, 1, 0])]
+    mock_mesh.loop_triangles = []
+    mock_p = MagicMock(vertices=[0, 1, 2, 3])
+    mock_mesh.polygons = [mock_p]
+    # Test material color exception handling (lines 320-321)
+    mock_mat = MagicMock()
+    type(mock_mat).diffuse_color = property(lambda self: (_ for _ in ()).throw(RuntimeError("Mat read error")))
+    mock_mesh.materials = [mock_mat]
+    mock_obj.matrix_world = np.eye(4)
+
+    fake_bpy = MagicMock()
+    fake_bpy.data.objects = [mock_obj]
+
+    with patch.dict(sys.modules, {"bpy": fake_bpy}):
+        res_mock = _load_blend_via_bpy(Path("dummy.blend"))
+        assert res_mock.name == "MockQuad"
+        assert len(res_mock.faces) == 2
+
+        # Empty polygons branch (line 313)
+        mock_mesh.polygons = []
+        res_empty_f = _load_blend_via_bpy(Path("dummy2.blend"))
+        assert len(res_empty_f.faces) == 0
+
+    # 5. get_blender_version subprocess exception (lines 119-121)
+    with patch("core.io.blender.has_bpy", return_value=False):
+        with patch("core.io.blender.find_blender_executable", return_value=Path("/mock/blender")):
+            with patch("subprocess.run", side_effect=Exception("Failed")):
+                assert get_blender_version() == "blender"
+
+    # 6. load_blend file not found (line 387)
+    with pytest.raises(FileNotFoundError):
+        load_blend(tmp_path / "does_not_exist_98765.blend")
+
+    # 7. find_blender_executable Windows search roots traversal (lines 70-79)
+    with patch.dict(os.environ, {"BLENDER_PATH": ""}, clear=False):
+        with patch("shutil.which", return_value=None):
+            with patch("sys.platform", "win32"):
+                mock_win_root = tmp_path / "fake_program_files"
+                mock_sub = mock_win_root / "Blender 4.2"
+                mock_sub.mkdir(parents=True)
+                (mock_sub / "blender.exe").touch()
+                with patch("pathlib.Path.is_dir", return_value=True):
+                    with patch("pathlib.Path.glob", return_value=[mock_sub / "blender.exe"]):
+                        found = find_blender_executable()
+                        assert found is not None
+
+
+def test_blender_load_hierarchy_collections_and_parents(tmp_path: Path):
+    """Verify that Blender collections and parent-child empty groups are preserved as ObjectGroups."""
+    if not has_bpy():
+        pytest.skip("bpy is not available")
+
+    import bpy
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+
+    # 1. Create a sub-collection
+    sub_col = bpy.data.collections.new("Armory")
+    bpy.context.scene.collection.children.link(sub_col)
+
+    # 2. Create an Empty object as a group node inside the collection
+    empty_obj = bpy.data.objects.new("BladeGroup", None)
+    sub_col.objects.link(empty_obj)
+
+    # 3. Create a child mesh parented to the Empty object
+    mesh_data = bpy.data.meshes.new("BladeMesh")
+    mesh_data.from_pydata(
+        [(0.0, 0.0, 0.0), (10.0, 0.0, 0.0), (10.0, 2.0, 0.0), (0.0, 2.0, 0.0)],
+        [],
+        [(0, 1, 2), (0, 2, 3)],
+    )
+    mesh_data.update()
+    mesh_obj = bpy.data.objects.new("Blade", mesh_data)
+    mesh_obj.parent = empty_obj
+    sub_col.objects.link(mesh_obj)
+
+    blend_file = tmp_path / "hierarchy_test.blend"
+    bpy.ops.wm.save_mainfile(filepath=str(blend_file))
+
+    loaded = load_blend(blend_file)
+    assert isinstance(loaded, ObjectGroup)
+    # When a blend file contains a single top-level collection, loaded is that collection
+    assert loaded.name == "Armory"
+
+    # Inside the collection group, the Empty object should be an ObjectGroup
+    empty_group = loaded.children[0]
+    assert empty_group.name == "BladeGroup"
+    assert isinstance(empty_group, ObjectGroup)
+
+    # Inside the empty group, the child mesh should be a MeshObject
+    blade_mesh = empty_group.children[0]
+    assert blade_mesh.name == "Blade"
+    assert isinstance(blade_mesh, MeshObject)
+    assert blade_mesh.face_count == 2
+    assert blade_mesh.vertex_count == 4
+
+    # Also test actual katana file if present on host machine
+    katana_path = Path(r"G:\Mon disque\3D Printing\SplitSoulKatana\SplitSoulKatana.blend")
+    if katana_path.is_file():
+        katana_model = load_blend(katana_path)
+        assert isinstance(katana_model, ObjectGroup)
+        child_names = [c.name for c in katana_model.children]
+        assert "Dimetions" in child_names
+        assert "HighPoly" in child_names
+
+        highpoly = next(c for c in katana_model.children if c.name == "HighPoly")
+        assert len(highpoly.children) == 1
+        sword_hp = highpoly.children[0]
+        assert sword_hp.name == "Sword_HighPoly"
+        assert len(sword_hp.children) == 5
+        sword_part_names = [p.name for p in sword_hp.children]
+        assert "Sword_Blade" in sword_part_names
+        assert "Sword_Handle0" in sword_part_names
+
+        dimetions = next(c for c in katana_model.children if c.name == "Dimetions")
+        assert dimetions.visible is False
+        assert dimetions.is_visible is False
+        assert highpoly.visible is True
+        assert highpoly.is_visible is True
+
+
+def test_blender_load_visibility(tmp_path: Path):
+    """Verify that Blender object and collection visibility flags are accurately loaded."""
+    if not has_bpy():
+        pytest.skip("bpy is not available")
+
+    import bpy
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+
+    # 1. Create a visible collection and a hidden collection
+    vis_col = bpy.data.collections.new("VisibleCol")
+    bpy.context.scene.collection.children.link(vis_col)
+
+    hidden_col = bpy.data.collections.new("HiddenCol")
+    bpy.context.scene.collection.children.link(hidden_col)
+    hidden_col.hide_viewport = True
+
+    # 2. Add a visible mesh in vis_col
+    m1_data = bpy.data.meshes.new("VisMesh")
+    m1_data.from_pydata([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [], [(0, 1, 2)])
+    m1_data.update()
+    m1 = bpy.data.objects.new("VisMeshObj", m1_data)
+    vis_col.objects.link(m1)
+
+    # 3. Add a hidden mesh in vis_col (object-level hidden)
+    m2_data = bpy.data.meshes.new("HiddenMesh")
+    m2_data.from_pydata([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [], [(0, 1, 2)])
+    m2_data.update()
+    m2 = bpy.data.objects.new("HiddenMeshObj", m2_data)
+    m2.hide_viewport = True
+    vis_col.objects.link(m2)
+
+    # 4. Add a mesh in hidden_col
+    m3_data = bpy.data.meshes.new("InHiddenColMesh")
+    m3_data.from_pydata([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [], [(0, 1, 2)])
+    m3_data.update()
+    m3 = bpy.data.objects.new("InHiddenColObj", m3_data)
+    hidden_col.objects.link(m3)
+
+    blend_file = tmp_path / "vis_test.blend"
+    bpy.ops.wm.save_mainfile(filepath=str(blend_file))
+
+    loaded = load_blend(blend_file)
+    assert isinstance(loaded, ObjectGroup)
+
+    # Check collections
+    col_names = {c.name: c for c in loaded.children}
+    assert "VisibleCol" in col_names
+    assert "HiddenCol" in col_names
+
+    vis_grp = col_names["VisibleCol"]
+    assert vis_grp.visible is True
+    assert vis_grp.is_visible is True
+
+    hidden_grp = col_names["HiddenCol"]
+    assert hidden_grp.visible is False
+    assert hidden_grp.is_visible is False
+
+    # Check meshes inside VisibleCol
+    vis_obj_map = {c.name: c for c in vis_grp.children}
+    assert vis_obj_map["VisMeshObj"].visible is True
+    assert vis_obj_map["VisMeshObj"].is_visible is True
+    assert vis_obj_map["HiddenMeshObj"].visible is False
+    assert vis_obj_map["HiddenMeshObj"].is_visible is False
+
+    # Check mesh inside HiddenCol: mesh itself might have visible=True, but is_visible is False due to parent
+    in_hidden = hidden_grp.children[0]
+    assert in_hidden.is_visible is False
+
+
+def test_object_visibility_geometry_and_hierarchy():
+    """Verify geometry, counts, bounds, and raycasting behavior when objects or groups are hidden."""
+    from core.spatial.raycast import collect_leaf_mesh_objects, raycast_scene_geometry
+
+    box1 = BoxModel(length=10.0, width=10.0, height=10.0)
+    box1.name = "Box1"
+    box2 = BoxModel(length=20.0, width=20.0, height=20.0)
+    box2.name = "Box2"
+    grp = ObjectGroup("TestGroup", objects=[box1, box2])
+
+    assert box1.visible is True
+    assert box1.is_visible is True
+    assert box2.visible is True
+    assert grp.visible is True
+    assert grp.is_visible is True
+
+    init_vcount = grp.vertex_count
+    init_fcount = grp.face_count
+    assert init_vcount == box1.vertex_count + box2.vertex_count
+    assert init_fcount == box1.face_count + box2.face_count
+
+    # Hide box1
+    box1.visible = False
+    assert box1.visible is False
+    assert box1.is_visible is False
+    assert len(box1.get_vertices()) == 0
+    assert len(box1.get_faces()) == 0
+    assert len(box1.get_normals()) == 0
+    assert len(box1.get_vertex_normals()) == 0
+
+    # Group geometry should now only include box2
+    assert grp.vertex_count == box2.vertex_count
+    assert grp.face_count == box2.face_count
+    assert len(grp.get_vertices()) == len(box2.get_vertices())
+    assert len(grp.get_faces()) == len(box2.get_faces())
+
+    # Raycast leaves should only contain box2
+    leaves = collect_leaf_mesh_objects(grp)
+    assert len(leaves) == 1
+    assert leaves[0][0].name == "Box2"
+
+    # Hide whole group
+    grp.visible = False
+    assert grp.visible is False
+    assert box2.is_visible is False
+    assert len(grp.get_vertices()) == 0
+    assert len(grp.get_faces()) == 0
+    bmin, bmax, bsize = grp.bounding_box
+    np.testing.assert_allclose(bsize, [0, 0, 0])
+    assert grp.surface_area == 0.0
+    assert grp.volume == 0.0
+
+    leaves_all_hidden = collect_leaf_mesh_objects(grp)
+    assert len(leaves_all_hidden) == 0
+
+    # Restore group
+    grp.visible = True
+    box1.visible = True
+    assert grp.vertex_count == init_vcount
+    assert len(collect_leaf_mesh_objects(grp)) == 2
+
+
+def test_bridge_visibility_endpoints_and_actions():
+    """Verify CollabBridge visibility REST endpoints, actions, and state reflection."""
+    from unittest.mock import MagicMock
+
+    app_mock = MagicMock()
+    box1 = BoxModel(10, 10, 10)
+    box1.name = "PartA"
+    box2 = BoxModel(10, 10, 10)
+    box2.name = "PartB"
+    model = ObjectGroup("Root", objects=[box1, box2])
+
+    app_mock.active_scene.get_model.return_value = model
+    bridge = CollabBridge(host="127.0.0.1", port=0, app=app_mock)
+
+    # 1. Test state snapshot reflection of visibility
+    bridge.refresh_scene_objects(model)
+    snap = bridge.get_snapshot()
+    objs = snap["scene_objects"]
+    assert len(objs) == 3  # Root, PartA, PartB
+    assert objs[1]["name"] == "PartA"
+    assert objs[1]["visible"] is True
+    assert objs[1]["is_visible"] is True
+
+    # 2. Test get_object_info includes visibility
+    info = bridge.get_object_info("PartA")
+    assert info is not None
+    assert info["visible"] is True
+    assert info["is_visible"] is True
+
+    # 3. Test bridge actions queue
+    bridge.queue_action({"type": "set_visibility", "name": "PartA", "visible": False})
+    bridge.process_pending_actions()
+    assert box1.visible is False
+
+    info_after = bridge.get_object_info("PartA")
+    assert info_after["visible"] is False
+
+    bridge.queue_action({"type": "show_object", "name": "PartA"})
+    bridge.process_pending_actions()
+    assert box1.visible is True
+
+    bridge.queue_action({"type": "hide_object", "name": "PartA"})
+    bridge.process_pending_actions()
+    assert box1.visible is False
+
+    # 4. Test app with _toggle_object_visibility helper
+    app_mock._toggle_object_visibility = MagicMock()
+    bridge.queue_action({"type": "set_visibility", "name": "PartB", "visible": False})
+    bridge.process_pending_actions()
+    app_mock._toggle_object_visibility.assert_called_once_with(box2, visible=False)
+
+    bridge.stop()
+
+
+
+
+def test_blender_export_preserves_hierarchy_and_visibility(tmp_path: Path):
+    """Roundtrip: export ObjectGroup hierarchy to .blend and reload, verifying
+    that collections, parent-child empties, and visibility flags survive."""
+    if not has_bpy():
+        pytest.skip("bpy is not available")
+
+    from core.io.blender import export_blend, load_blend
+
+    # Build a model that mirrors a typical Blender scene:
+    #   Root
+    #   ├── VisibleCol (ObjectGroup, visible)
+    #   │   ├── Sword (MeshObject, visible)
+    #   │   └── Shield (MeshObject, hidden)
+    #   └── HiddenCol (ObjectGroup, hidden)
+    #       └── Gem (MeshObject, visible by itself, but parent hidden)
+
+    sword = MeshObject(
+        name="Sword",
+        vertices=np.array([[0, 0, 0], [10, 0, 0], [10, 2, 0], [0, 2, 0]], dtype=np.float32),
+        faces=np.array([[0, 1, 2], [0, 2, 3]], dtype=np.int32),
+        color=(200, 200, 200, 255),
+    )
+    shield = MeshObject(
+        name="Shield",
+        vertices=np.array([[0, 0, 0], [5, 0, 0], [5, 5, 0], [0, 5, 0]], dtype=np.float32),
+        faces=np.array([[0, 1, 2], [0, 2, 3]], dtype=np.int32),
+        color=(100, 100, 255, 255),
+        visible=False,
+    )
+    vis_col = ObjectGroup("VisibleCol", objects=[sword, shield], visible=True)
+
+    gem = MeshObject(
+        name="Gem",
+        vertices=np.array([[0, 0, 0], [1, 0, 0], [0.5, 1, 0]], dtype=np.float32),
+        faces=np.array([[0, 1, 2]], dtype=np.int32),
+        color=(255, 0, 0, 255),
+    )
+    hidden_col = ObjectGroup("HiddenCol", objects=[gem], visible=False)
+
+    root = ObjectGroup("Root", objects=[vis_col, hidden_col])
+
+    blend_file = tmp_path / "hierarchy_vis_test.blend"
+    export_blend(root, blend_file)
+    assert blend_file.is_file()
+
+    # Reload and verify
+    loaded = load_blend(blend_file)
+    assert isinstance(loaded, ObjectGroup)
+
+    col_map = {c.name: c for c in loaded.children}
+    assert "VisibleCol" in col_map, f"Expected VisibleCol in {list(col_map.keys())}"
+    assert "HiddenCol" in col_map, f"Expected HiddenCol in {list(col_map.keys())}"
+
+    # VisibleCol should be visible
+    vis_grp = col_map["VisibleCol"]
+    assert vis_grp.visible is True
+
+    # Inside VisibleCol: Sword is visible, Shield is hidden
+    child_map = {c.name: c for c in vis_grp.children}
+    assert "Sword" in child_map
+    assert "Shield" in child_map
+    assert child_map["Sword"].visible is True
+    assert child_map["Shield"].visible is False
+
+    # HiddenCol should be hidden
+    hidden_grp = col_map["HiddenCol"]
+    assert hidden_grp.visible is False
+
+    # Gem mesh should still exist (exported despite parent being hidden)
+    assert len(hidden_grp.children) >= 1
+    gem_child = hidden_grp.children[0]
+    assert gem_child.name == "Gem"
+    # Gem's compound visibility should be False because parent is hidden
+    assert gem_child.is_visible is False
+
+
+def test_blender_export_nested_groups_as_empties(tmp_path: Path):
+    """Verify nested ObjectGroups within a collection become Empty-based hierarchy."""
+    if not has_bpy():
+        pytest.skip("bpy is not available")
+
+    from core.io.blender import export_blend, load_blend
+
+    # Build: TopCol > ParentGroup > ChildMesh
+    child_mesh = MeshObject(
+        name="ChildMesh",
+        vertices=np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype=np.float32),
+        faces=np.array([[0, 1, 2]], dtype=np.int32),
+    )
+    parent_group = ObjectGroup("ParentGroup", objects=[child_mesh])
+    top_col = ObjectGroup("TopCol", objects=[parent_group])
+    root = ObjectGroup("Root", objects=[top_col])
+
+    blend_file = tmp_path / "nested_groups.blend"
+    export_blend(root, blend_file)
+    assert blend_file.is_file()
+
+    loaded = load_blend(blend_file)
+    assert isinstance(loaded, ObjectGroup)
+
+    # When there's a single top-level collection, the loader returns it directly as root.
+    assert loaded.name == "TopCol"
+
+    # Inside TopCol, ParentGroup should be an ObjectGroup (loaded from an Empty)
+    assert len(loaded.children) >= 1
+    pg = loaded.children[0]
+    assert pg.name == "ParentGroup"
+    assert isinstance(pg, ObjectGroup)
+
+    # Inside ParentGroup, ChildMesh should be present
+    assert len(pg.children) >= 1
+    cm = pg.children[0]
+    assert cm.name == "ChildMesh"
+    assert isinstance(cm, MeshObject)
+    assert cm.vertex_count == 3
+    assert cm.face_count == 1
+
+
+def test_blender_export_single_mesh(tmp_path: Path):
+    """Verify a single MeshObject (non-group) exports and roundtrips."""
+    if not has_bpy():
+        pytest.skip("bpy is not available")
+
+    from core.io.blender import export_blend, load_blend, _is_bpy_mocked
+
+    box = BoxModel(length=10, width=10, height=10)
+    box.name = "SingleBox"
+
+    blend_file = tmp_path / "single_box.blend"
+    export_blend(box, blend_file)
+    assert blend_file.is_file()
+
+    loaded = load_blend(blend_file)
+    assert loaded.name == "SingleBox"
+    assert loaded.vertex_count > 0
+    assert loaded.face_count > 0
+
+
+def test_blender_in_process_roundtrip(tmp_path: Path):
+    """Verify in-process bpy export and load without subprocess isolation."""
+    if not has_bpy():
+        pytest.skip("bpy is not available")
+
+    from core.io.blender import export_blend, load_blend
+
+    box = BoxModel(length=8, width=8, height=8)
+    box.name = "InProcBox"
+    blend_file = tmp_path / "inproc_box.blend"
+
+    export_blend(box, blend_file, use_subprocess=False)
+    assert blend_file.is_file()
+
+    loaded = load_blend(blend_file, use_subprocess=False)
+    assert loaded.name == "InProcBox"
+    assert loaded.vertex_count > 0
+
+
+def test_blender_subprocess_fallback_and_mock(tmp_path: Path):
+    """Test fallback when subprocess fails and detection of mock bpy."""
+    from core.io.blender import (
+        _is_bpy_mocked,
+        _load_blend_via_subproc,
+        _export_blend_via_subproc,
+        export_blend,
+        load_blend,
+    )
+    import unittest.mock as mock
+
+    # 1. _is_bpy_mocked returns False for real bpy, True for MagicMock
+    with mock.patch.dict(sys.modules, {"bpy": mock.MagicMock()}):
+        assert _is_bpy_mocked() is True
+
+    # 2. _export_blend_via_subproc failure on bad process
+    box = BoxModel(length=5, width=5, height=5)
+    with mock.patch("subprocess.run", return_value=mock.MagicMock(returncode=1, stderr="Subproc failed", stdout="")):
+        with pytest.raises(RuntimeError, match="Subprocess Blender export failed"):
+            _export_blend_via_subproc(box, tmp_path / "err.blend")
+
+    # 3. _load_blend_via_subproc failure on bad process
+    with mock.patch("subprocess.run", return_value=mock.MagicMock(returncode=1, stderr="Load failed", stdout="")):
+        with pytest.raises(RuntimeError, match="Subprocess Blender load failed"):
+            _load_blend_via_subproc(tmp_path / "err.blend")
+
+    # 4. export_blend falls back to in-process if subproc fails
+    if has_bpy():
+        with mock.patch("core.io.blender._export_blend_via_subproc", side_effect=RuntimeError("Subproc error")):
+            out_p = export_blend(box, tmp_path / "fallback_exp.blend")
+            assert out_p.is_file()
+

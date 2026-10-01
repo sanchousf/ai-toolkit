@@ -371,3 +371,45 @@ def test_errors_full_coverage():
 # ==============================================================================
 # 2. core.introspection
 # ==============================================================================
+
+
+def test_normalize_color_utility():
+    """Verify normalize_color utility function across all input variations."""
+    from core.common.color import normalize_color
+    from core.common.constants import DEFAULT_CAD_COLOR
+
+    # 1. None input
+    assert normalize_color(None) == DEFAULT_CAD_COLOR
+    assert normalize_color(None, default=None) is None
+    custom_def = (10, 20, 30, 40)
+    assert normalize_color(None, default=custom_def) == custom_def
+
+    # 3. Empty sequence
+    assert normalize_color([]) == DEFAULT_CAD_COLOR
+    assert normalize_color([], default=None) is None
+
+    # 4. Floats normalized (0.0 .. 1.0)
+    res_rgb_f = normalize_color([0.2, 0.4, 0.8])
+    assert res_rgb_f == (51, 102, 204, 255)
+    res_rgba_f = normalize_color([0.2, 0.4, 0.8, 0.5])
+    assert res_rgba_f == (51, 102, 204, 127)
+
+    # 5. Integers (0 .. 255)
+    assert normalize_color([255, 128, 64]) == (255, 128, 64, 255)
+    assert normalize_color([255, 128, 64, 100]) == (255, 128, 64, 100)
+
+    # 6. Single channel (grayscale)
+    assert normalize_color([0.5]) == (127, 127, 127, 255)
+    assert normalize_color([128]) == (128, 128, 128, 255)
+
+    # 7. Two channels (grayscale + alpha)
+    assert normalize_color([0.5, 0.8]) == (127, 127, 127, 204)
+    assert normalize_color([128, 200]) == (128, 128, 128, 200)
+
+    # 8. Extra channels (5+)
+    assert normalize_color([10, 20, 30, 40, 50, 60]) == (10, 20, 30, 40)
+
+    # 9. Invalid input exception fallback
+    assert normalize_color("invalid_color_string") == DEFAULT_CAD_COLOR
+    assert normalize_color("invalid_color_string", default=None) is None
+    assert normalize_color([object()]) == DEFAULT_CAD_COLOR

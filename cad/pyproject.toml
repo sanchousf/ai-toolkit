@@ -45,6 +45,7 @@ dependencies = [
     "glfw>=2.5.0",
     "matplotlib>=3.5.0",
     "rich>=12.0.0",
+    "tomli>=1.1.0; python_version < '3.11'",
 ]
 
 [project.urls]
@@ -57,12 +58,24 @@ Documentation = "https://github.com/sanchousf/ai-toolkit#readme"
 remesh = [
     "pyvista>=0.40.0",
 ]
+blender = [
+    "bpy>=4.0.0",
+]
+test = [
+    "pytest>=8.0.0",
+    "pytest-cov>=7.0.0",
+    "pyvista>=0.40.0",
+]
 dev = [
     "pytest>=8.0.0",
     "pytest-cov>=7.0.0",
     "pyvista>=0.40.0",
     "setuptools>=61.0",
     "wheel",
+]
+all = [
+    "pyvista>=0.40.0",
+    "bpy>=4.0.0",
 ]
 
 [project.scripts]

@@ -30,6 +30,7 @@ try:
         TextObject,
         get_available_fonts,
     )
+    from cad.core.common import is_remesh_installed
 except ImportError:
     from scene import BaseScene
     from core.geometry import MeshObject, OriginMode, SimplifierBackend, DecimateMethod
@@ -46,6 +47,7 @@ except ImportError:
         TextObject,
         get_available_fonts,
     )
+    from core.common import is_remesh_installed
 
 
 def make_gyroid_sdf(scale: float = 0.18, thickness: float = 0.25, radius: float = 24.0) -> Callable[[np.ndarray], np.ndarray]:
@@ -91,10 +93,17 @@ class TestScene(BaseScene):
         "Chamfer Union",
     ]
 
-    SIMPLIFY_BACKENDS = [
-        "PyVista (VTK C++)",
-        "Custom (Pure Python)",
-    ]
+    @classmethod
+    def get_simplify_backends(cls) -> List[str]:
+        backends = []
+        if is_remesh_installed():
+            backends.append("PyVista (VTK C++)")
+        backends.append("Custom (Pure Python)")
+        return backends
+
+    @property
+    def SIMPLIFY_BACKENDS(self) -> List[str]:
+        return self.get_simplify_backends()
 
     SIMPLIFY_METHODS = [
         "Decimate Pro (Topology Preserving)",
@@ -309,7 +318,8 @@ class TestScene(BaseScene):
             rad = float(dpg.get_value("gyroid_rad") or 24.0) if dpg.does_item_exist("gyroid_rad") else 24.0
             res = int(dpg.get_value("gyroid_res") or 32) if dpg.does_item_exist("gyroid_res") else 32
             simplify = bool(dpg.get_value("gyroid_simplify")) if dpg.does_item_exist("gyroid_simplify") else True
-            backend_str = dpg.get_value("gyroid_simplify_backend") if dpg.does_item_exist("gyroid_simplify_backend") else "PyVista"
+            default_backend = "PyVista" if is_remesh_installed() else "Custom"
+            backend_str = dpg.get_value("gyroid_simplify_backend") if dpg.does_item_exist("gyroid_simplify_backend") else default_backend
             method_str = dpg.get_value("gyroid_simplify_method") if dpg.does_item_exist("gyroid_simplify_method") else "Decimate Pro"
 
             simplifier = MeshSimplifier(
@@ -336,7 +346,8 @@ class TestScene(BaseScene):
             k_val = float(dpg.get_value("csg_k_val") or 6.0) if dpg.does_item_exist("csg_k_val") else 6.0
             res = int(dpg.get_value("csg_res") or 32) if dpg.does_item_exist("csg_res") else 32
             simplify = bool(dpg.get_value("csg_simplify")) if dpg.does_item_exist("csg_simplify") else True
-            backend_str = dpg.get_value("csg_simplify_backend") if dpg.does_item_exist("csg_simplify_backend") else "PyVista"
+            default_backend = "PyVista" if is_remesh_installed() else "Custom"
+            backend_str = dpg.get_value("csg_simplify_backend") if dpg.does_item_exist("csg_simplify_backend") else default_backend
             method_str = dpg.get_value("csg_simplify_method") if dpg.does_item_exist("csg_simplify_method") else "Decimate Pro"
 
             simplifier = MeshSimplifier(

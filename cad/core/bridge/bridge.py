@@ -243,6 +243,19 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 "status": "queued",
                 "action": "deselect"
             })
+        elif path in ("/visibility", "/hide", "/show"):
+            target_name = post_data.get("name") or post_data.get("target")
+            if not target_name:
+                self._send_json_response(400, {"error": "Missing 'name' parameter in JSON payload"})
+                return
+            vis = post_data.get("visible", False if path == "/hide" else True)
+            bridge.queue_action({"type": "set_visibility", "name": str(target_name), "visible": bool(vis)})
+            self._send_json_response(200, {
+                "status": "queued",
+                "action": "set_visibility",
+                "name": target_name,
+                "visible": bool(vis)
+            })
         elif path == "/reload":
             force = bool(post_data.get("force", True))
             reset_camera = bool(post_data.get("reset_camera", False))
@@ -705,6 +718,8 @@ class CollabBridge:
                 "children_count": len(children),
                 "position": _json_serializable(getattr(node, "position", [0, 0, 0])),
                 "size": dim,
+                "visible": bool(getattr(node, "visible", True)),
+                "is_visible": bool(getattr(node, "is_visible", True)),
             })
 
             for child in children:
@@ -909,6 +924,8 @@ class CollabBridge:
             "size": size_p,
             "min_xyz": min_p,
             "max_xyz": max_p,
+            "visible": bool(getattr(found_obj, "visible", True)),
+            "is_visible": bool(getattr(found_obj, "is_visible", True)),
             "color": _json_serializable(getattr(found_obj, "color", [200, 200, 200, 255])),
             "face_count": int(getattr(found_obj, "face_count", 0)),
             "vertex_count": int(getattr(found_obj, "vertex_count", 0)),
@@ -1078,6 +1095,23 @@ class CollabBridge:
                 elif atype == "deselect":
                     self.app.deselect_object()
                     print("[CollabBridge] Deselected active object")
+
+                elif atype in ("set_visibility", "set_visible", "hide_object", "show_object"):
+                    target_name = action.get("name", "").strip().lower()
+                    vis = action.get("visible", True if atype == "show_object" else False)
+                    model = self.app.active_scene.get_model() if self.app.active_scene else None
+                    if model is not None:
+                        found_obj = self._find_object_by_name(model, target_name)
+                        if found_obj is not None:
+                            found_obj.visible = vis
+                            if hasattr(self.app, "_toggle_object_visibility"):
+                                try:
+                                    self.app._toggle_object_visibility(found_obj, visible=vis)
+                                except Exception:
+                                    pass
+                            print(f"[CollabBridge] Set visibility of '{getattr(found_obj, 'name', target_name)}' to {vis}")
+                        else:
+                            print(f"[CollabBridge] Object matching '{target_name}' not found for visibility change")
 
                 elif atype == "reload":
                     force = action.get("force", True)
