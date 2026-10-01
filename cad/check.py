@@ -510,8 +510,34 @@ examples:
         action="store_true",
         help="Alias for --debug."
     )
+    parser.add_argument(
+        "--capabilities", "--caps",
+        action="store_true",
+        help="Display installed optional capabilities (e.g. Blender, Remesh) and exit."
+    )
 
     args = parser.parse_args(argv)
+
+    if getattr(args, "capabilities", False):
+        try:
+            from .core.common import get_installed_capabilities
+            caps = get_installed_capabilities()
+        except (ImportError, ValueError):
+            from core.common import get_installed_capabilities
+            caps = get_installed_capabilities()
+
+        if args.json:
+            print(json.dumps(caps, indent=2))
+        else:
+            if not caps:
+                print("No optional capabilities installed.")
+            else:
+                print("=== Installed Optional Capabilities ===")
+                for name, info in caps.items():
+                    backend = info.get("backend") or "available"
+                    ver = f" v{info['version']}" if info.get("version") else ""
+                    print(f"  * {name.capitalize()}: {backend}{ver} - {info.get('description', '')}")
+        return 0
 
     is_debug = bool(args.debug or args.trace)
 

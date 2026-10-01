@@ -84,6 +84,12 @@ try:
     from .core.bridge import CollabBridge
     from .core.io import CADExporter, CADLoader
     from .core.analysis import analyze_printability, find_optimal_print_orientation, PrinterBedSpec
+    from .core.common import (
+        is_blender_installed,
+        is_remesh_installed,
+        get_available_formats,
+        get_installed_capabilities,
+    )
 except (ImportError, ValueError):
     from scene import (
         BaseScene,
@@ -103,6 +109,12 @@ except (ImportError, ValueError):
     from core.bridge import CollabBridge
     from core.io import CADExporter, CADLoader
     from core.analysis import analyze_printability, find_optimal_print_orientation, PrinterBedSpec
+    from core.common import (
+        is_blender_installed,
+        is_remesh_installed,
+        get_available_formats,
+        get_installed_capabilities,
+    )
 
 
 
@@ -1075,6 +1087,50 @@ class InMemScene(CadScene):
         self.status_message = f"Set '{obj_name}' to {status_txt}."
         if dpg.does_item_exist("text_status"):
             dpg.set_value("text_status", self.status_message)
+
+    def _on_decimate_selected_mesh_clicked(self, *args) -> None:
+        """Decimate polygon count of selected object or active model using MeshSimplifier."""
+        target = getattr(self.renderer, "selected_object", None) or (self.active_scene.get_model() if self.active_scene else None)
+        if target is None:
+            if dpg.does_item_exist("text_remesh_status"):
+                dpg.set_value("text_remesh_status", "⚠ Select a mesh to decimate")
+            return
+
+        try:
+            from .core.modeling import MeshSimplifier
+            from .core.geometry import SimplifierBackend, DecimateMethod
+        except (ImportError, ValueError):
+            from core.modeling import MeshSimplifier
+            from core.geometry import SimplifierBackend, DecimateMethod
+
+        reduction = float(dpg.get_value("slider_remesh_reduction") or 0.5) if dpg.does_item_exist("slider_remesh_reduction") else 0.5
+        method_str = dpg.get_value("combo_remesh_method") if dpg.does_item_exist("combo_remesh_method") else "Decimate Pro"
+        method = DecimateMethod.DECIMATE_PRO if "Pro" in method_str else DecimateMethod.QUADRIC
+
+        try:
+            simplifier = MeshSimplifier(
+                backend=SimplifierBackend.PYVISTA,
+                method=method,
+                target_reduction=reduction,
+            )
+            old_faces = getattr(target, "face_count", 0)
+            simplified = simplifier.simplify(target)
+            if hasattr(target, "_vertices") and hasattr(simplified, "get_vertices"):
+                target._vertices = simplified.get_vertices()
+                target._faces = simplified.get_faces()
+                target.invalidate_cache()
+            new_faces = getattr(target, "face_count", 0)
+            if hasattr(self.renderer, "mark_dirty"):
+                self.renderer.mark_dirty(reload_geometry=True)
+            self.on_model_modified()
+            model = self.get_model_safe()
+            self.rebuild_scene_objects_tree(model)
+            self.update_stats_ui()
+            if dpg.does_item_exist("text_remesh_status"):
+                dpg.set_value("text_remesh_status", f"✔ Decimated: {old_faces:,} → {new_faces:,} triangles (-{reduction*100:.0f}%)")
+        except Exception as e:
+            if dpg.does_item_exist("text_remesh_status"):
+                dpg.set_value("text_remesh_status", f"❌ Decimation failed: {e}")
 
     def _on_filter_scene_objects_changed(self, sender: Any, app_data: Any, user_data: Any) -> None:
         """Filter the scene hierarchy tree when the user types in the search box."""
@@ -2206,13 +2262,45 @@ class InMemScene(CadScene):
                     dpg.add_spacer(height=6)
                     dpg.add_separator()
 
+                    # ---------------- MESH DECIMATION & REMESH (OPTIONAL PYVISTA) ----------------
+                    if is_remesh_installed():
+                        with dpg.collapsing_header(label="⚡  Mesh Decimation & Remesh (PyVista)", tag="header_remesh_tool", default_open=False):
+                            dpg.add_text("Polygon reduction for selected mesh:", color=(180, 200, 220, 255), wrap=340)
+                            with dpg.group(horizontal=True):
+                                dpg.add_text("Reduction:")
+                                dpg.add_slider_float(
+                                    tag="slider_remesh_reduction",
+                                    default_value=0.5,
+                                    min_value=0.05,
+                                    max_value=0.95,
+                                    format="%.0f%%",
+                                    width=160,
+                                )
+                            with dpg.group(horizontal=True):
+                                dpg.add_text("Method:")
+                                dpg.add_combo(
+                                    items=["Decimate Pro", "Quadric Decimation"],
+                                    default_value="Decimate Pro",
+                                    tag="combo_remesh_method",
+                                    width=160,
+                                )
+                            dpg.add_button(
+                                label="Decimate Selected Mesh",
+                                width=260,
+                                callback=self._on_decimate_selected_mesh_clicked,
+                            )
+                            dpg.add_text("", tag="text_remesh_status", wrap=340, color=(120, 230, 150, 255))
+                        dpg.add_spacer(height=6)
+                        dpg.add_separator()
+
                     # 3. Universal CAD File Management (Save / Load Any Format)
                     dpg.add_text("CAD File Management:", color=(220, 220, 220, 255))
+                    hint_path = "Path (e.g. model.glb, part.stl, scene.blend)" if is_blender_installed() else "Path (e.g. model.glb, part.stl)"
                     with dpg.group(horizontal=True):
                         dpg.add_input_text(
                             tag="input_file_path",
                             default_value=self.default_file_path,
-                            hint="Path (e.g. model.glb, part.stl, scene.blend)",
+                            hint=hint_path,
                             width=275
                         )
                         dpg.add_button(
@@ -2222,7 +2310,7 @@ class InMemScene(CadScene):
                         )
                     with dpg.group(horizontal=True):
                         dpg.add_combo(
-                            items=["AUTO", "GLB", "STL", "OBJ", "PLY", "BLEND", "GLTF", "DXF", "SVG"],
+                            items=get_available_formats(include_auto=True),
                             default_value="AUTO",
                             width=95,
                             tag="combo_file_format",
@@ -2416,6 +2504,18 @@ class InMemScene(CadScene):
                         dpg.add_text("Triangles: ")
                         dpg.add_text("", tag="text_tris", color=(220, 220, 220, 255))
 
+                    installed_caps = get_installed_capabilities()
+                    if installed_caps:
+                        dpg.add_separator()
+                        with dpg.collapsing_header(label="🔌  Active Capabilities", tag="header_active_capabilities", default_open=False):
+                            for cap_name, cap_info in installed_caps.items():
+                                if cap_name == "blender":
+                                    b_info = cap_info.get("backend") or "available"
+                                    dpg.add_text(f"  ✔ Blender (.blend) - {b_info}", color=(120, 230, 150, 255))
+                                elif cap_name == "remesh":
+                                    ver = f" (v{cap_info['version']})" if cap_info.get("version") else ""
+                                    dpg.add_text(f"  ✔ Remesher - PyVista{ver}", color=(120, 230, 150, 255))
+
                     dpg.add_separator()
                     dpg.add_text("Status:", color=(150, 160, 180, 255))
                     dpg.add_text(self.status_message, tag="text_status", wrap=360, color=(120, 230, 150, 255))
@@ -2472,7 +2572,8 @@ class InMemScene(CadScene):
             height=450,
             default_path=str(WORKSPACE_ROOT.resolve())
         ):
-            dpg.add_file_extension(".blend", color=(255, 160, 40, 255))
+            if is_blender_installed():
+                dpg.add_file_extension(".blend", color=(255, 160, 40, 255))
             dpg.add_file_extension(".glb", color=(80, 180, 255, 255))
             dpg.add_file_extension(".stl", color=(0, 255, 120, 255))
             dpg.add_file_extension(".obj", color=(200, 120, 255, 255))

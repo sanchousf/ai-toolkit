@@ -40,9 +40,25 @@ from .errors import (
     extract_location_from_exc,
 )
 from .color import normalize_color
+from .capabilities import (
+    is_blender_installed,
+    get_blender_info,
+    is_remesh_installed,
+    get_remesh_info,
+    get_installed_capabilities,
+    get_all_capabilities,
+    get_available_formats,
+)
 
 __all__ = [
     "normalize_color",
+    "is_blender_installed",
+    "get_blender_info",
+    "is_remesh_installed",
+    "get_remesh_info",
+    "get_installed_capabilities",
+    "get_all_capabilities",
+    "get_available_formats",
     "ProgressManager",
     "NullProgress",
     "ProgressCallback",

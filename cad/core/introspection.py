@@ -303,7 +303,27 @@ def get_primitives_schema() -> Dict[str, Dict[str, Any]]:
 
 def get_operations_schema() -> Dict[str, Dict[str, Any]]:
     """Return the complete dictionary of CAD modeling operations and CSG specifications."""
-    return OPERATIONS_SCHEMA
+    try:
+        from .common.capabilities import is_remesh_installed
+        remesh_ok = is_remesh_installed()
+    except (ImportError, ValueError):
+        try:
+            from core.common.capabilities import is_remesh_installed
+            remesh_ok = is_remesh_installed()
+        except Exception:
+            remesh_ok = True
+
+    if remesh_ok:
+        return OPERATIONS_SCHEMA
+
+    import copy
+    schema = copy.deepcopy(OPERATIONS_SCHEMA)
+    if "simplify_mesh" in schema and "parameters" in schema["simplify_mesh"]:
+        p = schema["simplify_mesh"]["parameters"]
+        if "backend" in p:
+            p["backend"]["allowed"] = ["auto", "custom"]
+            p["backend"]["default"] = "custom"
+    return schema
 
 
 def get_schema_for_type(type_name: str) -> Optional[Dict[str, Any]]:
@@ -649,22 +669,45 @@ def run_introspection_cli(argv: Optional[List[str]] = None) -> int:
         parser = argparse.ArgumentParser(prog="cad info", description="Introspect CAD primitives, operations, and engine schemas.")
         parser.add_argument("--primitives", "-p", action="store_true", help="Dump all 3D primitives specifications")
         parser.add_argument("--operations", "-o", action="store_true", help="Dump all modeling and CSG operations")
+        parser.add_argument("--capabilities", "-c", action="store_true", help="Dump installed optional capabilities (e.g. Blender, Remesh)")
         parser.add_argument("--all", "-a", action="store_true", help="Dump full engine specifications")
         parser.add_argument("--json", action="store_true", help="Output machine-readable JSON format")
         parsed = parser.parse_args(sub_args)
 
         # Default to dumping all if neither flag specified
-        dump_all = parsed.all or (not parsed.primitives and not parsed.operations)
+        dump_all = parsed.all or (not parsed.primitives and not parsed.operations and not parsed.capabilities)
         data: Dict[str, Any] = {}
         if dump_all or parsed.primitives:
             data["primitives"] = get_primitives_schema()
         if dump_all or parsed.operations:
             data["operations"] = get_operations_schema()
+        if dump_all or parsed.capabilities:
+            try:
+                from .common import get_installed_capabilities
+                caps = get_installed_capabilities()
+            except (ImportError, ValueError):
+                try:
+                    from core.common import get_installed_capabilities
+                    caps = get_installed_capabilities()
+                except Exception:
+                    caps = {}
+            if caps or parsed.capabilities:
+                data["capabilities"] = caps
 
         if parsed.json:
             print(json.dumps(data, indent=2))
         else:
             print("=== CAD Engine Architecture & Introspection Schema ===\n")
+            if "capabilities" in data:
+                if data["capabilities"]:
+                    print(f"[Installed Optional Capabilities] ({len(data['capabilities'])} active):")
+                    for name, spec in data["capabilities"].items():
+                        b_info = spec.get("backend") or "available"
+                        ver_str = f" v{spec['version']}" if spec.get("version") else ""
+                        print(f"  * {name.capitalize()}: {b_info}{ver_str} - {spec.get('description', '')}")
+                else:
+                    print("[Installed Optional Capabilities]: None (install with 'pip install -e .[all]')")
+                print()
             if "primitives" in data:
                 print(f"[3D Primitives] ({len(data['primitives'])} available):")
                 for name, spec in data["primitives"].items():
