@@ -230,3 +230,50 @@ def test_manufacturing_format_corrupt_archive_handling(tmp_path):
         assert False, "Expected CADDomainError on corrupt Manufacturing Format file"
     except CADDomainError:
         pass
+
+
+DATA_DIR = Path(__file__).resolve().parent / "data"
+
+
+def test_manufacturing_format_production_extension_multi_file(tmp_path):
+    """Verify loading multi-file 3MF packages with component paths (p:path) and config metadata."""
+    sample_file = DATA_DIR / "test.3mf"
+    assert sample_file.is_file(), f"Test asset not found: {sample_file}"
+    loaded = load_manufacturing_format(sample_file)
+    assert isinstance(loaded, MeshObject)
+    assert loaded.name == "gsp12n"
+    assert len(loaded.vertices) == 28975
+    assert len(loaded.faces) == 58014
+    min_b, max_b, extents = loaded.bounding_box
+    assert np.allclose(extents, [220.0, 145.0, 10.0], atol=1e-1)
+
+
+def test_manufacturing_format_production_multi_object_assembly(tmp_path):
+    """Verify loading and roundtripping multi-object 3MF assembly packages (such as test1.3mf)."""
+    sample_file = DATA_DIR / "test1.3mf"
+    assert sample_file.is_file(), f"Test asset not found: {sample_file}"
+    loaded = load_manufacturing_format(sample_file)
+    assert isinstance(loaded, ObjectGroup)
+    assert len(loaded.children) == 3
+    child_names = [c.name for c in loaded.children]
+    assert "Axolotl" in child_names
+    assert "FRAME 1" in child_names
+    assert "STAND 1" in child_names
+
+    total_verts = sum(len(c.vertices) for c in loaded.children)
+    total_faces = sum(len(c.faces) for c in loaded.children)
+    assert total_verts == 8213
+    assert total_faces == 16422
+
+    # Roundtrip export and reload
+    rt_path = tmp_path / "test1_roundtrip.3mf"
+    export_manufacturing_format(loaded, rt_path)
+    assert rt_path.is_file()
+
+    reloaded = load_manufacturing_format(rt_path)
+    assert isinstance(reloaded, ObjectGroup)
+    assert len(reloaded.children) == 3
+    assert sum(len(c.vertices) for c in reloaded.children) == 8213
+    assert sum(len(c.faces) for c in reloaded.children) == 16422
+
+

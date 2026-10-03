@@ -65,6 +65,17 @@ def _strip_ns(tag: str) -> str:
     return tag
 
 
+def _get_attr(elem: ET.Element, attr_name: str, default: Optional[str] = None) -> Optional[str]:
+    """Retrieve attribute value from XML element ignoring namespace prefixes."""
+    if attr_name in elem.attrib:
+        return elem.attrib[attr_name]
+    target = attr_name.lower()
+    for k, v in elem.attrib.items():
+        if _strip_ns(k).lower() == target:
+            return v
+    return default
+
+
 def _color_to_hex(color: Any) -> str:
     """Convert color tuple or list to #RRGGBBAA hex string."""
     if color is None:
@@ -467,20 +478,47 @@ def load_manufacturing_format_from_bytes(
             original_exc=e,
         )
 
-    # Find the primary 3D model XML file
-    model_entry_name = None
-    for item in zf.namelist():
-        if item.lower().endswith("3dmodel.model") or (item.lower().startswith("3d/") and item.lower().endswith(".model")):
-            model_entry_name = item
-            break
+    def _norm_path(p: str) -> str:
+        return p.replace("\\", "/").strip().lstrip("/").lower()
 
-    if not model_entry_name:
-        for item in zf.namelist():
-            if item.lower().endswith(".model"):
-                model_entry_name = item
+    def _resolve_zip_name(target: str) -> Optional[str]:
+        clean = _norm_path(target)
+        for z_name in zf.namelist():
+            if _norm_path(z_name) == clean:
+                return z_name
+        return None
+
+    # Parse metadata config names if present (e.g. BambuStudio / Creality / OrcaSlicer)
+    model_config_names: Dict[str, str] = {}
+    for z_name in zf.namelist():
+        if "model_settings.config" in z_name.lower() or (z_name.lower().startswith("metadata/") and z_name.lower().endswith(".config")):
+            try:
+                cfg_root = ET.fromstring(zf.read(z_name))
+                for obj_elem in cfg_root.iter("object"):
+                    oid = _get_attr(obj_elem, "id", "")
+                    for meta_elem in obj_elem.iter("metadata"):
+                        if _get_attr(meta_elem, "key", "") == "name":
+                            val = _get_attr(meta_elem, "value", "")
+                            if val:
+                                model_config_names[oid] = Path(val).stem
+            except Exception:
+                pass
+
+    # Find the primary root 3D model XML file
+    root_model_entry = _resolve_zip_name("3D/3dmodel.model")
+    if not root_model_entry:
+        for z_name in zf.namelist():
+            if z_name.lower().endswith("3dmodel.model") or (z_name.lower().startswith("3d/") and z_name.lower().endswith(".model")):
+                root_model_entry = z_name
                 break
 
-    if not model_entry_name:
+    if not root_model_entry:
+        for z_name in zf.namelist():
+            if z_name.lower().endswith(".model"):
+                root_model_entry = z_name
+                break
+
+    if not root_model_entry:
         raise CADDomainError(
             code=401,
             title="3MF Content Error",
@@ -488,170 +526,170 @@ def load_manufacturing_format_from_bytes(
             hint="Verify that the 3MF package contains a valid 3D/3dmodel.model part.",
         )
 
-    try:
-        xml_bytes = zf.read(model_entry_name)
+    # Multi-file model parser cache
+    parsed_models: Dict[str, Dict[str, Any]] = {}
+
+    def _parse_model_file(zip_entry_name: str) -> Dict[str, Any]:
+        norm_key = _norm_path(zip_entry_name)
+        if norm_key in parsed_models:
+            return parsed_models[norm_key]
+
+        xml_bytes = zf.read(zip_entry_name)
         root = ET.fromstring(xml_bytes)
-    except Exception as e:
-        raise CADDomainError(
-            code=401,
-            title="3MF XML Parse Error",
-            message=f"Failed to parse 3MF model XML '{model_entry_name}': {e}",
-            hint="Check that 3MF XML is well-formed.",
-            original_exc=e,
-        )
+        unit_attr = (_get_attr(root, "unit") or "millimeter").lower()
+        scale_factor = UNIT_TO_MM.get(unit_attr, 1.0)
 
-    # 1. Determine unit scale factor
-    unit_attr = (root.attrib.get("unit") or "millimeter").lower()
-    scale_factor = UNIT_TO_MM.get(unit_attr, 1.0)
+        colorgroups: Dict[str, List[Tuple[int, int, int, int]]] = {}
+        basematerials: Dict[str, List[Tuple[int, int, int, int]]] = {}
+        objects_dict: Dict[str, Dict[str, Any]] = {}
+        build_items: List[Tuple[str, np.ndarray, Optional[str]]] = []
 
-    # 2. Parse Materials and Color Groups from <resources>
-    colorgroups: Dict[str, List[Tuple[int, int, int, int]]] = {}
-    basematerials: Dict[str, List[Tuple[int, int, int, int]]] = {}
+        for container in root:
+            local_c = _strip_ns(container.tag).lower()
+            if local_c == "resources":
+                for res in container:
+                    r_tag = _strip_ns(res.tag).lower()
+                    r_id = _get_attr(res, "id", "")
+                    if r_tag == "colorgroup":
+                        c_list: List[Tuple[int, int, int, int]] = []
+                        for c_elem in res:
+                            if _strip_ns(c_elem.tag).lower() == "color":
+                                c_list.append(_hex_to_rgba(_get_attr(c_elem, "color", "")))
+                        if r_id:
+                            colorgroups[r_id] = c_list
+                    elif r_tag == "basematerials":
+                        bm_list: List[Tuple[int, int, int, int]] = []
+                        for b_elem in res:
+                            if _strip_ns(b_elem.tag).lower() == "base":
+                                bm_list.append(_hex_to_rgba(_get_attr(b_elem, "displaycolor", "")))
+                        if r_id:
+                            basematerials[r_id] = bm_list
+                    elif r_tag == "object":
+                        if not r_id:
+                            continue
+                        obj_name = _get_attr(res, "name") or model_config_names.get(r_id) or f"Object_{r_id}"
+                        obj_pid = _get_attr(res, "pid")
+                        obj_pindex = int(_get_attr(res, "pindex", "0") or "0")
 
-    resources_elem = None
-    build_elem = None
-    for child in root:
-        local = _strip_ns(child.tag).lower()
-        if local == "resources":
-            resources_elem = child
-        elif local == "build":
-            build_elem = child
+                        obj_color = None
+                        if obj_pid:
+                            if obj_pid in colorgroups and obj_pindex < len(colorgroups[obj_pid]):
+                                obj_color = colorgroups[obj_pid][obj_pindex]
+                            elif obj_pid in basematerials and obj_pindex < len(basematerials[obj_pid]):
+                                obj_color = basematerials[obj_pid][obj_pindex]
 
-    if resources_elem is not None:
-        for res in resources_elem:
-            res_tag = _strip_ns(res.tag).lower()
-            res_id = res.attrib.get("id", "")
-            if res_tag == "colorgroup":
-                c_list: List[Tuple[int, int, int, int]] = []
-                for c_elem in res:
-                    if _strip_ns(c_elem.tag).lower() == "color":
-                        hex_c = c_elem.attrib.get("color", "")
-                        c_list.append(_hex_to_rgba(hex_c))
-                if res_id:
-                    colorgroups[res_id] = c_list
-            elif res_tag == "basematerials":
-                bm_list: List[Tuple[int, int, int, int]] = []
-                for b_elem in res:
-                    if _strip_ns(b_elem.tag).lower() == "base":
-                        hex_c = b_elem.attrib.get("displaycolor", "")
-                        bm_list.append(_hex_to_rgba(hex_c))
-                if res_id:
-                    basematerials[res_id] = bm_list
+                        v_list: List[Tuple[float, float, float]] = []
+                        f_list: List[Tuple[int, int, int]] = []
+                        tri_colors: List[Tuple[int, int, int, int]] = []
+                        components_list: List[Tuple[Optional[str], str, np.ndarray]] = []
 
-    # 3. Parse Objects from <resources>
-    # objects_dict: id -> {name, vertices, faces, color, components: [(obj_id, M)]}
-    objects_dict: Dict[str, Dict[str, Any]] = {}
+                        for child in res:
+                            ch_tag = _strip_ns(child.tag).lower()
+                            if ch_tag == "mesh":
+                                for mc in child:
+                                    mc_tag = _strip_ns(mc.tag).lower()
+                                    if mc_tag == "vertices":
+                                        for v in mc:
+                                            if _strip_ns(v.tag).lower() == "vertex":
+                                                try:
+                                                    vx = float(_get_attr(v, "x", "0")) * scale_factor
+                                                    vy = float(_get_attr(v, "y", "0")) * scale_factor
+                                                    vz = float(_get_attr(v, "z", "0")) * scale_factor
+                                                    v_list.append((vx, vy, vz))
+                                                except Exception:
+                                                    pass
+                                    elif mc_tag == "triangles":
+                                        for t in mc:
+                                            if _strip_ns(t.tag).lower() == "triangle":
+                                                try:
+                                                    t1 = int(_get_attr(t, "v1", "0"))
+                                                    t2 = int(_get_attr(t, "v2", "0"))
+                                                    t3 = int(_get_attr(t, "v3", "0"))
+                                                    f_list.append((t1, t2, t3))
 
-    if resources_elem is not None:
-        for res in resources_elem:
-            if _strip_ns(res.tag).lower() != "object":
-                continue
-            obj_id = res.attrib.get("id", "")
-            if not obj_id:
-                continue
+                                                    t_pid = _get_attr(t, "pid") or obj_pid
+                                                    t_p1 = int(_get_attr(t, "p1", "0") or "0")
+                                                    if t_pid and t_pid in colorgroups and t_p1 < len(colorgroups[t_pid]):
+                                                        tri_colors.append(colorgroups[t_pid][t_p1])
+                                                    elif t_pid and t_pid in basematerials and t_p1 < len(basematerials[t_pid]):
+                                                        tri_colors.append(basematerials[t_pid][t_p1])
+                                                except Exception:
+                                                    pass
+                            elif ch_tag == "components":
+                                for comp in child:
+                                    if _strip_ns(comp.tag).lower() == "component":
+                                        c_oid = _get_attr(comp, "objectid", "")
+                                        c_path = _get_attr(comp, "path", None)
+                                        c_tf = _3mf_transform_to_matrix(_get_attr(comp, "transform", ""))
+                                        if c_oid:
+                                            components_list.append((c_path, c_oid, c_tf))
 
-            obj_name = res.attrib.get("name") or f"Object_{obj_id}"
-            obj_pid = res.attrib.get("pid")
-            obj_pindex = int(res.attrib.get("pindex", "0")) if res.attrib.get("pindex") else 0
+                        verts_arr = np.array(v_list, dtype=np.float32) if v_list else np.empty((0, 3), dtype=np.float32)
+                        faces_arr = np.array(f_list, dtype=np.int32) if f_list else np.empty((0, 3), dtype=np.int32)
+                        if obj_color is None and tri_colors:
+                            obj_color = tri_colors[0]
 
-            # Default object color
-            obj_color = None
-            if obj_pid:
-                if obj_pid in colorgroups and obj_pindex < len(colorgroups[obj_pid]):
-                    obj_color = colorgroups[obj_pid][obj_pindex]
-                elif obj_pid in basematerials and obj_pindex < len(basematerials[obj_pid]):
-                    obj_color = basematerials[obj_pid][obj_pindex]
+                        objects_dict[r_id] = {
+                            "name": obj_name,
+                            "vertices": verts_arr,
+                            "faces": faces_arr,
+                            "color": obj_color,
+                            "components": components_list,
+                        }
+            elif local_c == "build":
+                for item in container:
+                    if _strip_ns(item.tag).lower() == "item":
+                        target_id = _get_attr(item, "objectid", "")
+                        tf = _3mf_transform_to_matrix(_get_attr(item, "transform", ""))
+                        pnum = _get_attr(item, "partnumber") or _get_attr(item, "name")
+                        if target_id:
+                            build_items.append((target_id, tf, pnum))
 
-            v_list: List[Tuple[float, float, float]] = []
-            f_list: List[Tuple[int, int, int]] = []
-            tri_colors: List[Tuple[int, int, int, int]] = []
-            components_list: List[Tuple[str, np.ndarray]] = []
+        parsed = {
+            "file_name": zip_entry_name,
+            "scale_factor": scale_factor,
+            "colorgroups": colorgroups,
+            "basematerials": basematerials,
+            "objects": objects_dict,
+            "build_items": build_items,
+        }
+        parsed_models[norm_key] = parsed
+        return parsed
 
-            for elem in res:
-                elem_tag = _strip_ns(elem.tag).lower()
-                if elem_tag == "mesh":
-                    for mesh_child in elem:
-                        mc_tag = _strip_ns(mesh_child.tag).lower()
-                        if mc_tag == "vertices":
-                            for v in mesh_child:
-                                if _strip_ns(v.tag).lower() == "vertex":
-                                    try:
-                                        vx = float(v.attrib.get("x", "0")) * scale_factor
-                                        vy = float(v.attrib.get("y", "0")) * scale_factor
-                                        vz = float(v.attrib.get("z", "0")) * scale_factor
-                                        v_list.append((vx, vy, vz))
-                                    except Exception:
-                                        pass
-                        elif mc_tag == "triangles":
-                            for t in mesh_child:
-                                if _strip_ns(t.tag).lower() == "triangle":
-                                    try:
-                                        t1 = int(t.attrib.get("v1", "0"))
-                                        t2 = int(t.attrib.get("v2", "0"))
-                                        t3 = int(t.attrib.get("v3", "0"))
-                                        f_list.append((t1, t2, t3))
-
-                                        # Triangle color
-                                        t_pid = t.attrib.get("pid") or obj_pid
-                                        t_p1 = int(t.attrib.get("p1", "0")) if t.attrib.get("p1") else obj_pindex
-                                        if t_pid and t_pid in colorgroups and t_p1 < len(colorgroups[t_pid]):
-                                            tri_colors.append(colorgroups[t_pid][t_p1])
-                                        elif t_pid and t_pid in basematerials and t_p1 < len(basematerials[t_pid]):
-                                            tri_colors.append(basematerials[t_pid][t_p1])
-                                    except Exception:
-                                        pass
-                elif elem_tag == "components":
-                    for comp in elem:
-                        if _strip_ns(comp.tag).lower() == "component":
-                            target_id = comp.attrib.get("objectid", "")
-                            comp_tf = _3mf_transform_to_matrix(comp.attrib.get("transform", ""))
-                            if target_id:
-                                components_list.append((target_id, comp_tf))
-
-            verts_arr = np.array(v_list, dtype=np.float32) if v_list else np.empty((0, 3), dtype=np.float32)
-            faces_arr = np.array(f_list, dtype=np.int32) if f_list else np.empty((0, 3), dtype=np.int32)
-
-            # Determine dominant color if not uniform
-            if obj_color is None and tri_colors:
-                obj_color = tri_colors[0]
-
-            objects_dict[obj_id] = {
-                "name": obj_name,
-                "vertices": verts_arr,
-                "faces": faces_arr,
-                "color": obj_color,
-                "components": components_list,
-            }
-
-    # 4. Parse <build> items
-    build_items: List[Tuple[str, np.ndarray, Optional[str]]] = []
-    if build_elem is not None:
-        for item in build_elem:
-            if _strip_ns(item.tag).lower() == "item":
-                target_id = item.attrib.get("objectid", "")
-                tf = _3mf_transform_to_matrix(item.attrib.get("transform", ""))
-                pnum = item.attrib.get("partnumber") or item.attrib.get("name")
-                if target_id:
-                    build_items.append((target_id, tf, pnum))
-
-    # Fallback: if no build items, instantiate all mesh objects directly
-    if not build_items:
-        for obj_id, obj_data in objects_dict.items():
-            if len(obj_data["faces"]) > 0:
-                build_items.append((obj_id, np.eye(4, dtype=np.float32), obj_data["name"]))
-
-    # 5. Instantiate MeshObjects and resolve component hierarchies
+    root_model = _parse_model_file(root_model_entry)
     created_parts: List[MeshObject] = []
 
-    def _instantiate_object(
+    def _resolve_object_tree(
+        model_file_name: str,
         target_id: str,
         compound_tf: np.ndarray,
-        part_name_override: Optional[str] = None,
+        name_override: Optional[str] = None,
+        visited: Optional[set] = None,
     ) -> None:
-        if target_id not in objects_dict:
+        if visited is None:
+            visited = set()
+        norm_f = _norm_path(model_file_name)
+        key = (norm_f, target_id)
+        if key in visited:
             return
-        data = objects_dict[target_id]
-        part_name = part_name_override or data["name"] or f"Part_{target_id}"
+        visited.add(key)
+
+        real_entry = _resolve_zip_name(model_file_name)
+        if not real_entry:
+            return
+
+        p_model = _parse_model_file(real_entry)
+        data = p_model["objects"].get(target_id)
+        if not data:
+            # Check other already parsed models
+            for alt_parsed in parsed_models.values():
+                if target_id in alt_parsed["objects"]:
+                    data = alt_parsed["objects"][target_id]
+                    break
+        if not data:
+            return
+
+        part_name = name_override or data["name"] or f"Part_{target_id}"
 
         # If it has direct mesh geometry
         if len(data["faces"]) > 0 and len(data["vertices"]) > 0:
@@ -668,14 +706,56 @@ def load_manufacturing_format_from_bytes(
             created_parts.append(mo)
 
         # If it has components
-        for comp_id, comp_tf in data["components"]:
-            sub_tf = compound_tf @ comp_tf
-            _instantiate_object(comp_id, sub_tf, part_name_override=None)
+        for c_path, c_oid, c_tf in data["components"]:
+            next_file = _resolve_zip_name(c_path) if c_path else real_entry
+            next_tf = compound_tf @ c_tf
+            _resolve_object_tree(
+                next_file or real_entry,
+                c_oid,
+                next_tf,
+                name_override=name_override or data["name"],
+                visited=visited,
+            )
 
-    for target_id, tf, pnum in build_items:
-        _instantiate_object(target_id, tf, part_name_override=pnum)
+    # 1. Resolve from root build items
+    for itid, tf, pnum in root_model["build_items"]:
+        _resolve_object_tree(
+            root_model_entry,
+            itid,
+            tf,
+            name_override=pnum or model_config_names.get(itid),
+        )
 
-    # 6. Return single MeshObject or ObjectGroup
+    # 2. Fallback: if no parts created, resolve all objects in root model or other model files
+    if not created_parts:
+        for itid in root_model["objects"]:
+            _resolve_object_tree(
+                root_model_entry,
+                itid,
+                np.eye(4, dtype=np.float32),
+                name_override=model_config_names.get(itid),
+            )
+
+    # 3. Fallback: if still no parts created, parse all .model files in archive and instantiate meshes
+    if not created_parts:
+        for z_name in zf.namelist():
+            if z_name.lower().endswith(".model"):
+                try:
+                    p_model = _parse_model_file(z_name)
+                    for obj_id, obj_data in p_model["objects"].items():
+                        if len(obj_data["faces"]) > 0 and len(obj_data["vertices"]) > 0:
+                            part_name = model_config_names.get(obj_id) or obj_data["name"] or Path(z_name).stem
+                            mo = MeshObject(
+                                name=part_name,
+                                vertices=obj_data["vertices"].copy(),
+                                faces=obj_data["faces"].copy(),
+                                color=obj_data["color"] if obj_data["color"] is not None else (64, 150, 240, 255),
+                            )
+                            created_parts.append(mo)
+                except Exception:
+                    pass
+
+    # 4. Return single MeshObject or ObjectGroup
     if not created_parts:
         return MeshObject(name=name, vertices=np.empty((0, 3), dtype=np.float32), faces=np.empty((0, 3), dtype=np.int32))
     elif len(created_parts) == 1:
