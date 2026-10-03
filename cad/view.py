@@ -300,6 +300,7 @@ class SceneViewerApp:
             height=680,
             use_opengl=resolved_opengl
         )
+        self.renderer.on_object_selected = self.on_object_selected
         current_dir = Path.cwd().resolve()
         self.default_file_path: str = str((current_dir / "export.glb").resolve())
         self._last_browsed_dir: str = str(current_dir)
@@ -2661,6 +2662,12 @@ class InMemScene(CadScene):
                 pass
         self.rebuild_scene_objects_tree(model)
         self.update_stats_ui()
+        if self.renderer.selected_object is not None:
+            self.on_object_selected(
+                self.renderer.selected_object,
+                self.renderer.selected_object_name,
+                getattr(self.renderer, "selected_object_info", {})
+            )
 
     def on_viewport_resize(self) -> None:
         """Instant responsive callback triggered continuously as the window border is dragged."""

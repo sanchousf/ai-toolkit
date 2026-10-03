@@ -866,5 +866,49 @@ def test_camera_first_person_look_navigation():
         assert not np.allclose(renderer.camera.target, target_before_pan), "Middle-drag pan must translate target"
 
 
+def test_scene_viewer_on_object_selected_binding():
+    """Verify PreviewRenderer.on_object_selected is hooked to SceneViewerApp and updates UI."""
+    from view import SceneViewerApp
+    from core.primitives import BoxModel
+    from unittest.mock import patch, MagicMock
+
+    app = SceneViewerApp(start_bridge=False, use_opengl=False)
+    assert app.renderer.on_object_selected == app.on_object_selected, (
+        "PreviewRenderer.on_object_selected callback must be hooked to SceneViewerApp"
+    )
+
+    box = BoxModel(length=20, width=30, height=10, name="Test_Box")
+    info = {
+        "class": "BoxModel",
+        "parent": "None",
+        "size": [20.0, 30.0, 10.0],
+        "position": [0.0, 0.0, 5.0],
+        "min_xyz": [-10.0, -15.0, 0.0],
+        "max_xyz": [10.0, 15.0, 10.0],
+        "color": [1.0, 0.5, 0.2, 1.0],
+        "face_count": 12,
+        "vertex_count": 8,
+    }
+
+    mock_values = {}
+    with patch("view.dpg") as mock_dpg:
+        mock_dpg.does_item_exist.return_value = True
+        mock_dpg.set_value.side_effect = lambda tag, val: mock_values.update({tag: val})
+
+        # Trigger object selection on the renderer
+        app.renderer.select_object(box, "Test_Box", info)
+
+        assert mock_values.get("prop_obj_name") == "Test_Box"
+        assert mock_values.get("prop_obj_type") == "BoxModel"
+        assert mock_values.get("prop_obj_dim") == "20.0 x 30.0 x 10.0 mm"
+        assert mock_values.get("prop_obj_pos") == "[0.0, 0.0, 5.0] mm"
+        mock_dpg.show_item.assert_any_call("group_selected_details")
+
+        # Deselect
+        app.renderer.deselect()
+        assert mock_values.get("prop_obj_name") == "(None - Click object in 3D view)"
+
+
+
 
 
