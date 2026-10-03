@@ -1797,6 +1797,14 @@ class InMemScene(CadScene):
                 pass
             dpg.show_item("cad_file_dialog")
 
+    def _show_import_file_dialog(self, *args: Any, **kwargs: Any) -> None:
+        """Open the file selector window to choose a 3D model or scene to import."""
+        self._show_cad_file_dialog(*args, **kwargs)
+
+    def _show_export_file_dialog(self, *args: Any, **kwargs: Any) -> None:
+        """Open the file selector window to choose a target destination to export."""
+        self._show_cad_file_dialog(*args, **kwargs)
+
     def _on_file_format_changed(self, sender: Optional[str] = None, app_data: Optional[str] = None, user_data: Optional[Any] = None) -> None:
         """Update file extension in input field when format dropdown changes."""
         fmt = (app_data or (dpg.get_value("combo_file_format") if dpg.does_item_exist("combo_file_format") else "")).strip().lower()
@@ -2617,29 +2625,52 @@ class InMemScene(CadScene):
         # Real-time smooth live window resizing callback
         dpg.set_viewport_resize_callback(self.on_viewport_resize)
 
-        # Native file dialog for multi-format CAD & scene file selection
+        # Native file dialog for multi-format CAD & scene file selection (Import & Export)
         current_folder_str = str(Path.cwd().resolve())
         with dpg.file_dialog(
             tag="cad_file_dialog",
+            label="Import / Export CAD File",
             directory_selector=False,
             show=False,
             callback=self._file_selected,
             width=700,
             height=450,
-            default_path=current_folder_str
+            default_path=current_folder_str,
         ):
+            # All Supported Files filter (shows all supported 3D models, 2D drawings, and scene scripts)
+            all_supported_exts = [".3mf", ".stl", ".obj", ".glb", ".gltf", ".ply", ".dxf", ".svg", ".py"]
             if is_blender_installed():
-                dpg.add_file_extension(".blend", color=(255, 160, 40, 255))
-            dpg.add_file_extension(".glb", color=(80, 180, 255, 255))
-            dpg.add_file_extension(".stl", color=(0, 255, 120, 255))
-            dpg.add_file_extension(".3mf", color=(255, 140, 80, 255))
-            dpg.add_file_extension(".obj", color=(200, 120, 255, 255))
-            dpg.add_file_extension(".ply", color=(80, 230, 220, 255))
-            dpg.add_file_extension(".gltf", color=(100, 200, 255, 255))
-            dpg.add_file_extension(".dxf", color=(255, 220, 80, 255))
-            dpg.add_file_extension(".svg", color=(255, 120, 180, 255))
-            dpg.add_file_extension(".py", color=(120, 255, 120, 255))
-            dpg.add_file_extension(".*")
+                all_supported_exts.insert(0, ".blend")
+            filter_exts = ",".join(all_supported_exts)
+            filter_wildcards = " ".join(f"*{e}" for e in all_supported_exts)
+            dpg.add_file_extension(
+                f"All Supported Files ({filter_wildcards}){{{filter_exts}}}",
+                color=(120, 255, 180, 255),
+            )
+
+            # 3D Mesh & Manufacturing Models filter
+            mesh_exts = [".3mf", ".stl", ".obj", ".glb", ".gltf", ".ply"]
+            if is_blender_installed():
+                mesh_exts.insert(0, ".blend")
+            dpg.add_file_extension(
+                f"3D Models ({' '.join(f'*{e}' for e in mesh_exts)}){{{','.join(mesh_exts)}}}",
+                color=(80, 220, 255, 255),
+            )
+
+            # Individual formats with human-readable labels
+            dpg.add_file_extension(".3mf", color=(255, 140, 80, 255), custom_text="[3MF] 3D Manufacturing Format (.3mf)")
+            dpg.add_file_extension(".stl", color=(0, 255, 120, 255), custom_text="[STL] Stereolithography (.stl)")
+            dpg.add_file_extension(".obj", color=(200, 120, 255, 255), custom_text="[OBJ] Wavefront OBJ (.obj)")
+            dpg.add_file_extension(".glb", color=(80, 180, 255, 255), custom_text="[GLB] GL Transmission Format Binary (.glb)")
+            dpg.add_file_extension(".gltf", color=(100, 200, 255, 255), custom_text="[GLTF] GL Transmission Format JSON (.gltf)")
+            dpg.add_file_extension(".ply", color=(80, 230, 220, 255), custom_text="[PLY] Polygon File Format (.ply)")
+            if is_blender_installed():
+                dpg.add_file_extension(".blend", color=(255, 160, 40, 255), custom_text="[BLEND] Blender Scene (.blend)")
+            dpg.add_file_extension(".dxf", color=(255, 220, 80, 255), custom_text="[DXF] AutoCAD Drawing Exchange (.dxf)")
+            dpg.add_file_extension(".svg", color=(255, 120, 180, 255), custom_text="[SVG] Scalable Vector Graphics (.svg)")
+            dpg.add_file_extension(".py", color=(120, 255, 120, 255), custom_text="[PY] Parametric Python Scene (.py)")
+            dpg.add_file_extension(".*", custom_text="All Files (*.*)")
+
 
         dpg.setup_dearpygui()
         dpg.show_viewport()

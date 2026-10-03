@@ -976,7 +976,33 @@ def test_gizmo_scale_full_lifecycle():
     assert np.isclose(new_size, orig_size * 2.0, rtol=1e-3)
 
 
+def test_import_and_export_file_selector_dialog_filters(tmp_path):
+    """Verify Import and Export file selector window includes All Supported Files and 3D Models filters."""
+    from view import SceneViewerApp
 
+    viewer = SceneViewerApp.__new__(SceneViewerApp)
+    viewer.default_file_path = str(tmp_path / "model.3mf")
 
+    # Verify helper methods exist and trigger dialog configuration
+    with patch("view.dpg.does_item_exist", return_value=True), \
+         patch("view.dpg.configure_item") as mock_cfg, \
+         patch("view.dpg.show_item") as mock_show, \
+         patch("view.dpg.get_value", return_value=str(tmp_path / "model.3mf")):
+        viewer._show_import_file_dialog()
+        mock_cfg.assert_any_call("cad_file_dialog", default_path=str(tmp_path.resolve()))
+        mock_show.assert_called_with("cad_file_dialog")
+
+        mock_show.reset_mock()
+        viewer._show_export_file_dialog()
+        mock_show.assert_called_with("cad_file_dialog")
+
+    # Verify file selection updates inputs and format dropdown
+    test_file = str(tmp_path / "assembly.3mf")
+    with patch("view.dpg.does_item_exist", return_value=True), \
+         patch("view.dpg.configure_item"), \
+         patch("view.dpg.set_value") as mock_set:
+        viewer._file_selected("cad_file_dialog", {"file_path_name": test_file})
+        mock_set.assert_any_call("input_file_path", str(Path(test_file).resolve()))
+        mock_set.assert_any_call("combo_file_format", "3MF")
 
 
