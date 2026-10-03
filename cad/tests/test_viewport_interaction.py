@@ -252,6 +252,7 @@ def test_camera_edge_cases():
     assert cam.distance > 100
 
     cam.orbit(10.0, 15.0)
+    cam.look(10.0, -15.0)
     cam.pan(5.0, -5.0, viewport_height=600.0)
     cam.zoom(1.0)
     cam.zoom(-1.0)
@@ -786,6 +787,196 @@ def test_default_stl_path_property_compatibility(tmp_path):
     # Fallback when default_file_path is not defined
     delattr(viewer, "default_file_path")
     assert viewer.default_stl_path.endswith(".stl")
+
+
+def test_camera_first_person_look_navigation():
+    """Verify right-click first person look navigation vs middle-click pan navigation."""
+    from core.rendering.camera import FlyingCamera
+    from core.rendering.preview import PreviewRenderer
+    from unittest.mock import patch
+
+    cam = FlyingCamera(eye=(0.0, -100.0, 50.0), target=(0.0, 0.0, 0.0))
+    initial_eye = cam.eye.copy()
+    initial_target = cam.target.copy()
+
+    # 1. FlyingCamera.look rotates target while keeping eye fixed in place
+    cam.look(15.0, 10.0)
+    assert np.allclose(cam.eye, initial_eye), "Camera eye must stay fixed during look"
+    assert not np.allclose(cam.target, initial_target), "Camera target must rotate during look"
+
+    # 2. Clamping pitch during extreme look up/down
+    cam.look(0.0, 100000.0)
+    assert cam.pitch <= math.radians(89.0)
+    cam.look(0.0, -200000.0)
+    assert cam.pitch >= -math.radians(89.0)
+
+    # 3. Test PreviewRenderer mouse input with right drag (Look) and middle drag (Pan)
+    mock_dpg = {
+        "get_mouse_pos": lambda **kwargs: (400, 300),
+        "is_mouse_button_down": lambda btn: False,
+        "is_key_down": lambda k: False,
+        "does_item_exist": lambda tag: False,
+        "delete_item": lambda tag, **kwargs: None,
+    }
+    with patch.multiple("dearpygui.dearpygui", **mock_dpg):
+        renderer = PreviewRenderer(width=800, height=600, drawlist_tag="viewport_drawlist")
+        renderer.camera = FlyingCamera(eye=(0.0, -100.0, 50.0), target=(0.0, 0.0, 0.0))
+        eye_before = renderer.camera.eye.copy()
+        target_before = renderer.camera.target.copy()
+
+        # Frame 1: Right-Click Down at (400, 300) inside viewport
+        with patch("dearpygui.dearpygui.get_mouse_pos", return_value=(400, 300)), \
+             patch("dearpygui.dearpygui.is_mouse_button_down", side_effect=lambda btn: btn == 1):
+            renderer.handle_mouse_input()
+        assert renderer.is_dragging is True
+        assert renderer.drag_button == 1
+
+        # Frame 2: Move mouse to (420, 310) while holding right click
+        with patch("dearpygui.dearpygui.get_mouse_pos", return_value=(420, 310)), \
+             patch("dearpygui.dearpygui.is_mouse_button_down", side_effect=lambda btn: btn == 1):
+            renderer.handle_mouse_input()
+
+        assert renderer.fly_mode is True
+        assert np.allclose(renderer.camera.eye, eye_before), "Right-drag must rotate without translating eye"
+        assert not np.allclose(renderer.camera.target, target_before), "Right-drag must update target look direction"
+
+        # Frame 3: Mouse released
+        with patch("dearpygui.dearpygui.get_mouse_pos", return_value=(420, 310)), \
+             patch("dearpygui.dearpygui.is_mouse_button_down", return_value=False):
+            renderer.handle_mouse_input()
+        assert renderer.is_dragging is False
+
+        # Middle-Click Drag (button == 2) -> Panning
+        eye_before_pan = renderer.camera.eye.copy()
+        target_before_pan = renderer.camera.target.copy()
+
+        # Frame 4: Middle-Click Down at (400, 300)
+        with patch("dearpygui.dearpygui.get_mouse_pos", return_value=(400, 300)), \
+             patch("dearpygui.dearpygui.is_mouse_button_down", side_effect=lambda btn: btn == 2):
+            renderer.handle_mouse_input()
+        assert renderer.is_dragging is True
+        assert renderer.drag_button == 2
+
+        # Frame 5: Move mouse to (430, 320) while holding middle click
+        with patch("dearpygui.dearpygui.get_mouse_pos", return_value=(430, 320)), \
+             patch("dearpygui.dearpygui.is_mouse_button_down", side_effect=lambda btn: btn == 2):
+            renderer.handle_mouse_input()
+
+        assert not np.allclose(renderer.camera.eye, eye_before_pan), "Middle-drag pan must translate camera eye"
+        assert not np.allclose(renderer.camera.target, target_before_pan), "Middle-drag pan must translate target"
+
+
+def test_scene_viewer_on_object_selected_binding():
+    """Verify PreviewRenderer.on_object_selected is hooked to SceneViewerApp and updates UI."""
+    from view import SceneViewerApp
+    from core.primitives import BoxModel
+    from unittest.mock import patch, MagicMock
+
+    app = SceneViewerApp(start_bridge=False, use_opengl=False)
+    assert app.renderer.on_object_selected == app.on_object_selected, (
+        "PreviewRenderer.on_object_selected callback must be hooked to SceneViewerApp"
+    )
+
+    box = BoxModel(length=20, width=30, height=10, name="Test_Box")
+    info = {
+        "class": "BoxModel",
+        "parent": "None",
+        "size": [20.0, 30.0, 10.0],
+        "position": [0.0, 0.0, 5.0],
+        "min_xyz": [-10.0, -15.0, 0.0],
+        "max_xyz": [10.0, 15.0, 10.0],
+        "color": [1.0, 0.5, 0.2, 1.0],
+        "face_count": 12,
+        "vertex_count": 8,
+    }
+
+    mock_values = {}
+    with patch("view.dpg") as mock_dpg:
+        mock_dpg.does_item_exist.return_value = True
+        mock_dpg.set_value.side_effect = lambda tag, val: mock_values.update({tag: val})
+
+        # Trigger object selection on the renderer
+        app.renderer.select_object(box, "Test_Box", info)
+
+        assert mock_values.get("prop_obj_name") == "Test_Box"
+        assert mock_values.get("prop_obj_type") == "BoxModel"
+        assert mock_values.get("prop_obj_dim") == "20.0 x 30.0 x 10.0 mm"
+        assert mock_values.get("prop_obj_pos") == "[0.0, 0.0, 5.0] mm"
+        mock_dpg.show_item.assert_any_call("group_selected_details")
+
+        # Deselect
+        app.renderer.deselect()
+        assert mock_values.get("prop_obj_name") == "(None - Click object in 3D view)"
+
+
+def test_gizmo_scale_full_lifecycle():
+    """Verify TransformGizmo click-and-drag scaling lifecycle for all handles and renderer info updates."""
+    from core.primitives import BoxModel
+    from core.rendering.gizmo import TransformGizmo, GizmoMode
+    from core.rendering.camera import FlyingCamera
+    from core.rendering.preview import PreviewRenderer
+    from unittest.mock import patch, MagicMock
+
+    box = BoxModel(length=20.0, width=20.0, height=20.0, name="ScaleBox")
+    cam = FlyingCamera(eye=(0.0, -100.0, 0.0), target=(0.0, 0.0, 0.0))
+    gizmo = TransformGizmo(mode=GizmoMode.SCALE)
+
+    # 1. Click on scale_x handle
+    center = box.position.copy()
+    world_len = gizmo.compute_world_scale(center, cam, 800, 600)
+    sc_pts, _, val = cam.project_points(
+        np.array([center, center + [world_len, 0.0, 0.0]]), 800, 600
+    )
+    click_pos = (float(sc_pts[1, 0]), float(sc_pts[1, 1]))
+
+    grabbed = gizmo.on_mouse_down(click_pos, box, cam, 800, 600)
+    assert grabbed is True
+    assert gizmo.active_handle == "scale_x"
+    assert gizmo.initial_hit_point is not None
+
+    # Drag scale_x outward
+    drag_pos = (click_pos[0] + 50.0, click_pos[1])
+    feedback = gizmo.on_mouse_drag(drag_pos, box, cam, 800, 600)
+    assert feedback is not None
+    assert "factor" in feedback
+    assert box.scale[0] > 1.0
+    assert box.scale[1] == 1.0
+    assert box.scale[2] == 1.0
+
+    gizmo.on_mouse_up()
+    assert gizmo.is_dragging is False
+    assert gizmo.active_handle is None
+
+    # 2. Click on scale_uniform handle
+    box.scale = np.array([1.0, 1.0, 1.0], dtype=np.float32)
+    sc_c, _, _ = cam.project_points(np.array([center]), 800, 600)
+    click_uni = (float(sc_c[0, 0]), float(sc_c[0, 1]))
+
+    grabbed_uni = gizmo.on_mouse_down(click_uni, box, cam, 800, 600)
+    assert grabbed_uni is True
+    assert gizmo.active_handle == "scale_uniform"
+
+    # Drag uniform up / right to enlarge
+    feedback_uni = gizmo.on_mouse_drag((click_uni[0] + 30.0, click_uni[1] - 30.0), box, cam, 800, 600)
+    assert feedback_uni is not None
+    assert feedback_uni["factor"] > 1.0
+    assert np.all(box.scale > 1.0)
+
+    gizmo.on_mouse_up()
+
+    # 3. Test PreviewRenderer.update_selected_object_info
+    box.scale = np.array([1.0, 1.0, 1.0], dtype=np.float32)
+    renderer = PreviewRenderer(width=800, height=600, use_opengl=False)
+    renderer.select_object(box, "ScaleBox")
+    orig_size = renderer.selected_object_info["size"][0]
+
+    box.scale = np.array([2.0, 2.0, 2.0], dtype=np.float32)
+    renderer.update_selected_object_info(rebuild_props=False)
+    new_size = renderer.selected_object_info["size"][0]
+    assert np.isclose(new_size, orig_size * 2.0, rtol=1e-3)
+
+
+
 
 
 

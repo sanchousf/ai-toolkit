@@ -300,6 +300,7 @@ class SceneViewerApp:
             height=680,
             use_opengl=resolved_opengl
         )
+        self.renderer.on_object_selected = self.on_object_selected
         current_dir = Path.cwd().resolve()
         self.default_file_path: str = str((current_dir / "export.glb").resolve())
         self._last_browsed_dir: str = str(current_dir)
@@ -653,7 +654,13 @@ class InMemScene(CadScene):
         except Exception:
             pass
 
-    def on_object_selected(self, obj: Optional[MeshObject], name: str, info: Dict[str, Any]) -> None:
+    def on_object_selected(
+        self,
+        obj: Optional[MeshObject],
+        name: str,
+        info: Dict[str, Any],
+        rebuild_props: bool = True
+    ) -> None:
         """Callback triggered when an object is selected or deselected in the 3D viewport."""
         if not dpg.does_item_exist("prop_obj_name"):
             return
@@ -718,13 +725,14 @@ class InMemScene(CadScene):
                 if dpg.does_item_exist("group_zone_quick_edit"):
                     dpg.hide_item("group_zone_quick_edit")
 
-            # Build dynamic editable properties UI
-            self._build_dynamic_properties_ui(obj)
+            # Build dynamic editable properties UI only when required
+            if rebuild_props:
+                self._build_dynamic_properties_ui(obj)
+                self._sync_scene_tree_selection(obj)
 
             self.status_message = f"Selected: {name}"
             if dpg.does_item_exist("text_status"):
                 dpg.set_value("text_status", self.status_message)
-            self._sync_scene_tree_selection(obj)
             if hasattr(self, "bridge"):
                 self.bridge.update_selection(obj, name, info)
         else:
@@ -2011,6 +2019,7 @@ class InMemScene(CadScene):
             _, _, size = model.bounding_box
             extent = float(max(size)) if not np.all(size == 0) else 50.0
             self.renderer.camera.reset_view(model.centroid, extent=extent)
+            self.renderer.fly_mode = False
             self.renderer.mark_dirty(reload_geometry=False)
             self.status_message = "Camera reset to default view."
             if dpg.does_item_exist("text_status"):
@@ -2206,11 +2215,12 @@ class InMemScene(CadScene):
                     with dpg.collapsing_header(label="🛠  CAD Tools & 3D Transform Gizmo", default_open=True, tag="header_cad_tools"):
                         dpg.add_text("Active Tool:", color=(180, 200, 220, 255))
                         with dpg.group(horizontal=True):
-                            dpg.add_button(label="Select (Q)", width=66, callback=self._on_tool_mode_button, user_data="select")
-                            dpg.add_button(label="Move (W)", width=66, callback=self._on_tool_mode_button, user_data="translate")
-                            dpg.add_button(label="Rotate (E)", width=66, callback=self._on_tool_mode_button, user_data="rotate")
-                            dpg.add_button(label="Scale (R)", width=66, callback=self._on_tool_mode_button, user_data="scale")
-                            dpg.add_button(label="Measure (M)", width=76, callback=self._on_tool_mode_button, user_data="measure")
+                            dpg.add_button(label="Select (Q)", width=105, callback=self._on_tool_mode_button, user_data="select")
+                            dpg.add_button(label="Move (W)", width=105, callback=self._on_tool_mode_button, user_data="translate")
+                            dpg.add_button(label="Rotate (E)", width=105, callback=self._on_tool_mode_button, user_data="rotate")
+                        with dpg.group(horizontal=True):
+                            dpg.add_button(label="Scale (R)", width=162, callback=self._on_tool_mode_button, user_data="scale")
+                            dpg.add_button(label="Measure (M)", width=162, callback=self._on_tool_mode_button, user_data="measure")
 
                         with dpg.group(horizontal=True):
                             dpg.add_text("Gizmo Space:", color=(180, 200, 220, 255))
@@ -2361,13 +2371,13 @@ class InMemScene(CadScene):
                         )
                         dpg.add_button(
                             label="Save / Export",
-                            width=125,
+                            width=118,
                             height=28,
                             callback=self.save_file_callback
                         )
                         dpg.add_button(
                             label="Load / Import",
-                            width=125,
+                            width=118,
                             height=28,
                             callback=self.load_file_callback
                         )
@@ -2418,6 +2428,13 @@ class InMemScene(CadScene):
                             callback=lambda s, v: self.renderer.set_use_opengl(v)
                         )
                         dpg.add_checkbox(
+                            label="Cull Backfaces",
+                            default_value=True,
+                            callback=lambda s, v: (setattr(self.renderer, "backface_culling", v), self.renderer.mark_dirty(False))
+                        )
+
+                    with dpg.group(horizontal=True):
+                        dpg.add_checkbox(
                             label="Invert Mouse X",
                             default_value=True,
                             callback=lambda s, v: setattr(self.renderer, "invert_x", v)
@@ -2426,11 +2443,6 @@ class InMemScene(CadScene):
                             label="Invert Mouse Y",
                             default_value=True,
                             callback=lambda s, v: setattr(self.renderer, "invert_y", v)
-                        )
-                        dpg.add_checkbox(
-                            label="Cull Backfaces",
-                            default_value=True,
-                            callback=lambda s, v: (setattr(self.renderer, "backface_culling", v), self.renderer.mark_dirty(False))
                         )
                     dpg.add_separator()
 
@@ -2657,6 +2669,12 @@ class InMemScene(CadScene):
                 pass
         self.rebuild_scene_objects_tree(model)
         self.update_stats_ui()
+        if self.renderer.selected_object is not None:
+            self.on_object_selected(
+                self.renderer.selected_object,
+                self.renderer.selected_object_name,
+                getattr(self.renderer, "selected_object_info", {})
+            )
 
     def on_viewport_resize(self) -> None:
         """Instant responsive callback triggered continuously as the window border is dragged."""

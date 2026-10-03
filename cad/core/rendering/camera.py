@@ -94,6 +94,20 @@ class FlyingCamera:
         ], dtype=np.float32)
         self.eye = self.target + offset
 
+    def update_target_from_look(self) -> None:
+        """Update target position from eye position and look angles (keeping eye fixed)."""
+        cp = math.cos(self.pitch)
+        sp = math.sin(self.pitch)
+        cy = math.cos(self.yaw)
+        sy = math.sin(self.yaw)
+
+        offset = np.array([
+            self.distance * cp * sy,
+            -self.distance * cp * cy,
+            self.distance * sp
+        ], dtype=np.float32)
+        self.target = self.eye - offset
+
     @property
     def forward(self) -> np.ndarray:
         """Normalized forward look vector pointing from eye towards target/view direction."""
@@ -135,6 +149,21 @@ class FlyingCamera:
         max_pitch = math.radians(89.0)
         self.pitch = max(-max_pitch, min(max_pitch, self.pitch))
         self.update_eye_from_orbit()
+
+    def look(self, delta_x: float, delta_y: float) -> None:
+        """
+        First-person look / pan-tilt camera (rotates view direction while keeping camera eye fixed).
+        
+        Args:
+            delta_x: Mouse delta X in pixels (positive turns camera right).
+            delta_y: Mouse delta Y in pixels (negative turns camera up in screen coords).
+        """
+        self.yaw -= delta_x * self.rotation_sensitivity
+        self.pitch += delta_y * self.rotation_sensitivity
+        # Clamp pitch to avoid gimbal flip
+        max_pitch = math.radians(89.0)
+        self.pitch = max(-max_pitch, min(max_pitch, self.pitch))
+        self.update_target_from_look()
 
     def pan(self, delta_x: float, delta_y: float, viewport_height: float) -> None:
         """

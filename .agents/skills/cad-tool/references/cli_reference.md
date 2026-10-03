@@ -53,7 +53,8 @@ cad-view [OPTIONS] [TARGET]
 | Input | Action |
 | :--- | :--- |
 | **Left Click + Drag** | Orbit / Rotate camera around scene focal center. |
-| **Right Click + Drag** | Pan camera laterally in the view plane. |
+| **Right Click + Drag** | First-person look / pan-tilt camera in place (WASD + Q/E to fly). |
+| **Middle Click + Drag** | Pan camera laterally in the view plane. |
 | **Scroll Wheel** | Zoom camera smoothly in and out. |
 | **Double Click Mesh** | Focus camera directly on the selected object. |
 | **Key `R` or `Space`** | Reset camera to default isometric framing. |
