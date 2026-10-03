@@ -25,6 +25,13 @@ class CADExporter:
         file_format: str = ...,
         **kwargs: Any,
     ) -> bytes: ...
+    @classmethod
+    def export_to_bytes(
+        cls,
+        model: Union[MeshObject, Sketch2D, trimesh.Trimesh, Any],
+        file_format: str = ...,
+        **kwargs: Any,
+    ) -> bytes: ...
 
 __all__ = ["CADExporter"]
 

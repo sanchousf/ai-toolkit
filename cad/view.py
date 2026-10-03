@@ -1768,7 +1768,7 @@ class InMemScene(CadScene):
                 if dpg.does_item_exist(tag):
                     dpg.set_value(tag, clean_path)
             ext = Path(selected).suffix.lower().lstrip(".")
-            if ext in ("glb", "stl", "obj", "ply", "blend", "gltf", "dxf", "svg"):
+            if ext in ("glb", "stl", "obj", "ply", "blend", "gltf", "3mf", "dxf", "svg"):
                 for combo_tag in ("combo_file_format", "combo_export_format"):
                     if dpg.does_item_exist(combo_tag):
                         dpg.set_value(combo_tag, ext.upper())
@@ -1811,7 +1811,7 @@ class InMemScene(CadScene):
                     dpg.set_value(tag, new_val)
 
     def save_file_callback(self, sender: Optional[str] = None, app_data: Optional[Any] = None, user_data: Optional[Any] = None) -> None:
-        """Save the active scene model to any supported CAD format (.stl, .obj, .ply, .glb, .gltf, .blend, .dxf, .svg)."""
+        """Save the active scene model to any supported CAD format (.stl, .obj, .ply, .glb, .gltf, .3mf, .blend, .dxf, .svg)."""
         try:
             raw_path = ""
             for tag in ("input_file_path", "input_stl_path", "input_cad_export_path"):
@@ -1921,7 +1921,7 @@ class InMemScene(CadScene):
     export_cad_callback = save_file_callback
 
     def load_file_callback(self, sender: Optional[str] = None, app_data: Optional[Any] = None, user_data: Optional[Any] = None) -> None:
-        """Load an existing CAD model or scene file into the 3D viewport (supports .blend, .stl, .obj, .ply, .glb, .gltf, .py)."""
+        """Load an existing CAD model or scene file into the 3D viewport (supports .blend, .stl, .obj, .ply, .glb, .gltf, .3mf, .py)."""
         try:
             raw_path = ""
             for tag in ("input_file_path", "input_stl_path"):
@@ -1939,7 +1939,7 @@ class InMemScene(CadScene):
                 return
 
             ext = p.suffix.lower()
-            if ext == ".py" or ext in (".blend", ".stl", ".obj", ".ply", ".glb", ".gltf"):
+            if ext == ".py" or ext in (".blend", ".stl", ".obj", ".ply", ".glb", ".gltf", ".3mf"):
                 entry = load_scene_from_file(p)
             else:
                 loaded_cad = CADLoader.load(p)
@@ -2632,6 +2632,7 @@ class InMemScene(CadScene):
                 dpg.add_file_extension(".blend", color=(255, 160, 40, 255))
             dpg.add_file_extension(".glb", color=(80, 180, 255, 255))
             dpg.add_file_extension(".stl", color=(0, 255, 120, 255))
+            dpg.add_file_extension(".3mf", color=(255, 140, 80, 255))
             dpg.add_file_extension(".obj", color=(200, 120, 255, 255))
             dpg.add_file_extension(".ply", color=(80, 230, 220, 255))
             dpg.add_file_extension(".gltf", color=(100, 200, 255, 255))

@@ -61,7 +61,7 @@ from core.common.progress import (
 class TestCADExporter:
     def test_supported_formats(self):
         fmts = CADExporter.supported_formats()
-        for expected in ("stl", "obj", "ply", "glb", "dxf", "svg"):
+        for expected in ("stl", "obj", "ply", "glb", "3mf", "dxf", "svg"):
             assert expected in fmts
 
     def test_export_3d_formats_and_bytes(self):
@@ -93,7 +93,12 @@ class TestCADExporter:
             assert p_glb.exists()
             assert p_glb.stat().st_size > 0
 
-            # 6. ObjectGroup Export (concatenate children)
+            # 6. 3MF
+            p_3mf = CADExporter.export(box, Path(tmpdir) / "box.3mf")
+            assert p_3mf.exists()
+            assert p_3mf.stat().st_size > 0
+
+            # 7. ObjectGroup Export (concatenate children)
             s = SphereModel(radius=4.0, rings=6, sectors=6)
             grp = ObjectGroup("MergedGroup", objects=[box, s])
             p_grp = CADExporter.export(grp, Path(tmpdir) / "group.obj")
@@ -110,6 +115,8 @@ class TestCADExporter:
         assert len(b_ply) > 0
         b_glb = CADExporter.export_to_bytes(box, "glb")
         assert len(b_glb) > 0
+        b_3mf = CADExporter.export_to_bytes(box, "3mf")
+        assert len(b_3mf) > 0
 
         from shapely.geometry import box as sg_box
         sketch = Sketch2D(geometry=sg_box(0, 0, 10, 10))

@@ -210,8 +210,8 @@ def load_scene_from_file(file_path: Union[str, Path]) -> SceneEntry:
     stem = p.stem
     ext = p.suffix.lower()
 
-    # Direct 3D mesh / Blender model loading into a scene
-    if ext in (".blend", ".stl", ".obj", ".ply", ".glb", ".gltf"):
+    # Direct 3D mesh / Blender / 3MF model loading into a scene
+    if ext in (".blend", ".stl", ".obj", ".ply", ".glb", ".gltf", ".3mf"):
         try:
             from ..core.io.loader import CADLoader
         except (ImportError, ValueError):
@@ -434,7 +434,7 @@ def resolve_scene(
     """
     if query:
         q_path = Path(query.strip()).expanduser().resolve()
-        if q_path.is_file() or query.strip().endswith((".py", ".blend", ".stl", ".obj", ".ply", ".glb", ".gltf")):
+        if q_path.is_file() or query.strip().endswith((".py", ".blend", ".stl", ".obj", ".ply", ".glb", ".gltf", ".3mf")):
             try:
                 entry = load_scene_from_file(q_path)
                 scene_entries[entry.key] = entry
