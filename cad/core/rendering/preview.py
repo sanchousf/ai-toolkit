@@ -871,10 +871,10 @@ class PreviewRenderer:
         Draw on-screen heads up display with navigation instructions, FPS, camera stats, and selection.
         """
         drawings_cnt = len(self.scratchpad.strokes) if hasattr(self, "scratchpad") else 0
-        hud_w = min(460, max(280, self.width - 40))
-        hud_h = 120 if (self.selected_object is not None or drawings_cnt > 0) else 98
+        hud_w = min(490, max(300, self.width - 24))
+        hud_h = 108 if (self.selected_object is not None or drawings_cnt > 0) else 86
         hud_bg_p0 = (origin_x + 12, origin_y + 12)
-        hud_bg_p1 = (origin_x + 12 + hud_w, origin_y + hud_h)
+        hud_bg_p1 = (origin_x + 12 + hud_w, origin_y + 12 + hud_h)
         dpg.draw_rectangle(
             hud_bg_p0,
             hud_bg_p1,
@@ -896,25 +896,33 @@ class PreviewRenderer:
 
         mode_str = "Flying Camera (WASD+QE)" if self.fly_mode else "Turntable Orbit (Mouse Drag)"
         drawings_info = f" | ✏️ Drawings: {drawings_cnt}" if drawings_cnt > 0 else ""
+        tool_status = ""
+        if hasattr(self, "measure_tool") and self.measure_tool.active:
+            tool_status = " | 📐 Caliper (2 Pts)"
+        elif hasattr(self, "gizmo") and self.gizmo.enabled and self.gizmo.mode != GizmoMode.NONE:
+            mode_name = "Move" if self.gizmo.mode == GizmoMode.TRANSLATE else self.gizmo.mode.value.capitalize()
+            snap_str = " [Snap]" if self.gizmo.snap_enabled else ""
+            tool_status = f" | 🕹️ Gizmo: {mode_name}{snap_str}"
+
         dpg.draw_text(
-            (origin_x + 22, origin_y + 38),
-            f"Mode: {mode_str}{drawings_info}",
+            (origin_x + 22, origin_y + 36),
+            f"Mode: {mode_str}{drawings_info}{tool_status}",
             color=(100, 240, 180, 255),
             size=13,
             parent=self.drawlist_tag
         )
 
-        tool_status = ""
-        if hasattr(self, "measure_tool") and self.measure_tool.active:
-            tool_status = " | 📐 CALIPER (Click 2 Points)"
-        elif hasattr(self, "gizmo") and self.gizmo.enabled and self.gizmo.mode != GizmoMode.NONE:
-            mode_name = self.gizmo.mode.value.capitalize()
-            snap_str = " [Snap ON]" if self.gizmo.snap_enabled else ""
-            tool_status = f" | 🕹️ Gizmo: {mode_name}{snap_str}"
+        dpg.draw_text(
+            (origin_x + 22, origin_y + 54),
+            "Left-Drag: Orbit | Right-Drag: Look | Middle-Drag: Pan | Scroll: Zoom",
+            color=(165, 180, 200, 255),
+            size=11,
+            parent=self.drawlist_tag
+        )
 
         dpg.draw_text(
-            (origin_x + 22, origin_y + 58),
-            f"Left-Click: Select | Left-Drag: Orbit | Ctrl+LMouse: Draw Polyline{tool_status}\nRight-Drag: Look | Middle-Drag: Pan | Scroll: Zoom | W: Move | E: Rotate | R: Scale | M: Measure",
+            (origin_x + 22, origin_y + 70),
+            "Click: Select | W/E/R: Move/Rotate/Scale | M: Measure | Ctrl+LMouse: Draw",
             color=(165, 180, 200, 255),
             size=11,
             parent=self.drawlist_tag
@@ -923,19 +931,18 @@ class PreviewRenderer:
         if self.selected_object is not None:
             sel_pos = self.selected_object.position
             dpg.draw_text(
-                (origin_x + 22, origin_y + 92),
+                (origin_x + 22, origin_y + 88),
                 f"Selected: {self.selected_object_name}  Pos: [{sel_pos[0]:.1f}, {sel_pos[1]:.1f}, {sel_pos[2]:.1f}]",
                 color=(0, 240, 255, 255),
                 size=12,
                 parent=self.drawlist_tag
             )
 
-
         # Highlight scratchpad mode when Ctrl is held down or actively drawing
         if getattr(self, "is_ctrl_down", False) or getattr(self.scratchpad, "is_drawing", False):
             dpg.draw_rectangle(
-                (origin_x + 12, origin_y + hud_h + 16),
-                (origin_x + 360, origin_y + hud_h + 46),
+                (origin_x + 12, origin_y + 12 + hud_h + 8),
+                (origin_x + 360, origin_y + 12 + hud_h + 38),
                 color=(255, 215, 0, 240),
                 fill=(40, 32, 10, 230),
                 rounding=6,
@@ -1113,6 +1120,9 @@ class PreviewRenderer:
         """Poll keyboard for flying camera movement (active when holding right mouse button)."""
         try:
             if not dpg.is_mouse_button_down(1):
+                if self.fly_mode and not self.is_dragging:
+                    self.fly_mode = False
+                    self.is_dirty = True
                 return
         except Exception:
             return
@@ -1303,6 +1313,8 @@ class PreviewRenderer:
                             mult_x = -1.0 if self.invert_x else 1.0
                             mult_y = 1.0 if self.invert_y else -1.0
                             self.camera.orbit(dx * mult_x, dy * mult_y)
+                            if self.fly_mode:
+                                self.fly_mode = False
                         elif self.drag_button == 1 or right_down:
                             look_mult_x = 1.0 if self.invert_x else -1.0
                             look_mult_y = 1.0 if self.invert_y else -1.0
@@ -1332,6 +1344,9 @@ class PreviewRenderer:
                 self._click_start_pos = None
                 self._click_max_drag = 0.0
 
+            if self.fly_mode and not right_down:
+                self.fly_mode = False
+                self.is_dirty = True
             self.is_dragging = False
             self.drag_button = -1
             self.last_mouse_pos = mouse_pos

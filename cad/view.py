@@ -2011,6 +2011,7 @@ class InMemScene(CadScene):
             _, _, size = model.bounding_box
             extent = float(max(size)) if not np.all(size == 0) else 50.0
             self.renderer.camera.reset_view(model.centroid, extent=extent)
+            self.renderer.fly_mode = False
             self.renderer.mark_dirty(reload_geometry=False)
             self.status_message = "Camera reset to default view."
             if dpg.does_item_exist("text_status"):
@@ -2206,11 +2207,12 @@ class InMemScene(CadScene):
                     with dpg.collapsing_header(label="🛠  CAD Tools & 3D Transform Gizmo", default_open=True, tag="header_cad_tools"):
                         dpg.add_text("Active Tool:", color=(180, 200, 220, 255))
                         with dpg.group(horizontal=True):
-                            dpg.add_button(label="Select (Q)", width=66, callback=self._on_tool_mode_button, user_data="select")
-                            dpg.add_button(label="Move (W)", width=66, callback=self._on_tool_mode_button, user_data="translate")
-                            dpg.add_button(label="Rotate (E)", width=66, callback=self._on_tool_mode_button, user_data="rotate")
-                            dpg.add_button(label="Scale (R)", width=66, callback=self._on_tool_mode_button, user_data="scale")
-                            dpg.add_button(label="Measure (M)", width=76, callback=self._on_tool_mode_button, user_data="measure")
+                            dpg.add_button(label="Select (Q)", width=105, callback=self._on_tool_mode_button, user_data="select")
+                            dpg.add_button(label="Move (W)", width=105, callback=self._on_tool_mode_button, user_data="translate")
+                            dpg.add_button(label="Rotate (E)", width=105, callback=self._on_tool_mode_button, user_data="rotate")
+                        with dpg.group(horizontal=True):
+                            dpg.add_button(label="Scale (R)", width=162, callback=self._on_tool_mode_button, user_data="scale")
+                            dpg.add_button(label="Measure (M)", width=162, callback=self._on_tool_mode_button, user_data="measure")
 
                         with dpg.group(horizontal=True):
                             dpg.add_text("Gizmo Space:", color=(180, 200, 220, 255))
@@ -2361,13 +2363,13 @@ class InMemScene(CadScene):
                         )
                         dpg.add_button(
                             label="Save / Export",
-                            width=125,
+                            width=118,
                             height=28,
                             callback=self.save_file_callback
                         )
                         dpg.add_button(
                             label="Load / Import",
-                            width=125,
+                            width=118,
                             height=28,
                             callback=self.load_file_callback
                         )
@@ -2418,6 +2420,13 @@ class InMemScene(CadScene):
                             callback=lambda s, v: self.renderer.set_use_opengl(v)
                         )
                         dpg.add_checkbox(
+                            label="Cull Backfaces",
+                            default_value=True,
+                            callback=lambda s, v: (setattr(self.renderer, "backface_culling", v), self.renderer.mark_dirty(False))
+                        )
+
+                    with dpg.group(horizontal=True):
+                        dpg.add_checkbox(
                             label="Invert Mouse X",
                             default_value=True,
                             callback=lambda s, v: setattr(self.renderer, "invert_x", v)
@@ -2426,11 +2435,6 @@ class InMemScene(CadScene):
                             label="Invert Mouse Y",
                             default_value=True,
                             callback=lambda s, v: setattr(self.renderer, "invert_y", v)
-                        )
-                        dpg.add_checkbox(
-                            label="Cull Backfaces",
-                            default_value=True,
-                            callback=lambda s, v: (setattr(self.renderer, "backface_culling", v), self.renderer.mark_dirty(False))
                         )
                     dpg.add_separator()
 
