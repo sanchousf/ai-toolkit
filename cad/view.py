@@ -654,7 +654,13 @@ class InMemScene(CadScene):
         except Exception:
             pass
 
-    def on_object_selected(self, obj: Optional[MeshObject], name: str, info: Dict[str, Any]) -> None:
+    def on_object_selected(
+        self,
+        obj: Optional[MeshObject],
+        name: str,
+        info: Dict[str, Any],
+        rebuild_props: bool = True
+    ) -> None:
         """Callback triggered when an object is selected or deselected in the 3D viewport."""
         if not dpg.does_item_exist("prop_obj_name"):
             return
@@ -719,13 +725,14 @@ class InMemScene(CadScene):
                 if dpg.does_item_exist("group_zone_quick_edit"):
                     dpg.hide_item("group_zone_quick_edit")
 
-            # Build dynamic editable properties UI
-            self._build_dynamic_properties_ui(obj)
+            # Build dynamic editable properties UI only when required
+            if rebuild_props:
+                self._build_dynamic_properties_ui(obj)
+                self._sync_scene_tree_selection(obj)
 
             self.status_message = f"Selected: {name}"
             if dpg.does_item_exist("text_status"):
                 dpg.set_value("text_status", self.status_message)
-            self._sync_scene_tree_selection(obj)
             if hasattr(self, "bridge"):
                 self.bridge.update_selection(obj, name, info)
         else:

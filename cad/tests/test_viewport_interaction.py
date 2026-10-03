@@ -909,6 +909,74 @@ def test_scene_viewer_on_object_selected_binding():
         assert mock_values.get("prop_obj_name") == "(None - Click object in 3D view)"
 
 
+def test_gizmo_scale_full_lifecycle():
+    """Verify TransformGizmo click-and-drag scaling lifecycle for all handles and renderer info updates."""
+    from core.primitives import BoxModel
+    from core.rendering.gizmo import TransformGizmo, GizmoMode
+    from core.rendering.camera import FlyingCamera
+    from core.rendering.preview import PreviewRenderer
+    from unittest.mock import patch, MagicMock
+
+    box = BoxModel(length=20.0, width=20.0, height=20.0, name="ScaleBox")
+    cam = FlyingCamera(eye=(0.0, -100.0, 0.0), target=(0.0, 0.0, 0.0))
+    gizmo = TransformGizmo(mode=GizmoMode.SCALE)
+
+    # 1. Click on scale_x handle
+    center = box.position.copy()
+    world_len = gizmo.compute_world_scale(center, cam, 800, 600)
+    sc_pts, _, val = cam.project_points(
+        np.array([center, center + [world_len, 0.0, 0.0]]), 800, 600
+    )
+    click_pos = (float(sc_pts[1, 0]), float(sc_pts[1, 1]))
+
+    grabbed = gizmo.on_mouse_down(click_pos, box, cam, 800, 600)
+    assert grabbed is True
+    assert gizmo.active_handle == "scale_x"
+    assert gizmo.initial_hit_point is not None
+
+    # Drag scale_x outward
+    drag_pos = (click_pos[0] + 50.0, click_pos[1])
+    feedback = gizmo.on_mouse_drag(drag_pos, box, cam, 800, 600)
+    assert feedback is not None
+    assert "factor" in feedback
+    assert box.scale[0] > 1.0
+    assert box.scale[1] == 1.0
+    assert box.scale[2] == 1.0
+
+    gizmo.on_mouse_up()
+    assert gizmo.is_dragging is False
+    assert gizmo.active_handle is None
+
+    # 2. Click on scale_uniform handle
+    box.scale = np.array([1.0, 1.0, 1.0], dtype=np.float32)
+    sc_c, _, _ = cam.project_points(np.array([center]), 800, 600)
+    click_uni = (float(sc_c[0, 0]), float(sc_c[0, 1]))
+
+    grabbed_uni = gizmo.on_mouse_down(click_uni, box, cam, 800, 600)
+    assert grabbed_uni is True
+    assert gizmo.active_handle == "scale_uniform"
+
+    # Drag uniform up / right to enlarge
+    feedback_uni = gizmo.on_mouse_drag((click_uni[0] + 30.0, click_uni[1] - 30.0), box, cam, 800, 600)
+    assert feedback_uni is not None
+    assert feedback_uni["factor"] > 1.0
+    assert np.all(box.scale > 1.0)
+
+    gizmo.on_mouse_up()
+
+    # 3. Test PreviewRenderer.update_selected_object_info
+    box.scale = np.array([1.0, 1.0, 1.0], dtype=np.float32)
+    renderer = PreviewRenderer(width=800, height=600, use_opengl=False)
+    renderer.select_object(box, "ScaleBox")
+    orig_size = renderer.selected_object_info["size"][0]
+
+    box.scale = np.array([2.0, 2.0, 2.0], dtype=np.float32)
+    renderer.update_selected_object_info(rebuild_props=False)
+    new_size = renderer.selected_object_info["size"][0]
+    assert np.isclose(new_size, orig_size * 2.0, rtol=1e-3)
+
+
+
 
 
 

@@ -241,7 +241,7 @@ class TransformGizmo:
             sc_c, _, val = camera.project_points(np.array([center]), view_width, view_height, origin_x, origin_y)
             if val[0]:
                 d = float(np.linalg.norm(np.array([px, py]) - sc_c[0]))
-                if d <= threshold_px:
+                if d <= threshold_px * 1.2:
                     return "scale_uniform"
 
             # 5. Axis Scale handles
@@ -249,8 +249,10 @@ class TransformGizmo:
                 p_end = center + ax * world_len
                 sc, _, val = camera.project_points(np.vstack([center, p_end]), view_width, view_height, origin_x, origin_y)
                 if np.all(val):
-                    d = dist_to_segment(np.array([px, py]), sc[0], sc[1])
-                    if d < min_dist and d <= threshold_px:
+                    d_cube = float(np.linalg.norm(np.array([px, py]) - sc[1]))
+                    d_seg = dist_to_segment(np.array([px, py]), sc[0], sc[1])
+                    d = min(d_cube, d_seg)
+                    if d < min_dist and d <= threshold_px * 1.2:
                         min_dist = d
                         closest_handle = handle
 
@@ -302,6 +304,17 @@ class TransformGizmo:
                 ax1, ax2 = (uy, uz) if handle == "rot_x" else ((uz, ux) if handle == "rot_y" else (ux, uy))
                 rel = hit - center
                 self.initial_angle = math.atan2(float(np.dot(rel, ax2)), float(np.dot(rel, ax1)))
+        elif handle in ("scale_x", "scale_y", "scale_z"):
+            axis = ux if handle == "scale_x" else (uy if handle == "scale_y" else uz)
+            hit_pt = self._closest_point_on_axis(ray_orig, ray_dir, center, axis)
+            world_len = self.compute_world_scale(center, camera, view_width, view_height, origin_x, origin_y)
+            if hit_pt is not None:
+                proj = float(np.dot(hit_pt - center, axis))
+                if proj < 0.2 * world_len:
+                    hit_pt = center + axis * world_len
+            else:
+                hit_pt = center + axis * world_len
+            self.initial_hit_point = hit_pt
 
         return True
 
@@ -381,28 +394,51 @@ class TransformGizmo:
         elif self.mode == GizmoMode.SCALE:
             if handle == "scale_uniform":
                 if self.drag_start_screen is not None:
+                    dx = float(screen_pos[0] - self.drag_start_screen[0])
                     dy = float(self.drag_start_screen[1] - screen_pos[1])
-                    factor = max(0.01, 1.0 + dy * 0.01)
+                    drag_delta = (dy + dx) * 0.01
+                    factor = max(0.01, 1.0 + drag_delta)
                     if self.snap_enabled and self.snap_step_scale > 0:
                         factor = max(0.01, round(factor / self.snap_step_scale) * self.snap_step_scale)
-                    new_scale = self.initial_obj_scale * factor
+                    new_scale = np.maximum(0.01, self.initial_obj_scale * factor)
                     target.scale = new_scale
-                    feedback.update({"factor": factor, "scale": [float(s) for s in new_scale]})
+                    feedback.update({"factor": float(factor), "scale": [float(s) for s in new_scale]})
             elif handle in ("scale_x", "scale_y", "scale_z"):
                 axis = ux if handle == "scale_x" else (uy if handle == "scale_y" else uz)
                 curr_pt = self._closest_point_on_axis(ray_orig, ray_dir, center, axis)
-                if curr_pt is not None and self.initial_hit_point is not None:
+
+                ray_axis_dot = abs(float(np.dot(ray_dir, axis)))
+                factor = None
+                if ray_axis_dot > 0.92 and self.drag_start_screen is not None:
+                    # Screen-space projection fallback when viewing nearly down the axis
+                    p_end = center + axis * 10.0
+                    sc_pts, _, val = camera.project_points(
+                        np.vstack([center, p_end]), view_width, view_height, origin_x, origin_y
+                    )
+                    if np.all(val):
+                        axis_2d = sc_pts[1] - sc_pts[0]
+                        len_2d = float(np.linalg.norm(axis_2d))
+                        if len_2d > 1e-3:
+                            u_2d = axis_2d / len_2d
+                            dx = screen_pos[0] - self.drag_start_screen[0]
+                            dy = screen_pos[1] - self.drag_start_screen[1]
+                            proj_screen = float(dx * u_2d[0] + dy * u_2d[1])
+                            factor = max(0.01, 1.0 + proj_screen * 0.01)
+
+                if factor is None and curr_pt is not None and self.initial_hit_point is not None:
                     proj = float(np.dot(curr_pt - center, axis))
                     orig_proj = float(np.dot(self.initial_hit_point - center, axis))
                     if abs(orig_proj) > 1e-4:
                         factor = max(0.01, proj / orig_proj)
-                        if self.snap_enabled and self.snap_step_scale > 0:
-                            factor = max(0.01, round(factor / self.snap_step_scale) * self.snap_step_scale)
-                        axis_idx = 0 if handle == "scale_x" else (1 if handle == "scale_y" else 2)
-                        new_scale = self.initial_obj_scale.copy()
-                        new_scale[axis_idx] = max(0.01, self.initial_obj_scale[axis_idx] * factor)
-                        target.scale = new_scale
-                        feedback.update({"axis": handle, "factor": factor, "scale": [float(s) for s in new_scale]})
+
+                if factor is not None:
+                    if self.snap_enabled and self.snap_step_scale > 0:
+                        factor = max(0.01, round(factor / self.snap_step_scale) * self.snap_step_scale)
+                    axis_idx = 0 if handle == "scale_x" else (1 if handle == "scale_y" else 2)
+                    new_scale = self.initial_obj_scale.copy()
+                    new_scale[axis_idx] = max(0.01, float(self.initial_obj_scale[axis_idx]) * factor)
+                    target.scale = new_scale
+                    feedback.update({"axis": handle, "factor": float(factor), "scale": [float(s) for s in new_scale]})
 
         return feedback
 
@@ -509,7 +545,7 @@ class TransformGizmo:
             sc_c, _, val = camera.project_points(np.array([center]), view_width, view_height, origin_x, origin_y)
             if val[0]:
                 c = get_color("scale_uniform", self.color_center)
-                sz = 8.0
+                sz = 12.0
                 dpg.draw_rectangle(
                     (sc_c[0][0] - sz / 2, sc_c[0][1] - sz / 2),
                     (sc_c[0][0] + sz / 2, sc_c[0][1] + sz / 2),
@@ -528,7 +564,7 @@ class TransformGizmo:
                     c = get_color(handle, col)
                     thick = 2.5 if (handle in (self.hover_handle, self.active_handle)) else 1.8
                     dpg.draw_line(sc[0], sc[1], color=c, thickness=thick, parent=drawlist_tag)
-                    sz = 6.0
+                    sz = 10.0
                     dpg.draw_rectangle(
                         (sc[1][0] - sz / 2, sc[1][1] - sz / 2),
                         (sc[1][0] + sz / 2, sc[1][1] + sz / 2),

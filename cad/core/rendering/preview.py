@@ -579,6 +579,9 @@ class PreviewRenderer:
         self.selected_object_transform = transform
         self.mark_dirty(reload_geometry=False)
 
+        if obj is not None and "size" not in self.selected_object_info:
+            self.update_selected_object_info(rebuild_props=False)
+
         if self.on_object_selected is not None:
             try:
                 self.on_object_selected(obj, name, self.selected_object_info)
@@ -690,6 +693,48 @@ class PreviewRenderer:
             if child is self.selected_object:
                 self.selected_object_transform = M
                 return
+
+    def update_selected_object_info(self, rebuild_props: bool = False) -> None:
+        """Update cached selection bounding box, dimensions, and notify UI listeners."""
+        if self.selected_object is None:
+            return
+        obj = self.selected_object
+        M = self.selected_object_transform
+        try:
+            verts = obj.get_vertices(M)
+            if len(verts) > 0:
+                min_p = np.min(verts, axis=0)
+                max_p = np.max(verts, axis=0)
+                size_p = max_p - min_p
+                centroid_p = (min_p + max_p) / 2.0
+            else:
+                min_p = np.zeros(3, dtype=np.float32)
+                max_p = np.zeros(3, dtype=np.float32)
+                size_p = np.zeros(3, dtype=np.float32)
+                centroid_p = np.zeros(3, dtype=np.float32)
+        except Exception:
+            min_p = np.zeros(3, dtype=np.float32)
+            max_p = np.zeros(3, dtype=np.float32)
+            size_p = np.zeros(3, dtype=np.float32)
+            centroid_p = np.zeros(3, dtype=np.float32)
+
+        self.selected_object_info.update({
+            "position": [float(c) for c in obj.position],
+            "centroid": [float(c) for c in centroid_p],
+            "size": [float(s) for s in size_p],
+            "min_xyz": [float(m) for m in min_p],
+            "max_xyz": [float(m) for m in max_p],
+        })
+        if self.on_object_selected is not None:
+            try:
+                import inspect
+                sig = inspect.signature(self.on_object_selected)
+                if len(sig.parameters) >= 4 or "rebuild_props" in sig.parameters:
+                    self.on_object_selected(obj, self.selected_object_name, self.selected_object_info, rebuild_props=rebuild_props)
+                else:
+                    self.on_object_selected(obj, self.selected_object_name, self.selected_object_info)
+            except Exception:
+                pass
 
     def select_by_object(self, target_obj: MeshObject) -> bool:
         """
@@ -1235,7 +1280,19 @@ class PreviewRenderer:
                 )
                 if feedback:
                     self._gizmo_feedback_msg = str(feedback)
+                # Invalidate parent caches if part of compound or procedural model
+                if self.selected_object is not None:
+                    p = getattr(self.selected_object, "_parent", None)
+                    while p is not None:
+                        p.invalidate_cache()
+                        if hasattr(p, "construct_mesh"):
+                            try:
+                                p.construct_mesh()
+                            except Exception:
+                                pass
+                        p = getattr(p, "_parent", None)
                 self.refresh_selected_object_transform()
+                self.update_selected_object_info(rebuild_props=False)
                 self.mark_dirty(reload_geometry=True)
                 self.last_mouse_pos = mouse_pos
                 return
@@ -1243,6 +1300,7 @@ class PreviewRenderer:
                 self.gizmo.on_mouse_up()
                 self.is_dragging = False
                 self._was_left_down = False
+                self.update_selected_object_info(rebuild_props=True)
                 self.mark_dirty(reload_geometry=True)
                 return
 
