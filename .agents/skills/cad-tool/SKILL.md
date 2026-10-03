@@ -1,7 +1,7 @@
 ---
 name: cad-tool
 description: >-
-  Expert guide for using the AI-Toolkit 3D CAD modeling engine, parametric scene authoring, CSG booleans, 2D sketch-to-extrusion pipelines, procedural synthesis, and CLI commands (cad-view, cad-save, cad-bridge, cad-check). Activate this skill whenever the user asks to create 3D models, write CAD scenes, generate 3D assets (STL, OBJ, GLB, DXF, SVG), perform mesh decimation/analysis, or launch/control the interactive CAD viewer.
+  Expert guide for using the AI-Toolkit 3D CAD modeling engine, parametric scene authoring, CSG booleans, 2D sketch-to-extrusion pipelines, procedural synthesis, and CLI commands (cad-view, cad-save, cad-bridge, cad-check). Activate this skill whenever the user asks to create 3D models, write CAD scenes, generate 3D assets (STL, OBJ, GLB, 3MF, DXF, SVG), perform mesh decimation/analysis, or launch/control the interactive CAD viewer.
 license: MIT
 metadata:
   version: v2

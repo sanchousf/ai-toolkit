@@ -521,7 +521,7 @@ examples:
         "--format",
         type=str,
         default=None,
-        help="Target format override for export (e.g. 'obj', 'ply', 'glb', 'stl', 'dxf', 'blend')."
+        help="Target format override for export (e.g. 'obj', 'ply', 'glb', 'stl', '3mf', 'dxf', 'blend')."
     )
 
     # 3. 3D Printability Analysis & Auto-Orientation

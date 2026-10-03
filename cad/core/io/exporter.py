@@ -23,10 +23,10 @@ except ImportError:
 class CADExporter:
     """
     Universal CAD File Exporter for 3D models and 2D sketches.
-    Supported formats: STL, OBJ, PLY, GLB, GLTF, DXF.
+    Supported formats: STL, OBJ, PLY, GLB, GLTF, 3MF, DXF, SVG, BLEND.
     """
 
-    SUPPORTED_3D_FORMATS = ["stl", "obj", "ply", "glb", "gltf", "blend"]
+    SUPPORTED_3D_FORMATS = ["stl", "obj", "ply", "glb", "gltf", "blend", "3mf"]
     SUPPORTED_2D_FORMATS = ["dxf", "svg"]
 
     @classmethod
@@ -48,7 +48,7 @@ class CADExporter:
         Args:
             model: MeshObject, CADPart, ObjectGroup, Sketch2D, or trimesh.Trimesh.
             file_path: Target output file path.
-            file_format: Optional format string override (e.g. 'stl', 'obj', 'glb', 'dxf', 'blend').
+            file_format: Optional format string override (e.g. 'stl', 'obj', 'glb', '3mf', 'dxf', 'blend').
             **kwargs: Format-specific export options (e.g. ascii=True for ASCII STL).
             
         Returns:
@@ -66,7 +66,12 @@ class CADExporter:
             from .blender import export_blend
             return export_blend(model, path, **kwargs)
 
-        # 2. 2D Sketch / DXF Export
+        # 2. 3D Manufacturing Format (3MF) Export
+        if fmt in ("3mf", "manufacturing_format", "manufacturing"):
+            from .manufacturing_format import export_manufacturing_format
+            return export_manufacturing_format(model, path, **kwargs)
+
+        # 3. 2D Sketch / DXF Export
         if fmt in ("dxf", "svg") or isinstance(model, Sketch2D):
             data = cls._export_2d(model, fmt=fmt, **kwargs)
             if isinstance(data, str):
@@ -113,6 +118,10 @@ class CADExporter:
         if fmt == "blend":
             from .blender import export_blend_to_bytes
             return export_blend_to_bytes(model, **kwargs)
+
+        if fmt in ("3mf", "manufacturing_format", "manufacturing"):
+            from .manufacturing_format import export_manufacturing_format_to_bytes
+            return export_manufacturing_format_to_bytes(model, **kwargs)
 
         if fmt in ("dxf", "svg") or isinstance(model, Sketch2D):
             data = cls._export_2d(model, fmt=fmt, **kwargs)

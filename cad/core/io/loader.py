@@ -63,10 +63,10 @@ def _trimesh_to_cad(
 class CADLoader:
     """
     Universal CAD File Loader.
-    Supported formats: BLEND, STL, OBJ, PLY, GLB, GLTF.
+    Supported formats: BLEND, STL, OBJ, PLY, GLB, GLTF, 3MF.
     """
 
-    SUPPORTED_FORMATS = ["blend", "stl", "obj", "ply", "glb", "gltf"]
+    SUPPORTED_FORMATS = ["blend", "stl", "obj", "ply", "glb", "gltf", "3mf"]
 
     @classmethod
     def supported_formats(cls) -> List[str]:
@@ -81,11 +81,11 @@ class CADLoader:
         **kwargs: Any,
     ) -> Union[MeshObject, ObjectGroup]:
         """
-        Load a 3D CAD or Blender file from disk.
+        Load a 3D CAD, 3MF, or Blender file from disk.
         
         Args:
             file_path: Path to the target file.
-            file_format: Optional format string override (e.g. 'blend', 'stl', 'obj', 'glb').
+            file_format: Optional format string override (e.g. 'blend', 'stl', 'obj', 'glb', '3mf').
             
         Returns:
             MeshObject (for single mesh) or ObjectGroup (for assemblies / multi-mesh scenes).
@@ -103,7 +103,12 @@ class CADLoader:
             from .blender import load_blend
             return load_blend(p, **kwargs)
 
-        # 2. Standard mesh formats via trimesh
+        # 2. 3D Manufacturing Format (.3mf)
+        if fmt in ("3mf", "manufacturing_format", "manufacturing"):
+            from .manufacturing_format import load_manufacturing_format
+            return load_manufacturing_format(p, **kwargs)
+
+        # 3. Standard mesh formats via trimesh
         try:
             loaded = trimesh.load(str(p), file_type=fmt)
             return _trimesh_to_cad(loaded, name=p.stem)
@@ -125,6 +130,18 @@ class CADLoader:
         return load_blend(file_path, **kwargs)
 
     @classmethod
+    def load_manufacturing_format(
+        cls,
+        file_path: Union[str, Path],
+        **kwargs: Any,
+    ) -> Union[MeshObject, ObjectGroup]:
+        """Convenience method to load a 3D Manufacturing Format (.3mf) file directly."""
+        from .manufacturing_format import load_manufacturing_format
+        return load_manufacturing_format(file_path, **kwargs)
+
+    load_3mf = load_manufacturing_format
+
+    @classmethod
     def load_from_bytes(
         cls,
         data: bytes,
@@ -137,6 +154,10 @@ class CADLoader:
         if fmt == "blend":
             from .blender import load_blend_from_bytes
             return load_blend_from_bytes(data, name=name, **kwargs)
+
+        if fmt in ("3mf", "manufacturing_format", "manufacturing"):
+            from .manufacturing_format import load_manufacturing_format_from_bytes
+            return load_manufacturing_format_from_bytes(data, name=name, **kwargs)
 
         # Standard formats
         with io.BytesIO(data) as bio:
