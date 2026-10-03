@@ -193,7 +193,8 @@ Load a specific scene:
 
 #### Viewport Navigation Controls:
 - **Left Mouse Click / Drag**: Rotate camera around focal point / select objects in pick mode.
-- **Right Mouse Drag**: Pan camera horizontally and vertically.
+- **Right Mouse Drag**: First-person look / pan-tilt camera in place (WASD + Q/E to fly in 3D).
+- **Middle Mouse Drag**: Pan camera horizontally and vertically in view plane.
 - **Mouse Wheel / Scroll**: Zoom in and out.
 - **Ctrl + Left Mouse Drag**: Draw 3D polyline annotations directly onto object surfaces or in 3D scene space.
 - **C**: Cycle active stroke color through palette (`Yellow`, `Red`, `Green`, `Blue`, `Cyan`, `Purple`, `Orange`, `White`).

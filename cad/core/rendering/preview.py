@@ -914,7 +914,7 @@ class PreviewRenderer:
 
         dpg.draw_text(
             (origin_x + 22, origin_y + 58),
-            f"Left-Click: Select | Left-Drag: Orbit | Ctrl+LMouse: Draw Polyline{tool_status}\nRight-Drag: Pan | Scroll: Zoom | W: Move | E: Rotate | R: Scale | M: Measure",
+            f"Left-Click: Select | Left-Drag: Orbit | Ctrl+LMouse: Draw Polyline{tool_status}\nRight-Drag: Look | Middle-Drag: Pan | Scroll: Zoom | W: Move | E: Rotate | R: Scale | M: Measure",
             color=(165, 180, 200, 255),
             size=11,
             parent=self.drawlist_tag
@@ -1299,11 +1299,16 @@ class PreviewRenderer:
                     dy = mouse_pos[1] - self.last_mouse_pos[1]
                     if dx != 0 or dy != 0:
                         self.is_dirty = True
-                        if left_down:
+                        if self.drag_button == 0 or (left_down and not (right_down or middle_down)):
                             mult_x = -1.0 if self.invert_x else 1.0
                             mult_y = 1.0 if self.invert_y else -1.0
                             self.camera.orbit(dx * mult_x, dy * mult_y)
-                        elif right_down or middle_down:
+                        elif self.drag_button == 1 or right_down:
+                            look_mult_x = 1.0 if self.invert_x else -1.0
+                            look_mult_y = 1.0 if self.invert_y else -1.0
+                            self.camera.look(dx * look_mult_x, dy * look_mult_y)
+                            self.fly_mode = True
+                        elif self.drag_button == 2 or middle_down:
                             self.camera.pan(dx, dy, self.height)
                 self.last_mouse_pos = mouse_pos
         else:
