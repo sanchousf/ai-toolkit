@@ -1753,9 +1753,14 @@ def test_blender_fake_native_export_and_load(tmp_path: Path):
     )
 
     # 1. Test find_blender_executable branches
-    with mock.patch.dict(os.environ, {"BLENDER_PATH": str(tmp_path / "fake_blender.exe")}):
-        fake_bin = tmp_path / "fake_blender.exe"
-        fake_bin.touch()
+    bin_name = "blender.exe" if sys.platform == "win32" else "blender"
+    fake_bin = tmp_path / bin_name
+    fake_bin.touch()
+    try:
+        fake_bin.chmod(0o755)
+    except Exception:
+        pass
+    with mock.patch.dict(os.environ, {"BLENDER_PATH": str(fake_bin)}):
         found = find_blender_executable()
         assert found == fake_bin
 
