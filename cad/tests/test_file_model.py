@@ -368,7 +368,7 @@ def test_file_model_edge_cases_and_missing_paths():
         export_manufacturing_format(grp, p3mf)
 
         fg_loaded = FileGroupModel(file_path=p3mf)
-        assert fg_loaded.file_path == p3mf
+        assert fg_loaded.file_path.resolve() == p3mf.resolve()
         assert len(fg_loaded.children) >= 1
 
         # MeshFileModel returns FileGroupModel when loading multi-object file
