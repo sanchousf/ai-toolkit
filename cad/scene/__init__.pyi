@@ -18,6 +18,21 @@ from ..core.primitives.primitives import (
 )
 from ..core.modeling.sketch import Sketch2D, ExtrusionModel, RevolveModel, SweepModel, LoftModel
 from ..core.io.exporter import CADExporter
+from ..core.geometry.file_model import (
+    FileModel as FileModel,
+    MeshFileModel as MeshFileModel,
+    SceneFileModel as SceneFileModel,
+    FileGroupModel as FileGroupModel,
+    FileObject as FileObject,
+    MeshFileObject as MeshFileObject,
+    SceneModel as SceneModel,
+    SceneObject as SceneObject,
+    FileGroup as FileGroup,
+)
+from ..core.sdf.mesh_sdf import (
+    TriangleMeshSDF as TriangleMeshSDF,
+    compute_mesh_sdf as compute_mesh_sdf,
+)
 from ..core.introspection import (
     get_primitives_schema,
     get_operations_schema,

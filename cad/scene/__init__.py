@@ -22,8 +22,18 @@ try:
         ObjectGroup,
         ObjectsGroup,
         CADPart,
+        CADAssembly,
         OriginMode,
         CSGOperation,
+        FileModel,
+        MeshFileModel,
+        SceneFileModel,
+        FileGroupModel,
+        FileObject,
+        MeshFileObject,
+        SceneModel,
+        SceneObject,
+        FileGroup,
     )
     from ..core.primitives import (
         BoxModel,
@@ -57,6 +67,8 @@ try:
         SDFModel,
         SDFGroup,
         SDFOps,
+        TriangleMeshSDF,
+        compute_mesh_sdf,
     )
     from ..core.io import CADExporter
     from ..core.introspection import (
@@ -80,8 +92,18 @@ except (ImportError, ValueError):
             ObjectGroup,
             ObjectsGroup,
             CADPart,
+            CADAssembly,
             OriginMode,
             CSGOperation,
+            FileModel,
+            MeshFileModel,
+            SceneFileModel,
+            FileGroupModel,
+            FileObject,
+            MeshFileObject,
+            SceneModel,
+            SceneObject,
+            FileGroup,
         )
         from core.primitives import (
             BoxModel,
@@ -115,6 +137,8 @@ except (ImportError, ValueError):
             SDFModel,
             SDFGroup,
             SDFOps,
+            TriangleMeshSDF,
+            compute_mesh_sdf,
         )
         from core.io import CADExporter
         from core.introspection import (
@@ -180,6 +204,17 @@ __all__ = [
     "SDFModel",
     "SDFGroup",
     "SDFOps",
+    "TriangleMeshSDF",
+    "compute_mesh_sdf",
+    "FileModel",
+    "MeshFileModel",
+    "SceneFileModel",
+    "FileGroupModel",
+    "FileObject",
+    "MeshFileObject",
+    "SceneModel",
+    "SceneObject",
+    "FileGroup",
     # In-memory save tool
     "save_scene",
     "save_to_memory",

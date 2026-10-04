@@ -28,6 +28,17 @@ from .object import (
     CADPart as CADPart,
     CADAssembly as CADAssembly,
 )
+from .file_model import (
+    FileModel as FileModel,
+    MeshFileModel as MeshFileModel,
+    SceneFileModel as SceneFileModel,
+    FileGroupModel as FileGroupModel,
+    FileObject as FileObject,
+    MeshFileObject as MeshFileObject,
+    SceneModel as SceneModel,
+    SceneObject as SceneObject,
+    FileGroup as FileGroup,
+)
 
 __all__: Sequence[str]
 

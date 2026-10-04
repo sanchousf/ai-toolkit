@@ -28,6 +28,7 @@ This skill teaches agents how to design 3D parts, write parametric scenes, perfo
 | **Live 60 FPS Animation** | `is_animated = True`, dynamic VBO invalidation | `cad.scene.BaseScene` |
 | **Multi-Scene Management** | `register_in_memory_scene`, `switch_scene` | `cad.view` / `CollabBridge` |
 | **File Export** | `CADExporter.export(model, path, format="stl"\|"obj"\|"glb"...)` | `cad.core.io.exporter` |
+| **Model & Scene Loading** | `FileModel(path)`, `MeshFileModel`, `SceneFileModel`, `CADLoader.load(path)` | `cad.scene` / `cad.core.geometry` / `cad.core.io` |
 | **In-Memory CAD Export** | `save_to_memory(scene=..., code=..., format="stl")`, `cad save --memory` | `cad.save` or `cad` / `cad.scene` |
 | **Mesh Simplification** | `MeshSimplifier` (PyVista VTK & Custom fallback) | `cad.core.modeling.remesh` |
 | **Printability Inspection** | `PrintabilityAnalyzer.analyze(mesh, max_overhang=45.0)` | `cad.core.analysis.printability` |

@@ -76,6 +76,7 @@ class MeshObject(ABC):
         )
         self._normals: np.ndarray = np.empty((0, 3), dtype=np.float32)
         self._vertex_normals: np.ndarray = np.empty((0, 3), dtype=np.float32)
+        self._mesh_sdf: Optional[Any] = None
 
         if len(self._faces) > 0 and len(self._vertices) > 0:
             self._mesh_cached = True
@@ -492,6 +493,7 @@ class MeshObject(ABC):
     def vertices(self, val: np.ndarray) -> None:
         self._vertices = np.asarray(val, dtype=np.float32) if val is not None else np.empty((0, 3), dtype=np.float32)
         self._mesh_cached = True
+        self._mesh_sdf = None
 
     @property
     def face_colors(self) -> np.ndarray:
@@ -517,6 +519,7 @@ class MeshObject(ABC):
     def faces(self, val: np.ndarray) -> None:
         self._faces = np.asarray(val, dtype=np.int32) if val is not None else np.empty((0, 3), dtype=np.int32)
         self._mesh_cached = True
+        self._mesh_sdf = None
 
     @property
     def normals(self) -> np.ndarray:
@@ -641,6 +644,7 @@ class MeshObject(ABC):
     def invalidate_cache(self) -> None:
         """Invalidate the local canonical mesh and transformed geometry cache."""
         self._mesh_cached = False
+        self._mesh_sdf = None
         self.invalidate_transform_cache()
 
     def construct_mesh(
@@ -698,8 +702,19 @@ class MeshObject(ABC):
     def signed_distance_local(self, point: np.ndarray) -> Union[float, np.ndarray]:
         """
         Signed distance evaluation in object local space.
-        Must be overridden by leaf primitives.
+        If canonical triangular geometry is present, evaluates exact triangle mesh distance field
+        with watertight inside/outside sign detection. Leaf primitives with analytical formulas
+        override this method directly.
         """
+        if getattr(self, "_faces", None) is not None and len(self._faces) > 0 and getattr(self, "_vertices", None) is not None and len(self._vertices) > 0:
+            if getattr(self, "_mesh_sdf", None) is None:
+                try:
+                    from ..sdf.mesh_sdf import TriangleMeshSDF
+                except ImportError:
+                    from core.sdf.mesh_sdf import TriangleMeshSDF
+                self._mesh_sdf = TriangleMeshSDF(self._vertices, self._faces)
+            return self._mesh_sdf.evaluate(point)
+
         pts = np.asarray(point, dtype=np.float32)
         if pts.ndim > 1:
             return np.zeros(pts.shape[0], dtype=np.float32)

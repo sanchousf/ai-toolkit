@@ -27,9 +27,12 @@ from .sdf import (
     merge_to_sdf_group,
     extract_leaf_objects,
 )
+from .mesh_sdf import TriangleMeshSDF, compute_mesh_sdf
 
 __all__ = [
     "SDFMesher",
+    "TriangleMeshSDF",
+    "compute_mesh_sdf",
     "SDFModel",
     "SDFObject",
     "SDFGroup",

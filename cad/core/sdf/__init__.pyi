@@ -29,6 +29,10 @@ from .sdf import (
     merge_to_sdf_group as merge_to_sdf_group,
     extract_leaf_objects as extract_leaf_objects,
 )
+from .mesh_sdf import (
+    TriangleMeshSDF as TriangleMeshSDF,
+    compute_mesh_sdf as compute_mesh_sdf,
+)
 
 __all__: Sequence[str]
 
