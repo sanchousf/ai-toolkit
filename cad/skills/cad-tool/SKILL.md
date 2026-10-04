@@ -27,9 +27,9 @@ This skill teaches agents how to design 3D parts, write parametric scenes, perfo
 | **In-Memory Scene Evaluation** | `load_scene_from_code(code, name)` | `cad.scene` or `cad.scene.loader` |
 | **Live 60 FPS Animation** | `is_animated = True`, dynamic VBO invalidation | `cad.scene.BaseScene` |
 | **Multi-Scene Management** | `register_in_memory_scene`, `switch_scene` | `cad.view` / `CollabBridge` |
-| **File Export** | `CADExporter.export(model, path, format="stl"\|"obj"\|"glb"...)` | `cad.core.io.exporter` |
+| **File Export** | `CADExporter.export(model, path, format="stl"\|"obj"\|"glb"\|"blend"...)` | `cad.core.io.exporter` |
 | **Model & Scene Loading** | `FileModel(path)`, `MeshFileModel`, `SceneFileModel`, `CADLoader.load(path)` | `cad.scene` / `cad.core.geometry` / `cad.core.io` |
-| **In-Memory CAD Export** | `save_to_memory(scene=..., code=..., format="stl")`, `cad save --memory` | `cad.save` or `cad` / `cad.scene` |
+| **In-Memory CAD Export** | `save_to_memory(scene=..., code=..., format="stl"\|"blend")`, `cad save --memory` | `cad.save` or `cad` / `cad.scene` |
 | **Mesh Simplification** | `MeshSimplifier` (PyVista VTK & Custom fallback) | `cad.core.modeling.remesh` |
 | **Printability Inspection** | `PrintabilityAnalyzer.analyze(mesh, max_overhang=45.0)` | `cad.core.analysis.printability` |
 | **Runtime Introspection** | `get_primitives_schema()`, `get_operations_schema()`, `get_schema_for_type()` | `cad.core.introspection` |
@@ -239,13 +239,53 @@ cad-bridge sweep -1 2.5
 cad-bridge polyline -1 1.5
 ```
 
-### 6. PEP 484/561 Type Stubs (`.pyi`) & Static Autocompletion
+### 6. File Objects & External 3D Asset Loading (`FileModel`)
+Seamlessly import existing 3D assets (3MF, STL, OBJ, PLY, GLB, GLTF, BLEND) and external Python scenes (`.py`) into CAD scenes with full spatial transformations, multi-part grouping, and exact Signed Distance Field (SDF) evaluation:
+```python
+from cad.scene import CadScene, FileModel, BoxModel, CylinderModel, ObjectGroup
+
+class CombinedEnclosureScene(CadScene):
+    name = "Enclosure with Imported 3D Asset"
+
+    def __init__(self):
+        super().__init__()
+        # 1. Universal polymorphic loading:
+        # - Single-mesh files return MeshFileModel.
+        # - Multi-part files (e.g. 3MF with multiple parts, GLTF with nodes) load as FileGroupModel.
+        # - External Python scripts (.py) load as SceneFileModel.
+        self.part = FileModel(
+            "assets/bracket.3mf",
+            position=(0.0, 0.0, 10.0),       # [X, Y, Z] translation in mm
+            rotation=(0.0, 0.0, 45.0),       # Euler rotation [rx, ry, rz] in degrees
+            scale=1.0,                       # Uniform float or [sx, sy, sz]
+            color=(70, 140, 220, 255),       # RGBA color tuple (0-255)
+        )
+
+        # 2. Add procedural elements and CSG booleans:
+        # File models support exact Euclidean SDF & Manifold3D booleans
+        self.base = BoxModel(100.0, 80.0, 10.0)
+        self.model = self.part.union(self.base)
+
+    def construct_model(self):
+        return self.model
+
+    def get_model(self):
+        return self.construct_model()
+```
+
+**Key Capabilities**:
+- **Automatic Multi-Object Grouping**: If a file contains multiple objects (such as 3MF files with multiple items/components), `FileModel` returns `FileGroupModel` (subclass of `ObjectGroup`). Children are preserved in `.children` with their relative transforms and names intact.
+- **Exact Triangle Mesh Signed Distance Field (SDF)**: Evaluates exact Euclidean distance to triangle surfaces via 7-region Voronoi projection accelerated with `scipy.spatial.cKDTree`. Watertight meshes accurately determine interior points ($< 0$) vs exterior points ($> 0$). Open meshes evaluate unsigned distance ($\ge 0$).
+- **Path Resolution**: Relative paths resolve automatically relative to the caller script directory (`__file__`), the current working directory, or the workspace root.
+- **Direct CLI Opening & Conversion**: Open 3D files directly into the interactive viewer (`cad part.3mf` or `cad -f part.stl`) or convert formats headlessly (`cad save -s part.3mf -e output/part.stl`).
+
+### 7. PEP 484/561 Type Stubs (`.pyi`) & Static Autocompletion
 The package is PEP 561 typed (`py.typed` marker and `.pyi` stubs across all modules). Scene authors and AI coding assistants have full typed access, parameter tooltips, and static validation for all primitives, CSG booleans, parametric sketches, assemblies, SDF meshing, and exporters:
 ```python
-from cad.scene import BaseScene, BoxModel, CylinderModel, OriginMode, MeshObject
+from cad.scene import BaseScene, CadScene, FileModel, BoxModel, CylinderModel, OriginMode, MeshObject
 from cad.core.modeling import Sketch2D, ExtrusionModel, Assembly, MateConstraint, MateType
-from cad.core.sdf import SDFModel, SDFUnion, SDFBlend
-from cad.core.io import CADExporter
+from cad.core.sdf import SDFModel, SDFUnion, SDFBlend, TriangleMeshSDF
+from cad.core.io import CADExporter, CADLoader
 ```
 
 ---
@@ -305,6 +345,12 @@ When writing scenes that inherit from `BaseScene`, adhere to the 3 distinct engi
 6. **Animated Scenes Without `is_animated` Flag**:
    * *Anti-pattern*: Updating child transforms in a loop without setting `is_animated = True`. The CAD viewer caches OpenGL VBO vertex buffers for stationary scenes and will not re-upload geometry.
    * *Fix*: Declare `is_animated: bool = True` on the `BaseScene` class. The viewer then queries `get_model()` every frame and forces GPU VBO buffer recreation (`reload_geometry=True`).
+7. **`BaseScene` vs `CadScene` & Interchangeable Model Evaluation**:
+   * *Anti-pattern*: Assuming scenes only support `construct_model` or only `get_model`.
+   * *Fix*: Both `CadScene` and `BaseScene` are exported from `cad.scene`. Subclasses can define `construct_model()`, `get_model()`, or initialize `self.model` in `__init__`; the engine provides automatic bidirectional fallback and error-proof delegation.
+8. **Accessing Children in Multi-Mesh `FileModel` Containers**:
+   * *Anti-pattern*: Expecting `FileModel("multi.3mf").vertices` to contain all vertices directly without checking children.
+   * *Fix*: Multi-object files return a `FileGroupModel`. Access individual sub-components via `model.children` (e.g. `[c.name for c in model.children]`).
 
 ---
 
@@ -430,6 +476,30 @@ Load directly into the running viewer with zero disk footprint:
 cad-bridge push-code - my_robot << 'EOF'
 # (Paste scene Python code here)
 EOF
+```
+
+### Recipe 5: Loading & Combining External File Assets (3MF, STL, OBJ)
+Import an external CAD asset and perform CSG booleans or spatial alignment:
+```python
+from cad.scene import CadScene, FileModel, CylinderModel
+
+class MountedPartScene(CadScene):
+    name = "Mounted 3MF Part"
+
+    def __init__(self):
+        super().__init__()
+        # Load external asset (e.g. 3MF with multi-body components)
+        self.part = FileModel("bracket.3mf", position=(0.0, 0.0, 10.0))
+
+        # Carve mounting hole directly through the imported mesh
+        hole_cutter = CylinderModel(radius=3.0, height=50.0).translate(x=20.0, y=0.0)
+        self.model = self.part.difference(hole_cutter)
+
+    def construct_model(self):
+        return self.model
+
+    def get_model(self):
+        return self.construct_model()
 ```
 
 ---

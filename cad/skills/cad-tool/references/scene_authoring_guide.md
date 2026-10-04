@@ -269,4 +269,44 @@ cad-bridge code
 ```
 In the viewer GUI, in-memory scenes appear in the scene dropdown tagged as `[Memory] SceneName` and can be switched back and forth seamlessly.
 
+---
+
+### 5. Incorporating External 3D Files into Scenes (`FileModel`)
+Scenes can directly incorporate external CAD assets (STL, OBJ, 3MF, PLY, GLB, GLTF, BLEND, or other Python scenes):
+
+```python
+from cad.scene import CadScene, FileModel, BoxModel, CylinderModel, ObjectGroup
+
+class AssembledEnclosureScene(CadScene):
+    name = "Enclosure with Imported PCB"
+
+    def __init__(self):
+        super().__init__()
+        # 1. Load external 3D model (relative path resolves from script dir or workspace root)
+        # Multi-object files (like 3MF or GLB) load as a FileGroupModel preserving all parts.
+        self.pcb = FileModel("assets/pcb.3mf", position=(0.0, 0.0, 5.0))
+        
+        # 2. Add procedural enclosure base
+        self.housing = BoxModel(120.0, 90.0, 25.0)
+        
+        # 3. Cut mounting holes with parametric cylinder
+        standoff_cutter = CylinderModel(radius=2.5, height=30.0).translate(x=45, y=30)
+        self.housing = self.housing.difference(standoff_cutter)
+
+        # 4. Group all entities
+        self.root = ObjectGroup("Assembly", objects=[self.housing, self.pcb])
+
+    def construct_model(self):
+        return self.root
+
+    def get_model(self):
+        return self.construct_model()
+```
+
+#### Key Rules for File Models:
+- **Automatic Grouping**: If the file contains multiple objects (e.g. 3MF files with multiple parts), `FileModel` returns a `FileGroupModel` with all child meshes in `.children`.
+- **Exact SDF Support**: External meshes support exact Euclidean signed distance calculation (`.signed_distance()`), watertight sign detection (negative inside), and CSG boolean combinations.
+- **Both `CadScene` and `BaseScene`**: Either name can be imported from `cad.scene`.
+- **Interchangeable `get_model` and `construct_model`**: `BaseScene` automatically provides bidirectional fallback between `get_model()` and `construct_model()`.
+
 

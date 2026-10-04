@@ -18,11 +18,13 @@ A high-performance, modular 3D Computer-Aided Design (CAD), procedural modeling,
 
 - **Procedural & Parametric Modeling**:
   - **Primitives**: Box, Sphere, Cylinder, Capsule, Cone, Torus, Extruded Text, and 3D Polylines.
+  - **File Asset Loading**: Universal polymorphic asset importing (`FileModel`, `MeshFileModel`, `FileGroupModel`) supporting 3MF, STL, OBJ, PLY, GLB, GLTF, BLEND, and Python scene files (.py) with full multi-part hierarchy grouping and exact triangle mesh Signed Distance Field (SDF) evaluation.
   - **CSG Operations**: Exact Boolean Union, Difference, Intersection, Chamfer, Fillet, Sweep, and Loft via [Manifold3D](https://github.com/elalish/manifold).
   - **Assembly Management**: Hierarchical object groups, transformation hierarchies, and interactive exploded views.
 
 - **Signed Distance Fields (SDF) & Meshing**:
   - Mathematical SDF representation with smooth polynomial CSG blending (`smooth_union`, `smooth_difference`, `smooth_intersection`).
+  - Exact Euclidean triangle distance with Voronoi region projection and watertight interior/exterior parity evaluation for arbitrary mesh files (`TriangleMeshSDF`).
   - High-resolution Marching Cubes and Dual Contouring meshing with integrated quadric mesh decimation/simplification.
 
 - **3D Printability Analysis**:
@@ -32,7 +34,7 @@ A high-performance, modular 3D Computer-Aided Design (CAD), procedural modeling,
   - Automatic print orientation optimization (`--auto-orient`) to minimize support requirements and maximize build-plate contact area.
 
 - **Multi-Format Export & Rendering**:
-  - **3D Formats**: Binary/ASCII STL, OBJ, PLY, GLB, and DXF.
+  - **3D Formats**: 3MF (3D Manufacturing Format with multi-object metadata), Binary/ASCII STL, OBJ, PLY, GLB, and DXF.
   - **High-Resolution Snapshots**: Anti-aliased (SSAA 1x/2x/4x) image snapshots in PNG (with alpha transparency), JPEG, WebP, TIFF, and BMP with customizable camera angles and backgrounds.
 
 - **Cross-Platform & Headless Compatibility**:

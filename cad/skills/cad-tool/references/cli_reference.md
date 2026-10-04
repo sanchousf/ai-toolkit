@@ -16,6 +16,7 @@ cad-view [OPTIONS] [TARGET]
 
 `TARGET` can be:
 - Path to a `.py` scene file (e.g. `cad scenes/assembly_demo.py`).
+- Path to any 3D CAD or manufacturing file (`.3mf`, `.stl`, `.obj`, `.ply`, `.glb`, `.gltf`, `.blend`), which loads the asset directly into a compliant scene with automatic camera framing.
 - Path to a directory containing scenes (e.g. `cad scenes/`).
 - Name of a scene registered in the scenes folder.
 
@@ -40,6 +41,13 @@ cad-view [OPTIONS] [TARGET]
 - **Unified Scene Dropdown**: The UI dropdown selector (`combo_scene_select`) lists on-disk files alongside in-memory scenes prefixed with `[Memory] SceneName`.
 - **New In-Memory Scene Button**: Clicking `+ New In-Memory Scene` in the viewer sidebar creates a new blank in-memory tab without disturbing any open files.
 - **State Preservation**: Switching scenes seamlessly retains and isolates memory scenes and parameter tweaks.
+
+### Multi-Format CAD File Management
+- **Universal Save & Export**: The viewer sidebar features unified CAD file management supporting all major 3D and 2D CAD formats: **3MF**, **GLB**, **STL**, **OBJ**, **PLY**, **BLEND**, **GLTF**, **DXF**, and **SVG**.
+- **Format Dropdown**: Select `AUTO` (auto-detects format from file extension) or force any explicit format (`3MF`, `GLB`, `STL`, `OBJ`, `PLY`, `BLEND`, `GLTF`, `DXF`, `SVG`). Changing the dropdown automatically updates the extension in the path input.
+- **Browse Dialog**: Native file picker with color-coded extension filters for quickly locating any 3D mesh, 3MF package, Blender file, or scene script.
+- **Save / Export**: Exports the active scene model to the target path with collision and locked-file fallback protection (e.g. if open in an external slicer).
+- **Load / Import**: Loads any 3D CAD model (`.3mf`, `.blend`, `.stl`, `.obj`, `.ply`, `.glb`, `.gltf`) or Python scene script directly into the viewport, resets the camera framing, and registers it as a selectable scene in the dropdown.
 
 ### Viewport Navigation & Keyboard Shortcuts
 

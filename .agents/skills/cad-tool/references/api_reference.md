@@ -411,6 +411,86 @@ def save_to_memory(
     explode_ratio: Optional[float] = None,
 ) -> bytes:
     ...
+
+
+## 9. File Objects & Asset Loading (`FileModel`, `MeshFileModel`, `SceneFileModel`, `FileGroupModel`)
+
+Universal file loading entities to import 3D meshes (STL, OBJ, 3MF, PLY, GLB, GLTF, BLEND) and external Python scenes (.py) into CAD scenes with full spatial transformations, hierarchy grouping, and Signed Distance Field (SDF) evaluation.
+
+### Import
+```python
+from cad.scene import (
+    FileModel,         # Universal polymorphic loader (MeshFileModel or FileGroupModel)
+    MeshFileModel,     # Direct 3D triangle mesh file model
+    SceneFileModel,    # External Python CAD scene loader
+    FileGroupModel,    # Container for multi-object files (e.g. 3MF, GLB, BLEND)
+    TriangleMeshSDF,   # Exact triangle mesh signed distance evaluator
+    compute_mesh_sdf,  # Function to compute SDF on any mesh
+)
+```
+
+### 9.1 `FileModel`
+Polymorphic factory that detects file extension and contents:
+- Returns `FileGroupModel` if the file contains multiple objects (e.g. 3MF with multiple parts, GLTF with multiple nodes, Blender collections).
+- Returns `MeshFileModel` if the file contains a single 3D mesh.
+- Returns `SceneFileModel` if the file is a Python CAD script (`.py`).
+
+#### Constructor Signature
+```python
+FileModel(
+    file_path: Union[str, Path],
+    position: Optional[Union[Sequence[float], np.ndarray]] = None,
+    rotation: Optional[Union[Sequence[float], np.ndarray]] = None,
+    scale: Optional[Union[float, Sequence[float], np.ndarray]] = None,
+    color: Optional[Tuple[int, int, int, int]] = None,
+    visible: bool = True,
+    name: Optional[str] = None,
+    is_watertight: Optional[bool] = None,
+    user_data: Any = None,
+    **kwargs: Any,
+) -> Union[MeshFileModel, SceneFileModel, FileGroupModel]
+```
+
+#### Parameters:
+- `file_path`: Path to the CAD file (STL, OBJ, 3MF, PLY, GLB, GLTF, BLEND, or PY). Relative paths automatically search:
+  1. Exact path relative to caller script directory (`__file__`).
+  2. Relative to current working directory (`Path.cwd()`).
+  3. Absolute system path.
+- `position`: `[x, y, z]` translation offset in millimeters (default: `(0, 0, 0)`).
+- `rotation`: Rotation orientation specified as `[rx, ry, rz]` Euler angles in degrees, a 3x3 rotation matrix, or a 4-element quaternion.
+- `scale`: Scale factor, either uniform float (e.g. `2.0`) or non-uniform 3-element sequence `[sx, sy, sz]`.
+- `color`: RGBA integer tuple `(0..255, 0..255, 0..255, 0..255)` to override mesh color.
+- `visible`: Whether the object is rendered in viewport and exported.
+- `name`: Identifier name (defaults to file stem or file part name).
+- `is_watertight`: Optional bool override for SDF inside/outside sign calculation. `None` auto-detects manifold watertightness via ray-cast parity.
+
+#### Methods & Properties:
+- `.file_path`: Resolved `Path` to the file on disk.
+- `.children`: For `FileGroupModel`, list of child `MeshObject` instances (e.g., individual bodies in a 3MF file).
+- `.bounding_box`: Returns `(min_corner, max_corner, dimensions)` in millimeters.
+- `.translate(dx, dy, dz)`: In-place or chained translation.
+- `.rotate_x(deg)`, `.rotate_y(deg)`, `.rotate_z(deg)`: Chained rotations in degrees.
+- `.scale_mesh(factor)`: Uniform scaling.
+- `.signed_distance(points)`: Evaluates exact Euclidean signed distance for `(N, 3)` query coordinates.
+- `.difference(other)`, `.union(other)`, `.intersect(other)`: Full 2-manifold CSG boolean operations backed by Manifold3D.
+
+### 9.2 Exact Triangle Mesh Signed Distance Field (`TriangleMeshSDF`)
+For 3D files that do not natively provide analytic SDF representations, `cad` evaluates exact triangle mesh distances:
+- **Exact Euclidean Distance**: Implements 7-region Voronoi triangle projection (Ericson Real-Time Collision Detection) accelerated by `scipy.spatial.cKDTree`.
+- **Watertight Sign Determination**: For closed/watertight models, uses ray-surface intersection parity with robust edge perturbation to determine interior points (negative distance, $< 0$) vs exterior points (positive distance, $> 0$).
+- **Open / Non-watertight Meshes**: Evaluates unsigned distance $\ge 0$ (distance to nearest triangle surface).
+- **GPU / Batch Queries**: Evaluates tens of thousands of query points per second with vectorized NumPy and KDTree acceleration.
+
+```python
+from cad.core.sdf import TriangleMeshSDF, compute_mesh_sdf
+
+# Direct query
+sdf_evaluator = TriangleMeshSDF(vertices, faces)
+distances = sdf_evaluator.signed_distance(query_points_n3)  # Returns (N,) float32
+
+# Or via function
+distances = compute_mesh_sdf(mesh_or_file_model, query_points_n3)
+```
 ```
 
 
