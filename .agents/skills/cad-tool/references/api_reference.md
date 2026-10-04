@@ -203,28 +203,22 @@ assembly.solve() # Solves rigid transformations satisfying all mates
 
 ---
 
-## 7. File Exporter & Loader (`CADExporter`, `CADLoader`)
+## 7. File Exporter (`CADExporter`)
 
-Export and load meshes to/from standard CAD, 3D printing, and Blender interchange formats.
+Export meshes to standard CAD and 3D printing interchange formats.
 
 ```python
-from cad.core.io import CADExporter, CADLoader
+from cad.core.io.exporter import CADExporter
 
-# Supported export formats: "stl", "obj", "glb", "ply", "blend", "dxf", "svg"
-CADExporter.export(model=my_mesh, file_path="output/part.blend")
-CADExporter.export(model=my_mesh, file_path="output/part.stl")
+# Supported formats: "stl", "obj", "glb", "ply", "dxf", "svg"
+CADExporter.export(model=my_mesh, output_path="output/part.stl")
 
 # Binary in-memory bytes
-blend_bytes = CADExporter.export_to_bytes(model=my_mesh, file_format="blend")
-stl_bytes = CADExporter.export_to_bytes(model=my_mesh, file_format="stl")
+stl_bytes = CADExporter.to_bytes(model=my_mesh, format="stl")
 
 # ASCII STL export (human-readable text)
-CADExporter.export(model=my_mesh, file_path="output/part.stl", ascii=True)
+CADExporter.export(model=my_mesh, output_path="output/part.stl", ascii=True)
 stl_ascii_bytes = CADExporter.export_to_bytes(model=my_mesh, file_format="stl", ascii=True)
-
-# Loading models from Blender .blend or standard mesh files
-loaded_model = CADLoader.load("input/character.blend")
-loaded_stl = CADLoader.load("input/part.stl")
 ```
 
 ---

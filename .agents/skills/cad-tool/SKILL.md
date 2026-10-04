@@ -1,7 +1,7 @@
 ---
 name: cad-tool
 description: >-
-  Expert guide for using the AI-Toolkit 3D CAD modeling engine, parametric scene authoring, CSG booleans, 2D sketch-to-extrusion pipelines, procedural synthesis, and CLI commands (cad-view, cad-save, cad-bridge, cad-check). Activate this skill whenever the user asks to create 3D models, write CAD scenes, generate 3D assets (STL, OBJ, GLB, 3MF, DXF, SVG), perform mesh decimation/analysis, or launch/control the interactive CAD viewer.
+  Expert guide for using the AI-Toolkit 3D CAD modeling engine, parametric scene authoring, CSG booleans, 2D sketch-to-extrusion pipelines, procedural synthesis, and CLI commands (cad-view, cad-save, cad-bridge, cad-check). Activate this skill whenever the user asks to create 3D models, write CAD scenes, generate 3D assets (STL, OBJ, GLB, 3MF, DXF, SVG), perform mesh decimation/analysis, or launch/control the interactive CAD viewer. CRITICAL DIRECTIVE: Unless instructed otherwise, you must do all changes in memory and then ask if you should store latest changes to the file.
 license: MIT
 metadata:
   version: v2
@@ -10,6 +10,26 @@ metadata:
 # CAD Modeling & Scene Authoring Skill (`ai-toolkit`)
 
 This skill teaches agents how to design 3D parts, write parametric scenes, perform exact boolean operations, analyze meshes for 3D printing, introspect APIs and schemas on demand, and operate the CLI tools (`cad`, `cad-view`, `cad-save`, `cad-check`, `cad-bridge`) provided by `sanchousf-ai-toolkit-cad` / `sanchousf-ai-toolkit`.
+
+---
+
+## ⚠️ CRITICAL AGENT DIRECTIVE: In-Memory Changes First
+
+> [!IMPORTANT]
+> **Mandatory Rule**:
+> **Unless instructed otherwise you need to do all changes in memory and then ask if you should store latest changes to the file.**
+>
+> ### Protocol:
+> 1. **Do not write to scene files on disk upfront**:
+>    Unless the user explicitly instructed to write/modify a file directly, all prototyping, scene creation, and editing must be executed and verified **in memory**.
+> 2. **In-memory authoring & testing tools**:
+>    - **Headless validation**: Test scripts using `cad check --code "<code>" --json` or `cad.scene.loader.load_scene_from_code(code, name)`.
+>    - **Live viewer hot-reloading**: Send updates via `cad-bridge push-code "<code>" [scene_name]` or create in-memory scenes via `cad-bridge new-scene [name]` and `cad --code "<code>"`.
+>    - **In-memory export & geometry check**: Validate exports using `cad save --code "<code>" --memory --format stl` or `cad-bridge export memory`.
+> 3. **Explicit confirmation before disk write**:
+>    Once changes are completed and verified in memory, present the proposed changes/diff to the user and ask:
+>    > *"I have verified the changes in memory. Would you like me to store these latest changes to `<filename>`?"*
+>    Only save or write to the file after the user confirms.
 
 ---
 

@@ -4,6 +4,13 @@ This guide explains how to write modular, interactive 3D scenes for the `ai-tool
 
 ---
 
+> [!IMPORTANT]
+> **Agent Operating Directive**:
+> **Unless instructed otherwise you need to do all changes in memory and then ask if you should store latest changes to the file.**
+> Prototyping and scene editing should first be evaluated in memory (via `load_scene_from_code`, `cad check --code`, or `cad-bridge push-code`). Once verified, ask the user before writing the scene to disk.
+
+---
+
 ## 1. Anatomy of a Scene File
 
 Every scene is a Python module defining a class that inherits from `cad.scene.BaseScene`.

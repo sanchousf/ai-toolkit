@@ -4,6 +4,13 @@ This document outlines all command-line executables provided by the toolkit: `ca
 
 ---
 
+> [!IMPORTANT]
+> **Agent Operating Directive**:
+> **Unless instructed otherwise you need to do all changes in memory and then ask if you should store latest changes to the file.**
+> Leverage in-memory flags (`cad check --code`, `cad save --code ... --memory`, `cad --code`, and `cad-bridge push-code`) to validate and inspect changes before requesting confirmation to write files to disk.
+
+---
+
 ## 1. Interactive 3D Viewer (`cad` or `cad-view`)
 
 Launches the Dear PyGui desktop CAD viewport.
