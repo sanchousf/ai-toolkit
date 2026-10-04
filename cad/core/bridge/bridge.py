@@ -1046,6 +1046,13 @@ class CollabBridge:
                     code_str = action.get("code", "")
                     scene_name = action.get("name", "in_memory_scene")
                     try:
+                        import importlib
+                        for mod_name in ("cad.core.geometry.file_model", "cad.core.geometry", "cad.scene"):
+                            if mod_name in sys.modules:
+                                try:
+                                    importlib.reload(sys.modules[mod_name])
+                                except Exception:
+                                    pass
                         try:
                             from ..scene.loader import load_scene_from_code
                         except (ImportError, ValueError):

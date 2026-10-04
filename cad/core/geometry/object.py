@@ -843,7 +843,7 @@ class ObjectGroup(MeshObject):
         self._cached_face_count: Optional[int] = None
         self._cached_vertex_count: Optional[int] = None
         if objects:
-            for obj in objects:
+            for obj in list(objects):
                 self.add(obj)
 
     def invalidate_transform_cache(self) -> None:

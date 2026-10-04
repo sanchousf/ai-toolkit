@@ -211,6 +211,20 @@ class FileGroupModel(ObjectGroup, FileModel):
         p = _resolve_file_path(file_path) if file_path is not None else None
         self._file_path: Optional[Path] = p
         grp_name = name or (p.stem if p else "FileGroup")
+
+        existing_children = getattr(self, "children", None)
+        if objects is None:
+            if existing_children:
+                objects = list(existing_children)
+            elif p is not None and p.is_file():
+                loaded = _load_cad_file(p, **kwargs)
+                if hasattr(loaded, "children"):
+                    objects = list(loaded.children)
+                elif hasattr(loaded, "vertices") or hasattr(loaded, "_vertices"):
+                    objects = [loaded]
+                else:
+                    objects = []
+
         super().__init__(
             name=grp_name,
             objects=objects or [],
@@ -267,11 +281,16 @@ class MeshFileModel(FileModel):
             if not p.is_file():
                 raise FileNotFoundError(f"CAD file not found: {p}")
             loaded = _load_cad_file(p, **kwargs)
-            if isinstance(loaded, ObjectGroup):
+            is_group = (
+                isinstance(loaded, ObjectGroup)
+                or hasattr(loaded, "children")
+                or getattr(loaded, "__class__", type(loaded)).__name__ in ("ObjectGroup", "ObjectsGroup", "FileGroupModel")
+            )
+            if is_group:
                 # Multi-object scene loaded from file
                 grp = FileGroupModel(
                     file_path=p,
-                    objects=loaded.children,
+                    objects=list(getattr(loaded, "children", [])),
                     name=name or p.stem,
                     position=position,
                     rotation=rotation,
