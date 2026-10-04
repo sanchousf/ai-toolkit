@@ -4,7 +4,7 @@ Provides the BaseScene authoring interface, universal SceneLoader for loading sc
 from anywhere on disk, and public CAD modeling primitives for scene authors.
 """
 
-from .base import BaseScene, EmptyScene, ErrorScene, ModelWrapperScene
+from .base import BaseScene, CadScene, EmptyScene, ErrorScene, ModelWrapperScene
 from .mock_ui import MockDearPyGui, UIControlRecord, headless_ui
 from .loader import (
     SceneEntry,
@@ -152,6 +152,7 @@ except (ImportError, ValueError):
 
 __all__ = [
     "BaseScene",
+    "CadScene",
     "EmptyScene",
     "ErrorScene",
     "ModelWrapperScene",

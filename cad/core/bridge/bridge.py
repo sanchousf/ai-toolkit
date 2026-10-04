@@ -431,6 +431,9 @@ class InMemScene(CadScene):
 
     def construct_model(self):
         return self.box
+
+    def get_model(self):
+        return self.construct_model()
 '''
             bridge.queue_action({"type": "load_scene_code", "code": code_str, "name": str(name)})
             self._send_json_response(200, {

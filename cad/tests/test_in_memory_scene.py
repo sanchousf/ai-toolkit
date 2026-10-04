@@ -21,6 +21,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from cad.scene import (
     BaseScene,
+    CadScene,
     SceneEntry,
     load_scene_from_code,
     ModelWrapperScene,
@@ -70,6 +71,77 @@ class CustomBoxScene(BaseScene):
         assert entry.get_code() == updated_code
         model2 = scene2.get_model()
         assert model2.length == 50.0
+
+    def test_load_scene_cadscene_subclass(self):
+        assert CadScene is BaseScene
+        code = """from cad.scene import CadScene, BoxModel
+
+class InMemScene(CadScene):
+    name = "[Memory] New Scene 1"
+
+    def __init__(self):
+        super().__init__()
+        self.box = BoxModel(30, 30, 20)
+        self.box.name = "Box"
+        self.box.color = (70, 160, 240, 255)
+
+    def construct_model(self):
+        return self.box
+"""
+        entry = load_scene_from_code(code, name="memory_1")
+        assert entry.stem == "memory_1"
+        assert entry.display_name == "[Memory] New Scene 1"
+        scene = entry.factory()
+        assert isinstance(scene, BaseScene)
+        assert isinstance(scene, CadScene)
+        model = scene.get_model()
+        assert model.length == 30.0
+        assert model.width == 30.0
+        assert model.height == 20.0
+        model2 = scene.construct_model()
+        assert model2.length == 30.0
+
+    def test_basescene_bidirectional_get_model_and_construct_model(self):
+        # 1. Scene implementing only construct_model
+        class ConstructOnlyScene(BaseScene):
+            def construct_model(self):
+                return BoxModel(10, 20, 30)
+
+        s1 = ConstructOnlyScene()
+        m1 = s1.get_model()
+        assert m1.length == 10.0
+        assert m1.width == 20.0
+        assert m1.height == 30.0
+
+        # 2. Scene implementing only get_model
+        class GetOnlyScene(BaseScene):
+            def get_model(self):
+                return BoxModel(15, 25, 35)
+
+        s2 = GetOnlyScene()
+        m2 = s2.construct_model()
+        assert m2.length == 15.0
+
+        # 3. Scene setting self.model in __init__
+        class ModelAttrScene(BaseScene):
+            def __init__(self):
+                super().__init__()
+                self.model = BoxModel(5, 5, 5)
+
+        s3 = ModelAttrScene()
+        assert s3.get_model().length == 5.0
+        assert s3.construct_model().length == 5.0
+
+        # 4. Scene implementing neither raises NotImplementedError
+        class EmptySubclass(BaseScene):
+            pass
+
+        import pytest
+        s4 = EmptySubclass()
+        with pytest.raises(NotImplementedError):
+            s4.get_model()
+        with pytest.raises(NotImplementedError):
+            s4.construct_model()
 
     def test_load_scene_create_scene_function(self):
         code = """
