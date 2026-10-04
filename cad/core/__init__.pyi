@@ -8,6 +8,21 @@ from .geometry.object import (
     OriginMode,
     CSGOperation,
 )
+from .geometry.file_model import (
+    FileModel,
+    MeshFileModel,
+    SceneFileModel,
+    FileGroupModel,
+    FileObject,
+    MeshFileObject,
+    SceneModel,
+    SceneObject,
+    FileGroup,
+)
+from .sdf.mesh_sdf import (
+    TriangleMeshSDF,
+    compute_mesh_sdf,
+)
 from .primitives.primitives import (
     BoxModel,
     SphereModel,

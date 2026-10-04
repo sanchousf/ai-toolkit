@@ -29,3 +29,6 @@ class ModelWrapperScene(BaseScene):
     def construct_model(self) -> MeshObject: ...
     def get_model(self) -> MeshObject: ...
 
+CadScene = BaseScene
+__all__: List[str]
+

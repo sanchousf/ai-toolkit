@@ -431,6 +431,9 @@ class InMemScene(CadScene):
 
     def construct_model(self):
         return self.box
+
+    def get_model(self):
+        return self.construct_model()
 '''
             bridge.queue_action({"type": "load_scene_code", "code": code_str, "name": str(name)})
             self._send_json_response(200, {
@@ -1043,6 +1046,13 @@ class CollabBridge:
                     code_str = action.get("code", "")
                     scene_name = action.get("name", "in_memory_scene")
                     try:
+                        import importlib
+                        for mod_name in ("cad.core.geometry.file_model", "cad.core.geometry", "cad.scene"):
+                            if mod_name in sys.modules:
+                                try:
+                                    importlib.reload(sys.modules[mod_name])
+                                except Exception:
+                                    pass
                         try:
                             from ..scene.loader import load_scene_from_code
                         except (ImportError, ValueError):

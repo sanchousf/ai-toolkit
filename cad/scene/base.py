@@ -107,13 +107,29 @@ class BaseScene:
         """
         Return the active 3D model (or ObjectGroup / SDFGroup) to render in the viewport.
         """
-        raise NotImplementedError("Scenes must implement get_model()")
+        if hasattr(self, "model") and getattr(self, "model") is not None:
+            return self.model
+        construct_func = getattr(type(self), "construct_model", None)
+        base_construct_func = getattr(BaseScene, "construct_model", None)
+        if construct_func is not None and construct_func is not base_construct_func:
+            res = self.construct_model()
+            if res is not None:
+                return res
+        raise NotImplementedError("Scenes must implement get_model() or construct_model()")
 
     def construct_model(self) -> MeshObject:
         """
         Construct or re-evaluate the 3D model based on current UI state.
         """
-        return self.get_model()
+        if hasattr(self, "model") and getattr(self, "model") is not None:
+            return self.model
+        get_func = getattr(type(self), "get_model", None)
+        base_get_func = getattr(BaseScene, "get_model", None)
+        if get_func is not None and get_func is not base_get_func:
+            res = self.get_model()
+            if res is not None:
+                return res
+        raise NotImplementedError("Scenes must implement construct_model() or get_model()")
 
     def cleanup_ui(self) -> None:
         """
@@ -239,5 +255,7 @@ class ModelWrapperScene(BaseScene):
         return self.get_model()
 
 
-__all__ = ["BaseScene", "EmptyScene", "ErrorScene", "ModelWrapperScene"]
+CadScene = BaseScene
+
+__all__ = ["BaseScene", "CadScene", "EmptyScene", "ErrorScene", "ModelWrapperScene"]
 

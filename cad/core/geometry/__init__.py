@@ -25,6 +25,17 @@ from .object import (
     CADPart,
     CADAssembly,
 )
+from .file_model import (
+    FileModel,
+    MeshFileModel,
+    SceneFileModel,
+    FileGroupModel,
+    FileObject,
+    MeshFileObject,
+    SceneModel,
+    SceneObject,
+    FileGroup,
+)
 
 __all__ = [
     "OriginMode",
@@ -48,5 +59,14 @@ __all__ = [
     "ObjectsGroup",
     "CADPart",
     "CADAssembly",
+    "FileModel",
+    "MeshFileModel",
+    "SceneFileModel",
+    "FileGroupModel",
+    "FileObject",
+    "MeshFileObject",
+    "SceneModel",
+    "SceneObject",
+    "FileGroup",
 ]
 

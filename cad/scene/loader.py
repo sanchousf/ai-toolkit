@@ -22,11 +22,11 @@ def _is_scene_class(attr: Any) -> bool:
     """Check if attr is a BaseScene subclass (supporting duck typing across packages)."""
     if not isinstance(attr, type):
         return False
-    if attr.__name__ in ("BaseScene", "ErrorScene", "EmptyScene", "ModelWrapperScene"):
+    if attr.__name__ in ("BaseScene", "CadScene", "ErrorScene", "EmptyScene", "ModelWrapperScene"):
         return False
     if issubclass(attr, BaseScene):
         return True
-    return any(base.__name__ == "BaseScene" for base in attr.__mro__)
+    return any(base.__name__ in ("BaseScene", "CadScene") for base in attr.__mro__)
 
 
 def _extract_scene_from_module(

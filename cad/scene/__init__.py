@@ -4,7 +4,7 @@ Provides the BaseScene authoring interface, universal SceneLoader for loading sc
 from anywhere on disk, and public CAD modeling primitives for scene authors.
 """
 
-from .base import BaseScene, EmptyScene, ErrorScene, ModelWrapperScene
+from .base import BaseScene, CadScene, EmptyScene, ErrorScene, ModelWrapperScene
 from .mock_ui import MockDearPyGui, UIControlRecord, headless_ui
 from .loader import (
     SceneEntry,
@@ -22,8 +22,18 @@ try:
         ObjectGroup,
         ObjectsGroup,
         CADPart,
+        CADAssembly,
         OriginMode,
         CSGOperation,
+        FileModel,
+        MeshFileModel,
+        SceneFileModel,
+        FileGroupModel,
+        FileObject,
+        MeshFileObject,
+        SceneModel,
+        SceneObject,
+        FileGroup,
     )
     from ..core.primitives import (
         BoxModel,
@@ -57,6 +67,8 @@ try:
         SDFModel,
         SDFGroup,
         SDFOps,
+        TriangleMeshSDF,
+        compute_mesh_sdf,
     )
     from ..core.io import CADExporter
     from ..core.introspection import (
@@ -80,8 +92,18 @@ except (ImportError, ValueError):
             ObjectGroup,
             ObjectsGroup,
             CADPart,
+            CADAssembly,
             OriginMode,
             CSGOperation,
+            FileModel,
+            MeshFileModel,
+            SceneFileModel,
+            FileGroupModel,
+            FileObject,
+            MeshFileObject,
+            SceneModel,
+            SceneObject,
+            FileGroup,
         )
         from core.primitives import (
             BoxModel,
@@ -115,6 +137,8 @@ except (ImportError, ValueError):
             SDFModel,
             SDFGroup,
             SDFOps,
+            TriangleMeshSDF,
+            compute_mesh_sdf,
         )
         from core.io import CADExporter
         from core.introspection import (
@@ -128,6 +152,7 @@ except (ImportError, ValueError):
 
 __all__ = [
     "BaseScene",
+    "CadScene",
     "EmptyScene",
     "ErrorScene",
     "ModelWrapperScene",
@@ -180,6 +205,17 @@ __all__ = [
     "SDFModel",
     "SDFGroup",
     "SDFOps",
+    "TriangleMeshSDF",
+    "compute_mesh_sdf",
+    "FileModel",
+    "MeshFileModel",
+    "SceneFileModel",
+    "FileGroupModel",
+    "FileObject",
+    "MeshFileObject",
+    "SceneModel",
+    "SceneObject",
+    "FileGroup",
     # In-memory save tool
     "save_scene",
     "save_to_memory",

@@ -355,6 +355,31 @@ def test_preview_renderer_advanced_branches():
         renderer.draw_hud(0.0, 0.0, box)
         assert mock_dpg["draw_text"].call_count > 0
 
+        # 8. Test set_use_opengl toggling with mock gl renderer
+        mock_gl = MagicMock()
+        renderer.gl_renderer = mock_gl
+        renderer.set_use_opengl(False)
+        assert renderer.use_opengl is False
+        renderer.set_use_opengl(True)
+        assert renderer.use_opengl is True
+
+        # 9. Test _ensure_texture creating registry & texture when not existing
+        mock_dpg["does_item_exist"].return_value = False
+        mock_dpg["add_raw_texture"].side_effect = None
+        renderer._ensure_texture()
+        assert mock_dpg["add_texture_registry"].call_count > 0
+        assert mock_dpg["add_raw_texture"].call_count > 0
+
+        # 10. update_selected_object_info with empty mesh vertices
+        empty_mesh = MeshObject(name="EmptyMesh")
+        renderer.selected_object = empty_mesh
+        callback_mock = MagicMock()
+        renderer.on_object_selected = callback_mock
+        renderer.update_selected_object_info(rebuild_props=True)
+        assert callback_mock.call_count > 0
+        assert renderer.selected_object_info["centroid"] == [0.0, 0.0, 0.0]
+
+
 
 # ==============================================================================
 # 4. CollabBridge Server & Remesh Delegation Tests

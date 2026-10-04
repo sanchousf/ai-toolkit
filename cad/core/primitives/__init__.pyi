@@ -20,6 +20,17 @@ from .primitives import (
     WedgeModel as WedgeModel,
     RegularPrismModel as RegularPrismModel,
 )
+from ..geometry.file_model import (
+    FileModel as FileModel,
+    MeshFileModel as MeshFileModel,
+    SceneFileModel as SceneFileModel,
+    FileGroupModel as FileGroupModel,
+    FileObject as FileObject,
+    MeshFileObject as MeshFileObject,
+    SceneModel as SceneModel,
+    SceneObject as SceneObject,
+    FileGroup as FileGroup,
+)
 
 __all__: Sequence[str]
 

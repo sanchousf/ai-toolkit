@@ -359,7 +359,22 @@ class SceneViewerApp:
             return getattr(self, "_fallback_empty_model", None)
 
         try:
-            model = target_scene.get_model()
+            model = None
+            if hasattr(target_scene, "get_model"):
+                try:
+                    model = target_scene.get_model()
+                except NotImplementedError:
+                    if hasattr(target_scene, "construct_model"):
+                        model = target_scene.construct_model()
+                    elif hasattr(target_scene, "model") and target_scene.model is not None:
+                        model = target_scene.model
+                    else:
+                        raise
+            elif hasattr(target_scene, "construct_model"):
+                model = target_scene.construct_model()
+            elif hasattr(target_scene, "model") and target_scene.model is not None:
+                model = target_scene.model
+
             if model is not None:
                 self._last_valid_model = model
             return model
@@ -570,6 +585,9 @@ class InMemScene(CadScene):
 
     def construct_model(self):
         return self.box
+
+    def get_model(self):
+        return self.construct_model()
 '''
         try:
             from .scene.loader import load_scene_from_code

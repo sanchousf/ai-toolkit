@@ -289,6 +289,45 @@ OPERATIONS_SCHEMA: Dict[str, Dict[str, Any]] = {
             "backend": {"type": "str", "default": "auto", "allowed": ["auto", "pyvista", "custom"], "description": "Simplification algorithm backend"},
         },
     },
+    "FileModel": {
+        "name": "FileModel / FileObject",
+        "category": "File Loading & Asset Import",
+        "description": "Polymorphically loads 3D meshes (STL, OBJ, PLY, GLB, 3MF, BLEND) or Python CAD scenes (.py) into a scene with full spatial transformations and SDF support.",
+        "parameters": {
+            "file_path": {"type": "str | Path", "required": True, "description": "Target file path on disk (relative or absolute)"},
+            "position": {"type": "tuple[float,float,float]", "default": [0.0, 0.0, 0.0], "description": "Placement position [X, Y, Z] in mm"},
+            "rotation": {"type": "tuple | ndarray", "default": None, "description": "Orientation (Euler angles, quaternion, or 3x3 matrix)"},
+            "scale": {"type": "float | tuple", "default": 1.0, "description": "Uniform or axis-specific scale factor [SX, SY, SZ]"},
+            "color": {"type": "tuple[int,int,int,int]", "default": [64, 150, 240, 255], "description": "RGBA color tuple"},
+            "visible": {"type": "bool", "default": True, "description": "Whether object is visible in rendering"},
+            "name": {"type": "str", "default": None, "description": "Optional object name"},
+        },
+    },
+    "MeshFileModel": {
+        "name": "MeshFileModel",
+        "category": "File Loading & Asset Import",
+        "description": "Loads a 3D mesh geometry file (STL, OBJ, PLY, GLB, 3MF, BLEND) with exact triangle distance and watertight SDF sign evaluation.",
+        "parameters": {
+            "file_path": {"type": "str | Path", "required": True, "description": "Target 3D file path"},
+            "position": {"type": "tuple[float,float,float]", "default": [0.0, 0.0, 0.0], "description": "Placement position [X, Y, Z] in mm"},
+            "rotation": {"type": "tuple | ndarray", "default": None, "description": "Orientation"},
+            "scale": {"type": "float | tuple", "default": 1.0, "description": "Scale factor"},
+            "color": {"type": "tuple[int,int,int,int]", "default": None, "description": "RGBA color tuple"},
+            "is_watertight": {"type": "bool", "default": None, "description": "Optional watertightness override for SDF"},
+        },
+    },
+    "SceneFileModel": {
+        "name": "SceneFileModel / SceneModel",
+        "category": "File Loading & Asset Import",
+        "description": "Loads an external Python CAD scene script (.py), preserving all objects, group hierarchy, parameter control, and SDF fields.",
+        "parameters": {
+            "file_path": {"type": "str | Path", "required": True, "description": "Python scene script path (.py)"},
+            "position": {"type": "tuple[float,float,float]", "default": [0.0, 0.0, 0.0], "description": "Placement position [X, Y, Z] in mm"},
+            "rotation": {"type": "tuple | ndarray", "default": None, "description": "Orientation"},
+            "scale": {"type": "float | tuple", "default": 1.0, "description": "Scale factor"},
+            "scene_params": {"type": "dict", "default": None, "description": "Optional parameters to configure loaded scene"},
+        },
+    },
 }
 
 

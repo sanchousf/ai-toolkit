@@ -883,6 +883,61 @@ def test_blender_runtime_detection():
                 assert "Blender" in get_blender_version()
 
 
+def test_blender_cli_mock_and_unavailable_paths(tmp_path):
+    """Verify Blender CLI export/import paths and exception handling without real Blender."""
+    import re
+    from core.common.errors import CADExportError, CADDomainError
+
+    box = BoxModel(10, 10, 10, name="CliBox")
+    out_blend = tmp_path / "cli_exported.blend"
+
+    # 1. Test CLI export mock
+    def mock_cli_export_run(cmd, **kwargs):
+        out_blend.write_bytes(b"MOCK_BLEND_BYTES")
+        return MagicMock(returncode=0)
+
+    with patch("subprocess.run", side_effect=mock_cli_export_run):
+        res = _export_blend_via_cli(box, out_blend, Path("/mock/blender.exe"))
+        assert res.is_file()
+        assert res.read_bytes() == b"MOCK_BLEND_BYTES"
+
+    # 2. Test CLI export failure error
+    def mock_cli_export_fail(cmd, **kwargs):
+        return MagicMock(returncode=1, stderr="Blender crashed", stdout="")
+
+    with patch("subprocess.run", side_effect=mock_cli_export_fail):
+        with pytest.raises(RuntimeError):
+            _export_blend_via_cli(box, tmp_path / "fail.blend", Path("/mock/blender.exe"))
+
+    # 3. Test CLI load mock
+    def mock_cli_load_run(cmd, **kwargs):
+        for arg in cmd:
+            if str(arg).endswith(".py"):
+                py_code = Path(arg).read_text(encoding="utf-8")
+                m = re.search(r"filepath=r'([^']+)', export_format='GLB'", py_code)
+                if m:
+                    glb_p = Path(m.group(1))
+                    CADExporter.export(BoxModel(12, 12, 12, name="LoadedFromCli"), glb_p, file_format="glb")
+        return MagicMock(returncode=0)
+
+    with patch("subprocess.run", side_effect=mock_cli_load_run):
+        loaded = _load_blend_via_cli(out_blend, Path("/mock/blender.exe"))
+        assert loaded.vertex_count > 0
+
+    # 4. Test completely unavailable runtime raises CADExportError / CADDomainError
+    with patch("core.io.blender.has_bpy", return_value=False), \
+         patch("core.io.blender.find_blender_executable", return_value=None), \
+         patch("core.io.blender._is_bpy_mocked", return_value=False):
+        with pytest.raises(CADExportError):
+            export_blend(box, tmp_path / "unavail.blend")
+        with pytest.raises(CADDomainError):
+            load_blend(out_blend)
+
+    # 5. Nonexistent file raises FileNotFoundError
+    with pytest.raises(FileNotFoundError):
+        load_blend(tmp_path / "does_not_exist.blend")
+
+
 def test_blender_single_mesh_roundtrip(tmp_path):
     if not is_blender_available():
         pytest.skip("Blender runtime (bpy or CLI) is not available")
@@ -1685,4 +1740,208 @@ def test_blender_subprocess_fallback_and_mock(tmp_path: Path):
         with mock.patch("core.io.blender._export_blend_via_subproc", side_effect=RuntimeError("Subproc error")):
             out_p = export_blend(box, tmp_path / "fallback_exp.blend")
             assert out_p.is_file()
+
+
+def test_blender_fake_native_export_and_load(tmp_path: Path):
+    """Test native Blender export and load via FakeBpy objects."""
+    import types
+    import unittest.mock as mock
+    from core.io.blender import (
+        _load_blend_via_bpy,
+        _export_blend_via_bpy,
+        find_blender_executable,
+    )
+
+    # 1. Test find_blender_executable branches
+    bin_name = "blender.exe" if sys.platform == "win32" else "blender"
+    fake_bin = tmp_path / bin_name
+    fake_bin.touch()
+    try:
+        fake_bin.chmod(0o755)
+    except Exception:
+        pass
+    with mock.patch.dict(os.environ, {"BLENDER_PATH": str(fake_bin)}):
+        found = find_blender_executable()
+        assert found == fake_bin
+
+    # 2. Fake bpy module structure for native export
+    class FakeMeshExport:
+        def __init__(self, name):
+            self.name = name
+            self.materials = []
+        def from_pydata(self, verts, edges, faces):
+            self.verts = verts
+            self.faces = faces
+        def update(self):
+            pass
+
+    class FakeObjectExport:
+        def __init__(self, name, object_data=None):
+            self.name = name
+            self.data = object_data
+            self.parent = None
+            self.hide_viewport = False
+            self.hide_render = False
+
+    class FakeCollectionExport:
+        def __init__(self, name="Master"):
+            self.name = name
+            self._objs = []
+            self._children = []
+            self.hide_viewport = False
+            self.objects = types.SimpleNamespace(link=self._objs.append)
+            self.children = types.SimpleNamespace(link=self._children.append)
+
+    class FakeLayerCollectionExport:
+        def __init__(self, name="RootLC"):
+            self.name = name
+            self.children = []
+            self.hide_viewport = False
+
+    class FakeDataExport:
+        def __init__(self):
+            self.meshes = types.SimpleNamespace(new=lambda name: FakeMeshExport(name))
+            self.objects = types.SimpleNamespace(new=lambda name, object_data=None: FakeObjectExport(name, object_data))
+            self.collections = types.SimpleNamespace(new=lambda name: FakeCollectionExport(name))
+            self.materials = types.SimpleNamespace(new=lambda name: types.SimpleNamespace(name=name, diffuse_color=(1, 1, 1, 1)))
+
+    class FakeOpsExport:
+        class wm:
+            @staticmethod
+            def read_factory_settings(use_empty=True):
+                pass
+            @staticmethod
+            def save_mainfile(filepath=""):
+                Path(filepath).touch()
+
+    master_col = FakeCollectionExport("Master")
+    fake_context = types.SimpleNamespace(
+        scene=types.SimpleNamespace(collection=master_col),
+        view_layer=types.SimpleNamespace(layer_collection=FakeLayerCollectionExport("RootLC")),
+    )
+
+    fake_bpy_mod = types.ModuleType("bpy")
+    fake_bpy_mod.ops = FakeOpsExport
+    fake_bpy_mod.data = FakeDataExport()
+    fake_bpy_mod.context = fake_context
+
+    box1 = BoxModel(length=10, width=10, height=10, color=(255, 0, 0))
+    box2 = BoxModel(length=5, width=5, height=5, color=(0, 255, 0))
+    box2.visible = False
+    sub_grp = ObjectGroup("SubGroup", [box2], visible=False)
+    top_grp = ObjectGroup("TopGroup", [box1, sub_grp])
+    hidden_child_lc = FakeLayerCollectionExport("SubGroup")
+    fake_context.view_layer.layer_collection.children = [hidden_child_lc]
+
+    out_blend = tmp_path / "fake_native.blend"
+    with mock.patch.dict(sys.modules, {"bpy": fake_bpy_mod}):
+        res_p = _export_blend_via_bpy(top_grp, out_blend)
+        assert res_p.is_file()
+
+        # Empty group and leaf-only group with None child
+        _export_blend_via_bpy(ObjectGroup("EmptyGrp", []), tmp_path / "empty.blend")
+        _export_blend_via_bpy(ObjectGroup("LeafGrp", [box1, None]), tmp_path / "leaf.blend")
+
+        # Deep nested group
+        deep_grp = ObjectGroup("Deep", [ObjectGroup("Col1", [ObjectGroup("SubEmpty", [box1])])])
+        _export_blend_via_bpy(deep_grp, tmp_path / "deep.blend")
+
+        # Also single mesh
+        single_p = tmp_path / "single_native.blend"
+        _export_blend_via_bpy(box1, single_p)
+        assert single_p.is_file()
+
+    # 3. Fake bpy module structure for native load
+    class FakeVec:
+        def __init__(self, x, y, z):
+            self.co = (x, y, z)
+
+    class FakeTri:
+        def __init__(self, v):
+            self.vertices = v
+
+    class FakeMaterial:
+        def __init__(self):
+            self.node_tree = types.SimpleNamespace(
+                nodes=[
+                    types.SimpleNamespace(
+                        type="BSDF_PRINCIPLED",
+                        inputs={"Base Color": types.SimpleNamespace(default_value=(0.2, 0.4, 0.6, 1.0))},
+                    )
+                ]
+            )
+            self.diffuse_color = (0.2, 0.4, 0.6, 1.0)
+
+    class FakeMeshLoad:
+        def __init__(self, name="Mesh"):
+            self.name = name
+            self.vertices = [FakeVec(0, 0, 0), FakeVec(1, 0, 0), FakeVec(0, 1, 0)]
+            self.loop_triangles = [FakeTri((0, 1, 2))]
+            self.polygons = []
+            self.materials = [FakeMaterial()]
+        def calc_loop_triangles(self):
+            pass
+
+    class FakeObjectLoad:
+        def __init__(self, name="Obj", obj_type="MESH", parent=None, is_hidden=False):
+            self.name = name
+            self.type = obj_type
+            self.parent = parent
+            self.matrix_world = np.eye(4, dtype=np.float32)
+            self.children = []
+            self.hide_viewport = is_hidden
+            self.data = FakeMeshLoad() if obj_type == "MESH" else None
+        def hide_get(self):
+            return self.hide_viewport
+
+    class FakeCollectionLoad:
+        def __init__(self, name="Col1", objects=None, children=None):
+            self.name = name
+            self.objects = objects or []
+            self.children = children or []
+            self.hide_viewport = False
+
+    class FakeLayerCollectionLoad:
+        def __init__(self, name="LC", col=None):
+            self.name = name
+            self.collection = col
+            self.children = []
+            self.exclude = False
+            self.hide_viewport = False
+
+    o_mesh = FakeObjectLoad(name="ChildMesh", obj_type="MESH")
+    o_empty = FakeObjectLoad(name="ParentEmpty", obj_type="EMPTY")
+    o_empty.children = [o_mesh]
+    o_mesh.parent = o_empty
+
+    col_mesh = FakeObjectLoad(name="ColMesh", obj_type="MESH", is_hidden=True)
+    col1 = FakeCollectionLoad(name="MyCol", objects=[col_mesh])
+    root_col_load = FakeCollectionLoad(name="Master", objects=[o_empty, o_mesh], children=[col1])
+    root_lc_load = FakeLayerCollectionLoad(name="MasterLC", col=root_col_load)
+    root_lc_load.children = [FakeLayerCollectionLoad(name="ColLC", col=col1)]
+
+    class FakeOpsLoad:
+        class wm:
+            @staticmethod
+            def open_mainfile(filepath=""):
+                pass
+
+    fake_load_context = types.SimpleNamespace(
+        scene=types.SimpleNamespace(collection=root_col_load),
+        view_layer=types.SimpleNamespace(layer_collection=root_lc_load, update=lambda: None),
+    )
+
+    fake_load_bpy = types.ModuleType("bpy")
+    fake_load_bpy.ops = FakeOpsLoad
+    fake_load_bpy.data = types.SimpleNamespace(scenes=[fake_load_context.scene], objects=[o_empty, o_mesh, col_mesh])
+    fake_load_bpy.context = fake_load_context
+
+    with mock.patch.dict(sys.modules, {"bpy": fake_load_bpy}):
+        loaded_res = _load_blend_via_bpy(out_blend)
+        assert loaded_res is not None
+
+        from core.io.blender import load_blend
+        with mock.patch("core.io.blender._is_bpy_mocked", return_value=True):
+            assert load_blend(out_blend) is not None
+
 

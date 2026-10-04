@@ -191,3 +191,32 @@ def test_view_decimate_selected_mesh():
 
     app._on_decimate_selected_mesh_clicked()
     assert box.face_count > 0
+
+
+def test_capabilities_import_fallback_branches():
+    """Verify fallback exception branches in capabilities.py."""
+    import builtins
+    real_import = builtins.__import__
+
+    # Test blender import failure
+    def fake_blender_import(name, *args, **kwargs):
+        if "blender" in name:
+            raise ImportError("Simulated missing blender module")
+        return real_import(name, *args, **kwargs)
+
+    with patch("builtins.__import__", side_effect=fake_blender_import):
+        assert is_blender_installed() is False
+        b_info = get_blender_info()
+        assert b_info["installed"] is False
+
+    # Test remesh import failure
+    def fake_remesh_import(name, *args, **kwargs):
+        if "remesh" in name or "pyvista" in name:
+            raise ImportError("Simulated missing pyvista module")
+        return real_import(name, *args, **kwargs)
+
+    with patch("builtins.__import__", side_effect=fake_remesh_import):
+        assert is_remesh_installed() is False
+        r_info = get_remesh_info()
+        assert r_info["installed"] is False
+

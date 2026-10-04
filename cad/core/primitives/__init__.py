@@ -22,6 +22,30 @@ from .primitives import (
     WedgeModel,
     RegularPrismModel,
 )
+try:
+    from ..geometry.file_model import (
+        FileModel,
+        MeshFileModel,
+        SceneFileModel,
+        FileGroupModel,
+        FileObject,
+        MeshFileObject,
+        SceneModel,
+        SceneObject,
+        FileGroup,
+    )
+except ImportError:
+    from core.geometry.file_model import (
+        FileModel,
+        MeshFileModel,
+        SceneFileModel,
+        FileGroupModel,
+        FileObject,
+        MeshFileObject,
+        SceneModel,
+        SceneObject,
+        FileGroup,
+    )
 
 __all__ = [
     "BoxModel",
@@ -36,6 +60,15 @@ __all__ = [
     "PolylineObject",
     "TextModel",
     "TextObject",
+    "FileModel",
+    "MeshFileModel",
+    "SceneFileModel",
+    "FileGroupModel",
+    "FileObject",
+    "MeshFileObject",
+    "SceneModel",
+    "SceneObject",
+    "FileGroup",
     "get_available_fonts",
     "resolve_font_path",
     "get_system_fonts_map",

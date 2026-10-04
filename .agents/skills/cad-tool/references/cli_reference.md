@@ -16,6 +16,7 @@ cad-view [OPTIONS] [TARGET]
 
 `TARGET` can be:
 - Path to a `.py` scene file (e.g. `cad scenes/assembly_demo.py`).
+- Path to any 3D CAD or manufacturing file (`.3mf`, `.stl`, `.obj`, `.ply`, `.glb`, `.gltf`, `.blend`), which loads the asset directly into a compliant scene with automatic camera framing.
 - Path to a directory containing scenes (e.g. `cad scenes/`).
 - Name of a scene registered in the scenes folder.
 
@@ -46,7 +47,7 @@ cad-view [OPTIONS] [TARGET]
 - **Format Dropdown**: Select `AUTO` (auto-detects format from file extension) or force any explicit format (`GLB`, `STL`, `OBJ`, `PLY`, `BLEND`, `GLTF`, `DXF`, `SVG`). Changing the dropdown automatically updates the extension in the path input.
 - **Browse Dialog**: Native file picker with color-coded extension filters for quickly locating any 3D mesh, Blender file, or scene script.
 - **Save / Export**: Exports the active scene model to the target path with collision and locked-file fallback protection (e.g. if open in an external slicer).
-- **Load / Import**: Loads any 3D CAD model (`.blend`, `.stl`, `.obj`, `.ply`, `.glb`, `.gltf`) or Python scene script directly into the viewport, resets the camera framing, and registers it as a selectable scene in the dropdown.
+- **Load / Import**: Loads any 3D CAD model (`.3mf`, `.blend`, `.stl`, `.obj`, `.ply`, `.glb`, `.gltf`) or Python scene script directly into the viewport, resets the camera framing, and registers it as a selectable scene in the dropdown.
 
 ### Viewport Navigation & Keyboard Shortcuts
 

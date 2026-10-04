@@ -66,7 +66,7 @@ class CADLoader:
     Supported formats: BLEND, STL, OBJ, PLY, GLB, GLTF, 3MF.
     """
 
-    SUPPORTED_FORMATS = ["blend", "stl", "obj", "ply", "glb", "gltf", "3mf"]
+    SUPPORTED_FORMATS = ["blend", "stl", "obj", "ply", "glb", "gltf", "3mf", "py"]
 
     @classmethod
     def supported_formats(cls) -> List[str]:
@@ -81,11 +81,11 @@ class CADLoader:
         **kwargs: Any,
     ) -> Union[MeshObject, ObjectGroup]:
         """
-        Load a 3D CAD, 3MF, or Blender file from disk.
+        Load a 3D CAD, 3MF, Blender, or Python scene file from disk.
         
         Args:
             file_path: Path to the target file.
-            file_format: Optional format string override (e.g. 'blend', 'stl', 'obj', 'glb', '3mf').
+            file_format: Optional format string override (e.g. 'blend', 'stl', 'obj', 'glb', '3mf', 'py').
             
         Returns:
             MeshObject (for single mesh) or ObjectGroup (for assemblies / multi-mesh scenes).
@@ -108,7 +108,12 @@ class CADLoader:
             from .manufacturing_format import load_manufacturing_format
             return load_manufacturing_format(p, **kwargs)
 
-        # 3. Standard mesh formats via trimesh
+        # 3. Python scene (.py) format
+        if fmt == "py":
+            from ..geometry.file_model import SceneFileModel
+            return SceneFileModel(p, **kwargs)
+
+        # 4. Standard mesh formats via trimesh
         try:
             loaded = trimesh.load(str(p), file_type=fmt)
             return _trimesh_to_cad(loaded, name=p.stem)
@@ -140,6 +145,26 @@ class CADLoader:
         return load_manufacturing_format(file_path, **kwargs)
 
     load_3mf = load_manufacturing_format
+
+    @classmethod
+    def load_scene(
+        cls,
+        file_path: Union[str, Path],
+        **kwargs: Any,
+    ) -> Union[MeshObject, ObjectGroup]:
+        """Convenience method to load a Python CAD scene file (.py) directly."""
+        from ..geometry.file_model import SceneFileModel
+        return SceneFileModel(file_path, **kwargs)
+
+    @classmethod
+    def load_mesh(
+        cls,
+        file_path: Union[str, Path],
+        **kwargs: Any,
+    ) -> Union[MeshObject, ObjectGroup]:
+        """Convenience method to load any 3D mesh file directly with full triangle SDF support."""
+        from ..geometry.file_model import MeshFileModel
+        return MeshFileModel(file_path, **kwargs)
 
     @classmethod
     def load_from_bytes(
