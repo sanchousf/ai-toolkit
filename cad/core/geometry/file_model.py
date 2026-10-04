@@ -45,6 +45,8 @@ def _resolve_file_path(file_path: Union[str, Path]) -> Path:
       3. Relative to current working directory (Path.cwd()).
       4. Relative to workspace root if detectable.
     """
+    if file_path is None:
+        return Path()
     p = Path(file_path).expanduser()
     if p.is_file():
         return p.resolve()
@@ -119,7 +121,7 @@ class FileModel(MeshObject):
         **kwargs: Any,
     ) -> Union[MeshFileModel, SceneFileModel, FileGroupModel, FileModel]:
         # If instantiated directly as FileModel, dispatch polymorphically based on file extension
-        if cls is FileModel:
+        if cls is FileModel and file_path is not None:
             resolved = _resolve_file_path(file_path)
             if not resolved.is_file():
                 raise FileNotFoundError(f"CAD file not found: {resolved}")
@@ -164,8 +166,14 @@ class FileModel(MeshObject):
         user_data: Any = None,
         **kwargs: Any,
     ):
-        p = _resolve_file_path(file_path) if file_path is not None else None
-        self._file_path = p
+        if file_path is not None:
+            p = _resolve_file_path(file_path)
+            self._file_path = p
+        elif not hasattr(self, "_file_path"):
+            p = None
+            self._file_path = None
+        else:
+            p = self._file_path
         super().__init__(
             name=name or (p.stem if p else "FileModel"),
             color=color or DEFAULT_CAD_COLOR,
@@ -232,6 +240,7 @@ class FileGroupModel(ObjectGroup, FileModel):
             user_data=user_data,
             visible=visible,
         )
+        self._file_path = p
         _apply_standard_properties(
             self,
             position=position,

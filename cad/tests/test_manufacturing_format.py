@@ -35,6 +35,7 @@ from cad.core.io.manufacturing_format import (
     UNIT_TO_MM,
 )
 from cad.core.common.capabilities import get_available_formats
+from cad.core.common.errors import CADDomainError
 
 
 def test_manufacturing_format_transform_matrix_roundtrip():
@@ -275,5 +276,257 @@ def test_manufacturing_format_production_multi_object_assembly(tmp_path):
     assert len(reloaded.children) == 3
     assert sum(len(c.vertices) for c in reloaded.children) == 8213
     assert sum(len(c.faces) for c in reloaded.children) == 16422
+
+
+def test_manufacturing_format_units_and_compression(tmp_path):
+    """Verify units conversion, uncompressed zip, and bake_transforms=False."""
+    import pytest
+    box = BoxModel(10, 10, 10)
+    for unit_name in ["inch", "micron", "meter", "centimeter", "foot"]:
+        data = export_manufacturing_format_to_bytes(box, unit=unit_name)
+        assert len(data) > 0
+        loaded = load_manufacturing_format_from_bytes(data)
+        assert isinstance(loaded, MeshObject)
+        assert loaded.vertex_count > 0
+
+    # Uncompressed export
+    data_uncomp = export_manufacturing_format_to_bytes(box, compress=False)
+    assert len(data_uncomp) > 0
+    loaded_uncomp = load_manufacturing_format_from_bytes(data_uncomp)
+    assert loaded_uncomp.vertex_count == box.vertex_count
+
+    # bake_transforms=False
+    data_nobake = export_manufacturing_format_to_bytes(box, bake_transforms=False)
+    assert len(data_nobake) > 0
+    loaded_nobake = load_manufacturing_format_from_bytes(data_nobake)
+    assert loaded_nobake.vertex_count == box.vertex_count
+
+
+def test_manufacturing_format_duck_typing_and_trimesh_scene(tmp_path):
+    """Verify duck-typing export and trimesh.Scene export integration."""
+    import trimesh
+
+    # Duck-typed object
+    class DuckMesh:
+        def __init__(self):
+            self.name = "DuckObj"
+            self.vertices = np.array([[0, 0, 0], [10, 0, 0], [0, 10, 0]], dtype=np.float32)
+            self.faces = np.array([[0, 1, 2]], dtype=np.int32)
+
+    duck = DuckMesh()
+    duck_bytes = export_manufacturing_format_to_bytes(duck)
+    assert len(duck_bytes) > 0
+    loaded_duck = load_manufacturing_format_from_bytes(duck_bytes)
+    assert loaded_duck.name == "DuckObj"
+    assert loaded_duck.vertex_count == 3
+
+    # trimesh.Scene
+    tm_box = trimesh.creation.box(extents=(10, 10, 10))
+    tm_sphere = trimesh.creation.icosphere(radius=5)
+    scene = trimesh.Scene()
+    scene.add_geometry(tm_box, node_name="BoxNode", transform=np.eye(4))
+    scene.add_geometry(tm_sphere, node_name="SphereNode", transform=np.eye(4))
+
+    scene_bytes = export_manufacturing_format_to_bytes(scene)
+    assert len(scene_bytes) > 0
+    loaded_scene = load_manufacturing_format_from_bytes(scene_bytes)
+    assert isinstance(loaded_scene, ObjectGroup)
+    assert len(loaded_scene.children) == 2
+
+
+def test_is_manufacturing_format_detection_branches(tmp_path):
+    """Verify is_manufacturing_format_file and load_manufacturing_format edge cases."""
+    import pytest
+    from cad.core.common.errors import CADDomainError
+
+    # Nonexistent file in load
+    with pytest.raises(FileNotFoundError):
+        load_manufacturing_format(tmp_path / "nonexistent.3mf")
+
+    # Nonexistent path detection
+    assert not is_manufacturing_format_file(tmp_path / "nonexistent.xyz")
+
+    # File without .3mf extension but containing valid 3mf package
+    box = BoxModel(5, 5, 5)
+    p_no_ext = tmp_path / "model.pkg"
+    export_manufacturing_format(box, p_no_ext)
+    assert is_manufacturing_format_file(p_no_ext)
+
+    # Bytes buffer detection
+    raw_bytes = p_no_ext.read_bytes()
+    assert is_manufacturing_format_file(raw_bytes)
+    assert not is_manufacturing_format_file(b"PK\x03\x04empty_zip")
+    assert not is_manufacturing_format_file(b"NOT_A_ZIP")
+
+    # BytesIO buffer detection
+    bio = io.BytesIO(raw_bytes)
+    assert is_manufacturing_format_file(bio)
+
+    # Corrupt zip without 3dmodel.model raises CADDomainError
+    empty_bio = io.BytesIO()
+    with zipfile.ZipFile(empty_bio, "w") as zf:
+        zf.writestr("[Content_Types].xml", "<Types></Types>")
+    empty_data = empty_bio.getvalue()
+    with pytest.raises(CADDomainError):
+        load_manufacturing_format_from_bytes(empty_data)
+
+    # Valid 3mf with empty model elements returns empty MeshObject
+    model_bio = io.BytesIO()
+    with zipfile.ZipFile(model_bio, "w") as zf:
+        zf.writestr("[Content_Types].xml", '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>')
+        zf.writestr("3D/3dmodel.model", '<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources></resources><build></build></model>')
+    model_data = model_bio.getvalue()
+    empty_loaded = load_manufacturing_format_from_bytes(model_data)
+    assert isinstance(empty_loaded, MeshObject)
+    assert empty_loaded.vertex_count == 0
+
+
+def test_manufacturing_format_basematerials_and_triangle_colors(tmp_path):
+    """Verify parsing basematerials and per-triangle materials."""
+    xml_data = '''<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources>
+    <basematerials id="5">
+      <base name="Red" displaycolor="#FF0000FF"/>
+      <base name="Green" displaycolor="#00FF00FF"/>
+    </basematerials>
+    <object id="1" name="ColoredTri" pid="5" pindex="0">
+      <mesh>
+        <vertices>
+          <vertex x="0" y="0" z="0"/>
+          <vertex x="10" y="0" z="0"/>
+          <vertex x="0" y="10" z="0"/>
+        </vertices>
+        <triangles>
+          <triangle v1="0" v2="1" v3="2" pid="5" p1="1"/>
+        </triangles>
+      </mesh>
+    </object>
+  </resources>
+  <build>
+    <item objectid="1"/>
+  </build>
+</model>'''
+    bio = io.BytesIO()
+    with zipfile.ZipFile(bio, "w") as zf:
+        zf.writestr("[Content_Types].xml", '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>')
+        zf.writestr("3D/3dmodel.model", xml_data)
+    loaded = load_manufacturing_format_from_bytes(bio.getvalue())
+    assert isinstance(loaded, MeshObject)
+    assert loaded.vertex_count == 3
+
+
+def test_trimesh_hooks_integration(tmp_path):
+    """Verify trimesh exchange hook integration for single mesh and scene."""
+    import trimesh
+    from trimesh.exchange.load import mesh_loaders
+    from trimesh.exchange.export import _mesh_exporters
+
+    assert "3mf" in _mesh_exporters
+    assert "3mf" in mesh_loaders
+
+    loader_func = mesh_loaders["3mf"]
+
+    # Single mesh
+    box = BoxModel(10, 10, 10)
+    p_box = tmp_path / "box.3mf"
+    export_manufacturing_format(box, p_box)
+    res_dict = loader_func(p_box)
+    assert "vertices" in res_dict
+
+    # Group
+    grp = ObjectGroup("Grp", [BoxModel(5, 5, 5), CylinderModel(3, 5)])
+    p_grp = tmp_path / "grp.3mf"
+    export_manufacturing_format(grp, p_grp)
+    res_scene = loader_func(p_grp)
+    assert isinstance(res_scene, trimesh.Scene)
+
+    # Direct bytes and unsupported object passed to loader
+    res_raw = loader_func(p_box.read_bytes())
+    assert "vertices" in res_raw
+    assert loader_func(12345) == {}
+
+
+def test_manufacturing_format_helpers_and_components(tmp_path):
+    """Cover internal helpers, transform matrices, components resolution, and edge cases."""
+    from cad.core.io.manufacturing_format import (
+        _color_to_hex,
+        _hex_to_rgba,
+        _matrix_to_3mf_transform,
+        _3mf_transform_to_matrix,
+    )
+
+    # Color helpers
+    assert _color_to_hex(None) == "#4096F0FF"
+    assert _color_to_hex("not-a-color") == "#4096F0FF"
+    assert _hex_to_rgba("#ABC") == (170, 187, 204, 255)
+    assert _hex_to_rgba("#12345678") == (18, 52, 86, 120)
+    assert _hex_to_rgba("INVALID") == (64, 150, 240, 255)
+
+    # Transform helpers
+    bad_mat = _matrix_to_3mf_transform(np.zeros((3, 3)))
+    assert bad_mat == "1 0 0 0 1 0 0 0 1 0 0 0"
+    assert np.allclose(_3mf_transform_to_matrix(""), np.eye(4))
+    assert np.allclose(_3mf_transform_to_matrix("1 2 3"), np.eye(4))
+    assert np.allclose(_3mf_transform_to_matrix("1 2 3 4 5 6 7 8 9 10 11 invalid"), np.eye(4))
+
+    # ObjectGroup with None child and pre-meshed cached vertices
+    box = BoxModel(5, 5, 5).translate(2, 3, 4)
+    grp_with_none = ObjectGroup("GrpNone", [box, None])
+    p_grp = tmp_path / "grp_none.3mf"
+    export_manufacturing_format(grp_with_none, p_grp, bake_transforms=False)
+    assert p_grp.is_file()
+
+    # Pre-meshed group (with _mesh_cached and _vertices)
+    cached_grp = ObjectGroup("CachedGrp", [BoxModel(2, 2, 2)])
+    cached_grp._mesh_cached = True
+    cached_grp._vertices = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype=np.float32)
+    cached_grp._faces = np.array([[0, 1, 2]], dtype=np.int32)
+    p_cached = tmp_path / "cached_grp.3mf"
+    export_manufacturing_format(cached_grp, p_cached, bake_transforms=False)
+    assert p_cached.is_file()
+
+    # Empty model export
+    p_empty = tmp_path / "empty.3mf"
+    export_manufacturing_format(object(), p_empty)
+    assert p_empty.is_file()
+
+    # 3MF with components and cyclic visited reference
+    xml_components = '''<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources>
+    <object id="1" name="BaseMesh">
+      <mesh>
+        <vertices>
+          <vertex x="0" y="0" z="0"/>
+          <vertex x="10" y="0" z="0"/>
+          <vertex x="0" y="10" z="0"/>
+        </vertices>
+        <triangles>
+          <triangle v1="0" v2="1" v3="2"/>
+        </triangles>
+      </mesh>
+    </object>
+    <object id="2" name="Assembly">
+      <components>
+        <component objectid="1" transform="1 0 0 0 1 0 0 0 1 5 5 0"/>
+        <component objectid="2"/>
+        <component objectid="999"/>
+      </components>
+    </object>
+  </resources>
+  <build>
+    <item objectid="2"/>
+  </build>
+</model>'''
+    bio = io.BytesIO()
+    with zipfile.ZipFile(bio, "w") as zf:
+        zf.writestr("[Content_Types].xml", '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>')
+        zf.writestr("3D/3dmodel.model", xml_components)
+    loaded_comp = load_manufacturing_format_from_bytes(bio.getvalue())
+    assert isinstance(loaded_comp, MeshObject)
+    assert loaded_comp.vertex_count == 3
+
+
+
+
 
 

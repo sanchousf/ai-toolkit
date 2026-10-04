@@ -6,6 +6,10 @@ so that tests can import both 'cad.<module>' and '<module>' seamlessly across CI
 
 import sys
 from pathlib import Path
+try:
+    import numpy
+except ImportError:
+    pass
 
 cad_root = Path(__file__).resolve().parent
 repo_root = cad_root.parent

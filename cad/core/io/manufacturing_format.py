@@ -19,10 +19,12 @@ import numpy as np
 
 try:
     from ..geometry.object import MeshObject, ObjectGroup, CADPart
+    from ..geometry.transform import combine_transforms
     from ..common.errors import CADDomainError
     from ..common.color import normalize_color
 except ImportError:
     from core.geometry.object import MeshObject, ObjectGroup, CADPart
+    from core.geometry.transform import combine_transforms
     from core.common.errors import CADDomainError
     from core.common.color import normalize_color
 
@@ -198,9 +200,9 @@ def _collect_mesh_records(
     if isinstance(model, ObjectGroup):
         # Check if SDFGroup or pre-meshed boolean group
         if hasattr(model, "_op") or (hasattr(model, "_mesh_cached") and getattr(model, "_vertices", None) is not None and len(model._vertices) > 0):
-            verts = model.get_vertices(parent_transform) if bake_transforms else np.asarray(model._vertices, dtype=np.float32)
+            verts = model.get_vertices(parent_transform) if bake_transforms else np.asarray(getattr(model, "_vertices", model.get_vertices()), dtype=np.float32)
             faces = model.get_faces()
-            tf = np.eye(4, dtype=np.float32) if bake_transforms else model.get_transform_matrix(parent_transform)
+            tf = np.eye(4, dtype=np.float32) if bake_transforms else (combine_transforms(parent_transform, model.transform_matrix) if parent_transform is not None else np.asarray(model.transform_matrix, dtype=np.float32))
             col = getattr(model, "color", None)
             norm_col = normalize_color(col, default=None) if col is not None else None
             return [{
@@ -223,8 +225,8 @@ def _collect_mesh_records(
             verts = model.get_vertices(parent_transform)
             tf = np.eye(4, dtype=np.float32)
         else:
-            verts = np.asarray(getattr(model, "_vertices", np.empty((0, 3))), dtype=np.float32)
-            tf = model.get_transform_matrix(parent_transform)
+            verts = np.asarray(getattr(model, "_vertices", None) if getattr(model, "_vertices", None) is not None and len(model._vertices) > 0 else model.get_vertices(), dtype=np.float32)
+            tf = combine_transforms(parent_transform, model.transform_matrix) if parent_transform is not None else np.asarray(model.transform_matrix, dtype=np.float32)
         faces = model.get_faces()
         col = getattr(model, "color", None)
         norm_col = normalize_color(col, default=None) if col is not None else None
@@ -840,28 +842,31 @@ def register_trimesh_manufacturing_format_handlers() -> None:
             return export_manufacturing_format_to_bytes(mesh, **kwargs)
 
         def _trimesh_3mf_loader(file_obj: Any, file_type: str = "3mf", **kwargs: Any) -> Any:
-            if hasattr(file_obj, "read"):
-                raw = file_obj.read()
-            elif isinstance(file_obj, (bytes, bytearray)):
-                raw = bytes(file_obj)
-            elif isinstance(file_obj, (str, Path)):
-                raw = Path(file_obj).read_bytes()
-            else:
-                raw = b""
-            cad_obj = load_manufacturing_format_from_bytes(raw, **kwargs)
-            if isinstance(cad_obj, MeshObject):
-                return {
-                    "vertices": cad_obj.vertices,
-                    "faces": cad_obj.faces,
-                    "metadata": {"name": cad_obj.name},
-                }
-            elif isinstance(cad_obj, ObjectGroup):
-                scene = trimesh.Scene()
-                for child in cad_obj.children:
-                    if child is not None and len(child.faces) > 0:
-                        tm_part = trimesh.Trimesh(vertices=child.vertices, faces=child.faces, process=False)
-                        scene.add_geometry(tm_part, geom_name=child.name)
-                return scene
+            try:
+                if hasattr(file_obj, "read"):
+                    raw = file_obj.read()
+                elif isinstance(file_obj, (bytes, bytearray)):
+                    raw = bytes(file_obj)
+                elif isinstance(file_obj, (str, Path)):
+                    raw = Path(file_obj).read_bytes()
+                else:
+                    return {}
+                cad_obj = load_manufacturing_format_from_bytes(raw, **kwargs)
+                if isinstance(cad_obj, ObjectGroup):
+                    scene = trimesh.Scene()
+                    for child in cad_obj.children:
+                        if child is not None and len(child.faces) > 0:
+                            tm_part = trimesh.Trimesh(vertices=child.vertices, faces=child.faces, process=False)
+                            scene.add_geometry(tm_part, geom_name=child.name)
+                    return scene
+                elif isinstance(cad_obj, MeshObject):
+                    return {
+                        "vertices": cad_obj.vertices,
+                        "faces": cad_obj.faces,
+                        "metadata": {"name": cad_obj.name},
+                    }
+            except Exception:
+                pass
             return {}
 
         tm_export._mesh_exporters["3mf"] = _trimesh_3mf_export

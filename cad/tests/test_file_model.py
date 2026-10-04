@@ -330,6 +330,228 @@ print("Caller script loaded relative asset successfully")
         assert "Caller script loaded relative asset successfully" in out
 
 
+def test_file_model_edge_cases_and_missing_paths():
+    """Verify error handling, defaults, and properties on FileModel and FileGroupModel."""
+    import pytest
+
+    # Nonexistent path raises FileNotFoundError
+    with pytest.raises(FileNotFoundError):
+        FileModel("nonexistent_path_test_12345.stl")
+
+    with pytest.raises(FileNotFoundError):
+        MeshFileModel("nonexistent_path_test_12345.stl")
+
+    with pytest.raises(FileNotFoundError):
+        SceneFileModel("nonexistent_path_test_12345.py")
+
+    # Direct FileModel instantiation without file path
+    fm = FileModel(None, position=(1, 2, 3), rotation=(0, 45, 90), scale=2.0, visible=False, user_data={"tag": "cad"})
+    assert fm.file_path is None or fm.file_path == Path()
+    assert fm.name == "FileModel"
+    assert not fm.visible
+    assert fm.user_data == {"tag": "cad"}
+    assert np.allclose(fm.position, [1, 2, 3])
+    assert np.allclose(fm.scale, [2.0, 2.0, 2.0])
+
+    # FileGroupModel with objects provided directly
+    box = BoxModel(5, 5, 5)
+    fg = FileGroupModel(None, objects=[box], position=(0, 0, 5))
+    assert fg.file_path is None
+    assert len(fg.children) == 1
+    assert np.allclose(fg.position, [0, 0, 5])
+
+    # FileGroupModel loaded from multi-mesh file directly
+    with tempfile.TemporaryDirectory() as tmpdir:
+        p3mf = Path(tmpdir) / "test.3mf"
+        from cad.core.io.manufacturing_format import export_manufacturing_format
+        grp = ObjectGroup("MyParts", [BoxModel(5, 5, 5), SphereModel(3)])
+        export_manufacturing_format(grp, p3mf)
+
+        fg_loaded = FileGroupModel(file_path=p3mf)
+        assert fg_loaded.file_path == p3mf
+        assert len(fg_loaded.children) >= 1
+
+        # MeshFileModel returns FileGroupModel when loading multi-object file
+        mf_poly = MeshFileModel(p3mf)
+        assert isinstance(mf_poly, FileGroupModel)
+
+
+def test_mesh_file_model_in_memory_and_empty():
+    """Verify MeshFileModel behavior with empty and custom in-memory buffers."""
+    # Empty buffers
+    empty_model = MeshFileModel(vertices=[], faces=[])
+    assert empty_model.vertex_count == 0
+    assert empty_model.face_count == 0
+    assert not empty_model.is_watertight
+    assert empty_model.signed_distance_local([0, 0, 0]) == float("inf")
+    d_batch = empty_model.signed_distance_local(np.zeros((2, 3)))
+    assert np.all(np.isinf(d_batch))
+
+    # In-memory geometry with vertices & faces
+    box = BoxModel(10, 10, 10)
+    in_mem = MeshFileModel(vertices=box.vertices, faces=box.faces, is_watertight=True)
+    assert in_mem.vertex_count > 0
+    assert in_mem.is_watertight
+    # Center is negative distance (inside)
+    d = in_mem.signed_distance_local([0, 0, 5])
+    assert d < 0.0
+
+    # Override is_watertight=False
+    open_box = MeshFileModel(vertices=box.vertices, faces=box.faces, is_watertight=False)
+    assert not open_box.is_watertight
+    # Even inside, distance is positive unsigned distance
+    d_open = open_box.signed_distance_local([0, 0, 5])
+    assert d_open > 0.0
+
+
+def test_scene_file_model_dynamic_variants():
+    """Verify SceneFileModel extracts BaseScene, create_scene(), model, and objects correctly."""
+    import pytest
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        # Variant 1: Scene class with set_param
+        p1 = Path(tmpdir) / "scene1.py"
+        p1.write_text("""
+from cad.scene import BaseScene
+from cad.core.primitives import SphereModel
+
+class Scene(BaseScene):
+    def __init__(self):
+        super().__init__()
+        self.radius = 5.0
+    def set_param(self, name, val, trigger_callback=False):
+        if name == "radius":
+            self.radius = float(val)
+    def construct_model(self):
+        return SphereModel(radius=self.radius)
+""", encoding="utf-8")
+        s1 = SceneFileModel(p1, scene_params={"radius": 20.0})
+        assert len(s1.children) == 1
+        assert s1.scene_instance is not None
+
+        # Variant 2: create_scene() returning BaseScene
+        p2 = Path(tmpdir) / "scene2.py"
+        p2.write_text("""
+from cad.scene import BaseScene
+from cad.core.primitives import BoxModel
+
+class Custom(BaseScene):
+    def __init__(self):
+        super().__init__()
+        self.dim = 10.0
+    def set_param(self, name, val, trigger_callback=False):
+        if name == "dim":
+            self.dim = float(val)
+    def get_model(self):
+        return BoxModel(self.dim, self.dim, self.dim)
+
+def create_scene():
+    return Custom()
+""", encoding="utf-8")
+        s2 = SceneFileModel(p2, scene_params={"dim": 15.0})
+        assert len(s2.children) == 1
+
+        # Variant 3: create_scene() returning MeshObject directly
+        p3 = Path(tmpdir) / "scene3.py"
+        p3.write_text("""
+from cad.core.primitives import BoxModel
+def create_scene():
+    return BoxModel(7, 7, 7)
+""", encoding="utf-8")
+        s3 = SceneFileModel(p3)
+        assert len(s3.children) == 1
+
+        # Variant 4: 'objects' attribute
+        p4 = Path(tmpdir) / "scene4.py"
+        p4.write_text("""
+from cad.core.primitives import BoxModel, SphereModel
+objects = [BoxModel(5, 5, 5), SphereModel(4)]
+""", encoding="utf-8")
+        s4 = SceneFileModel(p4)
+        assert len(s4.children) == 2
+
+        # Variant 5: 'models' attribute
+        p5 = Path(tmpdir) / "scene5.py"
+        p5.write_text("""
+from cad.core.primitives import BoxModel
+models = [BoxModel(8, 8, 8)]
+""", encoding="utf-8")
+        s5 = SceneFileModel(p5)
+        assert len(s5.children) == 1
+
+        # Variant 6: Module without valid scene entity raises ValueError
+        p6 = Path(tmpdir) / "scene6.py"
+        p6.write_text("""
+x = 42
+name = 'invalid'
+""", encoding="utf-8")
+        with pytest.raises(ValueError):
+            SceneFileModel(p6)
+
+
+def test_triangle_mesh_sdf_all_branches():
+    """Verify all branches and utility helpers in TriangleMeshSDF."""
+    from cad.core.sdf.mesh_sdf import closest_points_on_triangles, ray_mesh_intersections
+
+    # 1. Empty triangles closest_points_on_triangles
+    p = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+    cp, dists = closest_points_on_triangles(p, np.empty((0, 3)), np.empty((0, 3)), np.empty((0, 3)))
+    assert len(cp) == 0 and len(dists) == 0
+
+    # 2. ray_mesh_intersections on empty triangles
+    hits = ray_mesh_intersections(p, np.array([0, 0, 1]), np.empty((0, 3)), np.empty((0, 3)), np.empty((0, 3)))
+    assert hits == 0
+
+    # 3. Empty TriangleMeshSDF
+    empty_sdf = TriangleMeshSDF([], [])
+    assert not empty_sdf.is_watertight
+    assert empty_sdf.evaluate([0, 0, 0]) == float("inf")
+    assert np.all(np.isinf(empty_sdf.evaluate(np.zeros((3, 3)))))
+    assert empty_sdf.distance_to_mesh([0, 0, 0]) == float("inf")
+    assert not empty_sdf.is_inside([0, 0, 0])
+    assert empty_sdf([0, 0, 0]) == float("inf")
+
+    # 4. compute_mesh_sdf convenience function
+    box = BoxModel(10, 10, 10)
+    d_single = compute_mesh_sdf(box.vertices, box.faces, [0, 0, 5])
+    assert np.isclose(d_single, -5.0, atol=1e-3)
+
+    d_arr = compute_mesh_sdf(box.vertices, box.faces, [[0, 0, 5], [0, 0, 20]])
+    assert len(d_arr) == 2
+    assert d_arr[0] < 0.0 and d_arr[1] > 0.0
+
+    # 5. TriangleMeshSDF batch evaluation on watertight box
+    box_sdf = TriangleMeshSDF(box.vertices, box.faces)
+    pts = np.array([[0, 0, 5], [0, 0, 20], [0, 0, 10]], dtype=np.float32)
+    evals = box_sdf.evaluate(pts)
+    assert len(evals) == 3
+    assert evals[0] < 0.0
+    assert evals[1] > 0.0
+    assert np.isclose(evals[2], 0.0, atol=1e-3)
+
+    # 6. TriangleMeshSDF bounding box rejection in is_inside
+    assert not box_sdf.is_inside([1000.0, 1000.0, 1000.0])
+
+    # 7. Force fallback ray casting in is_inside (disable manifold)
+    box_sdf._manifold = None
+    assert box_sdf.is_inside([0, 0, 5])
+    assert not box_sdf.is_inside([0, 0, 20])
+
+    # 8. < 4 faces detect_watertight returns False
+    few_tri_sdf = TriangleMeshSDF([[0, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 1, 2]])
+    assert not few_tri_sdf.is_watertight
+
+
+def test_introspection_file_model():
+    """Verify introspection engine registers FileModel."""
+    from cad.core.introspection import get_schema_for_type, get_operations_schema
+    schema = get_schema_for_type("FileModel")
+    assert schema is not None
+    assert "file_path" in schema["parameters"]
+    ops = get_operations_schema()
+    assert "FileModel" in ops
+
+
 if __name__ == "__main__":
     print("Running test_file_model suite...")
     test_triangle_mesh_sdf_watertight_box()
@@ -354,4 +576,15 @@ if __name__ == "__main__":
     print("[PASS] test_relative_path_caller_resolution")
     test_aliases_and_imports()
     print("[PASS] test_aliases_and_imports")
-    print("\nALL 11 TESTS PASSED SUCCESSFULLY!")
+    test_file_model_edge_cases_and_missing_paths()
+    print("[PASS] test_file_model_edge_cases_and_missing_paths")
+    test_mesh_file_model_in_memory_and_empty()
+    print("[PASS] test_mesh_file_model_in_memory_and_empty")
+    test_scene_file_model_dynamic_variants()
+    print("[PASS] test_scene_file_model_dynamic_variants")
+    test_triangle_mesh_sdf_all_branches()
+    print("[PASS] test_triangle_mesh_sdf_all_branches")
+    test_introspection_file_model()
+    print("[PASS] test_introspection_file_model")
+    print("\nALL 16 TESTS PASSED SUCCESSFULLY!")
+

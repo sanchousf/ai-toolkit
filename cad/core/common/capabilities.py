@@ -13,13 +13,12 @@ def is_blender_installed() -> bool:
     """Return True if native Blender support is available (via in-process bpy or CLI)."""
     try:
         from ..io.blender import is_blender_available
-        return bool(is_blender_available())
-    except (ImportError, ValueError):
+    except Exception:
         try:
             from core.io.blender import is_blender_available
-            return bool(is_blender_available())
         except Exception:
             return False
+    return bool(is_blender_available())
 
 
 def get_blender_info() -> Dict[str, Any]:
@@ -36,7 +35,7 @@ def get_blender_info() -> Dict[str, Any]:
 
     try:
         from ..io.blender import has_bpy, find_blender_executable, get_blender_version
-    except (ImportError, ValueError):
+    except Exception:
         try:
             from core.io.blender import has_bpy, find_blender_executable, get_blender_version
         except Exception:
@@ -60,17 +59,12 @@ def is_remesh_installed() -> bool:
     """Return True if PyVista / VTK C++ remeshing & decimation backend is installed."""
     try:
         from ..modeling.remesh import HAS_PYVISTA
-        return bool(HAS_PYVISTA)
-    except (ImportError, ValueError):
+    except Exception:
         try:
             from core.modeling.remesh import HAS_PYVISTA
-            return bool(HAS_PYVISTA)
         except Exception:
-            try:
-                import pyvista  # noqa: F401
-                return True
-            except ImportError:
-                return False
+            return False
+    return bool(HAS_PYVISTA)
 
 
 def get_remesh_info() -> Dict[str, Any]:
