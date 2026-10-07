@@ -2072,7 +2072,8 @@ class InMemScene(CadScene):
             flip = bool(dpg.get_value("chk_slice_flip")) if dpg.does_item_exist("chk_slice_flip") else False
 
             axis = "X" if "X" in axis_str else ("Y" if "Y" in axis_str else "Z")
-            self.renderer.set_clip_plane(axis=axis, offset=pos, flip=flip, enabled=True)
+            cap = bool(dpg.get_value("chk_slice_cap")) if dpg.does_item_exist("chk_slice_cap") else True
+            self.renderer.set_clip_plane(axis=axis, offset=pos, flip=flip, enabled=True, cap=cap)
         except Exception as e:
             print(f"[WARN] Failed to apply slicing plane: {e}")
 
@@ -2106,6 +2107,11 @@ class InMemScene(CadScene):
 
     def _on_slice_flip_toggled(self, sender: Optional[str] = None, app_data: Optional[Any] = None) -> None:
         """Callback when normal flip is toggled."""
+        if dpg.does_item_exist("chk_slice_enable") and dpg.get_value("chk_slice_enable"):
+            self._apply_slicing_plane(enabled=True)
+
+    def _on_slice_cap_toggled(self, sender: Optional[str] = None, app_data: Optional[Any] = None) -> None:
+        """Callback when cap cut surface checkbox is toggled."""
         if dpg.does_item_exist("chk_slice_enable") and dpg.get_value("chk_slice_enable"):
             self._apply_slicing_plane(enabled=True)
 
@@ -2266,12 +2272,77 @@ class InMemScene(CadScene):
                 dpg.set_value("text_status", self.status_message)
 
     def _on_slice_fill_cavity_clicked(self, sender: Optional[str] = None, app_data: Optional[Any] = None) -> None:
-        """Fill all trapped internal cavities and solidify active model."""
+        """Fill all trapped internal cavities and solidify active model or target assembly part."""
         model = self.get_model_safe()
         if model is None:
             return
 
         try:
+            try:
+                from .core.modeling import fill_cavity
+                from .core.analysis import analyze_topology
+            except (ImportError, ValueError):
+                from core.modeling import fill_cavity
+                from core.analysis import analyze_topology
+
+            # Multi-part assembly or group handling: preserve all other parts (screws, lid, etc.)
+            if hasattr(model, "children") and len(model.children) > 0:
+                target_part = getattr(self.renderer, "selected_object", None)
+                # If selected part is not directly in assembly children, find hollow candidate
+                if target_part not in model.children:
+                    if getattr(model, "grounded_part", None) in model.children:
+                        target_part = model.grounded_part
+                    else:
+                        candidate = None
+                        for child in model.children:
+                            try:
+                                topo = analyze_topology(child)
+                                if topo.has_cavities or topo.cavity_count > 0:
+                                    candidate = child
+                                    break
+                            except Exception:
+                                pass
+                        target_part = candidate if candidate is not None else model.children[0]
+
+                if target_part is None:
+                    self.status_message = "No target part found to solidify in assembly."
+                    if dpg.does_item_exist("text_status"):
+                        dpg.set_value("text_status", self.status_message)
+                    return
+
+                new_part = fill_cavity(target_part)
+                new_part.name = target_part.name
+                new_part.position = target_part.position.copy()
+                new_part.rotation = target_part.rotation.copy()
+                if hasattr(target_part, "color"):
+                    new_part.color = target_part.color
+
+                # Replace part inside assembly preserving all other parts (screws, lid)
+                idx = model.children.index(target_part)
+                model.children[idx] = new_part
+
+                if hasattr(model, "_solved_poses") and target_part.name in model._solved_poses:
+                    model._solved_poses[target_part.name] = (new_part.position.copy(), new_part.rotation.copy())
+                if hasattr(model, "grounded_part") and model.grounded_part is target_part:
+                    model.grounded_part = new_part
+                if hasattr(model, "mates"):
+                    for m in model.mates:
+                        if getattr(m, "part_a", None) is target_part:
+                            m.part_a = new_part
+                        if getattr(m, "part_b", None) is target_part:
+                            m.part_b = new_part
+
+                self.renderer.selected_object = new_part
+                self.rebuild_scene_objects_tree(model)
+                self.renderer.mark_dirty(reload_geometry=True)
+                self.update_stats_ui(force=True)
+                self._on_analyze_layer_clicked()
+                self.status_message = f"Solidified cavity in '{target_part.name}' (screws & assembly preserved)."
+                if dpg.does_item_exist("text_status"):
+                    dpg.set_value("text_status", self.status_message)
+                return
+
+            # Single part model handling
             new_model = fill_cavity(model)
             if self.active_scene:
                 self.active_scene.model = new_model
@@ -2826,6 +2897,7 @@ class InMemScene(CadScene):
                         with dpg.group(horizontal=True):
                             dpg.add_checkbox(label="Enable Cross-Section", tag="chk_slice_enable", default_value=False, callback=self._on_live_slicing_toggled)
                             dpg.add_checkbox(label="Flip Direction", tag="chk_slice_flip", default_value=False, callback=self._on_slice_flip_toggled)
+                            dpg.add_checkbox(label="Cap Cut", tag="chk_slice_cap", default_value=True, callback=self._on_slice_cap_toggled)
                         with dpg.group(horizontal=True):
                             dpg.add_text("Slice Axis:")
                             dpg.add_combo(

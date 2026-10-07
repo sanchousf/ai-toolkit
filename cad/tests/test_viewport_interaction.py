@@ -1134,4 +1134,67 @@ def test_live_slicing_layer_analysis_and_cavity_filling(tmp_path):
             os.chdir(original_cwd)
 
 
+def test_live_slicing_flip_and_assembly_screws_preservation():
+    """Verify Z-axis flip does not double-negate offset and fill_cavity preserves assembly fasteners."""
+    from view import SceneViewerApp
+    from core.rendering.preview import PreviewRenderer
+    from core.rendering.gl_preview import OpenGLOffscreenRenderer
+    from core.rendering.camera import FlyingCamera
+    from scenes.assembly_demo import AssemblyDemoScene
+
+    viewer = SceneViewerApp.__new__(SceneViewerApp)
+    cam = FlyingCamera()
+    viewer.renderer = PreviewRenderer(width=400, height=300, camera=cam)
+    # Attach a mock gl_renderer with set_clip_plane
+    gl_mock = MagicMock()
+    viewer.renderer.gl_renderer = gl_mock
+    viewer.status_message = ""
+
+    # 1. Verify set_clip_plane passes raw_offset to gl_renderer when flip=True
+    viewer.renderer.set_clip_plane(axis="Z", offset=15.0, flip=True, enabled=True, cap=True)
+    assert viewer.renderer.clip_plane_enabled is True
+    # CPU clip plane: normal is [0, 0, -1], offset is -15.0
+    np.testing.assert_allclose(viewer.renderer.clip_plane[0], [0.0, 0.0, -1.0])
+    assert viewer.renderer.clip_plane[1] == -15.0
+    # GL renderer must receive raw_offset=15.0, flip=True, so it does not double negate!
+    gl_mock.set_clip_plane.assert_called_with(axis="Z", offset=15.0, flip=True, enabled=True, cap=True)
+
+    # 2. Verify OpenGLOffscreenRenderer itself sets the exact same normal and offset
+    with patch("core.rendering.gl_preview.glfw"):
+        gl_renderer = OpenGLOffscreenRenderer.__new__(OpenGLOffscreenRenderer)
+        gl_renderer.invalidate_geometry = MagicMock()
+        gl_renderer.set_clip_plane(axis="Z", offset=15.0, flip=True, enabled=True, cap=True)
+        np.testing.assert_allclose(gl_renderer.clip_plane[0], [0.0, 0.0, -1.0])
+        assert gl_renderer.clip_plane[1] == -15.0
+
+    # 3. Verify fill_cavity on an assembly demo preserves all screws and lid
+    scene = AssemblyDemoScene()
+    asm = scene.construct_model()
+    viewer.active_scene = scene
+    viewer.rebuild_scene_objects_tree = MagicMock()
+    viewer.update_stats_ui = MagicMock()
+    viewer.get_model_safe = MagicMock(return_value=asm)
+    viewer._on_analyze_layer_clicked = MagicMock()
+
+    part_names_before = [p.name for p in asm.parts]
+    assert "Screw_M3_1" in part_names_before
+    assert "Enclosure_Lid" in part_names_before
+    assert len(part_names_before) == 6
+
+    with patch("view.dpg.does_item_exist", return_value=True), \
+         patch("view.dpg.set_value"):
+        viewer._on_slice_fill_cavity_clicked()
+
+    part_names_after = [p.name for p in asm.parts]
+    # Screws and lid MUST remain intact in the assembly!
+    assert "Screw_M3_1" in part_names_after
+    assert "Screw_M3_2" in part_names_after
+    assert "Screw_M3_3" in part_names_after
+    assert "Screw_M3_4" in part_names_after
+    assert "Enclosure_Lid" in part_names_after
+    assert len(part_names_after) == 6
+    assert "preserved" in viewer.status_message
+
+
+
 

@@ -255,7 +255,7 @@ class PreviewRenderer:
             self.use_opengl = False
         self.mark_dirty(reload_geometry=True)
 
-    def set_clip_plane(self, axis: str = "Z", offset: float = 0.0, flip: bool = False, enabled: bool = True) -> None:
+    def set_clip_plane(self, axis: str = "Z", offset: float = 0.0, flip: bool = False, enabled: bool = True, cap: bool = True) -> None:
         """
         Set dynamic clipping / cross-section plane for inspecting internal walls and cavities.
         """
@@ -266,14 +266,16 @@ class PreviewRenderer:
             normal = np.array([0.0, 1.0, 0.0], dtype=np.float32)
         else:
             normal = np.array([0.0, 0.0, 1.0], dtype=np.float32)
+        raw_offset = float(offset)
         if flip:
             normal = -normal
             offset = -offset
         self.clip_plane = (normal, float(offset))
         self.clip_plane_enabled = bool(enabled)
+        self.cap_enabled = bool(cap)
         if getattr(self, "gl_renderer", None) is not None and hasattr(self.gl_renderer, "set_clip_plane"):
             try:
-                self.gl_renderer.set_clip_plane(axis=axis, offset=offset, flip=flip, enabled=enabled)
+                self.gl_renderer.set_clip_plane(axis=axis, offset=raw_offset, flip=flip, enabled=enabled, cap=cap)
             except Exception:
                 pass
         self.mark_dirty(reload_geometry=True)
@@ -608,6 +610,35 @@ class PreviewRenderer:
             wire_col = (80, 200, 255, 255)
             for k in range(len(sort_order)):
                 draw_tri(p0_sorted[k], p1_sorted[k], p2_sorted[k], color=wire_col, fill=(0, 0, 0, 0), thickness=1.0, parent=tag)
+
+        # Draw crisp section contour lines along cut plane boundary if active
+        if getattr(self, "clip_plane_enabled", False) and getattr(self, "clip_plane", None) is not None:
+            try:
+                try:
+                    from .io.exporter import CADExporter
+                except (ImportError, ValueError):
+                    from core.io.exporter import CADExporter
+                n_vec, d_val = self.clip_plane
+                origin = n_vec * d_val
+                tm = CADExporter._to_trimesh(model)
+                if tm is not None and len(tm.vertices) > 0:
+                    section = tm.section(plane_normal=n_vec, plane_origin=origin)
+                    if section is not None and hasattr(section, "discrete"):
+                        for path3d in section.discrete:
+                            if len(path3d) >= 2:
+                                pts2d, _, valid_pts = self.camera.project_points(
+                                    path3d, self.width, self.height, origin_x, origin_y
+                                )
+                                if np.any(valid_pts):
+                                    dpg.draw_polyline(
+                                        pts2d.tolist(),
+                                        closed=True,
+                                        color=(255, 215, 0, 255),
+                                        thickness=2.5,
+                                        parent=tag
+                                    )
+            except Exception:
+                pass
 
     def select_object(
         self,

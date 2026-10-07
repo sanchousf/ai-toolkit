@@ -185,7 +185,7 @@ class OpenGLOffscreenRenderer:
         self.clip_plane: Optional[Tuple[np.ndarray, float]] = None
         self.clip_plane_enabled: bool = False
 
-    def set_clip_plane(self, axis: str = "Z", offset: float = 0.0, flip: bool = False, enabled: bool = True) -> None:
+    def set_clip_plane(self, axis: str = "Z", offset: float = 0.0, flip: bool = False, enabled: bool = True, cap: bool = True) -> None:
         """Set dynamic clipping / cross-section plane."""
         ax = str(axis).upper().strip()
         if "X" in ax:
@@ -199,6 +199,7 @@ class OpenGLOffscreenRenderer:
             offset = -offset
         self.clip_plane = (normal, float(offset))
         self.clip_plane_enabled = bool(enabled)
+        self.cap_enabled = bool(cap)
         self.invalidate_geometry()
 
     def clear_clip_plane(self) -> None:
@@ -349,17 +350,6 @@ class OpenGLOffscreenRenderer:
             return
 
         self._cached_model_ref = model
-
-        # Filter faces by clipping plane if active
-        if getattr(self, "clip_plane_enabled", False) and getattr(self, "clip_plane", None) is not None:
-            n_vec, d_val = self.clip_plane
-            fc = (verts[faces[:, 0]] + verts[faces[:, 1]] + verts[faces[:, 2]]) / 3.0
-            keep_f = np.dot(fc, n_vec) <= d_val
-            faces = faces[keep_f]
-            if normals is not None and len(normals) == len(keep_f):
-                normals = normals[keep_f]
-            if face_colors is not None and len(face_colors) == len(keep_f):
-                face_colors = face_colors[keep_f]
 
         if len(faces) == 0:
             self._unrolled_verts = np.empty((0, 3), dtype=np.float32)
@@ -529,6 +519,87 @@ class OpenGLOffscreenRenderer:
             glVertex3fv(corners[i1])
         glEnd()
 
+    def draw_section_cap(self, model: Any) -> None:
+        """Render capped cross-section surface and highlighted boundary contour on cut plane."""
+        if not getattr(self, "clip_plane_enabled", False) or getattr(self, "clip_plane", None) is None:
+            return
+        if model is None:
+            return
+
+        try:
+            try:
+                from .io.exporter import CADExporter
+            except (ImportError, ValueError):
+                from core.io.exporter import CADExporter
+            import trimesh
+
+            n_vec, d_val = self.clip_plane
+            origin = n_vec * d_val
+            tm = CADExporter._to_trimesh(model)
+            if tm is None or len(tm.vertices) == 0:
+                return
+
+            section = tm.section(plane_normal=n_vec, plane_origin=origin)
+            if section is None:
+                return
+
+            # 1. Filled cross-section cap faces (if cap enabled)
+            if getattr(self, "cap_enabled", True):
+                try:
+                    res = section.to_2D()
+                    slice_2d = res[0] if isinstance(res, tuple) else res
+                    to_3d = res[1] if isinstance(res, tuple) and len(res) > 1 else None
+                    if to_3d is not None:
+                        polys = list(getattr(slice_2d, "polygons_closed", []))
+                        all_v = []
+                        all_f = []
+                        v_off = 0
+                        for p in polys:
+                            v2d, f2d = trimesh.creation.triangulate_polygon(p)
+                            if len(v2d) == 0 or len(f2d) == 0:
+                                continue
+                            v3d = trimesh.transformations.transform_points(
+                                np.column_stack([v2d, np.zeros(len(v2d), dtype=np.float32)]), to_3d
+                            )
+                            all_v.append(v3d)
+                            all_f.append(f2d + v_off)
+                            v_off += len(v3d)
+
+                        if all_v and all_f:
+                            cap_verts = np.vstack(all_v).astype(np.float32)
+                            cap_faces = np.vstack(all_f).astype(np.int32)
+                            cap_unrolled = cap_verts[cap_faces].reshape(-1, 3).astype(np.float32)
+
+                            glDisable(GL_CULL_FACE)
+                            glColor4f(220 / 255.0, 95 / 255.0, 35 / 255.0, 0.95)
+                            glEnableClientState(GL_VERTEX_ARRAY)
+                            glDisableClientState(GL_COLOR_ARRAY)
+                            glVertexPointer(3, GL_FLOAT, 0, cap_unrolled)
+                            glPolygonMode(GL_FRONT_AND_BACK, GL_FILL)
+                            glDrawArrays(GL_TRIANGLES, 0, len(cap_unrolled))
+                            glDisableClientState(GL_VERTEX_ARRAY)
+                except Exception:
+                    pass
+
+            # 2. Crisp section contour lines along perimeter cut edges
+            try:
+                discrete_paths = getattr(section, "discrete", None)
+                if discrete_paths is not None:
+                    glLineWidth(2.5)
+                    glColor4f(255 / 255.0, 215 / 255.0, 0 / 255.0, 1.0)
+                    for path in discrete_paths:
+                        if len(path) < 2:
+                            continue
+                        glBegin(GL_LINE_STRIP)
+                        for pt in path:
+                            glVertex3f(float(pt[0]), float(pt[1]), float(pt[2]))
+                        glEnd()
+                    glLineWidth(1.0)
+            except Exception:
+                pass
+        except Exception:
+            pass
+
     def render(
         self,
         camera: Any,
@@ -578,6 +649,20 @@ class OpenGLOffscreenRenderer:
                     camera.target[0], camera.target[1], camera.target[2],
                     camera.up[0], camera.up[1], camera.up[2]
                 )
+
+                # Setup Hardware Clipping Plane if active
+                if getattr(self, "clip_plane_enabled", False) and getattr(self, "clip_plane", None) is not None:
+                    n_vec, d_val = self.clip_plane
+                    plane_eqn = (
+                        -float(n_vec[0]),
+                        -float(n_vec[1]),
+                        -float(n_vec[2]),
+                        float(d_val)
+                    )
+                    glClipPlane(GL_CLIP_PLANE0, plane_eqn)
+                    glEnable(GL_CLIP_PLANE0)
+                else:
+                    glDisable(GL_CLIP_PLANE0)
 
                 # 3. Render 3D Model with Z-Buffer
                 if getattr(self, "_vbos_dirty", False):
@@ -665,6 +750,13 @@ class OpenGLOffscreenRenderer:
                         glDisableClientState(GL_VERTEX_ARRAY)
                         glDisableClientState(GL_COLOR_ARRAY)
                         glDisable(GL_CULL_FACE)
+
+                    # Disable hardware clipping plane before rendering cap and overlays
+                    glDisable(GL_CLIP_PLANE0)
+
+                    # Render capped cross-section surface and highlighted boundary contour on cut plane
+                    if getattr(self, "clip_plane_enabled", False) and getattr(self, "clip_plane", None) is not None:
+                        self.draw_section_cap(model)
 
                 # 4. Ground Grid (tested against depth buffer)
                 if show_grid:
