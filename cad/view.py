@@ -2169,9 +2169,25 @@ class InMemScene(CadScene):
             ax_name = "Z"
 
         try:
-            tm = CADExporter._to_trimesh(model)
-            section = tm.section(plane_origin=origin, plane_normal=normal)
-            if section is None:
+            leaf_meshes = CADExporter._to_trimesh_leaves(model) if hasattr(CADExporter, "_to_trimesh_leaves") else [CADExporter._to_trimesh(model)]
+            all_polygons = []
+            for sub_tm in leaf_meshes:
+                try:
+                    section = sub_tm.section(plane_origin=origin, plane_normal=normal)
+                    if section is None:
+                        continue
+                    if hasattr(section, "to_2D"):
+                        res = section.to_2D()
+                        slice_2d = res[0] if isinstance(res, tuple) else res
+                    elif hasattr(section, "to_planar"):
+                        slice_2d, _ = section.to_planar()
+                    else:
+                        slice_2d = section
+                    all_polygons.extend(list(getattr(slice_2d, "polygons_closed", [])))
+                except Exception:
+                    continue
+
+            if not all_polygons:
                 if dpg.does_item_exist("text_slice_status"):
                     dpg.set_value("text_slice_status", f"Empty slice at {ax_name}={pos:.2f} mm")
                     dpg.configure_item("text_slice_status", color=(180, 180, 180, 255))
@@ -2179,15 +2195,7 @@ class InMemScene(CadScene):
                     dpg.set_value("text_slice_details", "0 contours | 0 mm²")
                 return
 
-            if hasattr(section, "to_2D"):
-                res = section.to_2D()
-                slice_2d = res[0] if isinstance(res, tuple) else res
-            elif hasattr(section, "to_planar"):
-                slice_2d, _ = section.to_planar()
-            else:
-                slice_2d = section
-
-            polygons = list(getattr(slice_2d, "polygons_closed", []))
+            polygons = all_polygons
             num_contours = len(polygons)
             # Detect nested interior holes / cavities even without optional rtree installed
             polys_sorted = sorted(polygons, key=lambda p: p.area, reverse=True)
@@ -2239,23 +2247,33 @@ class InMemScene(CadScene):
             ax_name = "Z"
 
         try:
-            tm = CADExporter._to_trimesh(model)
-            section = tm.section(plane_origin=origin, plane_normal=normal)
-            if section is None:
+            import trimesh
+            leaf_meshes = CADExporter._to_trimesh_leaves(model) if hasattr(CADExporter, "_to_trimesh_leaves") else [CADExporter._to_trimesh(model)]
+            sections_2d = []
+            for sub_tm in leaf_meshes:
+                try:
+                    section = sub_tm.section(plane_origin=origin, plane_normal=normal)
+                    if section is None:
+                        continue
+                    if hasattr(section, "to_2D"):
+                        res = section.to_2D()
+                        slice_2d = res[0] if isinstance(res, tuple) else res
+                    elif hasattr(section, "to_planar"):
+                        slice_2d, _ = section.to_planar()
+                    else:
+                        slice_2d = section
+                    sections_2d.append(slice_2d)
+                except Exception:
+                    continue
+
+            if not sections_2d:
                 self.status_message = "Cannot export SVG: no cross-section at this position."
                 if dpg.does_item_exist("text_status"):
                     dpg.set_value("text_status", self.status_message)
                 return
 
-            if hasattr(section, "to_2D"):
-                res = section.to_2D()
-                slice_2d = res[0] if isinstance(res, tuple) else res
-            elif hasattr(section, "to_planar"):
-                slice_2d, _ = section.to_planar()
-            else:
-                slice_2d = section
-
-            svg_data = slice_2d.export(file_type="svg")
+            combined_2d = trimesh.path.util.concatenate(sections_2d) if len(sections_2d) > 1 else sections_2d[0]
+            svg_data = combined_2d.export(file_type="svg")
             out_filename = f"slice_{ax_name}_{pos:.2f}mm.svg"
             out_path = Path.cwd() / out_filename
             if isinstance(svg_data, str):

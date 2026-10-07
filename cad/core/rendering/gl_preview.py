@@ -535,68 +535,84 @@ class OpenGLOffscreenRenderer:
 
             n_vec, d_val = self.clip_plane
             origin = n_vec * d_val
-            tm = CADExporter._to_trimesh(model)
-            if tm is None or len(tm.vertices) == 0:
-                return
 
-            section = tm.section(plane_normal=n_vec, plane_origin=origin)
-            if section is None:
+            if hasattr(CADExporter, "_to_trimesh_leaves"):
+                leaf_meshes = CADExporter._to_trimesh_leaves(model)
+            else:
+                tm = CADExporter._to_trimesh(model)
+                leaf_meshes = [tm] if tm is not None and len(tm.vertices) > 0 else []
+
+            if not leaf_meshes:
                 return
 
             # 1. Filled cross-section cap faces (if cap enabled)
             if getattr(self, "cap_enabled", True):
-                try:
-                    res = section.to_2D()
-                    slice_2d = res[0] if isinstance(res, tuple) else res
-                    to_3d = res[1] if isinstance(res, tuple) and len(res) > 1 else None
-                    if to_3d is not None:
-                        polys = list(getattr(slice_2d, "polygons_closed", []))
-                        all_v = []
-                        all_f = []
-                        v_off = 0
-                        for p in polys:
-                            v2d, f2d = trimesh.creation.triangulate_polygon(p)
-                            if len(v2d) == 0 or len(f2d) == 0:
-                                continue
-                            v3d = trimesh.transformations.transform_points(
-                                np.column_stack([v2d, np.zeros(len(v2d), dtype=np.float32)]), to_3d
-                            )
-                            all_v.append(v3d)
-                            all_f.append(f2d + v_off)
-                            v_off += len(v3d)
+                all_v = []
+                all_f = []
+                v_off = 0
+                for sub_tm in leaf_meshes:
+                    try:
+                        section = sub_tm.section(plane_normal=n_vec, plane_origin=origin)
+                        if section is None:
+                            continue
+                        res = section.to_2D()
+                        slice_2d = res[0] if isinstance(res, tuple) else res
+                        to_3d = res[1] if isinstance(res, tuple) and len(res) > 1 else None
+                        if to_3d is not None:
+                            polys = list(getattr(slice_2d, "polygons_closed", []))
+                            for p in polys:
+                                v2d, f2d = trimesh.creation.triangulate_polygon(p)
+                                if len(v2d) == 0 or len(f2d) == 0:
+                                    continue
+                                v3d = trimesh.transformations.transform_points(
+                                    np.column_stack([v2d, np.zeros(len(v2d), dtype=np.float32)]), to_3d
+                                )
+                                all_v.append(v3d)
+                                all_f.append(f2d + v_off)
+                                v_off += len(v3d)
+                    except Exception:
+                        continue
 
-                        if all_v and all_f:
-                            cap_verts = np.vstack(all_v).astype(np.float32)
-                            cap_faces = np.vstack(all_f).astype(np.int32)
-                            cap_unrolled = cap_verts[cap_faces].reshape(-1, 3).astype(np.float32)
+                if all_v and all_f:
+                    try:
+                        cap_verts = np.vstack(all_v).astype(np.float32)
+                        cap_faces = np.vstack(all_f).astype(np.int32)
+                        cap_unrolled = cap_verts[cap_faces].reshape(-1, 3).astype(np.float32)
 
-                            glDisable(GL_CULL_FACE)
-                            glColor4f(220 / 255.0, 95 / 255.0, 35 / 255.0, 0.95)
-                            glEnableClientState(GL_VERTEX_ARRAY)
-                            glDisableClientState(GL_COLOR_ARRAY)
-                            glVertexPointer(3, GL_FLOAT, 0, cap_unrolled)
-                            glPolygonMode(GL_FRONT_AND_BACK, GL_FILL)
-                            glDrawArrays(GL_TRIANGLES, 0, len(cap_unrolled))
-                            glDisableClientState(GL_VERTEX_ARRAY)
-                except Exception:
-                    pass
+                        glDisable(GL_CULL_FACE)
+                        glColor4f(220 / 255.0, 95 / 255.0, 35 / 255.0, 0.95)
+                        glEnableClientState(GL_VERTEX_ARRAY)
+                        glDisableClientState(GL_COLOR_ARRAY)
+                        glVertexPointer(3, GL_FLOAT, 0, cap_unrolled)
+                        glPolygonMode(GL_FRONT_AND_BACK, GL_FILL)
+                        glDrawArrays(GL_TRIANGLES, 0, len(cap_unrolled))
+                        glDisableClientState(GL_VERTEX_ARRAY)
+                    except Exception:
+                        pass
 
             # 2. Crisp section contour lines along perimeter cut edges
-            try:
-                discrete_paths = getattr(section, "discrete", None)
-                if discrete_paths is not None:
+            all_line_segs = []
+            for sub_tm in leaf_meshes:
+                try:
+                    lines = trimesh.intersections.mesh_plane(sub_tm, plane_normal=n_vec, plane_origin=origin)
+                    if lines is not None and len(lines) > 0:
+                        all_line_segs.append(lines)
+                except Exception:
+                    continue
+
+            if all_line_segs:
+                try:
+                    line_pts = np.vstack(all_line_segs).reshape(-1, 3).astype(np.float32)
                     glLineWidth(2.5)
                     glColor4f(255 / 255.0, 215 / 255.0, 0 / 255.0, 1.0)
-                    for path in discrete_paths:
-                        if len(path) < 2:
-                            continue
-                        glBegin(GL_LINE_STRIP)
-                        for pt in path:
-                            glVertex3f(float(pt[0]), float(pt[1]), float(pt[2]))
-                        glEnd()
+                    glEnableClientState(GL_VERTEX_ARRAY)
+                    glDisableClientState(GL_COLOR_ARRAY)
+                    glVertexPointer(3, GL_FLOAT, 0, line_pts)
+                    glDrawArrays(GL_LINES, 0, len(line_pts))
+                    glDisableClientState(GL_VERTEX_ARRAY)
                     glLineWidth(1.0)
-            except Exception:
-                pass
+                except Exception:
+                    pass
         except Exception:
             pass
 

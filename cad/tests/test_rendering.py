@@ -712,3 +712,36 @@ def test_preview_renderer_clip_plane():
     assert renderer.clip_plane_enabled is False
     assert renderer.clip_plane is None
 
+
+def test_slicing_per_part_and_mesh_plane():
+    """Verify per-part assembly slicing and segment lines without cross-cavity jumps."""
+    from scenes.assembly_demo import AssemblyDemoScene
+    from core.io.exporter import CADExporter
+    import trimesh
+
+    scene = AssemblyDemoScene()
+    assembly = scene.construct_model()
+
+    # 1. Leaf extraction handles assemblies
+    leaves = CADExporter._to_trimesh_leaves(assembly)
+    assert len(leaves) >= 2, "Expected multiple leaf meshes from AssemblyDemoScene"
+
+    # 2. Cut along X axis at X = -8.97 (through hollow box)
+    n_vec = np.array([1.0, 0.0, 0.0])
+    origin = np.array([-8.97, 0.0, 0.0])
+
+    all_lines = []
+    for sub_tm in leaves:
+        lines = trimesh.intersections.mesh_plane(sub_tm, plane_normal=n_vec, plane_origin=origin)
+        if lines is not None and len(lines) > 0:
+            all_lines.append(lines)
+
+    assert len(all_lines) > 0
+    merged_lines = np.vstack(all_lines)
+    assert merged_lines.ndim == 3 and merged_lines.shape[1] == 2 and merged_lines.shape[2] == 3
+
+    # Segment lengths should all be reasonable local triangle cuts (no cross-box 60mm jumps)
+    seg_lengths = np.linalg.norm(merged_lines[:, 1] - merged_lines[:, 0], axis=1)
+    assert np.all(seg_lengths < 50.0), f"Found segment jumping across cavity: {np.max(seg_lengths)}"
+
+

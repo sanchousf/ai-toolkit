@@ -618,25 +618,39 @@ class PreviewRenderer:
                     from .io.exporter import CADExporter
                 except (ImportError, ValueError):
                     from core.io.exporter import CADExporter
+                import trimesh
                 n_vec, d_val = self.clip_plane
                 origin = n_vec * d_val
-                tm = CADExporter._to_trimesh(model)
-                if tm is not None and len(tm.vertices) > 0:
-                    section = tm.section(plane_normal=n_vec, plane_origin=origin)
-                    if section is not None and hasattr(section, "discrete"):
-                        for path3d in section.discrete:
-                            if len(path3d) >= 2:
-                                pts2d, _, valid_pts = self.camera.project_points(
-                                    path3d, self.width, self.height, origin_x, origin_y
-                                )
-                                if np.any(valid_pts):
-                                    dpg.draw_polyline(
-                                        pts2d.tolist(),
-                                        closed=True,
-                                        color=(255, 215, 0, 255),
-                                        thickness=2.5,
-                                        parent=tag
-                                    )
+                if hasattr(CADExporter, "_to_trimesh_leaves"):
+                    leaf_meshes = CADExporter._to_trimesh_leaves(model)
+                else:
+                    tm = CADExporter._to_trimesh(model)
+                    leaf_meshes = [tm] if tm is not None and len(tm.vertices) > 0 else []
+
+                all_lines = []
+                for sub_tm in leaf_meshes:
+                    try:
+                        lines = trimesh.intersections.mesh_plane(sub_tm, plane_normal=n_vec, plane_origin=origin)
+                        if lines is not None and len(lines) > 0:
+                            all_lines.append(lines)
+                    except Exception:
+                        continue
+
+                if all_lines:
+                    merged_lines = np.vstack(all_lines)
+                    p0 = merged_lines[:, 0, :]
+                    p1 = merged_lines[:, 1, :]
+                    pts0_2d, _, valid0 = self.camera.project_points(p0, self.width, self.height, origin_x, origin_y)
+                    pts1_2d, _, valid1 = self.camera.project_points(p1, self.width, self.height, origin_x, origin_y)
+                    valid_mask = valid0 & valid1
+                    for pt0, pt1 in zip(pts0_2d[valid_mask], pts1_2d[valid_mask]):
+                        dpg.draw_line(
+                            pt0.tolist(),
+                            pt1.tolist(),
+                            color=(255, 215, 0, 255),
+                            thickness=2.5,
+                            parent=tag
+                        )
             except Exception:
                 pass
 
