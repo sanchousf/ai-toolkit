@@ -16,6 +16,8 @@ class GeometryHealth:
     fits_bed: bool
     bed_name: str
     overhang_percentage: float
+    euler_number: Optional[int] = ...
+    genus: Optional[int] = ...
     warnings: List[str]
 
 @dataclass

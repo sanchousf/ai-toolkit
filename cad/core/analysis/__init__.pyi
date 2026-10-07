@@ -8,6 +8,10 @@ from .printability import (
     analyze_printability as analyze_printability,
     find_optimal_print_orientation as find_optimal_print_orientation,
 )
+from .topology import (
+    TopologyReport as TopologyReport,
+    analyze_topology as analyze_topology,
+)
 
 __all__: Sequence[str]
 

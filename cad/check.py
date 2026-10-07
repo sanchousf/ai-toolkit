@@ -82,6 +82,8 @@ class GeometryHealth:
     fits_bed: bool
     bed_name: str
     overhang_percentage: float
+    euler_number: Optional[int] = None
+    genus: Optional[int] = None
     warnings: List[str] = field(default_factory=list)
 
 
@@ -310,6 +312,8 @@ def validate_scene(
                         fits_bed=report.fits_bed,
                         bed_name=report.bed_spec.name,
                         overhang_percentage=round(report.overhang_percentage, 1),
+                        euler_number=getattr(report, "euler_number", None),
+                        genus=max(0, int((2 - report.euler_number) // 2)) if hasattr(report, "euler_number") else None,
                         warnings=report.warnings,
                     )
             except Exception as e:

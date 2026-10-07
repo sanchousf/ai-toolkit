@@ -691,6 +691,24 @@ def test_preview_renderer_full_coverage():
         mock_dpg.set_value.side_effect = None
 
 
-# ==============================================================================
-# 8. core.bridge.bridge
-# ==============================================================================
+def test_preview_renderer_clip_plane():
+    """Verify dynamic cross-section clipping plane on PreviewRenderer."""
+    from core.rendering.preview import PreviewRenderer
+    renderer = PreviewRenderer(width=100, height=100)
+    assert renderer.clip_plane is None
+    assert renderer.clip_plane_enabled is False
+
+    renderer.set_clip_plane("z", 5.0, flip=False)
+    assert renderer.clip_plane_enabled is True
+    assert np.allclose(renderer.clip_plane[0], [0.0, 0.0, 1.0])
+    assert renderer.clip_plane[1] == 5.0
+
+    # Render a cube with clipping plane active without error
+    cube = BoxModel(20.0, 20.0, 20.0)
+    renderer.render_mesh(cube)
+    assert renderer.clip_plane_enabled is True
+
+    renderer.clear_clip_plane()
+    assert renderer.clip_plane_enabled is False
+    assert renderer.clip_plane is None
+

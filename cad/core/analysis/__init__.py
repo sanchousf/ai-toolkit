@@ -11,6 +11,10 @@ from .printability import (
     analyze_printability,
     find_optimal_print_orientation,
 )
+from .topology import (
+    TopologyReport,
+    analyze_topology,
+)
 
 __all__ = [
     "PrinterBedSpec",
@@ -18,5 +22,7 @@ __all__ = [
     "PrintabilityReport",
     "analyze_printability",
     "find_optimal_print_orientation",
+    "TopologyReport",
+    "analyze_topology",
 ]
 

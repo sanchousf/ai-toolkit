@@ -169,6 +169,10 @@ class PreviewRenderer:
         self._cached_normals: Optional[np.ndarray] = None
         self._cached_colors: Optional[np.ndarray] = None
 
+        # Section / Clipping Plane settings
+        self.clip_plane: Optional[Tuple[np.ndarray, float]] = None
+        self.clip_plane_enabled: bool = False
+
         # Hardware acceleration (OpenGL Z-Buffer) settings
         if use_opengl is not None:
             self.use_opengl: bool = bool(use_opengl and HAS_OPENGL)
@@ -249,6 +253,40 @@ class PreviewRenderer:
             self._ensure_texture()
         else:
             self.use_opengl = False
+        self.mark_dirty(reload_geometry=True)
+
+    def set_clip_plane(self, axis: str = "Z", offset: float = 0.0, flip: bool = False, enabled: bool = True) -> None:
+        """
+        Set dynamic clipping / cross-section plane for inspecting internal walls and cavities.
+        """
+        ax = str(axis).upper().strip()
+        if "X" in ax:
+            normal = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+        elif "Y" in ax:
+            normal = np.array([0.0, 1.0, 0.0], dtype=np.float32)
+        else:
+            normal = np.array([0.0, 0.0, 1.0], dtype=np.float32)
+        if flip:
+            normal = -normal
+            offset = -offset
+        self.clip_plane = (normal, float(offset))
+        self.clip_plane_enabled = bool(enabled)
+        if getattr(self, "gl_renderer", None) is not None and hasattr(self.gl_renderer, "set_clip_plane"):
+            try:
+                self.gl_renderer.set_clip_plane(axis=axis, offset=offset, flip=flip, enabled=enabled)
+            except Exception:
+                pass
+        self.mark_dirty(reload_geometry=True)
+
+    def clear_clip_plane(self) -> None:
+        """Clear dynamic cross-section clipping plane."""
+        self.clip_plane = None
+        self.clip_plane_enabled = False
+        if getattr(self, "gl_renderer", None) is not None and hasattr(self.gl_renderer, "clear_clip_plane"):
+            try:
+                self.gl_renderer.clear_clip_plane()
+            except Exception:
+                pass
         self.mark_dirty(reload_geometry=True)
 
     def _ensure_texture(self) -> None:
@@ -457,7 +495,7 @@ class PreviewRenderer:
                     parent=self.drawlist_tag
                 )
 
-    def render_mesh(self, model: Optional[MeshObject], origin_x: float, origin_y: float) -> None:
+    def render_mesh(self, model: Optional[MeshObject], origin_x: float = 0.0, origin_y: float = 0.0) -> None:
         """
         CPU fallback: Render 3D mesh with vectorized projection, 2D backface culling, and Painter's algorithm.
         """
@@ -507,6 +545,12 @@ class PreviewRenderer:
             vis_mask = valid_tri & (cross2d < 0)
         else:
             vis_mask = valid_tri
+
+        if getattr(self, "clip_plane_enabled", False) and getattr(self, "clip_plane", None) is not None:
+            n_vec, d_val = self.clip_plane
+            fc = (verts[faces[:, 0]] + verts[faces[:, 1]] + verts[faces[:, 2]]) / 3.0
+            clip_mask = np.dot(fc, n_vec) <= d_val
+            vis_mask = vis_mask & clip_mask
 
         vis_indices = np.where(vis_mask)[0]
         if len(vis_indices) == 0:

@@ -42,6 +42,11 @@ This skill teaches agents how to design 3D parts, write parametric scenes, perfo
 | **3D Modeling Operations** | `ExtrusionModel`, `RevolveModel`, `SweepModel`, `LoftModel` | `cad.scene` or `cad.core.modeling.operations` |
 | **Solid Modifiers & Patterns** | `linear_pattern`, `circular_pattern`, `mirror_object`, `align_objects` | `cad.scene` or `cad.core.modeling.modifiers` |
 | **Exact Manifold Booleans** | `obj.union(other)`, `obj.difference(other)`, `obj.intersection(other)` | `MeshObject` (via `manifold3d`) |
+| **Fuzzy / Penetrating Union** | `obj.fuse(other, overlap=0.5)`, `fuzzy_union()`, `obj.remove_slivers()` | `MeshObject` / `cad.core.modeling` |
+| **Cavity Fill & Solidification** | `obj.extract_cavity()`, `obj.fill_cavity()`, `cad-bridge fill-cavity` | `MeshObject` / `cad.core.modeling` |
+| **Topology & Defect Diagnostics** | `obj.inspect_topology()`, `analyze_topology()`, `cad-bridge topology` | `cad.core.analysis.topology` |
+| **Geometry Memoization & Caching**| `@memoize_geometry()`, `self.memoize()`, `GeometryCache` | `cad.scene.cache` |
+| **Cross-Section Clipping Plane** | `cad-bridge section [axis] [offset]`, `set_clip_plane()` | `cad.core.bridge` / `cad.core.rendering` |
 | **Assemblies & Constraints** | `CADAssembly`, `CADPart`, mate constraints | `cad.scene` or `cad.core.modeling.assembly` |
 | **Procedural SDF Meshing** | `SDFModel`, `SDFGroup`, `SDFOps`, `SDFMesher` | `cad.scene` or `cad.core.sdf` |
 | **In-Memory Scene Evaluation** | `load_scene_from_code(code, name)` | `cad.scene` or `cad.scene.loader` |

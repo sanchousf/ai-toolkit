@@ -6,6 +6,7 @@ from anywhere on disk, and public CAD modeling primitives for scene authors.
 
 from .base import BaseScene, CadScene, EmptyScene, ErrorScene, ModelWrapperScene
 from .mock_ui import MockDearPyGui, UIControlRecord, headless_ui
+from .cache import GeometryCache, memoize_geometry
 from .loader import (
     SceneEntry,
     SceneLoader,

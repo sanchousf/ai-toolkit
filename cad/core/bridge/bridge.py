@@ -134,6 +134,23 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 self._send_json_response(200, report.to_dict())
             else:
                 self._send_json_response(404, {"error": "No model active"})
+        elif path in ("/analysis/topology", "/diagnostics/topology", "/topology"):
+            target_obj_name = query.get("target", [None])[0] or query.get("name", [None])[0]
+            model = None
+            if target_obj_name:
+                model = bridge._find_object_by_name(bridge.get_active_model(), target_obj_name)
+            if model is None:
+                model = bridge.get_active_model()
+            if model is not None:
+                try:
+                    from ..analysis.topology import analyze_topology
+                except (ImportError, ValueError):
+                    from core.analysis.topology import analyze_topology
+                min_deb = float(query.get("min_debris", [1.0])[0])
+                report = analyze_topology(model, min_debris_volume=min_deb)
+                self._send_json_response(200, report.to_dict())
+            else:
+                self._send_json_response(404, {"error": "No model active"})
         elif path in ("/assembly/status", "/assembly"):
             snapshot = bridge.get_snapshot()
             self._send_json_response(200, snapshot.get("assembly", {}))
@@ -376,6 +393,51 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             bed = post_data.get("bed_spec", "bambu")
             bridge.queue_action({"type": "auto_orient", "bed_spec": bed})
             self._send_json_response(200, {"status": "queued", "action": "auto_orient", "bed_spec": bed})
+        elif path in ("/section", "/clip", "/section_plane", "/clipping_plane"):
+            action_val = str(post_data.get("action", "")).lower()
+            if action_val in ("clear", "reset") or post_data.get("clear"):
+                bridge.queue_action({"type": "set_section_plane", "enabled": False})
+                self._send_json_response(200, {"status": "queued", "action": "clear_section_plane"})
+            else:
+                axis = str(post_data.get("axis", "Z"))
+                offset = float(post_data.get("offset", 0.0))
+                flip = bool(post_data.get("flip", False))
+                enabled = bool(post_data.get("enabled", True))
+                bridge.queue_action({
+                    "type": "set_section_plane",
+                    "axis": axis,
+                    "offset": offset,
+                    "flip": flip,
+                    "enabled": enabled,
+                })
+                self._send_json_response(200, {
+                    "status": "queued",
+                    "action": "set_section_plane",
+                    "axis": axis,
+                    "offset": offset,
+                    "flip": flip,
+                    "enabled": enabled,
+                })
+        elif path in ("/model/fill_cavity", "/fill_cavity", "/cavity/fill", "/cavity"):
+            target_name = post_data.get("target") or post_data.get("name")
+            close_holes = bool(post_data.get("close_internal_holes", True))
+            overlap = float(post_data.get("buffer_overlap", 0.5))
+            plug_only = bool(post_data.get("plug_only", False))
+            bridge.queue_action({
+                "type": "fill_cavity",
+                "target": target_name,
+                "close_internal_holes": close_holes,
+                "buffer_overlap": overlap,
+                "plug_only": plug_only,
+            })
+            self._send_json_response(200, {
+                "status": "queued",
+                "action": "fill_cavity",
+                "target": target_name,
+                "close_internal_holes": close_holes,
+                "buffer_overlap": overlap,
+                "plug_only": plug_only,
+            })
         elif path in ("/export", "/export_cad"):
             file_path = post_data.get("file_path")
             fmt = post_data.get("format") or (Path(file_path).suffix.lstrip(".") if file_path and file_path not in ("-", "memory") else "stl")
@@ -1294,6 +1356,43 @@ class CollabBridge:
                             self.app.rebuild_scene_objects_tree(new_model)
                         print(f"[CollabBridge] Auto-oriented model. Overhang area: {report.overhang_area_mm2:.1f} mm²")
 
+                elif atype == "set_section_plane":
+                    enabled = bool(action.get("enabled", True))
+                    axis = action.get("axis", "Z")
+                    offset = float(action.get("offset", 0.0))
+                    flip = bool(action.get("flip", False))
+                    if hasattr(self.app, "renderer"):
+                        if enabled:
+                            self.app.renderer.set_clip_plane(axis=axis, offset=offset, flip=flip, enabled=True)
+                            print(f"[CollabBridge] Section plane enabled on axis {axis} at offset {offset:.2f} mm")
+                        else:
+                            self.app.renderer.clear_clip_plane()
+                            print("[CollabBridge] Section plane cleared")
+
+                elif atype == "fill_cavity":
+                    target = action.get("target")
+                    close_holes = bool(action.get("close_internal_holes", True))
+                    overlap = float(action.get("buffer_overlap", 0.5))
+                    plug_only = bool(action.get("plug_only", False))
+                    model = self.app.active_scene.get_model() if self.app and self.app.active_scene else None
+                    target_obj = self._find_object_by_name(model, target) if target else model
+                    if target_obj is not None:
+                        try:
+                            from ..modeling.features import extract_cavity, fill_cavity
+                        except (ImportError, ValueError):
+                            from core.modeling.features import extract_cavity, fill_cavity
+                        if plug_only:
+                            result_part = extract_cavity(target_obj, close_internal_holes=close_holes, buffer_overlap=overlap)
+                        else:
+                            result_part = fill_cavity(target_obj, close_internal_holes=close_holes, buffer_overlap=overlap)
+                        if self.app and self.app.active_scene:
+                            self.app.active_scene.model = result_part
+                        if hasattr(self.app, "renderer"):
+                            self.app.renderer.mark_dirty(reload_geometry=True)
+                        if hasattr(self.app, "rebuild_scene_objects_tree"):
+                            self.app.rebuild_scene_objects_tree(result_part)
+                        print(f"[CollabBridge] Cavity operation completed: '{result_part.name}'")
+
                 elif atype == "export_cad":
                     fpath = action.get("file_path", "export.stl")
                     fmt = action.get("format")
@@ -1443,8 +1542,11 @@ commands:
   sweep [idx] [radius]      Sweep 3D stroke into a solid tube CADPart
   polyline [idx] [thick]    Convert stroke into a PolylineModel
 
-  # Analysis & Export
+  # Analysis & Operations
   print-check [bed]         Run 3D printability analysis on current scene model
+  topology [target]         Deep topology & defect diagnostics (Euler, genus, shells, debris)
+  section [axis] [offset]   Interactive clipping / cross-section plane (e.g. 'section Z 12.0' or 'section clear')
+  fill-cavity [target]      Automatically extract underside cavity and solidify hollow model
   auto-orient [bed]         Find optimal print orientation to minimize overhangs
   export <path> [fmt]       Export current scene model to STL, OBJ, GLB, etc.
 
@@ -1479,6 +1581,7 @@ examples:
             "reload", "camera", "drawings", "clear-drawings", "color", "get", "inspect",
             "tool", "measure", "translate", "rotate", "scale", "sweep", "polyline",
             "explode", "print-check", "auto-orient", "export",
+            "topology", "inspect-topology", "section", "clip", "fill-cavity", "cavity",
             "schema", "tree", "last-error", "diagnostics", "validate",
             "code", "get-code", "push-code", "load-code",
             "new-scene", "create-scene"
@@ -1489,6 +1592,10 @@ examples:
     parser.add_argument("value", nargs="?", default=None, help="Secondary parameter (e.g. delta [x,y,z], factor, or radius)")
     parser.add_argument("--json", action="store_true", help="Output raw JSON response")
     parser.add_argument("--ascii", "--ascii-stl", dest="ascii_stl", action="store_true", help="Export STL in ASCII format")
+    parser.add_argument("--flip", action="store_true", help="Invert section clipping plane normal")
+    parser.add_argument("--clear", action="store_true", help="Clear section clipping plane")
+    parser.add_argument("--close-holes", action="store_true", default=True, help="Close internal hub holes when filling cavity")
+    parser.add_argument("--plug-only", action="store_true", help="Return cavity plug only rather than solid merge")
     parser.add_argument("-p", "--port", type=int, default=None, help=f"Bridge HTTP port (default: from config or {DEFAULT_PORT})")
     parser.add_argument("--config-dir", type=str, default=None, help="Directory containing CAD workspace configuration")
     parser.add_argument("--config", type=str, default=None, help="Path to CAD configuration file (.cadrc, .json, .toml)")
@@ -1726,6 +1833,46 @@ examples:
         elif args.command == "auto-orient":
             bed = args.target or "bambu"
             res = send_command("analysis/auto_orient", {"bed_spec": bed}, port=args.port)
+            print(f"Result: {res}")
+        elif args.command in ("topology", "inspect-topology"):
+            target_str = f"?target={urllib.parse.quote(args.target)}" if args.target else ""
+            url = f"http://127.0.0.1:{args.port}/analysis/topology{target_str}"
+            req = urllib.request.Request(url, headers={"User-Agent": "CollabBridgeClient/1.0"})
+            with urllib.request.urlopen(req, timeout=10.0) as resp:
+                res = json.loads(resp.read().decode("utf-8"))
+            if getattr(args, "json", False):
+                print(json.dumps(res, indent=2))
+            else:
+                summary_str = res.get("summary")
+                if summary_str:
+                    print("\n" + summary_str + "\n")
+                else:
+                    try:
+                        from ..analysis.topology import TopologyReport
+                    except (ImportError, ValueError):
+                        from core.analysis.topology import TopologyReport
+                    rep_fields = {k: v for k, v in res.items() if k in getattr(TopologyReport, "__dataclass_fields__", {})}
+                    rep = TopologyReport(**rep_fields)
+                    print("\n" + rep.summary_text() + "\n")
+        elif args.command in ("section", "clip"):
+            if args.target in ("clear", "reset") or getattr(args, "clear", False):
+                res = send_command("section", {"action": "clear"}, port=args.port)
+                print(f"Result: {res}")
+            else:
+                axis = args.target or "Z"
+                offset = float(args.value) if args.value is not None else 0.0
+                flip = bool(getattr(args, "flip", False))
+                res = send_command("section", {"axis": axis, "offset": offset, "flip": flip, "enabled": True}, port=args.port)
+                print(f"Result: {res}")
+        elif args.command in ("fill-cavity", "cavity"):
+            target_obj = args.target if args.target not in ("--plug-only", "--close-holes") else None
+            plug_only = bool(getattr(args, "plug_only", False))
+            close_holes = bool(getattr(args, "close_holes", True))
+            res = send_command("fill_cavity", {
+                "target": target_obj,
+                "plug_only": plug_only,
+                "close_internal_holes": close_holes,
+            }, port=args.port)
             print(f"Result: {res}")
         elif args.command == "export":
             if not args.target:

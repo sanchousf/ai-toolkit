@@ -46,6 +46,10 @@ from core.modeling.features import (
     CutFeature,
     AddFeature,
     FeatureTree,
+    remove_floating_slivers,
+    fuzzy_union,
+    extract_cavity,
+    fill_cavity,
 )
 from core.modeling.modifiers import (
     linear_pattern,
@@ -1066,5 +1070,79 @@ def test_features_full_coverage():
 
 
 # ==============================================================================
-# 4. core.modeling.remesh
+# 4. Advanced Features: Floating Slivers Cleanup, Fuzzy Union & Cavity Fill
 # ==============================================================================
+
+def test_remove_floating_slivers():
+    """Verify floating debris cleanup separates and discards tiny sub-volumes."""
+    main_box = BoxModel(20.0, 20.0, 20.0)
+    # Create tiny disconnected sliver box
+    tiny_box = BoxModel(0.5, 0.5, 0.5)
+    tiny_box.translate(50.0, 50.0, 50.0)
+
+    # Disjoint union into a single multi-shell mesh
+    merged = MeshObject(
+        vertices=np.vstack([main_box.vertices, tiny_box.vertices]),
+        faces=np.vstack([main_box.faces, tiny_box.faces + len(main_box.vertices)]),
+    )
+
+    # Remove slivers with volume ratio threshold
+    cleaned = remove_floating_slivers(merged, min_volume_ratio=0.01)
+    # Cleaned volume should be close to 20^3 = 8000
+    assert abs(cleaned.to_manifold().volume() - 8000.0) < 1.0
+
+    # Also test method on MeshObject
+    cleaned_via_obj = merged.remove_slivers(min_volume_ratio=0.01)
+    assert abs(cleaned_via_obj.to_manifold().volume() - 8000.0) < 1.0
+
+
+def test_fuzzy_union():
+    """Verify fuzzy_union robustly merges coincident/kissing bodies."""
+    box1 = BoxModel(10.0, 10.0, 10.0, origin_mode="center")
+    box2 = BoxModel(10.0, 10.0, 10.0, origin_mode="center")
+    box2.translate(10.0, 0.0, 0.0)  # Sharing exactly one face at x=5/-5
+
+    # Standard fuzzy union with small overlap tolerance
+    fused = fuzzy_union(box1, box2, tolerance=0.05)
+    assert fused is not None
+    assert fused.is_watertight is True
+
+    # Volume should be approximately 2 * 1000 = 2000
+    vol = fused.to_manifold().volume()
+    assert abs(vol - 2000.0) < 10.0
+
+    # Test obj.fuse() convenience method
+    fused_via_obj = box1.fuse(box2, tolerance=0.05)
+    assert abs(fused_via_obj.to_manifold().volume() - 2000.0) < 10.0
+
+
+def test_extract_and_fill_cavity():
+    """Verify extracting an internal cavity and filling it back solid."""
+    # Outer box: 20x20x20 grounded at z=0 (height=20)
+    outer = BoxModel(20.0, 20.0, 20.0, origin_mode="ground")
+    # Inner pocket: 10x10x15 intersecting the bottom bed at z=0
+    cutter = BoxModel(10.0, 10.0, 15.0, origin_mode="ground")
+    cutter.translate(0.0, 0.0, -1.0)  # Cut open at bottom contact face
+
+    pocket_mesh = outer.difference(cutter)
+    assert pocket_mesh.to_manifold().volume() < 8000.0
+
+    # Extract cavity plug (opening is at bottom z=0, direction=(0, 0, -1))
+    plug = extract_cavity(pocket_mesh, direction=(0.0, 0.0, -1.0), close_internal_holes=True)
+    assert plug is not None
+    assert plug.to_manifold().volume() > 0
+
+    # Fill cavity back to solid block
+    filled = fill_cavity(pocket_mesh, direction=(0.0, 0.0, -1.0), close_internal_holes=True)
+    assert filled is not None
+    filled_vol = filled.to_manifold().volume()
+    # Filling the pocket should restore the volume close to the full 8000mm^3 bounding block
+    assert filled_vol > pocket_mesh.to_manifold().volume()
+    assert abs(filled_vol - 8000.0) < 100.0
+
+    # Also test convenience methods on MeshObject
+    plug_via_obj = pocket_mesh.extract_cavity(direction=(0.0, 0.0, -1.0), close_internal_holes=True)
+    assert plug_via_obj.to_manifold().volume() > 0
+    filled_via_obj = pocket_mesh.fill_cavity(direction=(0.0, 0.0, -1.0), close_internal_holes=True)
+    assert abs(filled_via_obj.to_manifold().volume() - 8000.0) < 100.0
+

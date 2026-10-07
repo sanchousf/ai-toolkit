@@ -181,6 +181,32 @@ class OpenGLOffscreenRenderer:
         self._vertex_count: int = 0
         self._pixel_buffer: Optional[np.ndarray] = np.empty((self.height, self.width, 4), dtype=np.float32)
 
+        # Section / Clipping Plane settings
+        self.clip_plane: Optional[Tuple[np.ndarray, float]] = None
+        self.clip_plane_enabled: bool = False
+
+    def set_clip_plane(self, axis: str = "Z", offset: float = 0.0, flip: bool = False, enabled: bool = True) -> None:
+        """Set dynamic clipping / cross-section plane."""
+        ax = str(axis).upper().strip()
+        if "X" in ax:
+            normal = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+        elif "Y" in ax:
+            normal = np.array([0.0, 1.0, 0.0], dtype=np.float32)
+        else:
+            normal = np.array([0.0, 0.0, 1.0], dtype=np.float32)
+        if flip:
+            normal = -normal
+            offset = -offset
+        self.clip_plane = (normal, float(offset))
+        self.clip_plane_enabled = bool(enabled)
+        self.invalidate_geometry()
+
+    def clear_clip_plane(self) -> None:
+        """Clear dynamic cross-section clipping plane."""
+        self.clip_plane = None
+        self.clip_plane_enabled = False
+        self.invalidate_geometry()
+
     def _init_gl(self) -> None:
         """Initialize GLFW dummy context and create offscreen Framebuffer Object (FBO)."""
         if not glfw.init():
@@ -323,6 +349,25 @@ class OpenGLOffscreenRenderer:
             return
 
         self._cached_model_ref = model
+
+        # Filter faces by clipping plane if active
+        if getattr(self, "clip_plane_enabled", False) and getattr(self, "clip_plane", None) is not None:
+            n_vec, d_val = self.clip_plane
+            fc = (verts[faces[:, 0]] + verts[faces[:, 1]] + verts[faces[:, 2]]) / 3.0
+            keep_f = np.dot(fc, n_vec) <= d_val
+            faces = faces[keep_f]
+            if normals is not None and len(normals) == len(keep_f):
+                normals = normals[keep_f]
+            if face_colors is not None and len(face_colors) == len(keep_f):
+                face_colors = face_colors[keep_f]
+
+        if len(faces) == 0:
+            self._unrolled_verts = np.empty((0, 3), dtype=np.float32)
+            self._vertex_count = 0
+            self._fill_colors = np.empty((0, 4), dtype=np.float32)
+            self._wire_colors = np.empty((0, 4), dtype=np.float32)
+            self._pure_wire_colors = np.empty((0, 4), dtype=np.float32)
+            return
 
         # 1. Unroll vertices into contiguous (M * 3, 3) triangles
         unrolled = verts[faces].reshape(-1, 3).astype(np.float32)

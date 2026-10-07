@@ -230,6 +230,342 @@ def mesh_boolean(
     return part
 
 
+def remove_floating_slivers(
+    model: MeshObject,
+    min_volume: float = 1.0,
+    min_ratio: float = 0.001,
+    min_volume_ratio: Optional[float] = None,
+    name: Optional[str] = None,
+) -> CADPart:
+    """
+    Decompose model into connected 3D bodies and remove detached floating slivers,
+    small numerical boolean debris, and stray fragments.
+
+    Args:
+        model: Input mesh object or CAD part.
+        min_volume: Minimum solid volume (mm³) to keep.
+        min_ratio: Minimum ratio relative to largest component volume (defaults to 0.1%).
+        min_volume_ratio: Alias for min_ratio.
+        name: Optional name for cleaned output part.
+
+    Returns:
+        Watertight CADPart containing only primary functional solid bodies.
+    """
+    if min_volume_ratio is not None:
+        min_ratio = min_volume_ratio
+    mani = to_manifold(model)
+    if mani.is_empty():
+        return CADPart(name=name or f"{getattr(model, 'name', 'Model')}_Clean", vertices=np.empty((0, 3)), faces=np.empty((0, 3)))
+
+    parts = mani.decompose()
+    if len(parts) <= 1:
+        clean_mani = mani
+    else:
+        vols = [float(abs(p.volume())) for p in parts]
+        max_v = max(vols) if vols else 0.0
+        threshold = max(min_volume, max_v * min_ratio)
+        kept = [p for i, p in enumerate(parts) if vols[i] >= threshold]
+        if not kept:
+            # Fallback to largest body
+            kept = [parts[int(np.argmax(vols))]]
+        if len(kept) == 1:
+            clean_mani = kept[0]
+        else:
+            try:
+                clean_mani = manifold3d.Manifold.batch_boolean(kept, manifold3d.OpType.Add)
+            except Exception:
+                res = kept[0]
+                for k in kept[1:]:
+                    res = res + k
+                clean_mani = res
+
+    mesh = clean_mani.to_mesh()
+    return CADPart(
+        name=name or f"{getattr(model, 'name', 'Model')}_Cleaned",
+        vertices=np.asarray(mesh.vert_properties[:, :3], dtype=np.float32),
+        faces=np.asarray(mesh.tri_verts, dtype=np.int32),
+        color=getattr(model, "color", (64, 150, 240, 255)),
+        material=getattr(model, "material", "Generic"),
+    )
+
+
+def fuzzy_union(
+    a: MeshObject,
+    b: MeshObject,
+    overlap: float = 0.5,
+    tolerance: Optional[float] = None,
+    name: Optional[str] = None,
+) -> CADPart:
+    """
+    Penetrating CSG Boolean Union that resolves zero-tolerance coincident boundary seams
+    and eliminates internal coplanar face artifacts.
+
+    Args:
+        a: Base target solid object.
+        b: Tool / mating solid object.
+        overlap: Small penetration buffer / overlap expansion in mm to eliminate zero-tolerance seams.
+        tolerance: Alias for overlap.
+        name: Name for merged CADPart.
+
+    Returns:
+        Watertight CADPart with internal seam walls dissolved and slivers filtered.
+    """
+    if tolerance is not None:
+        overlap = tolerance
+    mani_a = to_manifold(a)
+    mani_b = to_manifold(b)
+
+    # If overlap requested, apply slight outward expansion to tool body to ensure penetrating intersection
+    if overlap > 0.001 and not mani_b.is_empty():
+        b_bbox = mani_b.bounding_box()
+        b_size = np.array([b_bbox[3] - b_bbox[0], b_bbox[4] - b_bbox[1], b_bbox[5] - b_bbox[2]], dtype=np.float32)
+        b_center = np.array([(b_bbox[0] + b_bbox[3]) * 0.5, (b_bbox[1] + b_bbox[4]) * 0.5, (b_bbox[2] + b_bbox[5]) * 0.5], dtype=np.float32)
+        safe_size = np.maximum(b_size, 1.0)
+        scale_fac = 1.0 + (overlap / safe_size)
+        
+        # Translate to origin, scale slightly along XY, translate back
+        expanded_b = mani_b.translate(-b_center).scale([float(scale_fac[0]), float(scale_fac[1]), 1.0]).translate(b_center)
+        unified = mani_a + expanded_b
+    else:
+        unified = mani_a + mani_b
+
+    # Filter any numerical slivers created during boolean union
+    parts = [p for p in unified.decompose() if p.volume() > 1.0]
+    if len(parts) == 1:
+        clean_mani = parts[0]
+    elif len(parts) > 1:
+        vols = [p.volume() for p in parts]
+        max_v = max(vols)
+        kept = [p for p in parts if p.volume() >= max(1.0, max_v * 0.001)]
+        try:
+            clean_mani = manifold3d.Manifold.batch_boolean(kept, manifold3d.OpType.Add)
+        except Exception:
+            clean_mani = kept[0]
+            for extra in kept[1:]:
+                clean_mani = clean_mani + extra
+    else:
+        clean_mani = unified
+
+    mesh = clean_mani.to_mesh()
+    return CADPart(
+        name=name or f"{a.name}_Fused_{b.name}",
+        vertices=np.asarray(mesh.vert_properties[:, :3], dtype=np.float32),
+        faces=np.asarray(mesh.tri_verts, dtype=np.int32),
+        color=getattr(a, "color", (64, 150, 240, 255)),
+        material=getattr(a, "material", "Generic"),
+    )
+
+
+def extract_cavity(
+    model: MeshObject,
+    direction: Tuple[float, float, float] = (0.0, 0.0, -1.0),
+    height: Optional[float] = None,
+    close_internal_holes: bool = True,
+    buffer_overlap: float = 0.5,
+    min_sliver_volume: float = 1.0,
+    name: Optional[str] = None,
+) -> CADPart:
+    """
+    Automatically extract the underside void cavity / hollow pocket of a 3D model into a solid plug.
+    Solves the hollow-shell 3D printing prep problem in a single high-level CAD operation.
+
+    Args:
+        model: Input hollow model (MeshObject, CADPart, or STL mesh).
+        direction: Normal pointing out from the cavity opening (default: (0, 0, -1) for bed-level base).
+        height: Depth of extrusion bounding prism (defaults to part height along direction).
+        close_internal_holes: If True, closes central hub / internal openings down to the contact bed plane.
+        buffer_overlap: Small expansion buffer (mm) to eliminate coincident surface artifacts.
+        min_sliver_volume: Minimum volume threshold (mm³) to filter floating numerical slivers.
+        name: Name for the resulting plug CADPart.
+
+    Returns:
+        Watertight CADPart representing the cavity plug.
+    """
+    import shapely.geometry as sg
+    from shapely.ops import unary_union
+
+    verts = np.asarray(model.get_vertices(), dtype=np.float32)
+    faces = np.asarray(model.get_faces(), dtype=np.int32)
+    if len(verts) == 0 or len(faces) == 0:
+        raise ValueError("Cannot extract cavity from empty model.")
+
+    m_model = to_manifold(model)
+
+    # 1. Coordinate alignment: if direction is not -Z, align direction to [0, 0, -1]
+    d = np.asarray(direction, dtype=np.float32)
+    d = d / np.linalg.norm(d)
+    is_bottom_z = np.allclose(d, [0.0, 0.0, -1.0], atol=1e-3)
+
+    if not is_bottom_z:
+        target_d = np.array([0.0, 0.0, -1.0], dtype=np.float32)
+        v_cross = np.cross(d, target_d)
+        v_dot = np.dot(d, target_d)
+        if np.linalg.norm(v_cross) < 1e-5:
+            R = -np.eye(3, dtype=np.float32) if v_dot < 0 else np.eye(3, dtype=np.float32)
+        else:
+            v_skew = np.array([
+                [0, -v_cross[2], v_cross[1]],
+                [v_cross[2], 0, -v_cross[0]],
+                [-v_cross[1], v_cross[0], 0],
+            ], dtype=np.float32)
+            R = np.eye(3, dtype=np.float32) + v_skew + (v_skew @ v_skew) / (1.0 + v_dot)
+        aligned_verts = verts @ R.T
+    else:
+        R = None
+        aligned_verts = verts
+
+    z_min = float(np.min(aligned_verts[:, 2]))
+    z_max = float(np.max(aligned_verts[:, 2]))
+    part_h = z_max - z_min
+    extrude_h = float(height) if height is not None else float(part_h)
+
+    # 2. Extract contact footprint at base contact plane
+    bed_thresh = z_min + max(0.02, part_h * 0.005)
+    flat_faces = faces[np.all(aligned_verts[faces, 2] <= bed_thresh, axis=1)]
+    if len(flat_faces) == 0:
+        flat_faces = faces[np.any(aligned_verts[faces, 2] <= bed_thresh + 0.1, axis=1)]
+
+    poly_list = []
+    for face in flat_faces:
+        pts2d = aligned_verts[face, :2]
+        p = sg.Polygon(pts2d)
+        if p.is_valid and p.area > 1e-4:
+            poly_list.append(p)
+
+    if not poly_list:
+        from scipy.spatial import ConvexHull
+        bottom_pts = aligned_verts[aligned_verts[:, 2] <= bed_thresh + 0.5, :2]
+        if len(bottom_pts) >= 3:
+            hull = ConvexHull(bottom_pts)
+            union_poly = sg.Polygon(bottom_pts[hull.vertices])
+        else:
+            raise ValueError("Could not find bottom contact footprint to isolate cavity.")
+    else:
+        union_poly = unary_union(poly_list)
+
+    # 3. Determine outer perimeter and cavity gap
+    if union_poly.geom_type == "Polygon":
+        outer_poly = sg.Polygon(union_poly.exterior)
+    elif hasattr(union_poly, "geoms"):
+        geoms = sorted(list(union_poly.geoms), key=lambda p: sg.Polygon(p.exterior).area, reverse=True)
+        outer_poly = sg.Polygon(geoms[0].exterior)
+    else:
+        outer_poly = sg.Polygon(union_poly.convex_hull.exterior)
+
+    if close_internal_holes:
+        gap_poly = outer_poly
+    else:
+        gap_poly = outer_poly.difference(union_poly)
+
+    # 4. Convert 2D Shapely geometry to Manifold CrossSection
+    polys = [gap_poly] if gap_poly.geom_type == "Polygon" else list(gap_poly.geoms)
+    cs_list = []
+    for p in polys:
+        if p.area < 1e-4:
+            continue
+        ext = list(p.exterior.coords)
+        if not p.exterior.is_ccw:
+            ext = ext[::-1]
+        rings = [ext]
+        for hole in p.interiors:
+            h = list(hole.coords)
+            if sg.Polygon(h).exterior.is_ccw:
+                h = h[::-1]
+            rings.append(h)
+        cs_list.append(manifold3d.CrossSection(rings))
+
+    if not cs_list:
+        raise ValueError("Failed to construct 2D CrossSection from cavity gap.")
+
+    cs_gap = cs_list[0]
+    for p in cs_list[1:]:
+        cs_gap = cs_gap + p
+
+    # 5. Extrude bounding column and isolate bed-level void
+    column = manifold3d.Manifold.extrude(cs_gap, extrude_h)
+    if z_min != 0.0:
+        column = column.translate([0.0, 0.0, z_min])
+
+    # If coordinates were rotated, align column back to world space before boolean
+    if R is not None:
+        mesh_c = column.to_mesh()
+        c_verts = np.asarray(mesh_c.vert_properties[:, :3], dtype=np.float32) @ R
+        column = manifold3d.Manifold(manifold3d.Mesh(vert_properties=c_verts, tri_verts=mesh_c.tri_verts))
+
+    void = column - m_model
+    parts = void.decompose()
+
+    # Isolate component touching the contact plane
+    touching = [p for p in parts if p.bounding_box()[2] <= z_min + 0.1]
+    if touching:
+        cavity_plug = touching[0]
+        for extra in touching[1:]:
+            if extra.volume() > min_sliver_volume:
+                cavity_plug = cavity_plug + extra
+    elif parts:
+        parts.sort(key=lambda p: p.volume(), reverse=True)
+        cavity_plug = parts[0]
+    else:
+        raise ValueError("No void cavity found inside model.")
+
+    # 6. Clean floating slivers
+    clean_plug = remove_floating_slivers(
+        CADPart(
+            name="PlugTemp",
+            vertices=cavity_plug.to_mesh().vert_properties[:, :3],
+            faces=cavity_plug.to_mesh().tri_verts,
+        ),
+        min_volume=min_sliver_volume,
+    )
+
+    clean_plug.name = name or f"{getattr(model, 'name', 'Model')}_Cavity_Plug"
+    clean_plug.color = (255, 140, 40, 255)
+    return clean_plug
+
+
+def fill_cavity(
+    model: MeshObject,
+    direction: Tuple[float, float, float] = (0.0, 0.0, -1.0),
+    height: Optional[float] = None,
+    close_internal_holes: bool = True,
+    buffer_overlap: float = 0.5,
+    min_sliver_volume: float = 1.0,
+    name: Optional[str] = None,
+) -> CADPart:
+    """
+    Solidify a hollow CAD model by automatically extracting its cavity plug
+    and performing a penetrating boolean fusion to create a watertight solid.
+
+    Args:
+        model: Input hollow model (MeshObject, CADPart, or STL mesh).
+        direction: Normal pointing out from the cavity opening (default: (0, 0, -1) for bed plane).
+        height: Depth of cavity extrusion.
+        close_internal_holes: If True, closes any core holes/hubs completely.
+        buffer_overlap: Overlap buffer in mm to eliminate internal seam walls.
+        min_sliver_volume: Minimum volume threshold (mm³) to filter floating numerical slivers.
+        name: Name for the resulting solid CADPart.
+
+    Returns:
+        Watertight solid CADPart ready for slicing and 3D printing.
+    """
+    plug = extract_cavity(
+        model=model,
+        direction=direction,
+        height=height,
+        close_internal_holes=close_internal_holes,
+        buffer_overlap=buffer_overlap,
+        min_sliver_volume=min_sliver_volume,
+        name=f"{getattr(model, 'name', 'Model')}_Plug",
+    )
+    solid = fuzzy_union(
+        a=model,
+        b=plug,
+        overlap=buffer_overlap,
+        name=name or f"{getattr(model, 'name', 'Model')}_Solid",
+    )
+    return solid
+
+
 class Feature:
     """Base class for a parametric feature in a CADPart's feature tree."""
 

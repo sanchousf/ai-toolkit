@@ -800,6 +800,72 @@ class MeshObject(ABC):
     difference = cut
     intersection = intersect
 
+    def to_manifold(self) -> Any:
+        """Convert MeshObject to manifold3d.Manifold representation."""
+        from ..modeling.features import to_manifold
+        return to_manifold(self)
+
+    def fuse(self, other: MeshObject, overlap: float = 0.5, tolerance: Optional[float] = None, name: Optional[str] = None) -> CADPart:
+        """Penetrating CSG Boolean Union that resolves zero-tolerance coincident boundary seams."""
+        from ..modeling.features import fuzzy_union
+        if tolerance is not None:
+            overlap = tolerance
+        return fuzzy_union(self, other, overlap=overlap, name=name)
+
+    def extract_cavity(
+        self,
+        direction: Tuple[float, float, float] = (0.0, 0.0, -1.0),
+        height: Optional[float] = None,
+        close_internal_holes: bool = True,
+        buffer_overlap: float = 0.5,
+        min_sliver_volume: float = 1.0,
+        name: Optional[str] = None,
+    ) -> CADPart:
+        """Extract underside void cavity / hollow pocket into a solid plug CADPart."""
+        from ..modeling.features import extract_cavity
+        return extract_cavity(
+            model=self,
+            direction=direction,
+            height=height,
+            close_internal_holes=close_internal_holes,
+            buffer_overlap=buffer_overlap,
+            min_sliver_volume=min_sliver_volume,
+            name=name,
+        )
+
+    def fill_cavity(
+        self,
+        direction: Tuple[float, float, float] = (0.0, 0.0, -1.0),
+        height: Optional[float] = None,
+        close_internal_holes: bool = True,
+        buffer_overlap: float = 0.5,
+        min_sliver_volume: float = 1.0,
+        name: Optional[str] = None,
+    ) -> CADPart:
+        """Solidify hollow model by extracting its cavity plug and fusing it into a watertight solid."""
+        from ..modeling.features import fill_cavity
+        return fill_cavity(
+            model=self,
+            direction=direction,
+            height=height,
+            close_internal_holes=close_internal_holes,
+            buffer_overlap=buffer_overlap,
+            min_sliver_volume=min_sliver_volume,
+            name=name,
+        )
+
+    def remove_slivers(self, min_volume: float = 1.0, min_ratio: float = 0.001, min_volume_ratio: Optional[float] = None) -> CADPart:
+        """Remove detached floating slivers, small boolean debris, and stray fragments."""
+        from ..modeling.features import remove_floating_slivers
+        if min_volume_ratio is not None:
+            min_ratio = min_volume_ratio
+        return remove_floating_slivers(self, min_volume=min_volume, min_ratio=min_ratio)
+
+    def inspect_topology(self, min_debris_volume: float = 1.0) -> Any:
+        """Analyze watertightness, 2-manifold integrity, Euler number, genus, shells, and debris."""
+        from ..analysis.topology import analyze_topology
+        return analyze_topology(self, min_debris_volume=min_debris_volume)
+
     def __sub__(self, other: MeshObject) -> CADPart:
         return self.cut(other)
 
