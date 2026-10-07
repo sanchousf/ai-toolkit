@@ -83,6 +83,7 @@ try:
     from .core.primitives import get_system_fonts_map, resolve_font_path, get_available_fonts
     from .core.bridge import CollabBridge
     from .core.io import CADExporter, CADLoader
+    from .core.modeling import fill_cavity
     from .core.analysis import analyze_printability, find_optimal_print_orientation, PrinterBedSpec
     from .core.common import (
         is_blender_installed,
@@ -108,6 +109,7 @@ except (ImportError, ValueError):
     from core.primitives import get_system_fonts_map, resolve_font_path, get_available_fonts
     from core.bridge import CollabBridge
     from core.io import CADExporter, CADLoader
+    from core.modeling import fill_cavity
     from core.analysis import analyze_printability, find_optimal_print_orientation, PrinterBedSpec
     from core.common import (
         is_blender_installed,
@@ -651,6 +653,19 @@ class InMemScene(CadScene):
             min_xyz, max_xyz, size_xyz = model.bounding_box
             if dpg.does_item_exist("text_dim"):
                 dpg.set_value("text_dim", f"{size_xyz[0]:.1f} x {size_xyz[1]:.1f} x {size_xyz[2]:.1f} mm")
+
+            if dpg.does_item_exist("slider_slice_pos"):
+                axis_val = dpg.get_value("combo_slice_axis") if dpg.does_item_exist("combo_slice_axis") else "Z"
+                ax_idx = 0 if "X" in str(axis_val) else (1 if "Y" in str(axis_val) else 2)
+                min_val = float(min_xyz[ax_idx])
+                max_val = float(max_xyz[ax_idx])
+                if min_val >= max_val:
+                    min_val, max_val = min_val - 1.0, max_val + 1.0
+                curr_val = dpg.get_value("slider_slice_pos")
+                clamped_val = max(min_val, min(max_val, curr_val)) if curr_val is not None else (min_val + max_val) / 2.0
+                dpg.configure_item("slider_slice_pos", min_value=min_val, max_value=max_val)
+                if curr_val is None or curr_val < min_val or curr_val > max_val:
+                    dpg.set_value("slider_slice_pos", clamped_val)
 
             # Throttle heavy volume and surface area calculations during active slider dragging
             now = time.perf_counter()
@@ -2039,6 +2054,239 @@ class InMemScene(CadScene):
         self.renderer.mark_dirty(reload_geometry=True)
         self.run_printability_check()
 
+    # --------------------------------------------------------------------------
+    # Live Slicing & Cavity Inspector
+    # --------------------------------------------------------------------------
+    def _apply_slicing_plane(self, enabled: Optional[bool] = None) -> None:
+        """Apply dynamic clipping cross-section to viewport renderer based on current UI state."""
+        try:
+            if enabled is None:
+                enabled = bool(dpg.get_value("chk_slice_enable")) if dpg.does_item_exist("chk_slice_enable") else False
+
+            if not enabled:
+                self.renderer.clear_clip_plane()
+                return
+
+            axis_str = str(dpg.get_value("combo_slice_axis") or "Z") if dpg.does_item_exist("combo_slice_axis") else "Z"
+            pos = float(dpg.get_value("slider_slice_pos") or 0.0) if dpg.does_item_exist("slider_slice_pos") else 0.0
+            flip = bool(dpg.get_value("chk_slice_flip")) if dpg.does_item_exist("chk_slice_flip") else False
+
+            axis = "X" if "X" in axis_str else ("Y" if "Y" in axis_str else "Z")
+            self.renderer.set_clip_plane(axis=axis, offset=pos, flip=flip, enabled=True)
+        except Exception as e:
+            print(f"[WARN] Failed to apply slicing plane: {e}")
+
+    def _on_live_slicing_toggled(self, sender: Optional[str] = None, app_data: Optional[Any] = None) -> None:
+        """Callback when the live cross-section checkbox is toggled."""
+        enabled = bool(app_data) if app_data is not None else bool(dpg.get_value("chk_slice_enable"))
+        self._apply_slicing_plane(enabled=enabled)
+
+    def _on_slice_axis_changed(self, sender: Optional[str] = None, app_data: Optional[Any] = None) -> None:
+        """Callback when cross-section axis changes (X, Y, or Z)."""
+        model = self.get_model_safe()
+        if model is not None and dpg.does_item_exist("slider_slice_pos"):
+            min_xyz, max_xyz, _ = model.bounding_box
+            axis_val = str(app_data) if app_data is not None else (dpg.get_value("combo_slice_axis") or "Z")
+            ax_idx = 0 if "X" in axis_val else (1 if "Y" in axis_val else 2)
+            min_val = float(min_xyz[ax_idx])
+            max_val = float(max_xyz[ax_idx])
+            if min_val >= max_val:
+                min_val, max_val = min_val - 1.0, max_val + 1.0
+            mid_val = (min_val + max_val) / 2.0
+            dpg.configure_item("slider_slice_pos", min_value=min_val, max_value=max_val)
+            dpg.set_value("slider_slice_pos", mid_val)
+
+        if dpg.does_item_exist("chk_slice_enable") and dpg.get_value("chk_slice_enable"):
+            self._apply_slicing_plane(enabled=True)
+
+    def _on_slice_pos_changed(self, sender: Optional[str] = None, app_data: Optional[Any] = None) -> None:
+        """Callback when slicing slider position changes."""
+        if dpg.does_item_exist("chk_slice_enable") and dpg.get_value("chk_slice_enable"):
+            self._apply_slicing_plane(enabled=True)
+
+    def _on_slice_flip_toggled(self, sender: Optional[str] = None, app_data: Optional[Any] = None) -> None:
+        """Callback when normal flip is toggled."""
+        if dpg.does_item_exist("chk_slice_enable") and dpg.get_value("chk_slice_enable"):
+            self._apply_slicing_plane(enabled=True)
+
+    def _on_slice_reset_clicked(self, sender: Optional[str] = None, app_data: Optional[Any] = None) -> None:
+        """Reset slicing plane to center of the active model and clear clipping."""
+        model = self.get_model_safe()
+        if model is not None and dpg.does_item_exist("slider_slice_pos"):
+            min_xyz, max_xyz, _ = model.bounding_box
+            axis_val = dpg.get_value("combo_slice_axis") if dpg.does_item_exist("combo_slice_axis") else "Z"
+            ax_idx = 0 if "X" in str(axis_val) else (1 if "Y" in str(axis_val) else 2)
+            mid_val = float((min_xyz[ax_idx] + max_xyz[ax_idx]) / 2.0)
+            dpg.set_value("slider_slice_pos", mid_val)
+        if dpg.does_item_exist("chk_slice_flip"):
+            dpg.set_value("chk_slice_flip", False)
+        if dpg.does_item_exist("chk_slice_enable"):
+            dpg.set_value("chk_slice_enable", False)
+        self.renderer.clear_clip_plane()
+
+    def _on_slice_step_clicked(self, sign: int = 1) -> None:
+        """Step slice position forwards or backwards by layer height."""
+        step = 0.2
+        if dpg.does_item_exist("input_slice_step"):
+            step = float(dpg.get_value("input_slice_step") or 0.2)
+        curr = 0.0
+        if dpg.does_item_exist("slider_slice_pos"):
+            curr = float(dpg.get_value("slider_slice_pos") or 0.0)
+            new_pos = curr + float(sign) * step
+            dpg.set_value("slider_slice_pos", new_pos)
+        if dpg.does_item_exist("chk_slice_enable") and not dpg.get_value("chk_slice_enable"):
+            dpg.set_value("chk_slice_enable", True)
+        self._apply_slicing_plane(enabled=True)
+
+    def _on_analyze_layer_clicked(self, sender: Optional[str] = None, app_data: Optional[Any] = None) -> None:
+        """Slice the 2D cross-section at current plane position, detecting perimeters, holes, and internal cavities."""
+        model = self.get_model_safe()
+        if model is None:
+            if dpg.does_item_exist("text_slice_status"):
+                dpg.set_value("text_slice_status", "No model loaded")
+            return
+
+        axis_str = str(dpg.get_value("combo_slice_axis") or "Z") if dpg.does_item_exist("combo_slice_axis") else "Z"
+        pos = float(dpg.get_value("slider_slice_pos") or 0.0) if dpg.does_item_exist("slider_slice_pos") else 0.0
+
+        if "X" in axis_str:
+            origin = [pos, 0.0, 0.0]
+            normal = [1.0, 0.0, 0.0]
+            ax_name = "X"
+        elif "Y" in axis_str:
+            origin = [0.0, pos, 0.0]
+            normal = [0.0, 1.0, 0.0]
+            ax_name = "Y"
+        else:
+            origin = [0.0, 0.0, pos]
+            normal = [0.0, 0.0, 1.0]
+            ax_name = "Z"
+
+        try:
+            tm = CADExporter._to_trimesh(model)
+            section = tm.section(plane_origin=origin, plane_normal=normal)
+            if section is None:
+                if dpg.does_item_exist("text_slice_status"):
+                    dpg.set_value("text_slice_status", f"Empty slice at {ax_name}={pos:.2f} mm")
+                    dpg.configure_item("text_slice_status", color=(180, 180, 180, 255))
+                if dpg.does_item_exist("text_slice_details"):
+                    dpg.set_value("text_slice_details", "0 contours | 0 mm²")
+                return
+
+            if hasattr(section, "to_2D"):
+                res = section.to_2D()
+                slice_2d = res[0] if isinstance(res, tuple) else res
+            elif hasattr(section, "to_planar"):
+                slice_2d, _ = section.to_planar()
+            else:
+                slice_2d = section
+
+            polygons = list(getattr(slice_2d, "polygons_closed", []))
+            num_contours = len(polygons)
+            # Detect nested interior holes / cavities even without optional rtree installed
+            polys_sorted = sorted(polygons, key=lambda p: p.area, reverse=True)
+            nested_voids = sum(
+                1 for idx, inner in enumerate(polys_sorted)
+                if any(outer.contains(inner.representative_point()) for outer in polys_sorted[:idx])
+            )
+            interior_holes = sum(len(p.interiors) for p in polygons)
+            num_holes = max(nested_voids, interior_holes)
+            total_area = sum(p.area for p in polygons)
+
+            if num_holes > 0:
+                msg = f"⚠️ CAVITY DETECTED: {num_holes} Void(s)"
+                color = (255, 100, 100, 255)
+            else:
+                msg = "✅ PASS: Solid Layer"
+                color = (120, 230, 150, 255)
+
+            if dpg.does_item_exist("text_slice_status"):
+                dpg.set_value("text_slice_status", msg)
+                dpg.configure_item("text_slice_status", color=color)
+            if dpg.does_item_exist("text_slice_details"):
+                dpg.set_value("text_slice_details", f"{num_contours} perim | {num_holes} void(s) | {total_area:,.1f} mm²")
+        except Exception as e:
+            if dpg.does_item_exist("text_slice_status"):
+                dpg.set_value("text_slice_status", f"Error: {e}")
+                dpg.configure_item("text_slice_status", color=(255, 100, 100, 255))
+
+    def _on_slice_export_svg_clicked(self, sender: Optional[str] = None, app_data: Optional[Any] = None) -> None:
+        """Export current 2D cross-section to an SVG vector file."""
+        model = self.get_model_safe()
+        if model is None:
+            return
+
+        axis_str = str(dpg.get_value("combo_slice_axis") or "Z") if dpg.does_item_exist("combo_slice_axis") else "Z"
+        pos = float(dpg.get_value("slider_slice_pos") or 0.0) if dpg.does_item_exist("slider_slice_pos") else 0.0
+
+        if "X" in axis_str:
+            origin = [pos, 0.0, 0.0]
+            normal = [1.0, 0.0, 0.0]
+            ax_name = "X"
+        elif "Y" in axis_str:
+            origin = [0.0, pos, 0.0]
+            normal = [0.0, 1.0, 0.0]
+            ax_name = "Y"
+        else:
+            origin = [0.0, 0.0, pos]
+            normal = [0.0, 0.0, 1.0]
+            ax_name = "Z"
+
+        try:
+            tm = CADExporter._to_trimesh(model)
+            section = tm.section(plane_origin=origin, plane_normal=normal)
+            if section is None:
+                self.status_message = "Cannot export SVG: no cross-section at this position."
+                if dpg.does_item_exist("text_status"):
+                    dpg.set_value("text_status", self.status_message)
+                return
+
+            if hasattr(section, "to_2D"):
+                res = section.to_2D()
+                slice_2d = res[0] if isinstance(res, tuple) else res
+            elif hasattr(section, "to_planar"):
+                slice_2d, _ = section.to_planar()
+            else:
+                slice_2d = section
+
+            svg_data = slice_2d.export(file_type="svg")
+            out_filename = f"slice_{ax_name}_{pos:.2f}mm.svg"
+            out_path = Path.cwd() / out_filename
+            if isinstance(svg_data, str):
+                out_path.write_text(svg_data, encoding="utf-8")
+            else:
+                out_path.write_bytes(svg_data)
+
+            self.status_message = f"Exported slice SVG to {out_filename}"
+            if dpg.does_item_exist("text_status"):
+                dpg.set_value("text_status", self.status_message)
+        except Exception as e:
+            self.status_message = f"SVG export error: {e}"
+            if dpg.does_item_exist("text_status"):
+                dpg.set_value("text_status", self.status_message)
+
+    def _on_slice_fill_cavity_clicked(self, sender: Optional[str] = None, app_data: Optional[Any] = None) -> None:
+        """Fill all trapped internal cavities and solidify active model."""
+        model = self.get_model_safe()
+        if model is None:
+            return
+
+        try:
+            new_model = fill_cavity(model)
+            if self.active_scene:
+                self.active_scene.model = new_model
+            self.rebuild_scene_objects_tree(new_model)
+            self.renderer.mark_dirty(reload_geometry=True)
+            self.update_stats_ui(force=True)
+            self._on_analyze_layer_clicked()
+            self.status_message = "Filled interior cavity / solidified model."
+            if dpg.does_item_exist("text_status"):
+                dpg.set_value("text_status", self.status_message)
+        except Exception as e:
+            self.status_message = f"Fill cavity error: {e}"
+            if dpg.does_item_exist("text_status"):
+                dpg.set_value("text_status", self.status_message)
+
     def reset_camera_callback(self, sender: Optional[str] = None, app_data: Optional[Any] = None, user_data: Optional[Any] = None) -> None:
         """Reset camera view to frame the model nicely."""
         model = self.get_model_safe()
@@ -2571,6 +2819,48 @@ class InMemScene(CadScene):
                         with dpg.group(horizontal=True):
                             dpg.add_text("Bed Contact: ")
                             dpg.add_text("-", tag="text_print_contact", color=(120, 230, 150, 255))
+                    dpg.add_separator()
+
+                    # 8. Live Slicing & Cavity Inspector Header
+                    with dpg.collapsing_header(label="🔪  Live Slicing & Cavity Inspector", tag="header_live_slicing_ui", default_open=True):
+                        with dpg.group(horizontal=True):
+                            dpg.add_checkbox(label="Enable Cross-Section", tag="chk_slice_enable", default_value=False, callback=self._on_live_slicing_toggled)
+                            dpg.add_checkbox(label="Flip Direction", tag="chk_slice_flip", default_value=False, callback=self._on_slice_flip_toggled)
+                        with dpg.group(horizontal=True):
+                            dpg.add_text("Slice Axis:")
+                            dpg.add_combo(
+                                items=["Z (Horizontal / Layers)", "X (Side / Sagittal)", "Y (Front / Coronal)"],
+                                default_value="Z (Horizontal / Layers)",
+                                width=235,
+                                tag="combo_slice_axis",
+                                callback=self._on_slice_axis_changed
+                            )
+                        dpg.add_slider_float(
+                            label="Position (mm)",
+                            tag="slider_slice_pos",
+                            default_value=0.0,
+                            min_value=-100.0,
+                            max_value=100.0,
+                            format="%.2f mm",
+                            width=355,
+                            callback=self._on_slice_pos_changed
+                        )
+                        with dpg.group(horizontal=True):
+                            dpg.add_button(label="◀ Prev", width=75, callback=lambda: self._on_slice_step_clicked(-1))
+                            dpg.add_input_float(tag="input_slice_step", default_value=0.2, step=0.04, width=175, format="Step: %.2f mm")
+                            dpg.add_button(label="Next ▶", width=75, callback=lambda: self._on_slice_step_clicked(1))
+                        with dpg.group(horizontal=True):
+                            dpg.add_button(label="🔍 Analyze Layer", width=175, callback=self._on_analyze_layer_clicked)
+                            dpg.add_button(label="Solidify / Fill Cavity", width=175, callback=self._on_slice_fill_cavity_clicked)
+                        with dpg.group(horizontal=True):
+                            dpg.add_button(label="Reset Plane", width=175, callback=self._on_slice_reset_clicked)
+                            dpg.add_button(label="Export Slice SVG", width=175, callback=self._on_slice_export_svg_clicked)
+                        with dpg.group(horizontal=True):
+                            dpg.add_text("Contour Status: ")
+                            dpg.add_text("Ready", tag="text_slice_status", color=(180, 255, 180, 255))
+                        with dpg.group(horizontal=True):
+                            dpg.add_text("Layer Voids: ")
+                            dpg.add_text("-", tag="text_slice_details", color=(255, 220, 100, 255))
                     dpg.add_separator()
 
                     # 6. Model Statistics
