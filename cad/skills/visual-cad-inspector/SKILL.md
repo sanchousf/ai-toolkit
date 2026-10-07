@@ -1,0 +1,69 @@
+---
+name: visual-cad-inspector
+description: >-
+  Automated visual quality auditor for 3D CAD models. Generates headless multi-view orthographic renders, cross-section clipping planes, and contour slices to detect hidden internal walls, trapped voids, coplanar artifacts, and stray geometry without requiring human GUI supervision.
+license: MIT
+metadata:
+  version: v1
+---
+
+# Visual CAD Inspector & Cross-Section Auditor Skill
+
+When a CAD engine is a blackbox, it rarely reports whether an internal cavity is properly filled or if redundant double walls were generated inside a solid. This skill provides **autonomous visual inspection**: headlessly rendering cross-sections and multi-angle orthographic projections, enabling agents to inspect the interior of a part without human GUI interaction.
+
+---
+
+## 🛠 Core Inspection Protocols
+
+### 1. Cross-Section Planar Slicing
+To verify that an interior cavity has been plugged solid:
+- Cut cross-sections along the principal axis (usually $Z$ for 3D printing base models) at $25\%$, $50\%$, and $75\%$ height.
+- Inspect the resulting 2D cut face:
+  - **Clean solid**: Single uninterrupted hatch/perimeter with no interior void boundaries.
+  - **Defective / Hollow**: Internal secondary boundary loops or trapped air pockets.
+
+### 2. Multi-View Orthographic Projections
+- Render 4 standard views: **Isometric**, **Front ($+Y$)**, **Side ($+X$)**, and **Top ($+Z$)**.
+- Enable wireframe or edge overlay to spot coincident coplanar face flickering or non-manifold edges.
+
+---
+
+## 🚀 Bundled Tool: `inspect_visuals.py`
+
+```powershell
+python scripts/inspect_visuals.py --input model.stl --output-dir ./renders [options]
+```
+
+### Options:
+* `--views iso,front,side,top`: Render standard orthographic view images.
+* `--section-axis <X|Y|Z>`: Specify cross-section slicing axis.
+* `--section-offsets <comma-separated mm>`: Slicing offsets (e.g. `2.0,5.0,10.0`).
+* `--wireframe`: Render wireframe mesh lines on top of shaded faces.
+* `--resolution <WxH>`: Image dimensions (default: `800x600`).
+* `--json`: Print JSON report with rendered file paths and bounding box dimensions.
+
+---
+
+## 📋 Python Inspection Example
+
+```python
+from pathlib import Path
+import trimesh
+
+mesh = trimesh.load("plugged_part.stl")
+
+# 1. Take a 2D cross-section planar slice at Z=5.0 mm
+slice_2d = mesh.section(plane_origin=[0, 0, 5.0], plane_normal=[0, 0, 1.0])
+
+if slice_2d is None:
+    print("Section is empty at this height.")
+else:
+    # 2. Check if the cross-section has internal holes
+    planar_polygon, _ = slice_2d.to_planar()
+    polygons = planar_polygon.polygons_full
+    total_interiors = sum(len(p.interiors) for p in polygons)
+    if total_interiors > 0:
+        print(f"⚠️ Internal voids detected: {total_interiors} interior cavity loops found!")
+    else:
+        print("✅ Cross-section is 100% solid.")
+```
