@@ -1037,13 +1037,14 @@ def test_live_slicing_inspector_controls():
         assert viewer.renderer.clip_plane_enabled is True
         assert viewer.renderer.clip_plane is not None
         np.testing.assert_allclose(viewer.renderer.clip_plane[0], [0.0, 0.0, 1.0])
-        assert viewer.renderer.clip_plane[1] == 5.0
+        # Offset is relative to object center (box 30mm height -> center z=15.0, offset=5.0 -> 20.0)
+        assert viewer.renderer.clip_plane[1] == 20.0
 
         # 2. Flip normal
         dpg_vals["chk_slice_flip"] = True
         viewer._on_slice_flip_toggled()
         np.testing.assert_allclose(viewer.renderer.clip_plane[0], [0.0, 0.0, -1.0])
-        assert viewer.renderer.clip_plane[1] == -5.0
+        assert viewer.renderer.clip_plane[1] == -20.0
 
         # 3. Change axis to X
         dpg_vals["combo_slice_axis"] = "X (Side / Sagittal)"
@@ -1199,7 +1200,7 @@ def test_live_slicing_flip_and_assembly_screws_preservation():
     lid_after = next(p for p in asm.parts if p.name == "Enclosure_Lid")
     assert np.isclose(lid_after.position[2], 24.0, atol=0.1)
     assert lid_after.get_vertices()[:, 2].max() <= 28.0
-    base_after = next(p for p in asm.parts if p.name == "Enclosure_Base")
+    base_after = next(p for p in asm.parts if "Enclosure_Base" in p.name)
     assert np.isclose(base_after.position[2], 0.0, atol=0.1)
 
 

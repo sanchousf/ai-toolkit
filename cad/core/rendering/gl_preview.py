@@ -364,6 +364,27 @@ class OpenGLOffscreenRenderer:
         self._unrolled_verts = np.ascontiguousarray(unrolled)
         self._vertex_count = len(self._unrolled_verts)
 
+        # Track per-leaf vertex ranges for selective object clipping
+        self._leaf_batches = []
+        if hasattr(model, "children") and len(getattr(model, "children", [])) > 0 and not hasattr(model, "_op"):
+            try:
+                try:
+                    from ..spatial.raycast import collect_leaf_mesh_objects
+                except ImportError:
+                    from core.spatial.raycast import collect_leaf_mesh_objects
+                leaves = collect_leaf_mesh_objects(model)
+                cur_v_idx = 0
+                for leaf_obj, _, _ in leaves:
+                    f_count = len(getattr(leaf_obj, "faces", []))
+                    v_count = f_count * 3
+                    if v_count > 0:
+                        self._leaf_batches.append((leaf_obj, cur_v_idx, v_count))
+                        cur_v_idx += v_count
+            except Exception:
+                self._leaf_batches = [(model, 0, self._vertex_count)]
+        else:
+            self._leaf_batches = [(model, 0, self._vertex_count)]
+
         # 2. Compute Directional Lighting per face
         n_faces = len(faces)
         if normals is not None and len(normals) == n_faces:
@@ -519,7 +540,7 @@ class OpenGLOffscreenRenderer:
             glVertex3fv(corners[i1])
         glEnd()
 
-    def draw_section_cap(self, model: Any) -> None:
+    def draw_section_cap(self, model: Any, selected_object: Optional[Any] = None) -> None:
         """Render capped cross-section surface and highlighted boundary contour on cut plane."""
         if not getattr(self, "clip_plane_enabled", False) or getattr(self, "clip_plane", None) is None:
             return
@@ -536,10 +557,12 @@ class OpenGLOffscreenRenderer:
             n_vec, d_val = self.clip_plane
             origin = n_vec * d_val
 
+            cap_target = selected_object if (selected_object is not None and selected_object is not model) else model
+
             if hasattr(CADExporter, "_to_trimesh_leaves"):
-                leaf_meshes = CADExporter._to_trimesh_leaves(model)
+                leaf_meshes = CADExporter._to_trimesh_leaves(cap_target)
             else:
-                tm = CADExporter._to_trimesh(model)
+                tm = CADExporter._to_trimesh(cap_target)
                 leaf_meshes = [tm] if tm is not None and len(tm.vertices) > 0 else []
 
             if not leaf_meshes:
@@ -616,6 +639,27 @@ class OpenGLOffscreenRenderer:
         except Exception:
             pass
 
+    def _should_clip_leaf(self, leaf_obj: Any, selected_object: Optional[Any], model: Optional[Any]) -> bool:
+        """Determine whether a specific leaf object should be clipped by the cross-section plane."""
+        if not getattr(self, "clip_plane_enabled", False) or getattr(self, "clip_plane", None) is None:
+            return False
+        if selected_object is None or selected_object is model:
+            return True
+        if leaf_obj is selected_object:
+            return True
+        if hasattr(selected_object, "children"):
+            try:
+                try:
+                    from ..spatial.raycast import collect_leaf_mesh_objects
+                except ImportError:
+                    from core.spatial.raycast import collect_leaf_mesh_objects
+                sel_leaves = [obj for obj, _, _ in collect_leaf_mesh_objects(selected_object)]
+                if leaf_obj in sel_leaves:
+                    return True
+            except Exception:
+                pass
+        return False
+
     def render(
         self,
         camera: Any,
@@ -627,7 +671,8 @@ class OpenGLOffscreenRenderer:
         backface_culling: bool = True,
         light_dir: Optional[np.ndarray] = None,
         ambient: float = 0.35,
-        diffuse: float = 0.65
+        diffuse: float = 0.65,
+        selected_object: Optional[Any] = None,
     ) -> Optional[np.ndarray]:
         """
         Render full 3D scene using OpenGL FBO with hardware Z-buffering and return RGBA float32 array.
@@ -666,7 +711,7 @@ class OpenGLOffscreenRenderer:
                     camera.up[0], camera.up[1], camera.up[2]
                 )
 
-                # Setup Hardware Clipping Plane if active
+                # Setup Hardware Clipping Plane equation if active
                 if getattr(self, "clip_plane_enabled", False) and getattr(self, "clip_plane", None) is not None:
                     n_vec, d_val = self.clip_plane
                     plane_eqn = (
@@ -676,9 +721,6 @@ class OpenGLOffscreenRenderer:
                         float(d_val)
                     )
                     glClipPlane(GL_CLIP_PLANE0, plane_eqn)
-                    glEnable(GL_CLIP_PLANE0)
-                else:
-                    glDisable(GL_CLIP_PLANE0)
 
                 # 3. Render 3D Model with Z-Buffer
                 if getattr(self, "_vbos_dirty", False):
@@ -715,6 +757,24 @@ class OpenGLOffscreenRenderer:
                         else:
                             glVertexPointer(3, GL_FLOAT, 0, self._unrolled_verts)
 
+                        def _draw_arrays_with_clipping(draw_mode, count):
+                            has_clip = getattr(self, "clip_plane_enabled", False) and getattr(self, "clip_plane", None) is not None
+                            leaf_batches = getattr(self, "_leaf_batches", None)
+                            if has_clip and leaf_batches:
+                                for leaf_obj, start_idx, b_count in leaf_batches:
+                                    if self._should_clip_leaf(leaf_obj, selected_object, model):
+                                        glEnable(GL_CLIP_PLANE0)
+                                    else:
+                                        glDisable(GL_CLIP_PLANE0)
+                                    glDrawArrays(draw_mode, start_idx, b_count)
+                                glDisable(GL_CLIP_PLANE0)
+                            else:
+                                if has_clip:
+                                    glEnable(GL_CLIP_PLANE0)
+                                else:
+                                    glDisable(GL_CLIP_PLANE0)
+                                glDrawArrays(draw_mode, 0, count)
+
                         if "Shaded" in render_mode and "Wireframe" in render_mode:
                             # Pass 1: Filled Triangles with polygon offset to prevent Z-fighting
                             if use_vbos:
@@ -725,7 +785,7 @@ class OpenGLOffscreenRenderer:
                             glEnable(GL_POLYGON_OFFSET_FILL)
                             glPolygonOffset(1.0, 1.0)
                             glPolygonMode(GL_FRONT_AND_BACK, GL_FILL)
-                            glDrawArrays(GL_TRIANGLES, 0, self._vertex_count)
+                            _draw_arrays_with_clipping(GL_TRIANGLES, self._vertex_count)
                             glDisable(GL_POLYGON_OFFSET_FILL)
 
                             # Pass 2: Wireframe Overlay lines
@@ -736,7 +796,7 @@ class OpenGLOffscreenRenderer:
                                 glColorPointer(4, GL_FLOAT, 0, self._wire_colors)
                             glPolygonMode(GL_FRONT_AND_BACK, GL_LINE)
                             glLineWidth(1.0)
-                            glDrawArrays(GL_TRIANGLES, 0, self._vertex_count)
+                            _draw_arrays_with_clipping(GL_TRIANGLES, self._vertex_count)
                             glPolygonMode(GL_FRONT_AND_BACK, GL_FILL)
 
                         elif "Shaded" in render_mode:
@@ -747,7 +807,7 @@ class OpenGLOffscreenRenderer:
                             else:
                                 glColorPointer(4, GL_FLOAT, 0, self._fill_colors)
                             glPolygonMode(GL_FRONT_AND_BACK, GL_FILL)
-                            glDrawArrays(GL_TRIANGLES, 0, self._vertex_count)
+                            _draw_arrays_with_clipping(GL_TRIANGLES, self._vertex_count)
 
                         else:
                             # Pure Wireframe
@@ -758,7 +818,7 @@ class OpenGLOffscreenRenderer:
                                 glColorPointer(4, GL_FLOAT, 0, self._pure_wire_colors)
                             glPolygonMode(GL_FRONT_AND_BACK, GL_LINE)
                             glLineWidth(1.0)
-                            glDrawArrays(GL_TRIANGLES, 0, self._vertex_count)
+                            _draw_arrays_with_clipping(GL_TRIANGLES, self._vertex_count)
                             glPolygonMode(GL_FRONT_AND_BACK, GL_FILL)
 
                         if use_vbos:
@@ -772,7 +832,7 @@ class OpenGLOffscreenRenderer:
 
                     # Render capped cross-section surface and highlighted boundary contour on cut plane
                     if getattr(self, "clip_plane_enabled", False) and getattr(self, "clip_plane", None) is not None:
-                        self.draw_section_cap(model)
+                        self.draw_section_cap(model, selected_object=selected_object)
 
                 # 4. Ground Grid (tested against depth buffer)
                 if show_grid:

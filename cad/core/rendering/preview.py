@@ -621,10 +621,11 @@ class PreviewRenderer:
                 import trimesh
                 n_vec, d_val = self.clip_plane
                 origin = n_vec * d_val
+                cap_target = self.selected_object if (self.selected_object is not None and self.selected_object is not model) else model
                 if hasattr(CADExporter, "_to_trimesh_leaves"):
-                    leaf_meshes = CADExporter._to_trimesh_leaves(model)
+                    leaf_meshes = CADExporter._to_trimesh_leaves(cap_target)
                 else:
-                    tm = CADExporter._to_trimesh(model)
+                    tm = CADExporter._to_trimesh(cap_target)
                     leaf_meshes = [tm] if tm is not None and len(tm.vertices) > 0 else []
 
                 all_lines = []
@@ -1176,7 +1177,8 @@ class PreviewRenderer:
                 backface_culling=self.backface_culling,
                 light_dir=self.light_dir,
                 ambient=self.ambient_intensity,
-                diffuse=self.diffuse_intensity
+                diffuse=self.diffuse_intensity,
+                selected_object=self.selected_object
             )
             expected_size = self.width * self.height * 4
             if pixels is not None and len(pixels) == expected_size:

@@ -782,6 +782,18 @@ class InMemScene(CadScene):
             if hasattr(self, "bridge"):
                 self.bridge.update_selection(None, "", {})
 
+        # Refresh live slicing bounds and plane if cross-section is active
+        if dpg.does_item_exist("chk_slice_enable") and dpg.get_value("chk_slice_enable"):
+            axis_val = str(dpg.get_value("combo_slice_axis") or "Z") if dpg.does_item_exist("combo_slice_axis") else "Z"
+            ax_idx = 0 if "X" in axis_val else (1 if "Y" in axis_val else 2)
+            _, _, ext = self._get_slice_target_info()
+            half_size = float(max(1.0, ext[ax_idx] * 0.6))
+            if dpg.does_item_exist("slider_slice_pos"):
+                dpg.configure_item("slider_slice_pos", min_value=-half_size, max_value=half_size)
+            self._apply_slicing_plane(enabled=True)
+            if hasattr(self, "renderer"):
+                self.renderer.mark_dirty()
+
     def deselect_object(self, sender: Optional[Any] = None, app_data: Optional[Any] = None, user_data: Optional[Any] = None) -> None:
         """Deselect the currently selected object."""
         self.renderer.deselect()
@@ -790,6 +802,17 @@ class InMemScene(CadScene):
             self.bridge.update_selection(None, "", {})
         if dpg.does_item_exist("btn_select_parent"):
             dpg.hide_item("btn_select_parent")
+
+        if dpg.does_item_exist("chk_slice_enable") and dpg.get_value("chk_slice_enable"):
+            axis_val = str(dpg.get_value("combo_slice_axis") or "Z") if dpg.does_item_exist("combo_slice_axis") else "Z"
+            ax_idx = 0 if "X" in axis_val else (1 if "Y" in axis_val else 2)
+            _, _, ext = self._get_slice_target_info()
+            half_size = float(max(1.0, ext[ax_idx] * 0.6))
+            if dpg.does_item_exist("slider_slice_pos"):
+                dpg.configure_item("slider_slice_pos", min_value=-half_size, max_value=half_size)
+            self._apply_slicing_plane(enabled=True)
+            if hasattr(self, "renderer"):
+                self.renderer.mark_dirty()
 
     def _on_select_parent_clicked(self, sender: Any, app_data: Any, user_data: Any) -> None:
         """Select the parent group of the currently selected object."""
@@ -2057,6 +2080,28 @@ class InMemScene(CadScene):
     # --------------------------------------------------------------------------
     # Live Slicing & Cavity Inspector
     # --------------------------------------------------------------------------
+    def _get_slice_target_info(self) -> Tuple[Any, np.ndarray, np.ndarray]:
+        """Get the target object for slicing (selected object or full model), its center, and extents."""
+        target = getattr(self.renderer, "selected_object", None) or self.get_model_safe()
+        if target is None:
+            return None, np.zeros(3, dtype=np.float32), np.array([100.0, 100.0, 100.0], dtype=np.float32)
+
+        try:
+            if hasattr(target, "get_world_bounds"):
+                min_xyz, max_xyz, ext = target.get_world_bounds()
+            elif hasattr(target, "bounding_box") and target.bounding_box is not None:
+                min_xyz, max_xyz, ext = target.bounding_box
+            else:
+                min_xyz, max_xyz, ext = np.array([-50.0, -50.0, 0.0]), np.array([50.0, 50.0, 50.0]), np.array([100.0, 100.0, 50.0])
+        except Exception:
+            min_xyz, max_xyz, ext = np.array([-50.0, -50.0, 0.0]), np.array([50.0, 50.0, 50.0]), np.array([100.0, 100.0, 50.0])
+
+        min_arr = np.asarray(min_xyz, dtype=np.float32)
+        max_arr = np.asarray(max_xyz, dtype=np.float32)
+        center = (min_arr + max_arr) * 0.5
+        ext_arr = np.maximum(max_arr - min_arr, 1.0)
+        return target, center, ext_arr
+
     def _apply_slicing_plane(self, enabled: Optional[bool] = None) -> None:
         """Apply dynamic clipping cross-section to viewport renderer based on current UI state."""
         try:
@@ -2067,13 +2112,20 @@ class InMemScene(CadScene):
                 self.renderer.clear_clip_plane()
                 return
 
+            target, center, ext = self._get_slice_target_info()
+            if target is None:
+                self.renderer.clear_clip_plane()
+                return
+
             axis_str = str(dpg.get_value("combo_slice_axis") or "Z") if dpg.does_item_exist("combo_slice_axis") else "Z"
-            pos = float(dpg.get_value("slider_slice_pos") or 0.0) if dpg.does_item_exist("slider_slice_pos") else 0.0
+            offset = float(dpg.get_value("slider_slice_pos") or 0.0) if dpg.does_item_exist("slider_slice_pos") else 0.0
             flip = bool(dpg.get_value("chk_slice_flip")) if dpg.does_item_exist("chk_slice_flip") else False
 
-            axis = "X" if "X" in axis_str else ("Y" if "Y" in axis_str else "Z")
+            ax_idx = 0 if "X" in axis_str else (1 if "Y" in axis_str else 2)
+            axis = "X" if ax_idx == 0 else ("Y" if ax_idx == 1 else "Z")
+            world_pos = float(center[ax_idx] + offset)
             cap = bool(dpg.get_value("chk_slice_cap")) if dpg.does_item_exist("chk_slice_cap") else True
-            self.renderer.set_clip_plane(axis=axis, offset=pos, flip=flip, enabled=True, cap=cap)
+            self.renderer.set_clip_plane(axis=axis, offset=world_pos, flip=flip, enabled=True, cap=cap)
         except Exception as e:
             print(f"[WARN] Failed to apply slicing plane: {e}")
 
@@ -2084,18 +2136,13 @@ class InMemScene(CadScene):
 
     def _on_slice_axis_changed(self, sender: Optional[str] = None, app_data: Optional[Any] = None) -> None:
         """Callback when cross-section axis changes (X, Y, or Z)."""
-        model = self.get_model_safe()
-        if model is not None and dpg.does_item_exist("slider_slice_pos"):
-            min_xyz, max_xyz, _ = model.bounding_box
+        target, center, ext = self._get_slice_target_info()
+        if target is not None and dpg.does_item_exist("slider_slice_pos"):
             axis_val = str(app_data) if app_data is not None else (dpg.get_value("combo_slice_axis") or "Z")
             ax_idx = 0 if "X" in axis_val else (1 if "Y" in axis_val else 2)
-            min_val = float(min_xyz[ax_idx])
-            max_val = float(max_xyz[ax_idx])
-            if min_val >= max_val:
-                min_val, max_val = min_val - 1.0, max_val + 1.0
-            mid_val = (min_val + max_val) / 2.0
-            dpg.configure_item("slider_slice_pos", min_value=min_val, max_value=max_val)
-            dpg.set_value("slider_slice_pos", mid_val)
+            half_size = float(max(1.0, ext[ax_idx] * 0.6))
+            dpg.configure_item("slider_slice_pos", min_value=-half_size, max_value=half_size)
+            dpg.set_value("slider_slice_pos", 0.0)
 
         if dpg.does_item_exist("chk_slice_enable") and dpg.get_value("chk_slice_enable"):
             self._apply_slicing_plane(enabled=True)
@@ -2116,14 +2163,9 @@ class InMemScene(CadScene):
             self._apply_slicing_plane(enabled=True)
 
     def _on_slice_reset_clicked(self, sender: Optional[str] = None, app_data: Optional[Any] = None) -> None:
-        """Reset slicing plane to center of the active model and clear clipping."""
-        model = self.get_model_safe()
-        if model is not None and dpg.does_item_exist("slider_slice_pos"):
-            min_xyz, max_xyz, _ = model.bounding_box
-            axis_val = dpg.get_value("combo_slice_axis") if dpg.does_item_exist("combo_slice_axis") else "Z"
-            ax_idx = 0 if "X" in str(axis_val) else (1 if "Y" in str(axis_val) else 2)
-            mid_val = float((min_xyz[ax_idx] + max_xyz[ax_idx]) / 2.0)
-            dpg.set_value("slider_slice_pos", mid_val)
+        """Reset slicing plane to center (offset 0.0 mm) and clear clipping."""
+        if dpg.does_item_exist("slider_slice_pos"):
+            dpg.set_value("slider_slice_pos", 0.0)
         if dpg.does_item_exist("chk_slice_flip"):
             dpg.set_value("chk_slice_flip", False)
         if dpg.does_item_exist("chk_slice_enable"):
@@ -2131,7 +2173,7 @@ class InMemScene(CadScene):
         self.renderer.clear_clip_plane()
 
     def _on_slice_step_clicked(self, sign: int = 1) -> None:
-        """Step slice position forwards or backwards by layer height."""
+        """Step slice position forwards or backwards by layer height relative to center."""
         step = 0.2
         if dpg.does_item_exist("input_slice_step"):
             step = float(dpg.get_value("input_slice_step") or 0.2)
@@ -2146,30 +2188,31 @@ class InMemScene(CadScene):
 
     def _on_analyze_layer_clicked(self, sender: Optional[str] = None, app_data: Optional[Any] = None) -> None:
         """Slice the 2D cross-section at current plane position, detecting perimeters, holes, and internal cavities."""
-        model = self.get_model_safe()
-        if model is None:
+        target, center, ext = self._get_slice_target_info()
+        if target is None:
             if dpg.does_item_exist("text_slice_status"):
                 dpg.set_value("text_slice_status", "No model loaded")
             return
 
         axis_str = str(dpg.get_value("combo_slice_axis") or "Z") if dpg.does_item_exist("combo_slice_axis") else "Z"
-        pos = float(dpg.get_value("slider_slice_pos") or 0.0) if dpg.does_item_exist("slider_slice_pos") else 0.0
+        offset = float(dpg.get_value("slider_slice_pos") or 0.0) if dpg.does_item_exist("slider_slice_pos") else 0.0
 
-        if "X" in axis_str:
-            origin = [pos, 0.0, 0.0]
-            normal = [1.0, 0.0, 0.0]
-            ax_name = "X"
-        elif "Y" in axis_str:
-            origin = [0.0, pos, 0.0]
-            normal = [0.0, 1.0, 0.0]
-            ax_name = "Y"
-        else:
-            origin = [0.0, 0.0, pos]
-            normal = [0.0, 0.0, 1.0]
-            ax_name = "Z"
+        ax_idx = 0 if "X" in axis_str else (1 if "Y" in axis_str else 2)
+        world_pos = float(center[ax_idx] + offset)
+
+        origin = [0.0, 0.0, 0.0]
+        origin[ax_idx] = world_pos
+        normal = [0.0, 0.0, 0.0]
+        normal[ax_idx] = 1.0
+        ax_name = "X" if ax_idx == 0 else ("Y" if ax_idx == 1 else "Z")
 
         try:
-            leaf_meshes = CADExporter._to_trimesh_leaves(model) if hasattr(CADExporter, "_to_trimesh_leaves") else [CADExporter._to_trimesh(model)]
+            try:
+                from .core.io.exporter import CADExporter
+            except (ImportError, ValueError):
+                from core.io.exporter import CADExporter
+
+            leaf_meshes = CADExporter._to_trimesh_leaves(target) if hasattr(CADExporter, "_to_trimesh_leaves") else [CADExporter._to_trimesh(target)]
             all_polygons = []
             for sub_tm in leaf_meshes:
                 try:
@@ -2189,7 +2232,7 @@ class InMemScene(CadScene):
 
             if not all_polygons:
                 if dpg.does_item_exist("text_slice_status"):
-                    dpg.set_value("text_slice_status", f"Empty slice at {ax_name}={pos:.2f} mm")
+                    dpg.set_value("text_slice_status", f"Empty slice at {ax_name} {offset:+.2f} mm")
                     dpg.configure_item("text_slice_status", color=(180, 180, 180, 255))
                 if dpg.does_item_exist("text_slice_details"):
                     dpg.set_value("text_slice_details", "0 contours | 0 mm²")
@@ -2197,7 +2240,7 @@ class InMemScene(CadScene):
 
             polygons = all_polygons
             num_contours = len(polygons)
-            # Detect nested interior holes / cavities even without optional rtree installed
+            # Detect nested interior holes / cavities
             polys_sorted = sorted(polygons, key=lambda p: p.area, reverse=True)
             nested_voids = sum(
                 1 for idx, inner in enumerate(polys_sorted)
@@ -2218,7 +2261,8 @@ class InMemScene(CadScene):
                 dpg.set_value("text_slice_status", msg)
                 dpg.configure_item("text_slice_status", color=color)
             if dpg.does_item_exist("text_slice_details"):
-                dpg.set_value("text_slice_details", f"{num_contours} perim | {num_holes} void(s) | {total_area:,.1f} mm²")
+                target_name = getattr(target, "name", "Selection")
+                dpg.set_value("text_slice_details", f"[{target_name}] {num_contours} perim | {num_holes} void(s) | {total_area:,.1f} mm²")
         except Exception as e:
             if dpg.does_item_exist("text_slice_status"):
                 dpg.set_value("text_slice_status", f"Error: {e}")
@@ -2226,29 +2270,28 @@ class InMemScene(CadScene):
 
     def _on_slice_export_svg_clicked(self, sender: Optional[str] = None, app_data: Optional[Any] = None) -> None:
         """Export current 2D cross-section to an SVG vector file."""
-        model = self.get_model_safe()
-        if model is None:
+        target, center, ext = self._get_slice_target_info()
+        if target is None:
             return
 
         axis_str = str(dpg.get_value("combo_slice_axis") or "Z") if dpg.does_item_exist("combo_slice_axis") else "Z"
-        pos = float(dpg.get_value("slider_slice_pos") or 0.0) if dpg.does_item_exist("slider_slice_pos") else 0.0
-
-        if "X" in axis_str:
-            origin = [pos, 0.0, 0.0]
-            normal = [1.0, 0.0, 0.0]
-            ax_name = "X"
-        elif "Y" in axis_str:
-            origin = [0.0, pos, 0.0]
-            normal = [0.0, 1.0, 0.0]
-            ax_name = "Y"
-        else:
-            origin = [0.0, 0.0, pos]
-            normal = [0.0, 0.0, 1.0]
-            ax_name = "Z"
+        offset = float(dpg.get_value("slider_slice_pos") or 0.0) if dpg.does_item_exist("slider_slice_pos") else 0.0
+        ax_idx = 0 if "X" in axis_str else (1 if "Y" in axis_str else 2)
+        world_pos = float(center[ax_idx] + offset)
+        origin = [0.0, 0.0, 0.0]
+        origin[ax_idx] = world_pos
+        normal = [0.0, 0.0, 0.0]
+        normal[ax_idx] = 1.0
+        ax_name = "X" if ax_idx == 0 else ("Y" if ax_idx == 1 else "Z")
 
         try:
+            try:
+                from .core.io.exporter import CADExporter
+            except (ImportError, ValueError):
+                from core.io.exporter import CADExporter
+
             import trimesh
-            leaf_meshes = CADExporter._to_trimesh_leaves(model) if hasattr(CADExporter, "_to_trimesh_leaves") else [CADExporter._to_trimesh(model)]
+            leaf_meshes = CADExporter._to_trimesh_leaves(target) if hasattr(CADExporter, "_to_trimesh_leaves") else [CADExporter._to_trimesh(target)]
             sections_2d = []
             for sub_tm in leaf_meshes:
                 try:
@@ -2274,7 +2317,8 @@ class InMemScene(CadScene):
 
             combined_2d = trimesh.path.util.concatenate(sections_2d) if len(sections_2d) > 1 else sections_2d[0]
             svg_data = combined_2d.export(file_type="svg")
-            out_filename = f"slice_{ax_name}_{pos:.2f}mm.svg"
+            target_name = getattr(target, "name", "Selection")
+            out_filename = f"slice_{target_name}_{ax_name}_{offset:+.2f}mm.svg"
             out_path = Path.cwd() / out_filename
             if isinstance(svg_data, str):
                 out_path.write_text(svg_data, encoding="utf-8")
@@ -2290,145 +2334,104 @@ class InMemScene(CadScene):
                 dpg.set_value("text_status", self.status_message)
 
     def _on_slice_fill_cavity_clicked(self, sender: Optional[str] = None, app_data: Optional[Any] = None) -> None:
-        """Fill all trapped internal cavities and solidify active model or target assembly part."""
+        """Create cavity plug for target object or group and combine them non-destructively in an SDFGroup boolean union."""
         model = self.get_model_safe()
         if model is None:
             return
 
         try:
             try:
-                from .core.modeling import fill_cavity, extract_cavity
-                from .core.analysis import analyze_topology
+                from .core.modeling import extract_cavity
+                from .core.sdf import SDFGroup
+                from .core.geometry.enums import CSGOperation
             except (ImportError, ValueError):
-                from core.modeling import fill_cavity, extract_cavity
-                from core.analysis import analyze_topology
+                from core.modeling import extract_cavity
+                from core.sdf import SDFGroup
+                from core.geometry.enums import CSGOperation
 
-            # Multi-part assembly or group handling: preserve all other assembly components
-            if hasattr(model, "children") and len(model.children) > 0:
-                selected_obj = getattr(self.renderer, "selected_object", None)
-                target_part = None
+            # Determine target object: prioritize user selection (CADPart, ObjectGroup, etc.)
+            selected_obj = getattr(self.renderer, "selected_object", None)
+            target = None
 
-                # 1. If user explicitly selected a child part, check if it has a detectable cavity
-                if selected_obj in model.children:
+            if selected_obj is not None:
+                target = selected_obj
+            elif hasattr(model, "children") and len(model.children) > 0:
+                # If nothing selected in assembly, find component with largest cavity
+                max_vol = 1.0
+                for c in model.children:
                     try:
-                        plug = extract_cavity(selected_obj)
-                        if plug.volume > 1.0:
-                            target_part = selected_obj
+                        p = extract_cavity(c)
+                        if p.volume > max_vol:
+                            max_vol = p.volume
+                            target = c
                     except Exception:
                         pass
+                if target is None:
+                    target = model.children[0]
+            else:
+                target = model
 
-                # 2. If selected child has no cavity or no child is selected, identify
-                # the component with the most prominent internal cavity via geometric analysis
-                if target_part is None:
-                    max_cavity_vol = 1.0
-                    for c in model.children:
-                        try:
-                            plug = extract_cavity(c)
-                            if plug.volume > max_cavity_vol:
-                                max_cavity_vol = plug.volume
-                                target_part = c
-                        except Exception:
-                            pass
+            # Record original parent and position before target is reparented
+            target_parent = getattr(target, "_parent", None)
+            parent_idx = None
+            if target_parent is not None and hasattr(target_parent, "children") and target in target_parent.children:
+                parent_idx = target_parent.children.index(target)
+            elif hasattr(model, "children") and target in model.children:
+                target_parent = model
+                parent_idx = model.children.index(target)
 
-                # 3. Fallback to selection if present, or first child
-                if target_part is None:
-                    target_part = selected_obj if selected_obj in model.children else model.children[0]
+            # Extract cavity plug from target (CADPart, ObjectGroup, or composite)
+            plug = extract_cavity(target)
+            target_name = getattr(target, "name", "Model")
+            plug.name = f"{target_name}_Plug"
 
-                # Operate on local canonical mesh coordinates to prevent doubling of assembly transforms
-                has_local = hasattr(target_part, "_vertices") and target_part._vertices is not None and len(target_part._vertices) > 0
-                if has_local:
-                    try:
-                        from core.geometry.object import CADPart
-                    except (ImportError, ValueError):
-                        from .core.geometry.object import CADPart
-                    local_part = CADPart(
-                        name=target_part.name,
-                        vertices=target_part._vertices.copy(),
-                        faces=target_part._faces.copy(),
-                    )
-                    new_part = fill_cavity(local_part, buffer_overlap=0.0)
-                    new_part.name = target_part.name
-                    new_part.position = target_part.position.copy()
-                    new_part.rotation = target_part.rotation.copy()
-                else:
-                    new_part = fill_cavity(target_part, buffer_overlap=0.0)
-                    new_part.name = target_part.name
-                    new_part.position = np.zeros(3, dtype=np.float32)
-                    new_part.rotation = np.eye(3, dtype=np.float32)
+            # Create SDFGroup with boolean union containing original target and the new plug
+            plugged_group = SDFGroup(
+                name=f"{target_name}_Plugged",
+                objects=[target, plug],
+                op=CSGOperation.UNION,
+            )
 
-                if hasattr(target_part, "color"):
-                    new_part.color = target_part.color
+            # Insert plugged_group into the scene hierarchy replacing target, preserving all unselected objects
+            if target_parent is not None and parent_idx is not None:
+                target_parent.children.insert(parent_idx, plugged_group)
+                plugged_group._parent = target_parent
 
-                # Replace part inside assembly preserving all other parts (screws, lid)
-                idx = model.children.index(target_part)
-                model.children[idx] = new_part
-                if hasattr(model, "parts") and target_part in model.parts:
-                    p_idx = model.parts.index(target_part)
-                    model.parts[p_idx] = new_part
+                if hasattr(target_parent, "_solved_poses"):
+                    target_parent._solved_poses[plugged_group.name] = (plugged_group.position.copy(), plugged_group.rotation.copy())
+                if hasattr(target_parent, "grounded_part") and target_parent.grounded_part is target:
+                    target_parent.grounded_part = plugged_group
+                if hasattr(target_parent, "mates"):
+                    for m in target_parent.mates:
+                        if getattr(m, "part_a", None) is target:
+                            m.part_a = plugged_group
+                        if getattr(m, "part_b", None) is target:
+                            m.part_b = plugged_group
 
-                if hasattr(model, "_solved_poses"):
-                    model._solved_poses[target_part.name] = (new_part.position.copy(), new_part.rotation.copy())
-                if hasattr(model, "grounded_part") and model.grounded_part is target_part:
-                    model.grounded_part = new_part
-                if hasattr(model, "mates"):
-                    for m in model.mates:
-                        if getattr(m, "part_a", None) is target_part:
-                            m.part_a = new_part
-                        if getattr(m, "part_b", None) is target_part:
-                            m.part_b = new_part
-
+                if hasattr(target_parent, "invalidate_cache"):
+                    target_parent.invalidate_cache()
                 if hasattr(model, "invalidate_cache"):
                     model.invalidate_cache()
-                if hasattr(model, "solve_constraints"):
-                    model.solve_constraints()
-                if hasattr(model, "set_exploded_ratio"):
-                    model.set_exploded_ratio(getattr(model, "exploded_ratio", 0.0))
-
-                self.renderer.selected_object = new_part
-                self.rebuild_scene_objects_tree(model)
-                self.renderer.mark_dirty(reload_geometry=True)
-                self.update_stats_ui(force=True)
-                self._on_analyze_layer_clicked()
-                self.status_message = f"Solidified cavity in '{target_part.name}' (assembly structure preserved)."
-                if dpg.does_item_exist("text_status"):
-                    dpg.set_value("text_status", self.status_message)
-                return
-
-            # Single part model handling
-            has_local = hasattr(model, "_vertices") and model._vertices is not None and len(model._vertices) > 0
-            if has_local:
-                try:
-                    from core.geometry.object import CADPart
-                except (ImportError, ValueError):
-                    from .core.geometry.object import CADPart
-                local_part = CADPart(
-                    name=getattr(model, "name", "Model"),
-                    vertices=model._vertices.copy(),
-                    faces=model._faces.copy(),
-                )
-                new_model = fill_cavity(local_part, buffer_overlap=0.0)
-                new_model.name = getattr(model, "name", "Model")
-                if hasattr(model, "position"):
-                    new_model.position = model.position.copy()
-                if hasattr(model, "rotation"):
-                    new_model.rotation = model.rotation.copy()
+                if hasattr(target_parent, "solve_constraints"):
+                    target_parent.solve_constraints()
+                if hasattr(target_parent, "set_exploded_ratio"):
+                    target_parent.set_exploded_ratio(getattr(target_parent, "exploded_ratio", 0.0))
             else:
-                new_model = fill_cavity(model, buffer_overlap=0.0)
-                new_model.name = getattr(model, "name", "Model")
+                # Target was the root model
+                if self.active_scene:
+                    self.active_scene.model = plugged_group
+                model = plugged_group
 
-            if hasattr(model, "invalidate_cache"):
-                model.invalidate_cache()
-            if self.active_scene:
-                self.active_scene.model = new_model
-            self.rebuild_scene_objects_tree(new_model)
+            self.renderer.selected_object = plugged_group
+            self.rebuild_scene_objects_tree(self.get_model_safe())
             self.renderer.mark_dirty(reload_geometry=True)
             self.update_stats_ui(force=True)
             self._on_analyze_layer_clicked()
-            self.status_message = "Filled interior cavity / solidified model."
+            self.status_message = f"Filled interior cavity: added SDFGroup '{plugged_group.name}' with boolean union; preserved other scene objects."
             if dpg.does_item_exist("text_status"):
                 dpg.set_value("text_status", self.status_message)
         except Exception as e:
-            self.status_message = f"Fill cavity error: {e}"
+            self.status_message = f"Plug cavity error: {e}"
             if dpg.does_item_exist("text_status"):
                 dpg.set_value("text_status", self.status_message)
 
