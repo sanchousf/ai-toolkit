@@ -1195,6 +1195,13 @@ def test_live_slicing_flip_and_assembly_screws_preservation():
     assert len(part_names_after) == 6
     assert "preserved" in viewer.status_message
 
+    # Ensure no doubled transforms / floating parts
+    lid_after = next(p for p in asm.parts if p.name == "Enclosure_Lid")
+    assert np.isclose(lid_after.position[2], 24.0, atol=0.1)
+    assert lid_after.get_vertices()[:, 2].max() <= 28.0
+    base_after = next(p for p in asm.parts if p.name == "Enclosure_Base")
+    assert np.isclose(base_after.position[2], 0.0, atol=0.1)
+
 
 
 

@@ -373,10 +373,9 @@ class Assembly(ObjectGroup):
                     # Solve part_b relative to part_a
                     rot_mat, trans = mate.solve_relative_transform()
                     
-                    # Update part_b's transform
-                    cur_rot = mate.part_b.rotation
-                    mate.part_b.rotation = rot_mat @ cur_rot
-                    mate.part_b.position = mate.part_b.position + trans
+                    # Update part_b's transform relative to part_a's solved pose
+                    mate.part_b.rotation = mate.part_a.rotation @ rot_mat
+                    mate.part_b.position = mate.part_a.position + mate.part_a.rotation @ trans
                     
                     solved_parts[b_name] = True
                     progress_made = True
@@ -385,8 +384,8 @@ class Assembly(ObjectGroup):
                     # Reverse solve if needed (b is fixed, a moves)
                     rot_mat, trans = mate.solve_relative_transform()
                     inv_rot = rot_mat.T
-                    mate.part_a.rotation = inv_rot @ mate.part_a.rotation
-                    mate.part_a.position = mate.part_a.position - trans
+                    mate.part_a.rotation = mate.part_b.rotation @ inv_rot
+                    mate.part_a.position = mate.part_b.position - mate.part_a.rotation @ trans
                     
                     solved_parts[a_name] = True
                     progress_made = True

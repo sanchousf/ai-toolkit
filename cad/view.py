@@ -2297,49 +2297,76 @@ class InMemScene(CadScene):
 
         try:
             try:
-                from .core.modeling import fill_cavity
+                from .core.modeling import fill_cavity, extract_cavity
                 from .core.analysis import analyze_topology
             except (ImportError, ValueError):
-                from core.modeling import fill_cavity
+                from core.modeling import fill_cavity, extract_cavity
                 from core.analysis import analyze_topology
 
-            # Multi-part assembly or group handling: preserve all other parts (screws, lid, etc.)
+            # Multi-part assembly or group handling: preserve all other assembly components
             if hasattr(model, "children") and len(model.children) > 0:
-                target_part = getattr(self.renderer, "selected_object", None)
-                # If selected part is not directly in assembly children, find hollow candidate
-                if target_part not in model.children:
-                    if getattr(model, "grounded_part", None) in model.children:
-                        target_part = model.grounded_part
-                    else:
-                        candidate = None
-                        for child in model.children:
-                            try:
-                                topo = analyze_topology(child)
-                                if topo.has_cavities or topo.cavity_count > 0:
-                                    candidate = child
-                                    break
-                            except Exception:
-                                pass
-                        target_part = candidate if candidate is not None else model.children[0]
+                selected_obj = getattr(self.renderer, "selected_object", None)
+                target_part = None
 
+                # 1. If user explicitly selected a child part, check if it has a detectable cavity
+                if selected_obj in model.children:
+                    try:
+                        plug = extract_cavity(selected_obj)
+                        if plug.volume > 1.0:
+                            target_part = selected_obj
+                    except Exception:
+                        pass
+
+                # 2. If selected child has no cavity or no child is selected, identify
+                # the component with the most prominent internal cavity via geometric analysis
                 if target_part is None:
-                    self.status_message = "No target part found to solidify in assembly."
-                    if dpg.does_item_exist("text_status"):
-                        dpg.set_value("text_status", self.status_message)
-                    return
+                    max_cavity_vol = 1.0
+                    for c in model.children:
+                        try:
+                            plug = extract_cavity(c)
+                            if plug.volume > max_cavity_vol:
+                                max_cavity_vol = plug.volume
+                                target_part = c
+                        except Exception:
+                            pass
 
-                new_part = fill_cavity(target_part)
-                new_part.name = target_part.name
-                new_part.position = target_part.position.copy()
-                new_part.rotation = target_part.rotation.copy()
+                # 3. Fallback to selection if present, or first child
+                if target_part is None:
+                    target_part = selected_obj if selected_obj in model.children else model.children[0]
+
+                # Operate on local canonical mesh coordinates to prevent doubling of assembly transforms
+                has_local = hasattr(target_part, "_vertices") and target_part._vertices is not None and len(target_part._vertices) > 0
+                if has_local:
+                    try:
+                        from core.geometry.object import CADPart
+                    except (ImportError, ValueError):
+                        from .core.geometry.object import CADPart
+                    local_part = CADPart(
+                        name=target_part.name,
+                        vertices=target_part._vertices.copy(),
+                        faces=target_part._faces.copy(),
+                    )
+                    new_part = fill_cavity(local_part, buffer_overlap=0.0)
+                    new_part.name = target_part.name
+                    new_part.position = target_part.position.copy()
+                    new_part.rotation = target_part.rotation.copy()
+                else:
+                    new_part = fill_cavity(target_part, buffer_overlap=0.0)
+                    new_part.name = target_part.name
+                    new_part.position = np.zeros(3, dtype=np.float32)
+                    new_part.rotation = np.eye(3, dtype=np.float32)
+
                 if hasattr(target_part, "color"):
                     new_part.color = target_part.color
 
                 # Replace part inside assembly preserving all other parts (screws, lid)
                 idx = model.children.index(target_part)
                 model.children[idx] = new_part
+                if hasattr(model, "parts") and target_part in model.parts:
+                    p_idx = model.parts.index(target_part)
+                    model.parts[p_idx] = new_part
 
-                if hasattr(model, "_solved_poses") and target_part.name in model._solved_poses:
+                if hasattr(model, "_solved_poses"):
                     model._solved_poses[target_part.name] = (new_part.position.copy(), new_part.rotation.copy())
                 if hasattr(model, "grounded_part") and model.grounded_part is target_part:
                     model.grounded_part = new_part
@@ -2350,18 +2377,47 @@ class InMemScene(CadScene):
                         if getattr(m, "part_b", None) is target_part:
                             m.part_b = new_part
 
+                if hasattr(model, "invalidate_cache"):
+                    model.invalidate_cache()
+                if hasattr(model, "solve_constraints"):
+                    model.solve_constraints()
+                if hasattr(model, "set_exploded_ratio"):
+                    model.set_exploded_ratio(getattr(model, "exploded_ratio", 0.0))
+
                 self.renderer.selected_object = new_part
                 self.rebuild_scene_objects_tree(model)
                 self.renderer.mark_dirty(reload_geometry=True)
                 self.update_stats_ui(force=True)
                 self._on_analyze_layer_clicked()
-                self.status_message = f"Solidified cavity in '{target_part.name}' (screws & assembly preserved)."
+                self.status_message = f"Solidified cavity in '{target_part.name}' (assembly structure preserved)."
                 if dpg.does_item_exist("text_status"):
                     dpg.set_value("text_status", self.status_message)
                 return
 
             # Single part model handling
-            new_model = fill_cavity(model)
+            has_local = hasattr(model, "_vertices") and model._vertices is not None and len(model._vertices) > 0
+            if has_local:
+                try:
+                    from core.geometry.object import CADPart
+                except (ImportError, ValueError):
+                    from .core.geometry.object import CADPart
+                local_part = CADPart(
+                    name=getattr(model, "name", "Model"),
+                    vertices=model._vertices.copy(),
+                    faces=model._faces.copy(),
+                )
+                new_model = fill_cavity(local_part, buffer_overlap=0.0)
+                new_model.name = getattr(model, "name", "Model")
+                if hasattr(model, "position"):
+                    new_model.position = model.position.copy()
+                if hasattr(model, "rotation"):
+                    new_model.rotation = model.rotation.copy()
+            else:
+                new_model = fill_cavity(model, buffer_overlap=0.0)
+                new_model.name = getattr(model, "name", "Model")
+
+            if hasattr(model, "invalidate_cache"):
+                model.invalidate_cache()
             if self.active_scene:
                 self.active_scene.model = new_model
             self.rebuild_scene_objects_tree(new_model)

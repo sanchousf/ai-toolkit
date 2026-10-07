@@ -315,19 +315,7 @@ def fuzzy_union(
     mani_a = to_manifold(a)
     mani_b = to_manifold(b)
 
-    # If overlap requested, apply slight outward expansion to tool body to ensure penetrating intersection
-    if overlap > 0.001 and not mani_b.is_empty():
-        b_bbox = mani_b.bounding_box()
-        b_size = np.array([b_bbox[3] - b_bbox[0], b_bbox[4] - b_bbox[1], b_bbox[5] - b_bbox[2]], dtype=np.float32)
-        b_center = np.array([(b_bbox[0] + b_bbox[3]) * 0.5, (b_bbox[1] + b_bbox[4]) * 0.5, (b_bbox[2] + b_bbox[5]) * 0.5], dtype=np.float32)
-        safe_size = np.maximum(b_size, 1.0)
-        scale_fac = 1.0 + (overlap / safe_size)
-        
-        # Translate to origin, scale slightly along XY, translate back
-        expanded_b = mani_b.translate(-b_center).scale([float(scale_fac[0]), float(scale_fac[1]), 1.0]).translate(b_center)
-        unified = mani_a + expanded_b
-    else:
-        unified = mani_a + mani_b
+    unified = mani_a + mani_b
 
     # Filter any numerical slivers created during boolean union
     parts = [p for p in unified.decompose() if p.volume() > 1.0]
@@ -528,7 +516,7 @@ def fill_cavity(
     direction: Tuple[float, float, float] = (0.0, 0.0, -1.0),
     height: Optional[float] = None,
     close_internal_holes: bool = True,
-    buffer_overlap: float = 0.5,
+    buffer_overlap: float = 0.0,
     min_sliver_volume: float = 1.0,
     name: Optional[str] = None,
 ) -> CADPart:
