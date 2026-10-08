@@ -14,6 +14,9 @@ from .printability import (
 from .topology import (
     TopologyReport,
     analyze_topology,
+    CavityInfo,
+    resolve_planar_solid_polygons,
+    detect_hollow_spaces,
 )
 
 __all__ = [
@@ -24,5 +27,8 @@ __all__ = [
     "find_optimal_print_orientation",
     "TopologyReport",
     "analyze_topology",
+    "CavityInfo",
+    "resolve_planar_solid_polygons",
+    "detect_hollow_spaces",
 ]
 

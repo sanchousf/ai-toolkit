@@ -31,3 +31,26 @@ def analyze_topology(
     min_debris_volume: float = ...,
     name: Optional[str] = ...,
 ) -> TopologyReport: ...
+
+@dataclass
+class CavityInfo:
+    index: int
+    volume: float
+    bounds: Tuple[Tuple[float, float, float], Tuple[float, float, float]]
+    centroid: Tuple[float, float, float]
+    mesh: Any
+    is_watertight: bool = ...
+    @property
+    def volume_mm3(self) -> float: ...
+    @property
+    def part(self) -> Any: ...
+    def to_dict(self) -> Dict[str, Any]: ...
+
+def resolve_planar_solid_polygons(polygons_closed: Any) -> List[Any]: ...
+
+def detect_hollow_spaces(
+    model: Any,
+    axis: str = ...,
+    step: float = ...,
+    min_volume: float = ...,
+) -> List[CavityInfo]: ...

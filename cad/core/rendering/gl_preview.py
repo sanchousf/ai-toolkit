@@ -582,8 +582,14 @@ class OpenGLOffscreenRenderer:
                         slice_2d = res[0] if isinstance(res, tuple) else res
                         to_3d = res[1] if isinstance(res, tuple) and len(res) > 1 else None
                         if to_3d is not None:
-                            polys = list(getattr(slice_2d, "polygons_closed", []))
-                            for p in polys:
+                            try:
+                                from ..analysis.topology import resolve_planar_solid_polygons
+                            except (ImportError, ValueError):
+                                from core.analysis.topology import resolve_planar_solid_polygons
+
+                            raw_closed = list(getattr(slice_2d, "polygons_closed", []))
+                            solid_polys = resolve_planar_solid_polygons(raw_closed)
+                            for p in solid_polys:
                                 v2d, f2d = trimesh.creation.triangulate_polygon(p)
                                 if len(v2d) == 0 or len(f2d) == 0:
                                     continue

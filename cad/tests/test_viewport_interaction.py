@@ -1183,6 +1183,7 @@ def test_live_slicing_flip_and_assembly_screws_preservation():
     assert len(part_names_before) == 6
 
     with patch("view.dpg.does_item_exist", return_value=True), \
+         patch("view.dpg.get_value", return_value="Z"), \
          patch("view.dpg.set_value"):
         viewer._on_slice_fill_cavity_clicked()
 

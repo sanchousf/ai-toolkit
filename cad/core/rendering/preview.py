@@ -271,6 +271,7 @@ class PreviewRenderer:
             normal = -normal
             offset = -offset
         self.clip_plane = (normal, float(offset))
+        self.clip_plane_axis = ax
         self.clip_plane_enabled = bool(enabled)
         self.cap_enabled = bool(cap)
         if getattr(self, "gl_renderer", None) is not None and hasattr(self.gl_renderer, "set_clip_plane"):

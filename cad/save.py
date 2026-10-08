@@ -203,6 +203,10 @@ def save_scene(
     config_dir: Optional[str] = None,
     config_file: Optional[str] = None,
     scenes_dir: Optional[Union[str, Path]] = None,
+    solidify: bool = False,
+    plug_indices: Optional[Sequence[int]] = None,
+    cavity_min_vol: float = 50.0,
+    cavity_axis: str = "Z",
     debug: bool = False,
     **kwargs: Any,
 ) -> Union[Path, bytes]:
@@ -325,6 +329,23 @@ def save_scene(
             verbose=debug,
         )
 
+    if solidify:
+        try:
+            from .core.analysis.topology import detect_hollow_spaces
+        except (ImportError, ValueError):
+            from core.analysis.topology import detect_hollow_spaces
+        cav_infos = detect_hollow_spaces(model, axis=cavity_axis, min_volume=cavity_min_vol)
+        if plug_indices is not None and len(plug_indices) > 0:
+            sel_set = set(plug_indices)
+            cav_infos = [c for c in cav_infos if c.index in sel_set]
+        if cav_infos:
+            plug_parts = [c.part for c in cav_infos]
+            model = SDFGroup(
+                objects=[model] + plug_parts,
+                op=CSGOperation.UNION,
+                name=f"{getattr(model, 'name', 'Model')}_Solidified",
+            )
+
     # Determine format
     fmt = (
         format
@@ -368,6 +389,10 @@ def save_to_memory(
     config_dir: Optional[str] = None,
     config_file: Optional[str] = None,
     scenes_dir: Optional[Union[str, Path]] = None,
+    solidify: bool = False,
+    plug_indices: Optional[Sequence[int]] = None,
+    cavity_min_vol: float = 50.0,
+    cavity_axis: str = "Z",
     debug: bool = False,
     **kwargs: Any,
 ) -> bytes:
@@ -400,6 +425,10 @@ def save_to_memory(
         config_dir=config_dir,
         config_file=config_file,
         scenes_dir=scenes_dir,
+        solidify=solidify,
+        plug_indices=plug_indices,
+        cavity_min_vol=cavity_min_vol,
+        cavity_axis=cavity_axis,
         debug=debug,
         **kwargs,
     )
@@ -782,6 +811,38 @@ examples:
         help="Number of parallel worker threads for chunk meshing (default: auto CPU count up to 8)."
     )
 
+    # 7. Cavity Detection & Solidify Plugging
+    solidify_group = parser.add_argument_group("Cavity Detection & Solidify Plugging")
+    solidify_group.add_argument(
+        "--solidify", "--fill-cavity", "--plug-cavity",
+        dest="solidify",
+        action="store_true",
+        default=False,
+        help="Detect internal enclosed cavities/hollow spaces and plug them with boolean union before export.",
+    )
+    solidify_group.add_argument(
+        "--plug-indices", "--plug-index",
+        dest="plug_indices",
+        type=str,
+        default=None,
+        help="Comma-separated list of 1-based cavity indices to plug (e.g. '1' or '1,3'). If omitted, all detected cavities are plugged.",
+    )
+    solidify_group.add_argument(
+        "--cavity-min-vol",
+        dest="cavity_min_vol",
+        type=float,
+        default=50.0,
+        help="Minimum cavity volume in mm³ to detect/plug (default: 50.0 mm³).",
+    )
+    solidify_group.add_argument(
+        "--cavity-axis",
+        dest="cavity_axis",
+        type=str,
+        default="Z",
+        choices=["X", "Y", "Z"],
+        help="Slicing axis for layer-based cavity detection (default: 'Z').",
+    )
+
     parser.add_argument(
         "--config-dir",
         type=str,
@@ -1089,6 +1150,44 @@ def main(argv: Optional[List[str]] = None):
                 f"       Bounding Box: Min=[{min_xyz[0]:.1f}, {min_xyz[1]:.1f}, {min_xyz[2]:.1f}] "
                 f"Max=[{max_xyz[0]:.1f}, {max_xyz[1]:.1f}, {max_xyz[2]:.1f}]"
             )
+
+        # Handle Solidify Cavity Plugging
+        if args.solidify:
+            plug_idx_list = None
+            if args.plug_indices:
+                try:
+                    plug_idx_list = [int(x.strip()) for x in args.plug_indices.split(",") if x.strip()]
+                except ValueError:
+                    print(f"[WARNING] Invalid --plug-indices '{args.plug_indices}'. Expected comma-separated integers.", file=sys.stderr)
+
+            try:
+                from .core.analysis.topology import detect_hollow_spaces
+            except (ImportError, ValueError):
+                from core.analysis.topology import detect_hollow_spaces
+
+            if not args.json:
+                print(f"[INFO] Detecting enclosed cavities along {args.cavity_axis} axis (min vol: {args.cavity_min_vol:.1f} mm³)...")
+            cav_infos = detect_hollow_spaces(model, axis=args.cavity_axis, min_volume=args.cavity_min_vol)
+            if not cav_infos:
+                if not args.json:
+                    print("[INFO] No enclosed cavities detected. Model remains unchanged.")
+            else:
+                if plug_idx_list is not None and len(plug_idx_list) > 0:
+                    sel_set = set(plug_idx_list)
+                    cav_infos = [c for c in cav_infos if c.index in sel_set]
+
+                if not cav_infos:
+                    if not args.json:
+                        print(f"[INFO] None of the selected cavity indices {plug_idx_list} matched detected cavities.")
+                else:
+                    if not args.json:
+                        print(f"[INFO] Plugging {len(cav_infos)} cavity/cavities into SDFGroup union...")
+                    plug_parts = [c.part for c in cav_infos]
+                    model = SDFGroup(
+                        objects=[model] + plug_parts,
+                        op=CSGOperation.UNION,
+                        name=f"{getattr(model, 'name', 'Model')}_Solidified",
+                    )
 
         did_save_action = False
 

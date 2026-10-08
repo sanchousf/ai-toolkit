@@ -2238,17 +2238,16 @@ class InMemScene(CadScene):
                     dpg.set_value("text_slice_details", "0 contours | 0 mm²")
                 return
 
-            polygons = all_polygons
-            num_contours = len(polygons)
-            # Detect nested interior holes / cavities
-            polys_sorted = sorted(polygons, key=lambda p: p.area, reverse=True)
-            nested_voids = sum(
-                1 for idx, inner in enumerate(polys_sorted)
-                if any(outer.contains(inner.representative_point()) for outer in polys_sorted[:idx])
-            )
-            interior_holes = sum(len(p.interiors) for p in polygons)
-            num_holes = max(nested_voids, interior_holes)
-            total_area = sum(p.area for p in polygons)
+            try:
+                from .core.analysis.topology import resolve_planar_solid_polygons
+            except (ImportError, ValueError):
+                from core.analysis.topology import resolve_planar_solid_polygons
+
+            solid_polys = resolve_planar_solid_polygons(all_polygons)
+            num_contours = len(solid_polys)
+            interior_holes = sum(len(p.interiors) for p in solid_polys)
+            num_holes = interior_holes
+            total_area = sum(p.area for p in solid_polys)
 
             if num_holes > 0:
                 msg = f"⚠️ CAVITY DETECTED: {num_holes} Void(s)"
@@ -2334,42 +2333,55 @@ class InMemScene(CadScene):
                 dpg.set_value("text_status", self.status_message)
 
     def _on_slice_fill_cavity_clicked(self, sender: Optional[str] = None, app_data: Optional[Any] = None) -> None:
-        """Create cavity plug for target object or group and combine them non-destructively in an SDFGroup boolean union."""
+        """Detect and plug hollow spaces inside target object or group, adding each plug to an SDFGroup boolean union."""
         model = self.get_model_safe()
         if model is None:
             return
 
         try:
             try:
-                from .core.modeling import extract_cavity
+                from .core.analysis.topology import detect_hollow_spaces
                 from .core.sdf import SDFGroup
                 from .core.geometry.enums import CSGOperation
             except (ImportError, ValueError):
-                from core.modeling import extract_cavity
+                from core.analysis.topology import detect_hollow_spaces
                 from core.sdf import SDFGroup
                 from core.geometry.enums import CSGOperation
 
-            # Determine target object: prioritize user selection (CADPart, ObjectGroup, etc.)
             selected_obj = getattr(self.renderer, "selected_object", None)
-            target = None
+            target = selected_obj if selected_obj is not None else model
+            target_name = getattr(target, "name", "Model")
 
-            if selected_obj is not None:
-                target = selected_obj
-            elif hasattr(model, "children") and len(model.children) > 0:
-                # If nothing selected in assembly, find component with largest cavity
-                max_vol = 1.0
-                for c in model.children:
-                    try:
-                        p = extract_cavity(c)
-                        if p.volume > max_vol:
-                            max_vol = p.volume
-                            target = c
-                    except Exception:
-                        pass
-                if target is None:
-                    target = model.children[0]
+            axis = "Z"
+            if hasattr(self, "renderer") and getattr(self.renderer, "clip_plane_axis", None):
+                axis = getattr(self.renderer, "clip_plane_axis", "Z")
             else:
-                target = model
+                try:
+                    if dpg.does_item_exist("combo_slice_axis"):
+                        val = dpg.get_value("combo_slice_axis")
+                        if val:
+                            axis_str = str(val).upper()
+                            if "X" in axis_str:
+                                axis = "X"
+                            elif "Y" in axis_str:
+                                axis = "Y"
+                except Exception:
+                    pass
+
+            cavities = detect_hollow_spaces(target, axis=axis, min_volume=50.0)
+
+            if not cavities:
+                self.status_message = f"Solidify: No enclosed hollow spaces found in '{target_name}'. (Mesh is solid or open)."
+                try:
+                    if dpg.does_item_exist("text_status"):
+                        dpg.set_value("text_status", self.status_message)
+                except Exception:
+                    pass
+                return
+
+            plugs = [c.mesh for c in cavities]
+            for idx, p in enumerate(plugs):
+                p.name = f"{target_name}_Plug_{idx+1}"
 
             # Record original parent and position before target is reparented
             target_parent = getattr(target, "_parent", None)
@@ -2380,15 +2392,10 @@ class InMemScene(CadScene):
                 target_parent = model
                 parent_idx = model.children.index(target)
 
-            # Extract cavity plug from target (CADPart, ObjectGroup, or composite)
-            plug = extract_cavity(target)
-            target_name = getattr(target, "name", "Model")
-            plug.name = f"{target_name}_Plug"
-
-            # Create SDFGroup with boolean union containing original target and the new plug
+            # Create SDFGroup with boolean union containing original target and all extracted plugs
             plugged_group = SDFGroup(
-                name=f"{target_name}_Plugged",
-                objects=[target, plug],
+                name=f"{target_name}_Solidified",
+                objects=[target, *plugs],
                 op=CSGOperation.UNION,
             )
 
@@ -2427,13 +2434,19 @@ class InMemScene(CadScene):
             self.renderer.mark_dirty(reload_geometry=True)
             self.update_stats_ui(force=True)
             self._on_analyze_layer_clicked()
-            self.status_message = f"Filled interior cavity: added SDFGroup '{plugged_group.name}' with boolean union; preserved other scene objects."
-            if dpg.does_item_exist("text_status"):
-                dpg.set_value("text_status", self.status_message)
+            self.status_message = f"Filled interior cavity: added SDFGroup '{plugged_group.name}' with {len(plugs)} plug(s); preserved other scene objects."
+            try:
+                if dpg.does_item_exist("text_status"):
+                    dpg.set_value("text_status", self.status_message)
+            except Exception:
+                pass
         except Exception as e:
-            self.status_message = f"Plug cavity error: {e}"
-            if dpg.does_item_exist("text_status"):
-                dpg.set_value("text_status", self.status_message)
+            self.status_message = f"Solidify error: {e}"
+            try:
+                if dpg.does_item_exist("text_status"):
+                    dpg.set_value("text_status", self.status_message)
+            except Exception:
+                pass
 
     def reset_camera_callback(self, sender: Optional[str] = None, app_data: Optional[Any] = None, user_data: Optional[Any] = None) -> None:
         """Reset camera view to frame the model nicely."""
@@ -3000,7 +3013,7 @@ class InMemScene(CadScene):
                             dpg.add_button(label="Next ▶", width=75, callback=lambda: self._on_slice_step_clicked(1))
                         with dpg.group(horizontal=True):
                             dpg.add_button(label="🔍 Analyze Layer", width=175, callback=self._on_analyze_layer_clicked)
-                            dpg.add_button(label="Solidify / Fill Cavity", width=175, callback=self._on_slice_fill_cavity_clicked)
+                            dpg.add_button(label="Solidify", width=175, callback=self._on_slice_fill_cavity_clicked)
                         with dpg.group(horizontal=True):
                             dpg.add_button(label="Reset Plane", width=175, callback=self._on_slice_reset_clicked)
                             dpg.add_button(label="Export Slice SVG", width=175, callback=self._on_slice_export_svg_clicked)
