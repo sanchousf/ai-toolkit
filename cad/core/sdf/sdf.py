@@ -662,38 +662,6 @@ class SDFGroup(ObjectGroup):
             self.invalidate_transform_cache()
             return
 
-        # Fast path: If all children have triangular meshes and operation is a sharp CSG boolean,
-        # perform exact watertight manifold CSG for 1000x speedup and feature preservation
-        op_radius = float(max(getattr(self._op, "k", 0.0), getattr(self._op, "r", 0.0)))
-        is_sharp_csg = isinstance(self._op, (UnionOp, DifferenceOp, IntersectionOp)) and op_radius <= 1e-4
-        if is_sharp_csg and all(getattr(c, "vertex_count", 0) > 0 and getattr(c, "face_count", 0) > 0 for c in self.children):
-            try:
-                try:
-                    from ..modeling.features import to_manifold
-                except ImportError:
-                    from core.modeling.features import to_manifold
-                manis = [to_manifold(c) for c in self.children if not to_manifold(c).is_empty()]
-                if manis:
-                    res_m = manis[0]
-                    if isinstance(self._op, UnionOp):
-                        for m in manis[1:]:
-                            res_m = res_m + m
-                    elif isinstance(self._op, DifferenceOp):
-                        for m in manis[1:]:
-                            res_m = res_m - m
-                    elif isinstance(self._op, IntersectionOp):
-                        for m in manis[1:]:
-                            res_m = res_m ^ m
-
-                    m_mesh = res_m.to_mesh()
-                    self._vertices = np.asarray(m_mesh.vert_properties[:, :3], dtype=np.float32)
-                    self._faces = np.asarray(m_mesh.tri_verts, dtype=np.int32)
-                    self._mesh_cached = True
-                    self.recompute_normals()
-                    self.invalidate_transform_cache()
-                    return
-            except Exception:
-                pass
 
         # Local bounding box covering all children in SDFGroup's local frame
         child_verts = [child.get_vertices(None) for child in self.children if child.vertex_count > 0]
