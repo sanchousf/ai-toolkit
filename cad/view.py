@@ -178,6 +178,11 @@ class SceneViewerApp:
         config_file: Optional[Union[str, Path]] = None,
         debug: bool = False,
         in_memory_code: Optional[str] = None,
+        slice_enabled: bool = False,
+        slice_axis: str = "Z",
+        slice_offset: float = 0.0,
+        slice_flip: bool = False,
+        solidify: bool = False,
     ):
         self.window_width: int = window_width
         self.window_height: int = window_height
@@ -186,6 +191,11 @@ class SceneViewerApp:
         self._config_file = config_file
         self.debug: bool = debug
         self._last_error: Optional[Dict[str, Any]] = None
+        self._init_slice_enabled: bool = bool(slice_enabled)
+        self._init_slice_axis: str = str(slice_axis or "Z").upper()
+        self._init_slice_offset: float = float(slice_offset or 0.0)
+        self._init_slice_flip: bool = bool(slice_flip)
+        self._init_solidify: bool = bool(solidify)
 
         if self.debug:
             print("[DEBUG] Initializing SceneViewerApp...")
@@ -3181,6 +3191,28 @@ class InMemScene(CadScene):
                 getattr(self.renderer, "selected_object_info", {})
             )
 
+        # Apply CLI startup overrides (slicing inspector & cavity solidify)
+        if getattr(self, "_init_solidify", False):
+            try:
+                self._on_slice_fill_cavity_clicked()
+            except Exception as e:
+                if getattr(self, "debug", False):
+                    print(f"[DEBUG] CLI solidify failed: {e}")
+
+        if getattr(self, "_init_slice_enabled", False):
+            if dpg.does_item_exist("combo_slice_axis") and getattr(self, "_init_slice_axis", None):
+                ax_map = {"Z": "Z (Horizontal / Layers)", "X": "X (Side / Sagittal)", "Y": "Y (Front / Coronal)"}
+                ax_key = str(self._init_slice_axis).upper()
+                if ax_key in ax_map:
+                    dpg.set_value("combo_slice_axis", ax_map[ax_key])
+            if dpg.does_item_exist("slider_slice_pos") and getattr(self, "_init_slice_offset", None) is not None:
+                dpg.set_value("slider_slice_pos", float(self._init_slice_offset))
+            if dpg.does_item_exist("chk_slice_flip") and getattr(self, "_init_slice_flip", False):
+                dpg.set_value("chk_slice_flip", True)
+            if dpg.does_item_exist("chk_slice_enable"):
+                dpg.set_value("chk_slice_enable", True)
+                self._on_live_slicing_toggled(None, True)
+
     def on_viewport_resize(self) -> None:
         """Instant responsive callback triggered continuously as the window border is dragged."""
         self.renderer.mark_dirty(reload_geometry=False)
@@ -3349,6 +3381,12 @@ examples:
   cad -f scenes/my_scene.py
   cad -d scenes/ -s MyScene
 
+  # Launch viewer with live cross-section slicing enabled along X axis at 0.0 mm
+  cad -s assembly_demo --slice --slice-axis X --slice-offset 0.0
+
+  # Launch viewer and solidify cavities in model on startup
+  cad -s hornet_base --solidify
+
   # Force rendering backend (use --cpu for environments without hardware GPU)
   cad --opengl
   cad --cpu
@@ -3466,6 +3504,45 @@ examples:
         dest="folder_name",
         help="Skill sub-folder name for --install-skill (default: cad-tool).",
     )
+
+    # Live Slicing & Cavity Solidify Inspector
+    slicing_group = parser.add_argument_group("Live Slicing & Cavity Solidify Inspector")
+    slicing_group.add_argument(
+        "--slice", "--enable-slice",
+        dest="slice_enabled",
+        action="store_true",
+        default=False,
+        help="Enable live cross-section clipping plane on launch."
+    )
+    slicing_group.add_argument(
+        "--slice-axis",
+        dest="slice_axis",
+        type=str,
+        default="Z",
+        choices=["X", "Y", "Z", "x", "y", "z"],
+        help="Slicing normal axis (Z: Layers/Horizontal, X: Side, Y: Front). Default: 'Z'."
+    )
+    slicing_group.add_argument(
+        "--slice-offset", "--slice-pos",
+        dest="slice_offset",
+        type=float,
+        default=0.0,
+        help="Cross-section plane offset in millimeters relative to selected object's center (default: 0.0 mm)."
+    )
+    slicing_group.add_argument(
+        "--slice-flip",
+        dest="slice_flip",
+        action="store_true",
+        default=False,
+        help="Flip direction of cross-section clipping plane normal."
+    )
+    slicing_group.add_argument(
+        "--solidify",
+        dest="solidify",
+        action="store_true",
+        default=False,
+        help="Automatically detect and plug internal cavities/hollow spaces on launch."
+    )
     args = parser.parse_args(args_list)
 
     if args.install_skill is not None:
@@ -3534,6 +3611,11 @@ examples:
         config_file=args.config,
         debug=(args.debug or args.trace),
         in_memory_code=in_memory_code,
+        slice_enabled=args.slice_enabled,
+        slice_axis=args.slice_axis,
+        slice_offset=args.slice_offset,
+        slice_flip=args.slice_flip,
+        solidify=args.solidify,
     )
     app.run()
 

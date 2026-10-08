@@ -43,10 +43,11 @@ This skill teaches agents how to design 3D parts, write parametric scenes, perfo
 | **Solid Modifiers & Patterns** | `linear_pattern`, `circular_pattern`, `mirror_object`, `align_objects` | `cad.scene` or `cad.core.modeling.modifiers` |
 | **Exact Manifold Booleans** | `obj.union(other)`, `obj.difference(other)`, `obj.intersection(other)` | `MeshObject` (via `manifold3d`) |
 | **Fuzzy / Penetrating Union** | `obj.fuse(other, overlap=0.5)`, `fuzzy_union()`, `obj.remove_slivers()` | `MeshObject` / `cad.core.modeling` |
-| **Cavity Fill & Solidification** | `obj.extract_cavity()`, `obj.fill_cavity()`, `cad-bridge fill-cavity` | `MeshObject` / `cad.core.modeling` |
+| **Cavity Detection & Plugs** | `detect_cavities()`, `CavityInfo`, `cad-check --cavities` | `cad.core.analysis.topology` |
+| **Cavity Fill & Solidification** | `obj.fill_cavity()`, `obj.extract_cavity()`, `cad-save --solidify`, `cad-bridge solidify` | `MeshObject` / `cad.core.modeling` |
+| **Live Slicing & Cross-Section** | `cad --slice`, `cad-bridge section [axis] [offset]`, `set_clip_plane()` | `cad.view` / `cad.core.rendering` |
 | **Topology & Defect Diagnostics** | `obj.inspect_topology()`, `analyze_topology()`, `cad-bridge topology` | `cad.core.analysis.topology` |
 | **Geometry Memoization & Caching**| `@memoize_geometry()`, `self.memoize()`, `GeometryCache` | `cad.scene.cache` |
-| **Cross-Section Clipping Plane** | `cad-bridge section [axis] [offset]`, `set_clip_plane()` | `cad.core.bridge` / `cad.core.rendering` |
 | **Assemblies & Constraints** | `CADAssembly`, `CADPart`, mate constraints | `cad.scene` or `cad.core.modeling.assembly` |
 | **Procedural SDF Meshing** | `SDFModel`, `SDFGroup`, `SDFOps`, `SDFMesher` | `cad.scene` or `cad.core.sdf` |
 | **In-Memory Scene Evaluation** | `load_scene_from_code(code, name)` | `cad.scene` or `cad.scene.loader` |
@@ -143,6 +144,15 @@ cad -f scenes/my_scene.py
 # Launch directory with auto-refresh
 cad -d scenes/
 
+# Launch viewer with live cross-section slicing along X axis at offset 0.0 mm
+cad -s assembly_demo --slice --slice-axis X --slice-offset 0.0
+
+# Launch viewer with inverted slice normal
+cad -s housing --slice --slice-axis Z --slice-offset 15.0 --slice-flip
+
+# Automatically detect internal hollow cavities and plug on startup
+cad -s hornet_base --solidify
+
 # Enable debug logging and full tracebacks on scene errors
 cad --debug
 
@@ -150,6 +160,15 @@ cad --debug
 cad --opengl
 cad --cpu
 ```
+
+**Live Slicing & Cavity Solidify Inspector**:
+- **Cross-Section Clipping Plane**: The sidebar provides an interactive slice controller across 3 axes: `Z (Horizontal / Layers)`, `X (Side / Sagittal)`, and `Y (Front / Coronal)` with real-time slider controls and step buttons.
+- **Capped Cross-Section Cuts**: Generates closed polygon caps over cut surfaces with hollow cavity awareness. Trapped internal air pockets and hollow voids remain visible and un-capped.
+- **Relative Bounding-Box Centering**: When an object or sub-assembly is selected, slice offset `0.0 mm` centers precisely at the selected object's bounding-box center.
+- **Cavity Solidify / Plug Workflow**:
+  * For open shells (e.g. hollow bases open at the bottom), place the shell and a thin closure plate/cylinder into an `ObjectGroup`.
+  * Select the group and click **Solidify** in the viewer (or run `cad-bridge solidify`).
+  * The algorithm detects internal enclosed void cavities, extracts watertight solid plugs, and wraps the group and plug into an `SDFGroup` with boolean union (`CSGOperation.UNION`), preserving all unselected scene objects (screws, lids, fasteners).
 
 **Multi-Scene Coexistence & In-Memory Tabs in Viewer**:
 - The viewer displays all scenes in a single synchronized dropdown selector (`combo_scene_select`).
@@ -184,6 +203,12 @@ cad save -s my_scene -e output/model.glb --progress
 # Export STL in human-readable ASCII format instead of default binary
 cad save -s my_scene -e output/model.stl --ascii
 
+# Detect internal hollow cavities and plug them solid before export
+cad save -s hornet_base -o output/solid_base.stl --solidify
+
+# Plug specific 1-based cavity indices (e.g. cavity 1 only)
+cad save -s enclosure -o output/plugged.stl --solidify --plug-indices 1 --cavity-min-vol 20.0
+
 # In-Memory Direct Export (zero files written to disk; returns raw bytes or base64 JSON)
 cad save --code "from cad.scene import BoxModel; model = BoxModel(20, 20, 20)" --memory --format stl --json
 
@@ -200,6 +225,11 @@ cad save -s my_scene -e output/model.stl --debug
 > - **In-Memory & Stdout Export**: `--memory` / `--bytes` / `--to-bytes` (serializes geometry to memory without disk write; returns raw bytes programmatically or base64 in `--json`); `-o -` / `--stdout` (pipes raw bytes to stdout).
 > - **ASCII STL Output**: `--ascii` / `--ascii-stl` (or format `stl_ascii` / `stla`) exports STL as human-readable ASCII text (`solid ... facet normal ... vertex ... endfacet ... endsolid`) instead of default binary.
 > - **Unified Export Target**: `-e`, `-o`, `--export`, `--output` (auto-detects format from `.stl`, `.obj`, `.glb`, `.ply`, `.dxf`, `.svg`).
+> - **Solidify / Cavity Plugging**:
+>   - `--solidify` (aliases: `--fill-cavity`, `--plug-cavity`): Scans for enclosed cavities and plugs them with boolean union before export.
+>   - `--plug-indices`: Comma-separated list of 1-based cavity indices to plug (e.g. `1` or `1,3`). Omit to plug all.
+>   - `--cavity-min-vol`: Minimum cavity volume in mm³ (default: `50.0`).
+>   - `--cavity-axis`: Slicing axis for layer-based cavity detection (`Z`, `X`, `Y`).
 > - **Merging Strategy**:
 >   - Use `--merge` (or `-m`, `--boolean-merge`) for mechanical assemblies and solid CAD models. It performs an exact 2-manifold CSG boolean union using `manifold3d` with **zero voxelization**, zero precision loss, crisp edges, and near-instant execution.
 >   - Use `--sdf-merge [op]` (aliases: `--merge-sdf`, `--sdf-op`) for organic shapes or procedural smooth blending (e.g. `smooth_union`, `smooth_difference`) with `--sdf-k` blend radius. Set `--voxel-size` (e.g. `0.2` or `0.08`) for fine features.
@@ -262,6 +292,18 @@ cad-bridge sweep -1 2.5
 
 # Convert stroke to a PolylineModel
 cad-bridge polyline -1 1.5
+
+# Interactive cross-section slicing plane
+cad-bridge section Z 5.0          # Set horizontal slice at +5.0 mm
+cad-bridge section X 0.0 --flip   # Set sagittal slice at 0.0 mm with inverted normal
+cad-bridge section clear          # Disable clipping plane
+
+# Cavity solidification & plug creation
+cad-bridge solidify               # Solidify active model/group with boolean union
+cad-bridge plug "Housing" --plug-only # Extract cavity plug only without merging
+
+# Deep topology & defect diagnostics
+cad-bridge topology --json
 ```
 
 ### 6. File Objects & External 3D Asset Loading (`FileModel`)
@@ -525,6 +567,36 @@ class MountedPartScene(CadScene):
 
     def get_model(self):
         return self.construct_model()
+```
+
+### Recipe 6: Cavity Detection & Solidify Plugging Workflow
+Detect hollow interior cavities or plug open shells using `detect_cavities` and `fill_cavity`:
+```python
+from cad.scene import ObjectGroup, CylinderModel, FileModel
+from cad.core.analysis.topology import detect_cavities
+from cad.core.sdf import SDFGroup, CSGOperation
+
+# 1. Load an open-bottom hollow model (e.g. hornet_base)
+hollow_mesh = FileModel("hornet_base.stl")
+
+# 2. Cover opening with a thin temporary bottom plate/cylinder in a group
+bottom_cover = CylinderModel(radius=40.0, height=0.4).translate(z=-0.2)
+assembly_group = ObjectGroup("OpenShell_With_Cover", [hollow_mesh, bottom_cover])
+
+# 3. Detect internal hollow cavities programmatically
+cavities = detect_cavities(assembly_group, axis="Z", step=0.5, min_volume=20.0)
+print(f"Found {len(cavities)} enclosed cavities:")
+for cav in cavities:
+    print(f"  - Cavity #{cav.index}: volume = {cav.volume:.1f} mm³, bounds = {cav.bounds}")
+
+# 4. Plug cavity with an SDFGroup union
+if cavities:
+    plug_mesh = cavities[0].part
+    solidified_group = SDFGroup(
+        name="Hornet_Base_Solidified",
+        objects=[assembly_group, plug_mesh],
+        op=CSGOperation.UNION,
+    )
 ```
 
 ---

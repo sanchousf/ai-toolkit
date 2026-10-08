@@ -485,6 +485,46 @@ distances = sdf_evaluator.signed_distance(query_points_n3)  # Returns (N,) float
 # Or via function
 distances = compute_mesh_sdf(mesh_or_file_model, query_points_n3)
 ```
-```
+
+---
+
+## 10. Cavity Detection, Plugs & Mesh Solidification
+
+### 10.1 `detect_cavities(model, axis="Z", step=0.5, min_volume=50.0) -> List[CavityInfo]`
+Detect enclosed hollow spaces and internal cavities inside a 3D model, `CADPart`, or `ObjectGroup`.
+
+#### Parameters:
+- `model`: Input 3D entity (`MeshObject`, `CADPart`, `FileModel`, or `ObjectGroup`).
+- `axis`: Slicing scan axis (`"Z"`, `"X"`, `"Y"`). Default: `"Z"`.
+- `step`: Layer slicing step increment in millimeters (default: `0.5`).
+- `min_volume`: Minimum cavity volume in mm³ threshold to filter numerical noise (default: `50.0`).
+
+#### Returns:
+List of `CavityInfo` instances for each detected enclosed cavity. Open shells return an empty list unless closed by mating objects within an `ObjectGroup`.
+
+### 10.2 `CavityInfo` Dataclass
+Represents diagnostic telemetry and 3D geometry for an isolated void cavity.
+
+#### Attributes:
+- `index: int` — 0-based cavity index.
+- `volume: float` — Exact volume in mm³.
+- `bounds: Tuple[Tuple[float, float, float], Tuple[float, float, float]]` — Min and max `((min_x, min_y, min_z), (max_x, max_y, max_z))` in mm.
+- `centroid: Tuple[float, float, float]` — Center of mass coordinates `(cx, cy, cz)`.
+- `mesh: CADPart` / `.part: CADPart` — Watertight 3D solid plug mesh matching the cavity shape.
+- `is_watertight: bool` — Watertightness status of the synthesized plug.
+- `to_dict() -> Dict[str, Any]` — Serializes cavity telemetry for JSON reporting.
+
+### 10.3 `extract_cavity(model, direction=(0,0,-1), height=None, close_internal_holes=True, buffer_overlap=0.0) -> CADPart`
+Extracts the underside void cavity of an open-bottom hollow model into an isolated solid plug.
+
+### 10.4 `fill_cavity(model, direction=(0,0,-1), height=None, close_internal_holes=True, buffer_overlap=0.0) -> CADPart`
+Solidifies a hollow CAD model by extracting its cavity plug and performing a penetrating boolean fusion to create a watertight solid.
+
+### 10.5 `fuzzy_union(a, b, overlap=0.0, name=None) -> CADPart`
+Fuses two meshes with a small penetrating boundary buffer to eliminate coplanar seam artifacts and zero-thickness internal walls.
+
+### 10.6 `remove_floating_slivers(model, min_volume=1.0) -> CADPart`
+Decomposes mesh into disconnected topological components and discards floating sub-millimeter debris.
+
 
 

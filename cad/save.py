@@ -468,6 +468,12 @@ examples:
 
   # Generate preview snapshot image with print analysis
   cad-save -s my_scene -i preview.png --analyze-print
+
+  # Detect and plug internal hollow cavities before exporting STL
+  cad-save -s hornet_base -o output/solid_base.stl --solidify
+
+  # Plug specific cavity indices (e.g. cavity 1 only)
+  cad-save -s enclosure -o output/plugged.stl --solidify --plug-indices 1
 """
     )
     parser.add_argument(

@@ -37,9 +37,11 @@ def main():
     parser = argparse.ArgumentParser(description="Headless IPC client for CAD bridge daemons.")
     parser.add_argument("--host", default="127.0.0.1", help="CAD daemon host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8765, help="CAD daemon port (default: 8765)")
-    parser.add_argument("command", choices=["status", "topology", "section", "fill-cavity"], help="Action to execute")
+    parser.add_argument("command", choices=["status", "topology", "section", "fill-cavity", "solidify", "plug"], help="Action to execute")
     parser.add_argument("args", nargs="*", help="Optional arguments for the action")
     parser.add_argument("--close-holes", action="store_true", help="Close internal holes for fill-cavity")
+    parser.add_argument("--flip", action="store_true", help="Flip section clipping plane normal")
+    parser.add_argument("--plug-only", action="store_true", help="Return plug only without merging")
     parser.add_argument("--json", action="store_true", help="Output raw JSON")
 
     args = parser.parse_args()
@@ -52,10 +54,10 @@ def main():
     elif args.command == "section":
         axis = args.args[0] if len(args.args) > 0 else "Z"
         offset = float(args.args[1]) if len(args.args) > 1 else 0.0
-        res = send_request(f"{base_url}/section", data={"axis": axis, "offset": offset, "flip": False}, method="POST")
-    elif args.command == "fill-cavity":
+        res = send_request(f"{base_url}/section", data={"axis": axis, "offset": offset, "flip": args.flip, "enabled": True}, method="POST")
+    elif args.command in ("fill-cavity", "solidify", "plug"):
         target = args.args[0] if len(args.args) > 0 else None
-        res = send_request(f"{base_url}/model/fill_cavity", data={"target": target, "close_holes": args.close_holes}, method="POST")
+        res = send_request(f"{base_url}/model/fill_cavity", data={"target": target, "close_holes": args.close_holes, "plug_only": args.plug_only}, method="POST")
     else:
         res = {"status": "unknown_command"}
 

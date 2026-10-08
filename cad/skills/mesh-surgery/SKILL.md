@@ -69,10 +69,22 @@ if clean_parts:
 ### 2. Pre-Buffering Mating Tools for Blackbox CSG Union
 When a blackbox CAD tool produces internal walls or fails during `union(A, B)` because face A and face B lie on the exact same plane:
 ```python
-# Expand tool B by 0.05 mm along face normals to force a penetrating intersection
+# Expansion to force a penetrating intersection
 mating_tool = trimesh.load("mating_plug.stl")
 mating_tool.vertices += mating_tool.vertex_normals * 0.05
 mating_tool.export("buffered_plug.stl")
 
 # Now feed buffered_plug.stl to the blackbox CAD tool for union!
+```
+
+### 3. Multi-Cavity Detection & Plug Synthesis
+```python
+from cad.core.analysis.topology import detect_cavities
+
+# Detect internal enclosed hollow spaces
+cavities = detect_cavities(mesh, axis="Z", step=0.5, min_volume=20.0)
+for cav in cavities:
+    print(f"Cavity #{cav.index}: volume = {cav.volume:.1f} mm³, bounds = {cav.bounds}")
+    # Export individual plug mesh
+    cav.part.export(f"cavity_plug_{cav.index}.stl")
 ```

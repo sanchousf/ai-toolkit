@@ -1545,8 +1545,8 @@ commands:
   # Analysis & Operations
   print-check [bed]         Run 3D printability analysis on current scene model
   topology [target]         Deep topology & defect diagnostics (Euler, genus, shells, debris)
-  section [axis] [offset]   Interactive clipping / cross-section plane (e.g. 'section Z 12.0' or 'section clear')
-  fill-cavity [target]      Automatically extract underside cavity and solidify hollow model
+  section, clip [ax] [off]  Interactive clipping / cross-section plane (e.g. 'section Z 12.0', 'section X 0.0 --flip')
+  solidify, plug, fill-cavity [target]  Detect hollow cavities and plug with boolean union (preserves assembly structure)
   auto-orient [bed]         Find optimal print orientation to minimize overhangs
   export <path> [fmt]       Export current scene model to STL, OBJ, GLB, etc.
 
@@ -1562,6 +1562,15 @@ examples:
 
   # Read active scene's source code
   cad-bridge code
+
+  # Toggle cross-section clipping plane
+  cad-bridge section Z 5.0
+  cad-bridge section X 0.0 --flip
+  cad-bridge section clear
+
+  # Solidify cavity / plug hollow space
+  cad-bridge solidify
+  cad-bridge plug "Housing_Assembly" --plug-only
 
   # Switch between scenes (both on-disk and in-memory)
   cad-bridge scene "in_memory_scene"
@@ -1582,6 +1591,7 @@ examples:
             "tool", "measure", "translate", "rotate", "scale", "sweep", "polyline",
             "explode", "print-check", "auto-orient", "export",
             "topology", "inspect-topology", "section", "clip", "fill-cavity", "cavity",
+            "solidify", "plug",
             "schema", "tree", "last-error", "diagnostics", "validate",
             "code", "get-code", "push-code", "load-code",
             "new-scene", "create-scene"
@@ -1864,7 +1874,7 @@ examples:
                 flip = bool(getattr(args, "flip", False))
                 res = send_command("section", {"axis": axis, "offset": offset, "flip": flip, "enabled": True}, port=args.port)
                 print(f"Result: {res}")
-        elif args.command in ("fill-cavity", "cavity"):
+        elif args.command in ("fill-cavity", "cavity", "solidify", "plug"):
             target_obj = args.target if args.target not in ("--plug-only", "--close-holes") else None
             plug_only = bool(getattr(args, "plug_only", False))
             close_holes = bool(getattr(args, "close_holes", True))

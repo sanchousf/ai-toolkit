@@ -42,6 +42,10 @@ python scripts/inspect_visuals.py --input model.stl --output-dir ./renders [opti
 * `--resolution <WxH>`: Image dimensions (default: `800x600`).
 * `--json`: Print JSON report with rendered file paths and bounding box dimensions.
 
+### Live Viewer Cross-Section Commands:
+* Launch viewer with active slice: `cad -s model.py --slice --slice-axis X --slice-offset 0.0`
+* Control running viewer via bridge: `cad-bridge section Z 5.0` or `cad-bridge section X 0.0 --flip`
+
 ---
 
 ## 📋 Python Inspection Example

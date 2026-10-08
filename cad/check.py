@@ -495,6 +495,9 @@ examples:
 
   # Headlessly test parameter overrides
   cad-check scenes/parametric_demo.py --param "plate_length=120"
+
+  # Detect internal enclosed cavities and trapped void spaces
+  cad-check scenes/housing.py --cavities --json
 """
     )
     parser.add_argument(

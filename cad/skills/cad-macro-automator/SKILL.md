@@ -32,7 +32,9 @@ This skill includes an automation client in `scripts/bridge_client.py` for commu
 python scripts/bridge_client.py --port 8765 status
 python scripts/bridge_client.py --port 8765 topology
 python scripts/bridge_client.py --port 8765 section Z 5.0
-python scripts/bridge_client.py --port 8765 fill-cavity --close-holes
+python scripts/bridge_client.py --port 8765 section X 0.0 --flip
+python scripts/bridge_client.py --port 8765 solidify
+python scripts/bridge_client.py --port 8765 plug "Housing" --plug-only
 ```
 
 ---
