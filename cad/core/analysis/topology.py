@@ -436,7 +436,25 @@ def detect_hollow_spaces(
         raw = getattr(s2d, "polygons_closed", [])
         solids = resolve_planar_solid_polygons(raw)
         solid_union = unary_union(solids) if solids else None
-        holes = [Polygon(h.coords) for s in solids for h in s.interiors if Polygon(h.coords).area > min_volume]
+        holes: List[Polygon] = []
+        for s in solids:
+            for h in s.interiors:
+                h_poly = Polygon(h.coords)
+                if solid_union is not None:
+                    try:
+                        diff = h_poly.difference(solid_union)
+                        if isinstance(diff, Polygon) and diff.area > min_volume:
+                            holes.append(diff)
+                        elif hasattr(diff, "geoms"):
+                            for g in diff.geoms:
+                                if isinstance(g, Polygon) and g.area > min_volume:
+                                    holes.append(g)
+                    except Exception:
+                        if h_poly.area > min_volume:
+                            holes.append(h_poly)
+                else:
+                    if h_poly.area > min_volume:
+                        holes.append(h_poly)
         layer_data.append((pos, solid_union, holes, to_3d))
 
     # Trace connected components of overlapping holes across layers
@@ -550,3 +568,7 @@ def detect_hollow_spaces(
             pass
 
     return plugs
+
+
+# Alias matching API documentation and CLI references
+detect_cavities = detect_hollow_spaces

@@ -663,6 +663,71 @@ class SDFGroup(ObjectGroup):
             return
 
 
+        # Fast-path: When combining polygonal meshes under standard sharp CSG operations (UNION, DIFFERENCE, INTERSECTION),
+        # use exact manifold3d boolean directly if available. This avoids evaluating
+        # marching cubes over millions of voxel queries on complex 50k+ triangle mesh geometry.
+        op_k = getattr(self._op, "k", 0.0)
+        op_r = getattr(self._op, "r", 0.0)
+        op_name = type(self._op).__name__
+        has_large_mesh = any(getattr(c, "vertex_count", 0) > 2000 for c in self.children) or any(c.__class__.__name__ == "FileModel" for c in self.children)
+        is_sharp_csg = (
+            chunk_size is None
+            and has_large_mesh
+            and (
+                isinstance(self._op, CSGOperation)
+                or op_name in ("UnionOp", "DifferenceOp", "IntersectionOp")
+                or (hasattr(self._op, "operation") and isinstance(self._op.operation, CSGOperation))
+            )
+            and (op_k <= 1e-4 and op_r <= 1e-4)
+        )
+
+        if is_sharp_csg:
+            try:
+                import manifold3d
+                from ..modeling.features import to_manifold
+                op_map = {
+                    "UnionOp": manifold3d.OpType.Add,
+                    "DifferenceOp": manifold3d.OpType.Subtract,
+                    "IntersectionOp": manifold3d.OpType.Intersect,
+                    CSGOperation.UNION: manifold3d.OpType.Add,
+                    CSGOperation.DIFFERENCE: manifold3d.OpType.Subtract,
+                    CSGOperation.INTERSECTION: manifold3d.OpType.Intersect,
+                }
+                op_key = self._op if isinstance(self._op, CSGOperation) else (getattr(self._op, "operation", None) if hasattr(self._op, "operation") and isinstance(self._op.operation, CSGOperation) else op_name)
+                if op_key in op_map:
+                    all_manis = []
+                    child_M = self.get_child_transform(None)
+                    valid_children = [c for c in self.children if getattr(c, "vertex_count", 0) > 0]
+                    for c in valid_children:
+                        m = to_manifold(c, parent_transform=child_M)
+                        if m is not None and not m.is_empty():
+                            all_manis.append(m)
+                    if len(all_manis) == len(valid_children) and len(all_manis) > 0:
+                        m_type = op_map[op_key]
+                        if op_key in (CSGOperation.UNION, "UnionOp"):
+                            res_m = manifold3d.Manifold.batch_boolean(all_manis, manifold3d.OpType.Add)
+                        else:
+                            res_m = all_manis[0]
+                            for next_m in all_manis[1:]:
+                                res_m = res_m.boolean(next_m, m_type)
+
+                        res_mesh = res_m.to_mesh()
+                        self._vertices = np.ascontiguousarray(res_mesh.vert_properties[:, :3], dtype=np.float32)
+                        self._faces = np.ascontiguousarray(res_mesh.tri_verts, dtype=np.int32)
+                        self._mesh_cached = True
+                        if self._origin_mode == OriginMode.GROUND and self._vertices is not None and len(self._vertices) > 0:
+                            min_z = float(np.min(self._vertices[:, 2]))
+                            self._vertices[:, 2] -= min_z
+                            self._z_ground_offset = -min_z
+                        else:
+                            self._z_ground_offset = 0.0
+
+                        self.recompute_normals()
+                        self.invalidate_transform_cache()
+                        return
+            except Exception:
+                pass
+
         # Local bounding box covering all children in SDFGroup's local frame
         child_verts = [child.get_vertices(None) for child in self.children if child.vertex_count > 0]
         if child_verts:

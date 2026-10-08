@@ -990,10 +990,11 @@ def main(argv: Optional[List[str]] = None):
 
     target_printer_bed = get_printer_bed(args.printer_bed, config_dir=args.config_dir, config_file=args.config)
     if not args.json:
-        print(f"[INFO] Active Scene: {scene_display_name}")
+        print(f"[INFO] Active Scene: {scene_display_name}", flush=True)
+        print(f"[INFO] [1/4] Instantiating scene and loading geometry...", flush=True)
 
     if is_debug:
-        print(f"[DEBUG] Instantiating scene '{scene_display_name}' via {entry.factory}...")
+        print(f"[DEBUG] Instantiating scene '{scene_display_name}' via {entry.factory}...", flush=True)
     try:
         scene = entry.factory()
     except Exception as e:
@@ -1039,7 +1040,7 @@ def main(argv: Optional[List[str]] = None):
                 scene.model = ObjectGroup(name="Combined_Primitives", objects=matched_objs)
 
     if is_debug:
-        print(f"[DEBUG] Evaluating scene.get_model() for '{scene_display_name}'...")
+        print(f"[DEBUG] Evaluating scene.get_model() for '{scene_display_name}'...", flush=True)
     try:
         model = scene.get_model()
     except Exception as e:
@@ -1071,8 +1072,13 @@ def main(argv: Optional[List[str]] = None):
             print(cad_err.format_diagnostic(show_traceback=is_debug), file=sys.stderr)
         sys.exit(1)
 
+    if not args.json:
+        child_count = len(getattr(model, "children", []))
+        comp_desc = f" ({child_count} components)" if child_count > 0 else ""
+        print(f"[INFO] [2/4] Scene model ready: '{model.name}'{comp_desc}", flush=True)
+
     if is_debug:
-        print(f"[DEBUG] Model ready: '{model.name}' ({model.face_count:,} faces, {model.vertex_count:,} vertices)")
+        print(f"[DEBUG] Model ready: '{model.name}' ({model.face_count:,} faces, {model.vertex_count:,} vertices)", flush=True)
 
     # Resolve exact boolean merge vs SDF merge
     do_boolean_merge = bool(args.boolean_merge) if args.boolean_merge is not None else bool(cfg.get("merge") or cfg.get("boolean_merge", False))
@@ -1085,13 +1091,16 @@ def main(argv: Optional[List[str]] = None):
 
     with ProgressManager(description="OfficePlan Pipeline", enabled=args.progress) as pm:
         if do_boolean_merge:
-            print(f"[INFO] Merging scene objects via exact Manifold3D boolean union...")
+            print(f"[INFO] [3/4] Merging scene objects via exact Manifold3D boolean union...", flush=True)
+            import time as _t
+            t_m_start = _t.perf_counter()
             try:
                 from .core.modeling.features import exact_mesh_merge
             except (ImportError, ValueError):
                 from core.modeling.features import exact_mesh_merge
             model = exact_mesh_merge(model, name=f"{model.name}_Merged")
-            print(f"[SUCCESS] Exact boolean union complete: {model.face_count:,} faces, {model.vertex_count:,} vertices.")
+            t_m_dur = _t.perf_counter() - t_m_start
+            print(f"[SUCCESS] [3/4] Exact boolean union complete in {t_m_dur:.2f}s: {model.face_count:,} faces, {model.vertex_count:,} vertices.", flush=True)
         elif sdf_merge_op is not None:
             print(f"[INFO] Putting scene objects into SDFGroup and merging via {sdf_merge_op.value.upper()}...")
             # Parse explicit resolution or voxel size in mm
