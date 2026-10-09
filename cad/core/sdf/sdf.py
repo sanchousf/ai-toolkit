@@ -412,6 +412,8 @@ class CavitiesOp(SDFOperation):
         max_z: Optional[float] = None,
         min_z: Optional[float] = None,
         plug_index: Optional[int] = None,
+        interpolation: str = "linear",
+        smooth: bool = True,
     ):
         self.axis: Vector3 = Axis.to_vector(axis)
         self.min_volume = float(min_volume)
@@ -419,6 +421,8 @@ class CavitiesOp(SDFOperation):
         self.max_coord = float(max_z if max_z is not None else (max_coord if max_coord is not None else float("inf")))
         self.min_coord = float(min_z if min_z is not None else (min_coord if min_coord is not None else float("-inf")))
         self.plug_index = plug_index
+        self.interpolation = str(interpolation)
+        self.smooth = bool(smooth)
         self._cached_mesh_sdf = None
 
     def construct_manifold(self, group: Any, parent_transform: Optional[np.ndarray] = None) -> Optional[Any]:
@@ -456,6 +460,8 @@ class CavitiesOp(SDFOperation):
             min_volume=self.min_volume,
             min_coord=self.min_coord if math.isfinite(self.min_coord) else None,
             max_coord=self.max_coord if math.isfinite(self.max_coord) else None,
+            interpolation=self.interpolation,
+            smooth=self.smooth,
         )
 
         if not cav_infos:
@@ -528,6 +534,8 @@ class SolidifyOp(SDFOperation):
         max_z: Optional[float] = None,
         min_z: Optional[float] = None,
         plug_index: Optional[int] = None,
+        interpolation: str = "linear",
+        smooth: bool = True,
     ):
         self.axis: Vector3 = Axis.to_vector(axis)
         self.min_volume = float(min_volume)
@@ -535,6 +543,8 @@ class SolidifyOp(SDFOperation):
         self.max_coord = float(max_z if max_z is not None else (max_coord if max_coord is not None else float("inf")))
         self.min_coord = float(min_z if min_z is not None else (min_coord if min_coord is not None else float("-inf")))
         self.plug_index = plug_index
+        self.interpolation = str(interpolation)
+        self.smooth = bool(smooth)
         self._cavities_op = CavitiesOp(
             axis=self.axis,
             min_volume=min_volume,
@@ -544,6 +554,8 @@ class SolidifyOp(SDFOperation):
             max_z=max_z,
             min_z=min_z,
             plug_index=plug_index,
+            interpolation=interpolation,
+            smooth=smooth,
         )
 
     def construct_manifold(self, group: Any, parent_transform: Optional[np.ndarray] = None) -> Optional[Any]:

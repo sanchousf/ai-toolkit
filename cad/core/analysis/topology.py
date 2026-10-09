@@ -336,6 +336,194 @@ def resolve_planar_solid_polygons(polygons_closed: Sequence[Any]) -> List[Any]:
     return solid_polys
 
 
+def _construct_component_manifold(
+    c: Set[Tuple[int, int]],
+    layer_data: List[Tuple[float, Any, List[Polygon], Optional[np.ndarray]]],
+    step: float,
+    interpolation: str = "linear",
+    smooth: bool = True,
+    segments: int = 128,
+) -> Optional[manifold3d.Manifold]:
+    """
+    Constructs a watertight 3D Manifold solid for a cavity component.
+    Supports:
+      - 1st-order linear/trapezoidal integration: smooth ruled surface connecting consecutive
+        layer contours with straight lines (eliminating horizontal layer shelves and coplanar seams).
+      - 0th-order step integration: staircase slabs with micro-overlap to cleanly dissolve seams.
+    """
+    from shapely.geometry import Polygon
+
+    use_linear = smooth and str(interpolation).lower() not in ("step", "staircase", "0", "constant")
+
+    # 1. 1st-Order Linear Lofting (Ruled Surface between consecutive cross-section contours)
+    if use_linear:
+        layers_map: Dict[int, List[Tuple[Polygon, np.ndarray]]] = {}
+        for k, i in c:
+            h = layer_data[k][2][i]
+            to_3d = layer_data[k][3]
+            if to_3d is not None:
+                layers_map.setdefault(k, []).append((h, to_3d))
+
+        sorted_k = sorted(layers_map.keys())
+
+        def _loft_ring_sequence(rings_data: List[Tuple[Sequence[Tuple[float, float]], np.ndarray]]) -> Optional[manifold3d.Manifold]:
+            if len(rings_data) < 2:
+                return None
+            layer_rings: List[np.ndarray] = []
+            for coords, to_3d in rings_data:
+                poly = Polygon(coords)
+                ext = poly.exterior
+                if not ext.is_ccw:
+                    coords_rev = list(ext.coords)[::-1]
+                    ext = Polygon(coords_rev).exterior
+                dists = np.linspace(0.0, ext.length, segments, endpoint=False)
+                pts_2d = np.array([[ext.interpolate(d).x, ext.interpolate(d).y, 0.0] for d in dists], dtype=np.float32)
+                pts_3d = trimesh.transformations.transform_points(pts_2d, to_3d)
+                layer_rings.append(pts_3d)
+
+            # Phase-align consecutive rings to eliminate any twist
+            aligned_rings = [layer_rings[0]]
+            for idx in range(1, len(layer_rings)):
+                prev_r = aligned_rings[-1]
+                curr_r = layer_rings[idx]
+                dists_sq = np.linalg.norm(curr_r - prev_r[0], axis=1)
+                best_s = int(np.argmin(dists_sq))
+                aligned_rings.append(np.roll(curr_r, -best_s, axis=0))
+
+            all_verts: List[np.ndarray] = []
+            all_faces: List[List[int]] = []
+            for r in aligned_rings:
+                all_verts.extend(r)
+
+            # Ruled quad strips connecting layers
+            for k_idx in range(len(aligned_rings) - 1):
+                base_0 = k_idx * segments
+                base_1 = (k_idx + 1) * segments
+                for j in range(segments):
+                    j_next = (j + 1) % segments
+                    v0 = base_0 + j
+                    v1 = base_0 + j_next
+                    v2 = base_1 + j_next
+                    v3 = base_1 + j
+                    all_faces.append([v0, v1, v2])
+                    all_faces.append([v0, v2, v3])
+
+            # Bottom cap (pointing outward / downward)
+            c_bot_idx = len(all_verts)
+            c_bot = np.mean(aligned_rings[0], axis=0)
+            all_verts.append(c_bot)
+            for j in range(segments):
+                j_next = (j + 1) % segments
+                all_faces.append([c_bot_idx, j_next, j])
+
+            # Top cap (pointing outward / upward)
+            top_base = (len(aligned_rings) - 1) * segments
+            c_top_idx = len(all_verts)
+            c_top = np.mean(aligned_rings[-1], axis=0)
+            all_verts.append(c_top)
+            for j in range(segments):
+                j_next = (j + 1) % segments
+                all_faces.append([c_top_idx, top_base + j, top_base + j_next])
+
+            verts_arr = np.ascontiguousarray(all_verts, dtype=np.float32)
+            faces_arr = np.ascontiguousarray(all_faces, dtype=np.uint32)
+            m = manifold3d.Manifold(manifold3d.Mesh(vert_properties=verts_arr, tri_verts=faces_arr))
+            return m if m.status() == manifold3d.Error.NoError and not m.is_empty() else None
+
+        if len(sorted_k) >= 2 and all(len(layers_map[k]) == 1 for k in sorted_k):
+            try:
+                # 1. Loft exterior outer boundary
+                outer_rings = [(layers_map[k][0][0].exterior.coords, layers_map[k][0][1]) for k in sorted_k]
+                m_res = _loft_ring_sequence(outer_rings)
+                if m_res is not None:
+                    # 2. Trace and loft interior holes (central columns, voids, etc.)
+                    active_hole_tracks: List[List[Tuple[int, Sequence[Tuple[float, float]], np.ndarray, np.ndarray]]] = []
+
+                    for k in sorted_k:
+                        hp, to_3d = layers_map[k][0]
+                        current_holes = []
+                        for h in hp.interiors:
+                            h_poly = Polygon(h.coords)
+                            if h_poly.area > 1e-4:
+                                c2d = np.array([h_poly.centroid.x, h_poly.centroid.y, 0.0], dtype=np.float32)
+                                c3d = trimesh.transformations.transform_points(c2d[None, :], to_3d)[0]
+                                current_holes.append((list(h.coords), to_3d, c3d))
+
+                        # Match current holes to existing active tracks by 3D centroid proximity
+                        matched_tracks = set()
+                        for coords, to_3d, c3d in current_holes:
+                            best_track_idx = None
+                            best_dist = float("inf")
+                            for t_idx, track in enumerate(active_hole_tracks):
+                                if t_idx not in matched_tracks and track[-1][0] == k - 1:
+                                    dist = float(np.linalg.norm(c3d - track[-1][3]))
+                                    if dist < best_dist and dist < 25.0:
+                                        best_dist = dist
+                                        best_track_idx = t_idx
+                            if best_track_idx is not None:
+                                matched_tracks.add(best_track_idx)
+                                active_hole_tracks[best_track_idx].append((k, coords, to_3d, c3d))
+                            else:
+                                active_hole_tracks.append([(k, coords, to_3d, c3d)])
+
+                    # Loft each hole track that spans >= 2 layers and subtract from m_res
+                    for track in active_hole_tracks:
+                        if len(track) >= 2:
+                            hole_rings = [(item[1], item[2]) for item in track]
+                            m_hole = _loft_ring_sequence(hole_rings)
+                            if m_hole is not None and not m_hole.is_empty():
+                                m_res = m_res - m_hole
+
+                    if m_res.status() == manifold3d.Error.NoError and not m_res.is_empty():
+                        return m_res
+            except Exception:
+                pass  # Graceful fallback to step extrusion below
+
+    # 2. 0th-Order Step Extrusion (Staircase slabs with micro-overlap to dissolve coplanar seams)
+    eps = max(1e-4, min(0.01, step * 0.02))
+    comp_slabs: List[manifold3d.Manifold] = []
+    for k, i in c:
+        h = layer_data[k][2][i]
+        to_3d = layer_data[k][3]
+        if to_3d is None:
+            continue
+        ext_coords = list(h.exterior.coords)
+        if not h.exterior.is_ccw:
+            ext_coords = ext_coords[::-1]
+        rings = [ext_coords]
+        for hole in h.interiors:
+            h_coords = list(hole.coords)
+            if Polygon(h_coords).exterior.is_ccw:
+                h_coords = h_coords[::-1]
+            rings.append(h_coords)
+        try:
+            cs = manifold3d.CrossSection(rings)
+            slab = manifold3d.Manifold.extrude(cs, step + eps)
+            slab_mesh = slab.to_mesh()
+            slab_verts = trimesh.transformations.transform_points(
+                slab_mesh.vert_properties[:, :3], to_3d
+            )
+            m_slab = manifold3d.Manifold(
+                manifold3d.Mesh(
+                    vert_properties=np.ascontiguousarray(slab_verts, dtype=np.float32),
+                    tri_verts=np.ascontiguousarray(slab_mesh.tri_verts, dtype=np.uint32),
+                )
+            )
+            comp_slabs.append(m_slab)
+        except Exception:
+            pass
+
+    if not comp_slabs:
+        return None
+    try:
+        return manifold3d.Manifold.batch_boolean(comp_slabs, manifold3d.OpType.Add)
+    except Exception:
+        res = comp_slabs[0]
+        for extra in comp_slabs[1:]:
+            res = res + extra
+        return res
+
+
 def detect_hollow_spaces(
     model: Any,
     axis: Union[Vector3, Sequence[float], np.ndarray, str] = Axis.Z,
@@ -343,6 +531,8 @@ def detect_hollow_spaces(
     min_volume: float = 50.0,
     min_coord: Optional[float] = None,
     max_coord: Optional[float] = None,
+    interpolation: str = "linear",
+    smooth: bool = True,
 ) -> List[CavityInfo]:
     """
     Detect enclosed hollow spaces and internal cavities inside a 3D model or ObjectGroup.
@@ -353,6 +543,9 @@ def detect_hollow_spaces(
         step: Slicing distance step in mm.
         min_volume: Minimum cavity volume in mm³ to keep.
         min_coord: Optional lower bound cutoff along axis direction vector.
+        max_coord: Optional upper bound cutoff along axis direction vector.
+        interpolation: Layer integration profile: 'linear' (1st-order smooth lines) or 'step' (0th-order staircase).
+        smooth: Alias flag: True for linear integration, False for step integration.
         max_coord: Optional upper bound cutoff along axis direction vector.
 
     Returns a list of CavityInfo descriptors containing the extracted CADPart solid plug,
@@ -533,44 +726,17 @@ def detect_hollow_spaces(
                 continue
 
         # Construct 3D solid plug for this enclosed cavity component
-        comp_slabs: List[manifold3d.Manifold] = []
-        for k, i in c:
-            h = layer_data[k][2][i]
-            to_3d = layer_data[k][3]
-            if to_3d is None:
-                continue
-
-            ext_coords = list(h.exterior.coords)
-            if not h.exterior.is_ccw:
-                ext_coords = ext_coords[::-1]
-            rings = [ext_coords]
-            for hole in h.interiors:
-                h_coords = list(hole.coords)
-                if Polygon(h_coords).exterior.is_ccw:
-                    h_coords = h_coords[::-1]
-                rings.append(h_coords)
-            try:
-                cs = manifold3d.CrossSection(rings)
-                slab = manifold3d.Manifold.extrude(cs, step)
-                slab_mesh = slab.to_mesh()
-                slab_verts = trimesh.transformations.transform_points(
-                    slab_mesh.vert_properties[:, :3], to_3d
-                )
-                m_slab = manifold3d.Manifold(
-                    manifold3d.Mesh(
-                        vert_properties=np.ascontiguousarray(slab_verts, dtype=np.float32),
-                        tri_verts=np.ascontiguousarray(slab_mesh.tri_verts, dtype=np.uint32),
-                    )
-                )
-                comp_slabs.append(m_slab)
-            except Exception:
-                pass
-
-        if not comp_slabs:
+        unified = _construct_component_manifold(
+            c=c,
+            layer_data=layer_data,
+            step=step,
+            interpolation=interpolation,
+            smooth=smooth,
+        )
+        if unified is None or unified.is_empty():
             continue
 
         try:
-            unified = manifold3d.Manifold.batch_boolean(comp_slabs, manifold3d.OpType.Add)
             vol = float(unified.volume())
             if vol >= min_volume:
                 dm = unified.to_mesh()
