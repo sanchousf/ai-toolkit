@@ -175,6 +175,10 @@ class CSGOperation(str, Enum):
         except ValueError:
             return default if default is not None else cls.UNION
 
+    def __str__(self) -> str:
+        return self.value
+
+
 class CavityAlgorithm(str, Enum):
     """
     Algorithm for extracting hollow spaces and internal cavity plugs.
