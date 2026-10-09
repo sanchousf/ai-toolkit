@@ -14,9 +14,11 @@ import manifold3d
 try:
     from ..geometry.object import MeshObject
     from ..geometry.vector import Vector3, Axis
+    from ..geometry.enums import CavityAlgorithm
 except ImportError:
     from core.geometry.object import MeshObject
     from core.geometry.vector import Vector3, Axis
+    from core.geometry.enums import CavityAlgorithm
 
 
 @dataclass
@@ -336,150 +338,183 @@ def resolve_planar_solid_polygons(polygons_closed: Sequence[Any]) -> List[Any]:
     return solid_polys
 
 
-def _construct_component_manifold(
+def _manifold_to_cavity_info(
+    solid_m: manifold3d.Manifold,
+    index: int,
+    name: str = "Plug",
+    invert_normals: bool = False,
+) -> Optional[CavityInfo]:
+    """Constructs a CavityInfo descriptor from a manifold3d.Manifold solid."""
+    try:
+        from ...scene import CADPart
+    except (ImportError, ValueError):
+        from scene import CADPart
+
+    vol = float(solid_m.volume())
+    dm = solid_m.to_mesh()
+    tri_verts = dm.tri_verts[:, [0, 2, 1]] if invert_normals else dm.tri_verts
+    verts = np.asarray(dm.vert_properties[:, :3], dtype=np.float32)
+    faces = np.asarray(tri_verts, dtype=np.int32)
+    part = CADPart(
+        name=f"{name}_{index + 1}",
+        vertices=verts,
+        faces=faces,
+        color=(255, 140, 40, 255),
+    )
+    min_b = tuple(float(x) for x in np.min(verts, axis=0))
+    max_b = tuple(float(x) for x in np.max(verts, axis=0))
+    centroid = tuple(float(x) for x in np.mean(verts, axis=0))
+    return CavityInfo(
+        index=index,
+        volume=abs(vol),
+        bounds=(min_b, max_b),
+        centroid=centroid,
+        mesh=part,
+        is_watertight=True,
+    )
+
+
+def _sort_cavities(cavities: List[CavityInfo]) -> List[CavityInfo]:
+    """Sort cavities in descending order of volume and update 0-based indices."""
+    cavities.sort(key=lambda x: x.volume, reverse=True)
+    for i, c in enumerate(cavities):
+        c.index = i
+    return cavities
+
+
+def _construct_component_linear(
     c: Set[Tuple[int, int]],
     layer_data: List[Tuple[float, Any, List[Polygon], Optional[np.ndarray]]],
     step: float,
-    interpolation: str = "linear",
-    smooth: bool = True,
     segments: int = 128,
 ) -> Optional[manifold3d.Manifold]:
-    """
-    Constructs a watertight 3D Manifold solid for a cavity component.
-    Supports:
-      - 1st-order linear/trapezoidal integration: smooth ruled surface connecting consecutive
-        layer contours with straight lines (eliminating horizontal layer shelves and coplanar seams).
-      - 0th-order step integration: staircase slabs with micro-overlap to cleanly dissolve seams.
-    """
+    """Constructs a 1st-order smooth linear ruled surface manifold solid connecting layer contours."""
     from shapely.geometry import Polygon
 
-    use_linear = smooth and str(interpolation).lower() not in ("step", "staircase", "0", "constant")
+    layers_map: Dict[int, List[Tuple[Polygon, np.ndarray]]] = {}
+    for k, i in c:
+        h = layer_data[k][2][i]
+        to_3d = layer_data[k][3]
+        if to_3d is not None:
+            layers_map.setdefault(k, []).append((h, to_3d))
 
-    # 1. 1st-Order Linear Lofting (Ruled Surface between consecutive cross-section contours)
-    if use_linear:
-        layers_map: Dict[int, List[Tuple[Polygon, np.ndarray]]] = {}
-        for k, i in c:
-            h = layer_data[k][2][i]
-            to_3d = layer_data[k][3]
-            if to_3d is not None:
-                layers_map.setdefault(k, []).append((h, to_3d))
+    sorted_k = sorted(layers_map.keys())
 
-        sorted_k = sorted(layers_map.keys())
+    def _loft_ring_sequence(rings_data: List[Tuple[Sequence[Tuple[float, float]], np.ndarray]]) -> Optional[manifold3d.Manifold]:
+        if len(rings_data) < 2:
+            return None
+        layer_rings: List[np.ndarray] = []
+        for coords, to_3d in rings_data:
+            poly = Polygon(coords)
+            ext = poly.exterior
+            if not ext.is_ccw:
+                coords_rev = list(ext.coords)[::-1]
+                ext = Polygon(coords_rev).exterior
+            dists = np.linspace(0.0, ext.length, segments, endpoint=False)
+            pts_2d = np.array([[ext.interpolate(d).x, ext.interpolate(d).y, 0.0] for d in dists], dtype=np.float32)
+            pts_3d = trimesh.transformations.transform_points(pts_2d, to_3d)
+            layer_rings.append(pts_3d)
 
-        def _loft_ring_sequence(rings_data: List[Tuple[Sequence[Tuple[float, float]], np.ndarray]]) -> Optional[manifold3d.Manifold]:
-            if len(rings_data) < 2:
-                return None
-            layer_rings: List[np.ndarray] = []
-            for coords, to_3d in rings_data:
-                poly = Polygon(coords)
-                ext = poly.exterior
-                if not ext.is_ccw:
-                    coords_rev = list(ext.coords)[::-1]
-                    ext = Polygon(coords_rev).exterior
-                dists = np.linspace(0.0, ext.length, segments, endpoint=False)
-                pts_2d = np.array([[ext.interpolate(d).x, ext.interpolate(d).y, 0.0] for d in dists], dtype=np.float32)
-                pts_3d = trimesh.transformations.transform_points(pts_2d, to_3d)
-                layer_rings.append(pts_3d)
+        aligned_rings = [layer_rings[0]]
+        for idx in range(1, len(layer_rings)):
+            prev_r = aligned_rings[-1]
+            curr_r = layer_rings[idx]
+            dists_sq = np.linalg.norm(curr_r - prev_r[0], axis=1)
+            best_s = int(np.argmin(dists_sq))
+            aligned_rings.append(np.roll(curr_r, -best_s, axis=0))
 
-            # Phase-align consecutive rings to eliminate any twist
-            aligned_rings = [layer_rings[0]]
-            for idx in range(1, len(layer_rings)):
-                prev_r = aligned_rings[-1]
-                curr_r = layer_rings[idx]
-                dists_sq = np.linalg.norm(curr_r - prev_r[0], axis=1)
-                best_s = int(np.argmin(dists_sq))
-                aligned_rings.append(np.roll(curr_r, -best_s, axis=0))
+        all_verts: List[np.ndarray] = []
+        all_faces: List[List[int]] = []
+        for r in aligned_rings:
+            all_verts.extend(r)
 
-            all_verts: List[np.ndarray] = []
-            all_faces: List[List[int]] = []
-            for r in aligned_rings:
-                all_verts.extend(r)
-
-            # Ruled quad strips connecting layers
-            for k_idx in range(len(aligned_rings) - 1):
-                base_0 = k_idx * segments
-                base_1 = (k_idx + 1) * segments
-                for j in range(segments):
-                    j_next = (j + 1) % segments
-                    v0 = base_0 + j
-                    v1 = base_0 + j_next
-                    v2 = base_1 + j_next
-                    v3 = base_1 + j
-                    all_faces.append([v0, v1, v2])
-                    all_faces.append([v0, v2, v3])
-
-            # Bottom cap (pointing outward / downward)
-            c_bot_idx = len(all_verts)
-            c_bot = np.mean(aligned_rings[0], axis=0)
-            all_verts.append(c_bot)
+        for k_idx in range(len(aligned_rings) - 1):
+            base_0 = k_idx * segments
+            base_1 = (k_idx + 1) * segments
             for j in range(segments):
                 j_next = (j + 1) % segments
-                all_faces.append([c_bot_idx, j_next, j])
+                v0 = base_0 + j
+                v1 = base_0 + j_next
+                v2 = base_1 + j_next
+                v3 = base_1 + j
+                all_faces.append([v0, v1, v2])
+                all_faces.append([v0, v2, v3])
 
-            # Top cap (pointing outward / upward)
-            top_base = (len(aligned_rings) - 1) * segments
-            c_top_idx = len(all_verts)
-            c_top = np.mean(aligned_rings[-1], axis=0)
-            all_verts.append(c_top)
-            for j in range(segments):
-                j_next = (j + 1) % segments
-                all_faces.append([c_top_idx, top_base + j, top_base + j_next])
+        c_bot_idx = len(all_verts)
+        c_bot = np.mean(aligned_rings[0], axis=0)
+        all_verts.append(c_bot)
+        for j in range(segments):
+            j_next = (j + 1) % segments
+            all_faces.append([c_bot_idx, j_next, j])
 
-            verts_arr = np.ascontiguousarray(all_verts, dtype=np.float32)
-            faces_arr = np.ascontiguousarray(all_faces, dtype=np.uint32)
-            m = manifold3d.Manifold(manifold3d.Mesh(vert_properties=verts_arr, tri_verts=faces_arr))
-            return m if m.status() == manifold3d.Error.NoError and not m.is_empty() else None
+        top_base = (len(aligned_rings) - 1) * segments
+        c_top_idx = len(all_verts)
+        c_top = np.mean(aligned_rings[-1], axis=0)
+        all_verts.append(c_top)
+        for j in range(segments):
+            j_next = (j + 1) % segments
+            all_faces.append([c_top_idx, top_base + j, top_base + j_next])
 
-        if len(sorted_k) >= 2 and all(len(layers_map[k]) == 1 for k in sorted_k):
-            try:
-                # 1. Loft exterior outer boundary
-                outer_rings = [(layers_map[k][0][0].exterior.coords, layers_map[k][0][1]) for k in sorted_k]
-                m_res = _loft_ring_sequence(outer_rings)
-                if m_res is not None:
-                    # 2. Trace and loft interior holes (central columns, voids, etc.)
-                    active_hole_tracks: List[List[Tuple[int, Sequence[Tuple[float, float]], np.ndarray, np.ndarray]]] = []
+        verts_arr = np.ascontiguousarray(all_verts, dtype=np.float32)
+        faces_arr = np.ascontiguousarray(all_faces, dtype=np.uint32)
+        m = manifold3d.Manifold(manifold3d.Mesh(vert_properties=verts_arr, tri_verts=faces_arr))
+        return m if m.status() == manifold3d.Error.NoError and not m.is_empty() else None
 
-                    for k in sorted_k:
-                        hp, to_3d = layers_map[k][0]
-                        current_holes = []
-                        for h in hp.interiors:
-                            h_poly = Polygon(h.coords)
-                            if h_poly.area > 1e-4:
-                                c2d = np.array([h_poly.centroid.x, h_poly.centroid.y, 0.0], dtype=np.float32)
-                                c3d = trimesh.transformations.transform_points(c2d[None, :], to_3d)[0]
-                                current_holes.append((list(h.coords), to_3d, c3d))
+    if len(sorted_k) >= 2 and all(len(layers_map[k]) == 1 for k in sorted_k):
+        try:
+            outer_rings = [(layers_map[k][0][0].exterior.coords, layers_map[k][0][1]) for k in sorted_k]
+            m_res = _loft_ring_sequence(outer_rings)
+            if m_res is not None:
+                active_hole_tracks: List[List[Tuple[int, Sequence[Tuple[float, float]], np.ndarray, np.ndarray]]] = []
 
-                        # Match current holes to existing active tracks by 3D centroid proximity
-                        matched_tracks = set()
-                        for coords, to_3d, c3d in current_holes:
-                            best_track_idx = None
-                            best_dist = float("inf")
-                            for t_idx, track in enumerate(active_hole_tracks):
-                                if t_idx not in matched_tracks and track[-1][0] == k - 1:
-                                    dist = float(np.linalg.norm(c3d - track[-1][3]))
-                                    if dist < best_dist and dist < 25.0:
-                                        best_dist = dist
-                                        best_track_idx = t_idx
-                            if best_track_idx is not None:
-                                matched_tracks.add(best_track_idx)
-                                active_hole_tracks[best_track_idx].append((k, coords, to_3d, c3d))
-                            else:
-                                active_hole_tracks.append([(k, coords, to_3d, c3d)])
+                for k in sorted_k:
+                    hp, to_3d = layers_map[k][0]
+                    current_holes = []
+                    for h in hp.interiors:
+                        h_poly = Polygon(h.coords)
+                        if h_poly.area > 1e-4:
+                            c2d = np.array([h_poly.centroid.x, h_poly.centroid.y, 0.0], dtype=np.float32)
+                            c3d = trimesh.transformations.transform_points(c2d[None, :], to_3d)[0]
+                            current_holes.append((list(h.coords), to_3d, c3d))
 
-                    # Loft each hole track that spans >= 2 layers and subtract from m_res
-                    for track in active_hole_tracks:
-                        if len(track) >= 2:
-                            hole_rings = [(item[1], item[2]) for item in track]
-                            m_hole = _loft_ring_sequence(hole_rings)
-                            if m_hole is not None and not m_hole.is_empty():
-                                m_res = m_res - m_hole
+                    matched_tracks = set()
+                    for coords, to_3d, c3d in current_holes:
+                        best_track_idx = None
+                        best_dist = float("inf")
+                        for t_idx, track in enumerate(active_hole_tracks):
+                            if t_idx not in matched_tracks and track[-1][0] == k - 1:
+                                dist = float(np.linalg.norm(c3d - track[-1][3]))
+                                if dist < best_dist and dist < 25.0:
+                                    best_dist = dist
+                                    best_track_idx = t_idx
+                        if best_track_idx is not None:
+                            matched_tracks.add(best_track_idx)
+                            active_hole_tracks[best_track_idx].append((k, coords, to_3d, c3d))
+                        else:
+                            active_hole_tracks.append([(k, coords, to_3d, c3d)])
 
-                    if m_res.status() == manifold3d.Error.NoError and not m_res.is_empty():
-                        return m_res
-            except Exception:
-                pass  # Graceful fallback to step extrusion below
+                for track in active_hole_tracks:
+                    if len(track) >= 2:
+                        hole_rings = [(item[1], item[2]) for item in track]
+                        m_hole = _loft_ring_sequence(hole_rings)
+                        if m_hole is not None and not m_hole.is_empty():
+                            m_res = m_res - m_hole
 
-    # 2. 0th-Order Step Extrusion (Staircase slabs with micro-overlap to dissolve coplanar seams)
+                if m_res.status() == manifold3d.Error.NoError and not m_res.is_empty():
+                    return m_res
+        except Exception:
+            pass
+    return None
+
+
+def _construct_component_step(
+    c: Set[Tuple[int, int]],
+    layer_data: List[Tuple[float, Any, List[Polygon], Optional[np.ndarray]]],
+    step: float,
+) -> Optional[manifold3d.Manifold]:
+    """Constructs a 0th-order staircase extrusion solid with micro-overlap to dissolve coplanar seams."""
+    from shapely.geometry import Polygon
+
     eps = max(1e-4, min(0.01, step * 0.02))
     comp_slabs: List[manifold3d.Manifold] = []
     for k, i in c:
@@ -524,148 +559,45 @@ def _construct_component_manifold(
         return res
 
 
-def detect_hollow_spaces(
+def _construct_component_manifold(
+    c: Set[Tuple[int, int]],
+    layer_data: List[Tuple[float, Any, List[Polygon], Optional[np.ndarray]]],
+    step: float,
+    algorithm: Union[CavityAlgorithm, str] = CavityAlgorithm.LINEAR_SLICE,
+    interpolation: Optional[str] = None,
+    smooth: Optional[bool] = None,
+    segments: int = 128,
+) -> Optional[manifold3d.Manifold]:
+    """Backward-compatible constructor dispatching to linear lofting or step extrusion."""
+    if interpolation is not None:
+        algo = CavityAlgorithm.from_value(interpolation)
+    else:
+        algo = CavityAlgorithm.from_value(algorithm)
+    if smooth is False and algo == CavityAlgorithm.LINEAR_SLICE:
+        algo = CavityAlgorithm.STEP_SLICE
+
+    if algo == CavityAlgorithm.STEP_SLICE:
+        return _construct_component_step(c, layer_data, step)
+    return _construct_component_linear(c, layer_data, step, segments=segments)
+
+
+def _detect_hollow_spaces_sliced(
     model: Any,
     axis: Union[Vector3, Sequence[float], np.ndarray, str] = Axis.Z,
     step: float = 0.5,
     min_volume: float = 50.0,
     min_coord: Optional[float] = None,
     max_coord: Optional[float] = None,
-    interpolation: str = "linear",
-    smooth: bool = True,
-    auto_cap: bool = False,
+    construct_fn: Optional[Callable[[Set[Tuple[int, int]], List[Any], float], Optional[manifold3d.Manifold]]] = None,
 ) -> List[CavityInfo]:
-    """
-    Detect enclosed hollow spaces and internal cavities inside a 3D model or ObjectGroup.
-
-    Args:
-        model: Input mesh object or ObjectGroup.
-        axis: Slicing normal direction vector (e.g. Axis.Z, Axis.X, (0, 0, 1), or "Z").
-        step: Slicing distance step in mm.
-        min_volume: Minimum cavity volume in mm³ to keep.
-        min_coord: Optional lower bound cutoff along axis direction vector.
-        max_coord: Optional upper bound cutoff along axis direction vector.
-        interpolation: Layer integration profile: 'linear' (1st-order smooth lines) or 'step' (0th-order staircase).
-        smooth: Alias flag: True for linear integration, False for step integration.
-        auto_cap: Whether to automatically cap openings at min_coord / max_coord with bounding
-            geometry for analytical CSG extraction. Default is False (only extracts real internal
-            voids enclosed within a watertight solid, or uses slicing integration up to cutoffs
-            without filling open socket through-holes).
-
-    Returns a list of CavityInfo descriptors containing the extracted CADPart solid plug,
-    exact volume (mm³), bounding box extents, and 3D centroid coordinates.
-    """
+    """Unified slicing pipeline: 2D sectioning, polygon hierarchy, component tracing, and solid conversion."""
     from shapely.geometry import Point, Polygon
     from shapely.ops import unary_union
     try:
-        from ...scene import CADPart
         from ..io.exporter import CADExporter
-        from ..modeling.features import to_manifold
     except (ImportError, ValueError):
-        from scene import CADPart
         from core.io.exporter import CADExporter
-        from core.modeling.features import to_manifold
 
-    # 1. First check if exact Manifold has real internal cavities (negative volume components)
-    try:
-        m = to_manifold(model)
-        decomp = m.decompose()
-        manifold_cavities: List[CavityInfo] = []
-        for d in decomp:
-            vol = float(d.volume())
-            if vol < -min_volume:
-                dm = d.to_mesh()
-                inv_faces = dm.tri_verts[:, [0, 2, 1]]
-                verts = np.asarray(dm.vert_properties[:, :3], dtype=np.float32)
-                faces = np.asarray(inv_faces, dtype=np.int32)
-                part = CADPart(
-                    name=f"Plug_{len(manifold_cavities)+1}",
-                    vertices=verts,
-                    faces=faces,
-                    color=(255, 140, 40, 255),
-                )
-                min_b = tuple(float(x) for x in np.min(verts, axis=0))
-                max_b = tuple(float(x) for x in np.max(verts, axis=0))
-                centroid = tuple(float(x) for x in np.mean(verts, axis=0))
-                manifold_cavities.append(
-                    CavityInfo(
-                        index=len(manifold_cavities),
-                        volume=abs(vol),
-                        bounds=(min_b, max_b),
-                        centroid=centroid,
-                        mesh=part,
-                        is_watertight=True,
-                    )
-                )
-        if manifold_cavities:
-            return manifold_cavities
-
-        # If user explicitly opted in with auto_cap=True and model has open boundaries at max_coord or min_coord,
-        # test if capping encloses an exact analytical cavity
-        if auto_cap and (max_coord is not None or min_coord is not None) and not m.is_empty():
-            normal = Axis.to_np_array(axis)
-            mesh = m.to_mesh()
-            verts = np.asarray(mesh.vert_properties[:, :3], dtype=np.float32)
-            projs = verts @ normal
-            min_p = float(np.min(projs))
-            max_p = float(np.max(projs))
-            center = np.mean(verts, axis=0)
-            max_r = float(np.max(np.linalg.norm(verts - center, axis=1))) + 20.0
-
-            caps = []
-            if max_coord is not None and float(max_coord) < max_p:
-                h = (max_p - float(max_coord)) + 20.0
-                if np.allclose(normal, [0, 0, 1], atol=1e-3):
-                    cap = manifold3d.Manifold.cylinder(h, max_r, max_r, 64).translate([center[0], center[1], float(max_coord)])
-                    caps.append(cap)
-                elif np.allclose(normal, [0, 0, -1], atol=1e-3):
-                    cap = manifold3d.Manifold.cylinder(h, max_r, max_r, 64).translate([center[0], center[1], float(max_coord) - h])
-                    caps.append(cap)
-            if min_coord is not None and float(min_coord) > min_p:
-                h = (float(min_coord) - min_p) + 20.0
-                if np.allclose(normal, [0, 0, 1], atol=1e-3):
-                    cap = manifold3d.Manifold.cylinder(h, max_r, max_r, 64).translate([center[0], center[1], float(min_coord) - h])
-                    caps.append(cap)
-                elif np.allclose(normal, [0, 0, -1], atol=1e-3):
-                    cap = manifold3d.Manifold.cylinder(h, max_r, max_r, 64).translate([center[0], center[1], float(min_coord)])
-                    caps.append(cap)
-
-            if caps:
-                m_capped = m
-                for cap in caps:
-                    m_capped = m_capped + cap
-                for d in m_capped.decompose():
-                    vol = float(d.volume())
-                    if vol < -min_volume:
-                        dm = d.to_mesh()
-                        inv_faces = dm.tri_verts[:, [0, 2, 1]]
-                        c_verts = np.asarray(dm.vert_properties[:, :3], dtype=np.float32)
-                        c_faces = np.asarray(inv_faces, dtype=np.int32)
-                        part = CADPart(
-                            name=f"Plug_{len(manifold_cavities)+1}",
-                            vertices=c_verts,
-                            faces=c_faces,
-                            color=(255, 140, 40, 255),
-                        )
-                        min_b = tuple(float(x) for x in np.min(c_verts, axis=0))
-                        max_b = tuple(float(x) for x in np.max(c_verts, axis=0))
-                        centroid = tuple(float(x) for x in np.mean(c_verts, axis=0))
-                        manifold_cavities.append(
-                            CavityInfo(
-                                index=len(manifold_cavities),
-                                volume=abs(vol),
-                                bounds=(min_b, max_b),
-                                centroid=centroid,
-                                mesh=part,
-                                is_watertight=True,
-                            )
-                        )
-                if manifold_cavities:
-                    return manifold_cavities
-    except Exception:
-        pass
-
-    # 2. Slicing-based trapped void detection along axis vector
     leaf_meshes = CADExporter._to_trimesh_leaves(model) if hasattr(CADExporter, "_to_trimesh_leaves") else [CADExporter._to_trimesh(model)]
     if not leaf_meshes:
         return []
@@ -712,7 +644,6 @@ def detect_hollow_spaces(
             s2d = s2d_res[0] if isinstance(s2d_res, tuple) else s2d_res
             to_3d = s2d_res[1] if isinstance(s2d_res, tuple) and len(s2d_res) > 1 else None
             if to_3d is not None and np.dot(to_3d[:3, 2], normal) < 0:
-                # Ensure local Z aligns along slicing direction normal (maintaining det(R)=+1)
                 to_3d = to_3d.copy()
                 to_3d[:3, 2] = -to_3d[:3, 2]
                 to_3d[:3, 0] = -to_3d[:3, 0]
@@ -774,8 +705,7 @@ def detect_hollow_spaces(
         min_k = min(k for k, _ in c)
         max_k = max(k for k, _ in c)
 
-        # Check bottom boundary: a cavity is open if it extends to the very bottom boundary (min_k == 0)
-        # or if the slice below it (min_k - 1) has no solid floor
+        # Check bottom boundary
         if min_k == 0:
             if min_coord is None:
                 continue
@@ -783,8 +713,7 @@ def detect_hollow_spaces(
             if min_coord is None:
                 continue
 
-        # Check top boundary: a cavity is open if it extends to the very top boundary (max_k == len(layer_data) - 1)
-        # or if the slice above it (max_k + 1) has no solid ceiling
+        # Check top boundary
         if max_k >= len(layer_data) - 1:
             if max_coord is None:
                 continue
@@ -792,50 +721,240 @@ def detect_hollow_spaces(
             if max_coord is None:
                 continue
 
-        # Construct 3D solid plug for this enclosed cavity component
-        unified = _construct_component_manifold(
-            c=c,
-            layer_data=layer_data,
-            step=step,
-            interpolation=interpolation,
-            smooth=smooth,
-        )
+        if construct_fn is None:
+            continue
+        unified = construct_fn(c, layer_data, step)
         if unified is None or unified.is_empty():
             continue
 
         try:
             vol = float(unified.volume())
             if vol >= min_volume:
-                dm = unified.to_mesh()
-                verts = np.asarray(dm.vert_properties[:, :3], dtype=np.float32)
-                faces = np.asarray(dm.tri_verts, dtype=np.int32)
-                part = CADPart(
-                    name=f"Plug_{len(plugs)+1}",
-                    vertices=verts,
-                    faces=faces,
-                    color=(255, 140, 40, 255),
-                )
-                min_b = tuple(float(x) for x in np.min(verts, axis=0))
-                max_b = tuple(float(x) for x in np.max(verts, axis=0))
-                centroid = tuple(float(x) for x in np.mean(verts, axis=0))
-                plugs.append(
-                    CavityInfo(
-                        index=len(plugs),
-                        volume=vol,
-                        bounds=(min_b, max_b),
-                        centroid=centroid,
-                        mesh=part,
-                        is_watertight=True,
-                    )
-                )
+                cav = _manifold_to_cavity_info(unified, len(plugs), invert_normals=False)
+                if cav is not None:
+                    plugs.append(cav)
         except Exception:
             pass
 
-    plugs.sort(key=lambda x: x.volume, reverse=True)
-    for i, p in enumerate(plugs):
-        p.index = i
-    return plugs
+    return _sort_cavities(plugs)
 
 
-# Alias matching API documentation and CLI references
+def detect_hollow_spaces_manifold(
+    model: Any,
+    axis: Union[Vector3, Sequence[float], np.ndarray, str] = Axis.Z,
+    step: float = 0.5,
+    min_volume: float = 50.0,
+    min_coord: Optional[float] = None,
+    max_coord: Optional[float] = None,
+    auto_cap: bool = False,
+    **kwargs: Any,
+) -> List[CavityInfo]:
+    """
+    Detect internal cavities using analytical B-Rep topological decomposition via Manifold3D.
+
+    Finds genuine negative-volume interior shells. If auto_cap is True, tests if capping
+    open boundaries at min_coord / max_coord encloses analytical voids.
+    """
+    try:
+        from ..modeling.features import to_manifold
+    except (ImportError, ValueError):
+        from core.modeling.features import to_manifold
+
+    manifold_cavities: List[CavityInfo] = []
+    try:
+        m = to_manifold(model)
+        decomp = m.decompose()
+        for d in decomp:
+            vol = float(d.volume())
+            if vol < -min_volume:
+                cav = _manifold_to_cavity_info(d, len(manifold_cavities), invert_normals=True)
+                if cav is not None:
+                    manifold_cavities.append(cav)
+
+        if manifold_cavities:
+            return _sort_cavities(manifold_cavities)
+
+        # If user explicitly opted in with auto_cap=True and model has boundaries at max_coord or min_coord
+        if auto_cap and (max_coord is not None or min_coord is not None) and not m.is_empty():
+            normal = Axis.to_np_array(axis)
+            mesh = m.to_mesh()
+            verts = np.asarray(mesh.vert_properties[:, :3], dtype=np.float32)
+            projs = verts @ normal
+            min_p = float(np.min(projs))
+            max_p = float(np.max(projs))
+            center = np.mean(verts, axis=0)
+            max_r = float(np.max(np.linalg.norm(verts - center, axis=1))) + 20.0
+
+            caps = []
+            if max_coord is not None and float(max_coord) < max_p:
+                h = (max_p - float(max_coord)) + 20.0
+                if np.allclose(normal, [0, 0, 1], atol=1e-3):
+                    cap = manifold3d.Manifold.cylinder(h, max_r, max_r, 64).translate([center[0], center[1], float(max_coord)])
+                    caps.append(cap)
+                elif np.allclose(normal, [0, 0, -1], atol=1e-3):
+                    cap = manifold3d.Manifold.cylinder(h, max_r, max_r, 64).translate([center[0], center[1], float(max_coord) - h])
+                    caps.append(cap)
+            if min_coord is not None and float(min_coord) > min_p:
+                h = (float(min_coord) - min_p) + 20.0
+                if np.allclose(normal, [0, 0, 1], atol=1e-3):
+                    cap = manifold3d.Manifold.cylinder(h, max_r, max_r, 64).translate([center[0], center[1], float(min_coord) - h])
+                    caps.append(cap)
+                elif np.allclose(normal, [0, 0, -1], atol=1e-3):
+                    cap = manifold3d.Manifold.cylinder(h, max_r, max_r, 64).translate([center[0], center[1], float(min_coord)])
+                    caps.append(cap)
+
+            if caps:
+                m_capped = m
+                for cap in caps:
+                    m_capped = m_capped + cap
+                for d in m_capped.decompose():
+                    vol = float(d.volume())
+                    if vol < -min_volume:
+                        cav = _manifold_to_cavity_info(d, len(manifold_cavities), invert_normals=True)
+                        if cav is not None:
+                            manifold_cavities.append(cav)
+
+                if manifold_cavities:
+                    return _sort_cavities(manifold_cavities)
+    except Exception:
+        pass
+
+    return manifold_cavities
+
+
+def detect_hollow_spaces_linear_slice(
+    model: Any,
+    axis: Union[Vector3, Sequence[float], np.ndarray, str] = Axis.Z,
+    step: float = 0.5,
+    min_volume: float = 50.0,
+    min_coord: Optional[float] = None,
+    max_coord: Optional[float] = None,
+    segments: int = 128,
+    **kwargs: Any,
+) -> List[CavityInfo]:
+    """
+    Detect internal cavities using 1st-order smooth linear ruled-surface slicing integration.
+    Connects consecutive cross-section contours with straight lines to eliminate horizontal layer shelves.
+    """
+    return _detect_hollow_spaces_sliced(
+        model=model,
+        axis=axis,
+        step=step,
+        min_volume=min_volume,
+        min_coord=min_coord,
+        max_coord=max_coord,
+        construct_fn=lambda c, layer_data, s: _construct_component_linear(c, layer_data, s, segments=segments),
+    )
+
+
+def detect_hollow_spaces_step_slice(
+    model: Any,
+    axis: Union[Vector3, Sequence[float], np.ndarray, str] = Axis.Z,
+    step: float = 0.5,
+    min_volume: float = 50.0,
+    min_coord: Optional[float] = None,
+    max_coord: Optional[float] = None,
+    **kwargs: Any,
+) -> List[CavityInfo]:
+    """
+    Detect internal cavities using 0th-order staircase extrusion slicing integration.
+    Constructs discrete height slabs with micro-overlap to cleanly dissolve coplanar seams.
+    """
+    return _detect_hollow_spaces_sliced(
+        model=model,
+        axis=axis,
+        step=step,
+        min_volume=min_volume,
+        min_coord=min_coord,
+        max_coord=max_coord,
+        construct_fn=_construct_component_step,
+    )
+
+
+def detect_hollow_spaces(
+    model: Any,
+    axis: Union[Vector3, Sequence[float], np.ndarray, str] = Axis.Z,
+    step: float = 0.5,
+    min_volume: float = 50.0,
+    min_coord: Optional[float] = None,
+    max_coord: Optional[float] = None,
+    algorithm: Union[CavityAlgorithm, str] = CavityAlgorithm.LINEAR_SLICE,
+    interpolation: Optional[str] = None,
+    smooth: Optional[bool] = None,
+    auto_cap: bool = False,
+    **kwargs: Any,
+) -> List[CavityInfo]:
+    """
+    Detect enclosed hollow spaces and internal cavities inside a 3D model or ObjectGroup.
+
+    Dispatches to one of three specialized algorithms based on the `algorithm` parameter:
+      - CavityAlgorithm.MANIFOLD ("manifold" or "exact"): detect_hollow_spaces_manifold
+      - CavityAlgorithm.LINEAR_SLICE ("linear_slice" or "linear"): detect_hollow_spaces_linear_slice
+      - CavityAlgorithm.STEP_SLICE ("step_slice" or "step"): detect_hollow_spaces_step_slice
+
+    Args:
+        model: Input mesh object or ObjectGroup.
+        axis: Slicing normal direction vector (e.g. Axis.Z, Axis.X, (0, 0, 1), or "Z").
+        step: Slicing distance step in mm.
+        min_volume: Minimum cavity volume in mm³ to keep.
+        min_coord: Optional lower bound cutoff along axis direction vector.
+        max_coord: Optional upper bound cutoff along axis direction vector.
+        algorithm: Cavity detection algorithm:
+            - CavityAlgorithm.MANIFOLD ("manifold" or "exact"): Analytical B-Rep topological decomposition.
+            - CavityAlgorithm.LINEAR_SLICE ("linear_slice" or "linear"): 1st-order smooth linear ruled surfaces.
+            - CavityAlgorithm.STEP_SLICE ("step_slice" or "step"): 0th-order staircase extrusion.
+            Based on this parameter, ONLY the chosen algorithm will run even if it detects nothing.
+        interpolation: Backward-compatible alias for algorithm.
+        smooth: Backward-compatible alias (True -> LINEAR_SLICE, False -> STEP_SLICE).
+        auto_cap: Whether to automatically cap openings at min_coord / max_coord with bounding
+            geometry for analytical CSG extraction in MANIFOLD mode. Default is False.
+
+    Returns:
+        A list of CavityInfo descriptors containing the extracted CADPart solid plug,
+        exact volume (mm³), bounding box extents, and 3D centroid coordinates.
+    """
+    if interpolation is not None:
+        algo = CavityAlgorithm.from_value(interpolation)
+    else:
+        algo = CavityAlgorithm.from_value(algorithm)
+    if smooth is False and algo == CavityAlgorithm.LINEAR_SLICE:
+        algo = CavityAlgorithm.STEP_SLICE
+
+    if algo == CavityAlgorithm.MANIFOLD:
+        return detect_hollow_spaces_manifold(
+            model=model,
+            axis=axis,
+            step=step,
+            min_volume=min_volume,
+            min_coord=min_coord,
+            max_coord=max_coord,
+            auto_cap=auto_cap,
+            **kwargs,
+        )
+    elif algo == CavityAlgorithm.STEP_SLICE:
+        return detect_hollow_spaces_step_slice(
+            model=model,
+            axis=axis,
+            step=step,
+            min_volume=min_volume,
+            min_coord=min_coord,
+            max_coord=max_coord,
+            **kwargs,
+        )
+    else:
+        return detect_hollow_spaces_linear_slice(
+            model=model,
+            axis=axis,
+            step=step,
+            min_volume=min_volume,
+            min_coord=min_coord,
+            max_coord=max_coord,
+            **kwargs,
+        )
+
+
+# Aliases matching API documentation and CLI references
 detect_cavities = detect_hollow_spaces
+detect_cavities_manifold = detect_hollow_spaces_manifold
+detect_cavities_linear_slice = detect_hollow_spaces_linear_slice
+detect_cavities_step_slice = detect_hollow_spaces_step_slice

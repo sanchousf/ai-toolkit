@@ -4,9 +4,32 @@ and Solidify multi-plug boolean union operations.
 """
 
 from __future__ import annotations
+import sys
 from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
 import numpy as np
-import pytest
+try:
+    import pytest
+except ImportError:
+    class _PytestMock:
+        @staticmethod
+        def approx(expected, rel=1e-6, abs=1e-12):
+            class ApproxValue:
+                def __init__(self, exp, r, a):
+                    self.exp = exp
+                    self.r = r
+                    self.a = a
+                def __eq__(self, actual):
+                    import math
+                    return math.isclose(actual, self.exp, rel_tol=self.r, abs_tol=self.a)
+                def __repr__(self):
+                    return f"approx({self.exp})"
+            return ApproxValue(expected, rel, abs)
+    pytest = _PytestMock()
 import trimesh
 from shapely.geometry import Polygon
 
@@ -202,4 +225,132 @@ def test_detect_hollow_spaces_with_vector_axes():
     sol_op = SolidifyOp(axis=(0, 1, 0))
     assert isinstance(sol_op.axis, Vector3)
     assert sol_op.axis == Vector3.Y
+
+
+def test_detect_hollow_spaces_algorithms_exclusive():
+    """Verify that manifold, linear_slice, and step_slice are 3 separate algorithms and strictly exclusive."""
+    from core.geometry.enums import CavityAlgorithm
+    from core.sdf.sdf import CavitiesOp, SolidifyOp
+
+    # 1. Open cup sealed with bottom plate (has trapped void detectable by slicing)
+    outer_tm = trimesh.creation.box(extents=(40.0, 40.0, 30.0))
+    outer_tm.apply_translation([0.0, 0.0, 15.0])
+    inner_tm = trimesh.creation.box(extents=(30.0, 30.0, 26.0))
+    inner_tm.apply_translation([0.0, 0.0, 12.0])
+
+    import manifold3d
+    m_out = manifold3d.Manifold(manifold3d.Mesh(
+        vert_properties=np.ascontiguousarray(outer_tm.vertices, dtype=np.float32),
+        tri_verts=np.ascontiguousarray(outer_tm.faces, dtype=np.uint32),
+    ))
+    m_in = manifold3d.Manifold(manifold3d.Mesh(
+        vert_properties=np.ascontiguousarray(inner_tm.vertices, dtype=np.float32),
+        tri_verts=np.ascontiguousarray(inner_tm.faces, dtype=np.uint32),
+    ))
+    cup_m = m_out - m_in
+    cup_mesh = cup_m.to_mesh()
+    open_cup = CADPart(
+        "OpenCup",
+        vertices=np.asarray(cup_mesh.vert_properties[:, :3], dtype=np.float32),
+        faces=np.asarray(cup_mesh.tri_verts, dtype=np.int32),
+    )
+
+    plate_tm = trimesh.creation.box(extents=(42.0, 42.0, 4.0))
+    plate_tm.apply_translation([0.0, 0.0, -2.0])
+    bottom_plate = CADPart("BottomPlate", vertices=plate_tm.vertices, faces=plate_tm.faces)
+    assembly = ObjectGroup("Assembly", objects=[open_cup, bottom_plate])
+
+    # A) MANIFOLD algorithm on open_cup without auto_cap:
+    # Even with min_coord=0.0, manifold algorithm detects no internal negative shell
+    # and strictly returns [] without falling back to slicing.
+    cavs_manifold = detect_hollow_spaces(open_cup, axis="Z", min_coord=0.0, algorithm=CavityAlgorithm.MANIFOLD, auto_cap=False)
+    assert len(cavs_manifold) == 0
+
+    # B) LINEAR_SLICE algorithm on open_cup with min_coord=0.0:
+    # Runs ONLY linear ruled surface slicing, successfully detecting the 22,500 mm³ void
+    cavs_linear = detect_hollow_spaces(open_cup, axis="Z", min_coord=0.0, algorithm=CavityAlgorithm.LINEAR_SLICE)
+    assert len(cavs_linear) == 1
+    assert cavs_linear[0].volume_mm3 == pytest.approx(22500.0, rel=0.15)
+
+    # C) STEP_SLICE algorithm on open_cup with min_coord=0.0:
+    # Runs ONLY 0th-order step staircase slicing, detecting the void
+    cavs_step = detect_hollow_spaces(open_cup, axis="Z", min_coord=0.0, algorithm=CavityAlgorithm.STEP_SLICE)
+    assert len(cavs_step) == 1
+    assert cavs_step[0].volume_mm3 == pytest.approx(22500.0, rel=0.15)
+
+    # D) Verify CavitiesOp and SolidifyOp accept algorithm parameter
+    op_exact = CavitiesOp(algorithm="manifold/exact")
+    assert op_exact.algorithm == CavityAlgorithm.MANIFOLD
+
+    op_linear = CavitiesOp(algorithm="linear_slice")
+    assert op_linear.algorithm == CavityAlgorithm.LINEAR_SLICE
+
+    op_step = SolidifyOp(algorithm=CavityAlgorithm.STEP_SLICE)
+    assert op_step.algorithm == CavityAlgorithm.STEP_SLICE
+
+
+def test_direct_algorithm_functions():
+    """Verify that detect_hollow_spaces_manifold, _linear_slice, and _step_slice can be invoked directly."""
+    from core.analysis.topology import (
+        detect_hollow_spaces_manifold,
+        detect_hollow_spaces_linear_slice,
+        detect_hollow_spaces_step_slice,
+        detect_cavities_manifold,
+        detect_cavities_linear_slice,
+        detect_cavities_step_slice,
+    )
+
+    # 40x40x40 outer box with 20x20x20 inner void (watertight manifold cavity)
+    outer = trimesh.creation.box(extents=(40.0, 40.0, 40.0))
+    inner = trimesh.creation.box(extents=(20.0, 20.0, 20.0))
+    inner.invert()
+    hollow_mesh = outer + inner
+    hollow_part = CADPart("HollowBox", vertices=hollow_mesh.vertices, faces=hollow_mesh.faces)
+
+    # 1. Direct call to detect_hollow_spaces_manifold
+    cavs_m = detect_hollow_spaces_manifold(hollow_part, min_volume=50.0)
+    assert len(cavs_m) == 1
+    assert cavs_m[0].volume_mm3 == pytest.approx(8000.0, rel=0.05)
+
+    # Test alias detect_cavities_manifold
+    assert len(detect_cavities_manifold(hollow_part, min_volume=50.0)) == 1
+
+    # 2. Direct call to detect_hollow_spaces_linear_slice
+    cavs_lin = detect_hollow_spaces_linear_slice(hollow_part, axis="Z", step=1.0, min_volume=50.0)
+    assert len(cavs_lin) == 1
+    assert cavs_lin[0].volume_mm3 == pytest.approx(8000.0, rel=0.15)
+
+    # Test alias detect_cavities_linear_slice
+    assert len(detect_cavities_linear_slice(hollow_part, axis="Z", step=1.0, min_volume=50.0)) == 1
+
+    # 3. Direct call to detect_hollow_spaces_step_slice
+    cavs_stp = detect_hollow_spaces_step_slice(hollow_part, axis="Z", step=1.0, min_volume=50.0)
+    assert len(cavs_stp) == 1
+    assert cavs_stp[0].volume_mm3 == pytest.approx(8000.0, rel=0.15)
+
+    # Test alias detect_cavities_step_slice
+    assert len(detect_cavities_step_slice(hollow_part, axis="Z", step=1.0, min_volume=50.0)) == 1
+
+
+if __name__ == "__main__":
+    import sys
+    print("Running cavity detection tests...")
+    test_resolve_planar_solid_polygons_nested_holes()
+    print("  [OK] test_resolve_planar_solid_polygons_nested_holes passed")
+    test_detect_hollow_spaces_open_mesh_vs_capped_group()
+    print("  [OK] test_detect_hollow_spaces_open_mesh_vs_capped_group passed")
+    test_validate_scene_and_save_with_cavity_options()
+    print("  [OK] test_validate_scene_and_save_with_cavity_options passed")
+    test_vector3_and_axis_helpers()
+    print("  [OK] test_vector3_and_axis_helpers passed")
+    test_detect_hollow_spaces_with_vector_axes()
+    print("  [OK] test_detect_hollow_spaces_with_vector_axes passed")
+    test_detect_hollow_spaces_algorithms_exclusive()
+    print("  [OK] test_detect_hollow_spaces_algorithms_exclusive passed")
+    test_direct_algorithm_functions()
+    print("  [OK] test_direct_algorithm_functions passed")
+    print("All tests completed successfully!")
+
+
+
 

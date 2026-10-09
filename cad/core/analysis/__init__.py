@@ -15,8 +15,16 @@ from .topology import (
     TopologyReport,
     analyze_topology,
     CavityInfo,
+    CavityAlgorithm,
     resolve_planar_solid_polygons,
     detect_hollow_spaces,
+    detect_hollow_spaces_manifold,
+    detect_hollow_spaces_linear_slice,
+    detect_hollow_spaces_step_slice,
+    detect_cavities,
+    detect_cavities_manifold,
+    detect_cavities_linear_slice,
+    detect_cavities_step_slice,
 )
 
 __all__ = [
@@ -28,7 +36,15 @@ __all__ = [
     "TopologyReport",
     "analyze_topology",
     "CavityInfo",
+    "CavityAlgorithm",
     "resolve_planar_solid_polygons",
     "detect_hollow_spaces",
+    "detect_hollow_spaces_manifold",
+    "detect_hollow_spaces_linear_slice",
+    "detect_hollow_spaces_step_slice",
+    "detect_cavities",
+    "detect_cavities_manifold",
+    "detect_cavities_linear_slice",
+    "detect_cavities_step_slice",
 ]
 

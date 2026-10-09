@@ -175,6 +175,40 @@ class CSGOperation(str, Enum):
         except ValueError:
             return default if default is not None else cls.UNION
 
+class CavityAlgorithm(str, Enum):
+    """
+    Algorithm for extracting hollow spaces and internal cavity plugs.
+
+    MANIFOLD:     Analytical B-Rep topological decomposition via Manifold3D (exact).
+    LINEAR_SLICE: 1st-order linear/trapezoidal ruled-surface slicing integration (smooth).
+    STEP_SLICE:   0th-order staircase slab slicing integration with micro-overlap.
+    """
+    MANIFOLD = "manifold"
+    LINEAR_SLICE = "linear_slice"
+    STEP_SLICE = "step_slice"
+
+    # Common aliases
+    EXACT = "manifold"
+    LINEAR = "linear_slice"
+    STEP = "step_slice"
+
+    @classmethod
+    def from_value(cls, val: Union[str, CavityAlgorithm], default: CavityAlgorithm = LINEAR_SLICE) -> CavityAlgorithm:
+        """Coerce string, UI label, or enum instance to CavityAlgorithm."""
+        if isinstance(val, cls):
+            return val
+        s = str(val).lower().strip().replace("-", "_").replace(" ", "_").replace("/", "_")
+        if "manifold" in s or "exact" in s or "csg" in s or "brep" in s:
+            return cls.MANIFOLD
+        if "linear" in s or "smooth" in s or "loft" in s:
+            return cls.LINEAR_SLICE
+        if "step" in s or "staircase" in s or "slab" in s:
+            return cls.STEP_SLICE
+        try:
+            return cls(s)
+        except ValueError:
+            return default
+
     def __str__(self) -> str:
         return self.value
 
@@ -184,5 +218,6 @@ __all__ = [
     "SimplifierBackend",
     "DecimateMethod",
     "CSGOperation",
+    "CavityAlgorithm",
 ]
 

@@ -12,7 +12,7 @@ import numpy as np
 
 try:
     from ..geometry.object import MeshObject, ObjectGroup, CADPart
-    from ..geometry.enums import OriginMode, CSGOperation
+    from ..geometry.enums import OriginMode, CSGOperation, CavityAlgorithm
     from ..geometry.vector import Vector3, Axis
     from ..geometry.transform import combine_transforms, compose_transform_matrix
     from ..modeling.remesh import MeshSimplifier
@@ -21,7 +21,7 @@ try:
     from .sdf_mesher import SDFMesher
 except ImportError:
     from core.geometry.object import MeshObject, ObjectGroup, CADPart
-    from core.geometry.enums import OriginMode, CSGOperation
+    from core.geometry.enums import OriginMode, CSGOperation, CavityAlgorithm
     from core.geometry.vector import Vector3, Axis
     from core.geometry.transform import combine_transforms, compose_transform_matrix
     from core.modeling.remesh import MeshSimplifier
@@ -412,8 +412,9 @@ class CavitiesOp(SDFOperation):
         max_z: Optional[float] = None,
         min_z: Optional[float] = None,
         plug_index: Optional[int] = None,
-        interpolation: str = "linear",
-        smooth: bool = True,
+        algorithm: Union[CavityAlgorithm, str] = CavityAlgorithm.LINEAR_SLICE,
+        interpolation: Optional[str] = None,
+        smooth: Optional[bool] = None,
         auto_cap: bool = False,
     ):
         self.axis: Vector3 = Axis.to_vector(axis)
@@ -422,8 +423,14 @@ class CavitiesOp(SDFOperation):
         self.max_coord = float(max_z if max_z is not None else (max_coord if max_coord is not None else float("inf")))
         self.min_coord = float(min_z if min_z is not None else (min_coord if min_coord is not None else float("-inf")))
         self.plug_index = plug_index
-        self.interpolation = str(interpolation)
-        self.smooth = bool(smooth)
+        if interpolation is not None:
+            self.algorithm = CavityAlgorithm.from_value(interpolation)
+        else:
+            self.algorithm = CavityAlgorithm.from_value(algorithm)
+        if smooth is False and self.algorithm == CavityAlgorithm.LINEAR_SLICE:
+            self.algorithm = CavityAlgorithm.STEP_SLICE
+        self.interpolation = str(self.algorithm.value)
+        self.smooth = (self.algorithm == CavityAlgorithm.LINEAR_SLICE)
         self.auto_cap = bool(auto_cap)
         self._cached_mesh_sdf = None
 
@@ -470,8 +477,7 @@ class CavitiesOp(SDFOperation):
             min_volume=self.min_volume,
             min_coord=self.min_coord if math.isfinite(self.min_coord) else None,
             max_coord=self.max_coord if math.isfinite(self.max_coord) else None,
-            interpolation=self.interpolation,
-            smooth=self.smooth,
+            algorithm=self.algorithm,
             auto_cap=self.auto_cap,
         )
 
@@ -545,8 +551,9 @@ class SolidifyOp(SDFOperation):
         max_z: Optional[float] = None,
         min_z: Optional[float] = None,
         plug_index: Optional[int] = None,
-        interpolation: str = "linear",
-        smooth: bool = True,
+        algorithm: Union[CavityAlgorithm, str] = CavityAlgorithm.LINEAR_SLICE,
+        interpolation: Optional[str] = None,
+        smooth: Optional[bool] = None,
         auto_cap: bool = False,
     ):
         self.axis: Vector3 = Axis.to_vector(axis)
@@ -555,8 +562,14 @@ class SolidifyOp(SDFOperation):
         self.max_coord = float(max_z if max_z is not None else (max_coord if max_coord is not None else float("inf")))
         self.min_coord = float(min_z if min_z is not None else (min_coord if min_coord is not None else float("-inf")))
         self.plug_index = plug_index
-        self.interpolation = str(interpolation)
-        self.smooth = bool(smooth)
+        if interpolation is not None:
+            self.algorithm = CavityAlgorithm.from_value(interpolation)
+        else:
+            self.algorithm = CavityAlgorithm.from_value(algorithm)
+        if smooth is False and self.algorithm == CavityAlgorithm.LINEAR_SLICE:
+            self.algorithm = CavityAlgorithm.STEP_SLICE
+        self.interpolation = str(self.algorithm.value)
+        self.smooth = (self.algorithm == CavityAlgorithm.LINEAR_SLICE)
         self.auto_cap = bool(auto_cap)
         self._cavities_op = CavitiesOp(
             axis=self.axis,
@@ -567,8 +580,7 @@ class SolidifyOp(SDFOperation):
             max_z=max_z,
             min_z=min_z,
             plug_index=plug_index,
-            interpolation=interpolation,
-            smooth=smooth,
+            algorithm=self.algorithm,
             auto_cap=auto_cap,
         )
 
