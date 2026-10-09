@@ -13,6 +13,7 @@ import numpy as np
 try:
     from ..geometry.object import MeshObject, ObjectGroup, CADPart
     from ..geometry.enums import OriginMode, CSGOperation
+    from ..geometry.vector import Vector3, Axis
     from ..geometry.transform import combine_transforms, compose_transform_matrix
     from ..modeling.remesh import MeshSimplifier
     from ..common.progress import ProgressManager
@@ -21,6 +22,7 @@ try:
 except ImportError:
     from core.geometry.object import MeshObject, ObjectGroup, CADPart
     from core.geometry.enums import OriginMode, CSGOperation
+    from core.geometry.vector import Vector3, Axis
     from core.geometry.transform import combine_transforms, compose_transform_matrix
     from core.modeling.remesh import MeshSimplifier
     from core.common.progress import ProgressManager
@@ -402,7 +404,7 @@ class CavitiesOp(SDFOperation):
 
     def __init__(
         self,
-        axis: str = "Z",
+        axis: Union[Vector3, Sequence[float], np.ndarray, str] = Axis.Z,
         min_volume: float = 50.0,
         step: float = 0.5,
         max_coord: Optional[float] = None,
@@ -411,7 +413,7 @@ class CavitiesOp(SDFOperation):
         min_z: Optional[float] = None,
         plug_index: Optional[int] = None,
     ):
-        self.axis = str(axis).upper()
+        self.axis: Vector3 = Axis.to_vector(axis)
         self.min_volume = float(min_volume)
         self.step = float(step)
         self.max_coord = float(max_z if max_z is not None else (max_coord if max_coord is not None else float("inf")))
@@ -518,7 +520,7 @@ class SolidifyOp(SDFOperation):
 
     def __init__(
         self,
-        axis: str = "Z",
+        axis: Union[Vector3, Sequence[float], np.ndarray, str] = Axis.Z,
         min_volume: float = 50.0,
         step: float = 0.5,
         max_coord: Optional[float] = None,
@@ -527,14 +529,14 @@ class SolidifyOp(SDFOperation):
         min_z: Optional[float] = None,
         plug_index: Optional[int] = None,
     ):
-        self.axis = str(axis).upper()
+        self.axis: Vector3 = Axis.to_vector(axis)
         self.min_volume = float(min_volume)
         self.step = float(step)
         self.max_coord = float(max_z if max_z is not None else (max_coord if max_coord is not None else float("inf")))
         self.min_coord = float(min_z if min_z is not None else (min_coord if min_coord is not None else float("-inf")))
         self.plug_index = plug_index
         self._cavities_op = CavitiesOp(
-            axis=axis,
+            axis=self.axis,
             min_volume=min_volume,
             step=step,
             max_coord=max_coord,

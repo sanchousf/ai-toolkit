@@ -581,6 +581,8 @@ from cad.scene import (
     CavitiesOp,
     PlugOp,
     UnionOp,
+    Axis,
+    Vector3,
 )
 
 # 1. Load an open-bottom hollow model (e.g. hornet_base.stl)
@@ -594,14 +596,14 @@ bottom_seal = CylinderModel(radius=78.34, height=0.3).translate(cx, cy, -0.3)
 solidified_base = SDFGroup(
     name="Hornet_Base_Solidified",
     objects=[base, bottom_seal],
-    op=SolidifyOp(axis="Z", max_z=16.8, min_volume=500.0, step=0.4),
+    op=SolidifyOp(axis=Axis.Z, max_z=16.8, min_volume=500.0, step=0.4),
 )
 
 # 4. Or extract solely the solid cavity plug
 cavity_plug = SDFGroup(
     name="Hornet_Cavity_Plug",
     objects=[base, bottom_seal],
-    op=CavitiesOp(axis="Z", max_z=16.8, min_volume=500.0, step=0.4),
+    op=CavitiesOp(axis=Axis.Z, max_z=16.8, min_volume=500.0, step=0.4),
 )
 
 # 5. Multi-part composition via standard UnionOp

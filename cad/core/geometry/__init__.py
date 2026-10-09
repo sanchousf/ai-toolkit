@@ -17,6 +17,7 @@ from .transform import (
     world_to_local,
     transform_normals,
 )
+from .vector import Vector3, Axis
 from .stl_helper import STLHelper
 from .object import (
     MeshObject,
@@ -68,5 +69,7 @@ __all__ = [
     "SceneModel",
     "SceneObject",
     "FileGroup",
+    "Vector3",
+    "Axis",
 ]
 

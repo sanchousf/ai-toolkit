@@ -14,12 +14,14 @@ import manifold3d
 try:
     from ..geometry.object import MeshObject, CADPart, ObjectGroup
     from ..geometry.enums import OriginMode, CSGOperation
+    from ..geometry.vector import Vector3, Axis
     from ..common.constants import BLEND_EPSILON
     from .sketch import Sketch2D
     from .operations import ExtrusionModel, RevolveModel, SweepModel
 except ImportError:
     from core.geometry.object import MeshObject, CADPart, ObjectGroup
     from core.geometry.enums import OriginMode, CSGOperation
+    from core.geometry.vector import Vector3, Axis
     from core.common.constants import BLEND_EPSILON
     from core.modeling.sketch import Sketch2D
     from core.modeling.operations import ExtrusionModel, RevolveModel, SweepModel
@@ -352,7 +354,7 @@ def fuzzy_union(
 
 def extract_cavity(
     model: MeshObject,
-    direction: Tuple[float, float, float] = (0.0, 0.0, -1.0),
+    direction: Union[Vector3, Sequence[float], np.ndarray, str] = Axis.DOWN,
     height: Optional[float] = None,
     close_internal_holes: bool = True,
     buffer_overlap: float = 0.5,
@@ -365,7 +367,7 @@ def extract_cavity(
 
     Args:
         model: Input hollow model (MeshObject, CADPart, or STL mesh).
-        direction: Normal pointing out from the cavity opening (default: (0, 0, -1) for bed-level base).
+        direction: Normal pointing out from the cavity opening (default: Axis.DOWN / (0, 0, -1) for bed-level base).
         height: Depth of extrusion bounding prism (defaults to part height along direction).
         close_internal_holes: If True, closes central hub / internal openings down to the contact bed plane.
         buffer_overlap: Small expansion buffer (mm) to eliminate coincident surface artifacts.
@@ -386,8 +388,7 @@ def extract_cavity(
     m_model = to_manifold(model)
 
     # 1. Coordinate alignment: if direction is not -Z, align direction to [0, 0, -1]
-    d = np.asarray(direction, dtype=np.float32)
-    d = d / np.linalg.norm(d)
+    d = Axis.to_np_array(direction)
     is_bottom_z = np.allclose(d, [0.0, 0.0, -1.0], atol=1e-3)
 
     if not is_bottom_z:
@@ -519,7 +520,7 @@ def extract_cavity(
 
 def fill_cavity(
     model: MeshObject,
-    direction: Tuple[float, float, float] = (0.0, 0.0, -1.0),
+    direction: Union[Vector3, Sequence[float], np.ndarray, str] = Axis.DOWN,
     height: Optional[float] = None,
     close_internal_holes: bool = True,
     buffer_overlap: float = 0.0,

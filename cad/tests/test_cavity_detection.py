@@ -117,3 +117,89 @@ def test_validate_scene_and_save_with_cavity_options():
     exported_tm = trimesh.load(trimesh.util.wrap_as_stream(stl_bytes), file_type="stl")
     merged_tm = exported_tm.dump(concatenate=True) if isinstance(exported_tm, trimesh.Scene) else exported_tm
     assert merged_tm.is_watertight
+
+
+def test_vector3_and_axis_helpers():
+    """Verify Vector3 operations, unit constants, and Axis coercion routines."""
+    from core.geometry.vector import Vector3, Axis
+
+    # 1. Base unit constants
+    assert Axis.X == (1.0, 0.0, 0.0)
+    assert Axis.Y == (0.0, 1.0, 0.0)
+    assert Axis.Z == (0.0, 0.0, 1.0)
+    assert Axis.UP == Axis.Z
+    assert Axis.DOWN == (0.0, 0.0, -1.0)
+    assert Axis.RIGHT == Axis.X
+    assert Axis.LEFT == (-1.0, 0.0, 0.0)
+
+    # 2. Vector math
+    v1 = Vector3(1.0, 2.0, 3.0)
+    assert v1.x == 1.0 and v1.y == 2.0 and v1.z == 3.0
+    assert (v1 + Vector3(1.0, 1.0, 1.0)) == (2.0, 3.0, 4.0)
+    assert (v1 * 2.0) == (2.0, 4.0, 6.0)
+    assert (-v1) == (-1.0, -2.0, -3.0)
+    assert v1.length_squared() == 14.0
+    assert v1.dot(Vector3(0.0, 1.0, 0.0)) == 2.0
+    assert Vector3.X.cross(Vector3.Y) == Vector3.Z
+
+    # 3. NumPy interop and array conversions
+    arr = v1.to_np_array()
+    assert isinstance(arr, np.ndarray)
+    assert np.allclose(arr, [1.0, 2.0, 3.0])
+    assert np.allclose(v1.to_numpy(), [1.0, 2.0, 3.0])
+    assert np.allclose(v1.as_array(), [1.0, 2.0, 3.0])
+    assert np.allclose(v1.numpy, [1.0, 2.0, 3.0])
+    assert np.allclose(v1.array, [1.0, 2.0, 3.0])
+    assert np.allclose(np.asarray(v1), [1.0, 2.0, 3.0])
+
+    # 4. Axis.to_vector and Axis.to_np_array coercion
+    assert Axis.to_vector(Axis.Z) == Vector3.Z
+    assert Axis.to_vector((0, 0, 1)) == Vector3.Z
+    assert Axis.to_vector([0, 1, 0]) == Vector3.Y
+    assert Axis.to_vector(np.array([1, 0, 0])) == Vector3.X
+    assert Axis.to_vector("Z") == Vector3.Z
+    assert Axis.to_vector("-z") == Vector3.DOWN
+    assert Axis.to_vector("up") == Vector3.UP
+    assert Axis.to_vector("right") == Vector3.RIGHT
+
+    axis_arr = Axis.to_np_array("Z")
+    assert isinstance(axis_arr, np.ndarray)
+    assert np.allclose(axis_arr, [0.0, 0.0, 1.0])
+    assert np.allclose(Axis.to_numpy(Axis.UP), [0.0, 0.0, 1.0])
+
+
+def test_detect_hollow_spaces_with_vector_axes():
+    """Verify detect_hollow_spaces accepts Vector3, tuple, and Axis constants."""
+    from core.geometry.vector import Vector3, Axis
+    from core.sdf.sdf import CavitiesOp, SolidifyOp
+
+    # Create box with enclosed internal cavity (40x40x40 hollow shell with 20x20x20 void)
+    outer = trimesh.creation.box(extents=(40.0, 40.0, 40.0))
+    inner = trimesh.creation.box(extents=(20.0, 20.0, 20.0))
+    inner.invert()
+    hollow_mesh = outer + inner
+    hollow_part = CADPart("HollowBox", vertices=hollow_mesh.vertices, faces=hollow_mesh.faces)
+
+    # Test with Axis.Z constant
+    cavs_z = detect_hollow_spaces(hollow_part, axis=Axis.Z, min_volume=50.0)
+    assert len(cavs_z) == 1
+    assert cavs_z[0].volume_mm3 == pytest.approx(8000.0, rel=0.1)
+
+    # Test with tuple vector (0, 0, 1)
+    cavs_tuple = detect_hollow_spaces(hollow_part, axis=(0.0, 0.0, 1.0), min_volume=50.0)
+    assert len(cavs_tuple) == 1
+    assert cavs_tuple[0].volume_mm3 == pytest.approx(8000.0, rel=0.1)
+
+    # Test with Vector3.UP
+    cavs_up = detect_hollow_spaces(hollow_part, axis=Vector3.UP, min_volume=50.0)
+    assert len(cavs_up) == 1
+
+    # Verify CavitiesOp and SolidifyOp instantiate and hold normalized Vector3 axis
+    cav_op = CavitiesOp(axis=Axis.Z)
+    assert isinstance(cav_op.axis, Vector3)
+    assert cav_op.axis == Vector3.Z
+
+    sol_op = SolidifyOp(axis=(0, 1, 0))
+    assert isinstance(sol_op.axis, Vector3)
+    assert sol_op.axis == Vector3.Y
+

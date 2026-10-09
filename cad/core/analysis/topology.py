@@ -13,8 +13,10 @@ import manifold3d
 
 try:
     from ..geometry.object import MeshObject
+    from ..geometry.vector import Vector3, Axis
 except ImportError:
     from core.geometry.object import MeshObject
+    from core.geometry.vector import Vector3, Axis
 
 
 @dataclass
@@ -336,7 +338,7 @@ def resolve_planar_solid_polygons(polygons_closed: Sequence[Any]) -> List[Any]:
 
 def detect_hollow_spaces(
     model: Any,
-    axis: str = "Z",
+    axis: Union[Vector3, Sequence[float], np.ndarray, str] = Axis.Z,
     step: float = 0.5,
     min_volume: float = 50.0,
     min_coord: Optional[float] = None,
@@ -345,12 +347,16 @@ def detect_hollow_spaces(
     """
     Detect enclosed hollow spaces and internal cavities inside a 3D model or ObjectGroup.
 
+    Args:
+        model: Input mesh object or ObjectGroup.
+        axis: Slicing normal direction vector (e.g. Axis.Z, Axis.X, (0, 0, 1), or "Z").
+        step: Slicing distance step in mm.
+        min_volume: Minimum cavity volume in mm³ to keep.
+        min_coord: Optional lower bound cutoff along axis direction vector.
+        max_coord: Optional upper bound cutoff along axis direction vector.
+
     Returns a list of CavityInfo descriptors containing the extracted CADPart solid plug,
     exact volume (mm³), bounding box extents, and 3D centroid coordinates.
-
-    If the model is a solid without enclosed cavities or an open shell (e.g. open at the bottom/top),
-    returns an empty list. When closed by other objects in an ObjectGroup (e.g. a base grouped with
-    a bottom cover plate), the enclosed hollow spaces formed between the objects are detected.
     """
     from shapely.geometry import Point, Polygon
     from shapely.ops import unary_union
@@ -399,18 +405,23 @@ def detect_hollow_spaces(
     except Exception:
         pass
 
-    # 2. Slicing-based trapped void detection
+    # 2. Slicing-based trapped void detection along axis vector
     leaf_meshes = CADExporter._to_trimesh_leaves(model) if hasattr(CADExporter, "_to_trimesh_leaves") else [CADExporter._to_trimesh(model)]
     if not leaf_meshes:
         return []
 
     combined_tm = trimesh.util.concatenate(leaf_meshes) if len(leaf_meshes) > 1 else leaf_meshes[0]
-    bounds = combined_tm.bounds
-    if bounds is None or len(bounds) != 2:
+    all_verts = getattr(combined_tm, "vertices", None)
+    if all_verts is None or len(all_verts) == 0:
         return []
 
-    ax_idx = 0 if "X" in axis else (1 if "Y" in axis else 2)
-    min_val, max_val = float(bounds[0][ax_idx]), float(bounds[1][ax_idx])
+    # Coerce axis parameter to unit direction vector
+    normal = Axis.to_np_array(axis)
+
+    # Project vertices onto slicing direction normal
+    projections = all_verts @ normal
+    min_val = float(np.min(projections))
+    max_val = float(np.max(projections))
     if min_coord is not None:
         min_val = max(min_val, float(min_coord))
     if max_coord is not None:
@@ -418,9 +429,6 @@ def detect_hollow_spaces(
 
     if min_val >= max_val:
         return []
-
-    normal = [0.0, 0.0, 0.0]
-    normal[ax_idx] = 1.0
 
     pos_list = [min_val + min(step * 0.4, 0.08)]
     p = min_val + step
@@ -434,8 +442,7 @@ def detect_hollow_spaces(
 
     layer_data: List[Tuple[float, Any, List[Polygon], Optional[np.ndarray]]] = []
     for pos in positions:
-        origin = [0.0, 0.0, 0.0]
-        origin[ax_idx] = pos
+        origin = normal * float(pos)
         sec = combined_tm.section(plane_normal=normal, plane_origin=origin)
         if sec is None:
             layer_data.append((pos, None, [], None))
@@ -444,6 +451,11 @@ def detect_hollow_spaces(
             s2d_res = sec.to_2D()
             s2d = s2d_res[0] if isinstance(s2d_res, tuple) else s2d_res
             to_3d = s2d_res[1] if isinstance(s2d_res, tuple) and len(s2d_res) > 1 else None
+            if to_3d is not None and np.dot(to_3d[:3, 2], normal) < 0:
+                # Ensure local Z aligns along slicing direction normal (maintaining det(R)=+1)
+                to_3d = to_3d.copy()
+                to_3d[:3, 2] = -to_3d[:3, 2]
+                to_3d[:3, 0] = -to_3d[:3, 0]
         except Exception:
             layer_data.append((pos, None, [], None))
             continue
