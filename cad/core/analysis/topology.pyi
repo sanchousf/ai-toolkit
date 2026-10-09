@@ -50,7 +50,12 @@ def resolve_planar_solid_polygons(polygons_closed: Any) -> List[Any]: ...
 
 def detect_hollow_spaces(
     model: Any,
-    axis: str = ...,
+    axis: Union[Vector3, Sequence[float], np.ndarray, str] = ...,
     step: float = ...,
     min_volume: float = ...,
+    min_coord: Optional[float] = ...,
+    max_coord: Optional[float] = ...,
+    interpolation: str = ...,
+    smooth: bool = ...,
+    auto_cap: bool = ...,
 ) -> List[CavityInfo]: ...
