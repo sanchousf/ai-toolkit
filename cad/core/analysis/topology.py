@@ -563,40 +563,104 @@ def detect_hollow_spaces(
         from core.modeling.features import to_manifold
 
     # 1. First check if exact Manifold has internal cavities (negative volume components)
-    try:
-        m = to_manifold(model)
-        decomp = m.decompose()
-        manifold_cavities: List[CavityInfo] = []
-        for d in decomp:
-            vol = float(d.volume())
-            if vol < -min_volume:
-                dm = d.to_mesh()
-                inv_faces = dm.tri_verts[:, [0, 2, 1]]
-                verts = np.asarray(dm.vert_properties[:, :3], dtype=np.float32)
-                faces = np.asarray(inv_faces, dtype=np.int32)
-                part = CADPart(
-                    name=f"Plug_{len(manifold_cavities)+1}",
-                    vertices=verts,
-                    faces=faces,
-                    color=(255, 140, 40, 255),
-                )
-                min_b = tuple(float(x) for x in np.min(verts, axis=0))
-                max_b = tuple(float(x) for x in np.max(verts, axis=0))
-                centroid = tuple(float(x) for x in np.mean(verts, axis=0))
-                manifold_cavities.append(
-                    CavityInfo(
-                        index=len(manifold_cavities),
-                        volume=abs(vol),
-                        bounds=(min_b, max_b),
-                        centroid=centroid,
-                        mesh=part,
-                        is_watertight=True,
+    force_slicing = str(interpolation).lower() in ("step", "linear", "staircase")
+    if not force_slicing:
+        try:
+            m = to_manifold(model)
+            decomp = m.decompose()
+            manifold_cavities: List[CavityInfo] = []
+            for d in decomp:
+                vol = float(d.volume())
+                if vol < -min_volume:
+                    dm = d.to_mesh()
+                    inv_faces = dm.tri_verts[:, [0, 2, 1]]
+                    verts = np.asarray(dm.vert_properties[:, :3], dtype=np.float32)
+                    faces = np.asarray(inv_faces, dtype=np.int32)
+                    part = CADPart(
+                        name=f"Plug_{len(manifold_cavities)+1}",
+                        vertices=verts,
+                        faces=faces,
+                        color=(255, 140, 40, 255),
                     )
-                )
-        if manifold_cavities:
-            return manifold_cavities
-    except Exception:
-        pass
+                    min_b = tuple(float(x) for x in np.min(verts, axis=0))
+                    max_b = tuple(float(x) for x in np.max(verts, axis=0))
+                    centroid = tuple(float(x) for x in np.mean(verts, axis=0))
+                    manifold_cavities.append(
+                        CavityInfo(
+                            index=len(manifold_cavities),
+                            volume=abs(vol),
+                            bounds=(min_b, max_b),
+                            centroid=centroid,
+                            mesh=part,
+                            is_watertight=True,
+                        )
+                    )
+            if manifold_cavities:
+                return manifold_cavities
+
+            # If model has open boundaries at max_coord or min_coord, test if capping encloses an exact analytical cavity
+            if (max_coord is not None or min_coord is not None) and not m.is_empty():
+                normal = Axis.to_np_array(axis)
+                mesh = m.to_mesh()
+                verts = np.asarray(mesh.vert_properties[:, :3], dtype=np.float32)
+                projs = verts @ normal
+                min_p = float(np.min(projs))
+                max_p = float(np.max(projs))
+                center = np.mean(verts, axis=0)
+                max_r = float(np.max(np.linalg.norm(verts - center, axis=1))) + 20.0
+
+                caps = []
+                if max_coord is not None and float(max_coord) < max_p:
+                    h = (max_p - float(max_coord)) + 20.0
+                    if np.allclose(normal, [0, 0, 1], atol=1e-3):
+                        cap = manifold3d.Manifold.cylinder(h, max_r, max_r, 64).translate([center[0], center[1], float(max_coord)])
+                        caps.append(cap)
+                    elif np.allclose(normal, [0, 0, -1], atol=1e-3):
+                        cap = manifold3d.Manifold.cylinder(h, max_r, max_r, 64).translate([center[0], center[1], float(max_coord) - h])
+                        caps.append(cap)
+                if min_coord is not None and float(min_coord) > min_p:
+                    h = (float(min_coord) - min_p) + 20.0
+                    if np.allclose(normal, [0, 0, 1], atol=1e-3):
+                        cap = manifold3d.Manifold.cylinder(h, max_r, max_r, 64).translate([center[0], center[1], float(min_coord) - h])
+                        caps.append(cap)
+                    elif np.allclose(normal, [0, 0, -1], atol=1e-3):
+                        cap = manifold3d.Manifold.cylinder(h, max_r, max_r, 64).translate([center[0], center[1], float(min_coord)])
+                        caps.append(cap)
+
+                if caps:
+                    m_capped = m
+                    for cap in caps:
+                        m_capped = m_capped + cap
+                    for d in m_capped.decompose():
+                        vol = float(d.volume())
+                        if vol < -min_volume:
+                            dm = d.to_mesh()
+                            inv_faces = dm.tri_verts[:, [0, 2, 1]]
+                            c_verts = np.asarray(dm.vert_properties[:, :3], dtype=np.float32)
+                            c_faces = np.asarray(inv_faces, dtype=np.int32)
+                            part = CADPart(
+                                name=f"Plug_{len(manifold_cavities)+1}",
+                                vertices=c_verts,
+                                faces=c_faces,
+                                color=(255, 140, 40, 255),
+                            )
+                            min_b = tuple(float(x) for x in np.min(c_verts, axis=0))
+                            max_b = tuple(float(x) for x in np.max(c_verts, axis=0))
+                            centroid = tuple(float(x) for x in np.mean(c_verts, axis=0))
+                            manifold_cavities.append(
+                                CavityInfo(
+                                    index=len(manifold_cavities),
+                                    volume=abs(vol),
+                                    bounds=(min_b, max_b),
+                                    centroid=centroid,
+                                    mesh=part,
+                                    is_watertight=True,
+                                )
+                            )
+                    if manifold_cavities:
+                        return manifold_cavities
+        except Exception:
+            pass
 
     # 2. Slicing-based trapped void detection along axis vector
     leaf_meshes = CADExporter._to_trimesh_leaves(model) if hasattr(CADExporter, "_to_trimesh_leaves") else [CADExporter._to_trimesh(model)]

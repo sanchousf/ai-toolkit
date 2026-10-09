@@ -198,6 +198,13 @@ class CADExporter:
         if isinstance(model, trimesh.Trimesh):
             return [model]
 
+        if hasattr(model, "to_mesh") and not hasattr(model, "get_vertices"):
+            try:
+                m = model.to_mesh()
+                return [trimesh.Trimesh(vertices=m.vert_properties[:, :3], faces=m.tri_verts, process=False)]
+            except Exception:
+                pass
+
         if (isinstance(model, ObjectGroup) or hasattr(model, "children")) and not hasattr(model, "_op"):
             children = getattr(model, "children", [])
             if children:
