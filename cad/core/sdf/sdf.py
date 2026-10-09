@@ -11,7 +11,7 @@ from typing import Tuple, Optional, List, Union, Callable, Iterator, Dict, Any, 
 import numpy as np
 
 try:
-    from ..geometry.object import MeshObject, ObjectGroup
+    from ..geometry.object import MeshObject, ObjectGroup, CADPart
     from ..geometry.enums import OriginMode, CSGOperation
     from ..geometry.transform import combine_transforms, compose_transform_matrix
     from ..modeling.remesh import MeshSimplifier
@@ -19,7 +19,7 @@ try:
     from ..common.constants import MIN_FEATURE_SIZE
     from .sdf_mesher import SDFMesher
 except ImportError:
-    from core.geometry.object import MeshObject, ObjectGroup
+    from core.geometry.object import MeshObject, ObjectGroup, CADPart
     from core.geometry.enums import OriginMode, CSGOperation
     from core.geometry.transform import combine_transforms, compose_transform_matrix
     from core.modeling.remesh import MeshSimplifier
@@ -34,14 +34,103 @@ except ImportError:
 # ==============================================================================
 
 class SDFOperation:
-    """Base callable functor for combining multiple signed distance fields."""
+    """
+    Unified base class for Signed Distance Field (SDF) and CSG Operations.
+
+    Subclasses define:
+    1. SDF Evaluation:
+       - eval_sdf(children, point): Computes signed distance across children at query point(s).
+       - __call__(dists): Combines list of signed distances.
+    2. Geometry & Mesh Construction:
+       - construct_manifold(group, parent_transform): Returns exact Manifold3D geometry if sharp CSG.
+         Returns None if operation is organic/smooth and requires voxelized SDF meshing (Marching Cubes).
+       - construct_mesh(group, ...): Constructs resulting mesh (vertices, faces).
+    """
+    name: str = "Operation"
+    is_sharp: bool = True
+    k: float = 0.0
+    r: float = 0.0
 
     def __call__(self, dists: List[Union[float, np.ndarray]]) -> Union[float, np.ndarray]:
-        raise NotImplementedError
+        """Combine child signed distance values."""
+        raise NotImplementedError(f"{self.__class__.__name__} must implement __call__ or eval_sdf")
+
+    def eval_sdf(self, children: Sequence[MeshObject], point: np.ndarray) -> Union[float, np.ndarray]:
+        """
+        Evaluate signed distance field across child objects at query point(s).
+        Delegates to child.signed_distance(point) and combines using self.__call__(dists).
+        """
+        if not children:
+            p = np.asarray(point, dtype=np.float32)
+            return float("inf") if p.ndim == 1 else np.full(len(p), float("inf"), dtype=np.float32)
+        child_dists = [child.signed_distance(point) for child in children]
+        return self(child_dists)
+
+    def construct_manifold(self, group: Any, parent_transform: Optional[np.ndarray] = None) -> Optional[Any]:
+        """
+        Construct exact Manifold3D geometry for this operation on group's children.
+        Default returns None (voxelized marching cubes fallback).
+        """
+        return None
+
+    def construct_mesh(
+        self,
+        group: Any,
+        resolution: Optional[Union[int, Tuple[int, int, int]]] = None,
+        simplify: Optional[bool] = None,
+        simplifier: Optional[MeshSimplifier] = None,
+        chunk_size: Optional[Union[int, Tuple[int, int, int]]] = None,
+        workers: Optional[int] = None,
+        progress: Optional[ProgressManager] = None,
+    ) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+        """
+        Construct mesh (vertices, faces) for group.
+        If construct_manifold() produces a manifold, converts to mesh.
+        Returns None to fall back to Marching Cubes SDF mesher.
+        """
+        m = self.construct_manifold(group)
+        if m is not None and not m.is_empty():
+            res_mesh = m.to_mesh()
+            verts = np.ascontiguousarray(res_mesh.vert_properties[:, :3], dtype=np.float32)
+            faces = np.ascontiguousarray(res_mesh.tri_verts, dtype=np.int32)
+            return verts, faces
+        return None
+
+    @classmethod
+    def from_op(cls, op: Any, **kwargs) -> SDFOperation:
+        """Coerce enum, string, callable, or SDFOperation into an SDFOperation instance."""
+        if isinstance(op, SDFOperation):
+            return op
+        if isinstance(op, type) and issubclass(op, SDFOperation):
+            return op(**kwargs)
+        if isinstance(op, CSGOperation):
+            return SDFOps.from_name(op, **kwargs)
+        if isinstance(op, str):
+            return SDFOps.from_name(op, **kwargs)
+        if callable(op):
+            return CallableOp(op)
+        return UnionOp()
+
+
+OperationBase = SDFOperation
+
+
+class CallableOp(SDFOperation):
+    """Wrapper for custom callable combination functions."""
+    name: str = "Custom"
+    is_sharp: bool = False
+
+    def __init__(self, func: Callable):
+        self.func = func
+
+    def __call__(self, dists: List[Union[float, np.ndarray]]) -> Union[float, np.ndarray]:
+        return self.func(dists)
 
 
 class UnionOp(SDFOperation):
     """Boolean Union / Minimum: d = min(d0, d1, ...)"""
+    name: str = "Union"
+    is_sharp: bool = True
 
     def __call__(self, dists: List[Union[float, np.ndarray]]) -> Union[float, np.ndarray]:
         if not dists:
@@ -50,9 +139,38 @@ class UnionOp(SDFOperation):
             return np.minimum.reduce(dists)
         return float(min(dists))
 
+    def construct_manifold(self, group: Any, parent_transform: Optional[np.ndarray] = None) -> Optional[Any]:
+        import manifold3d
+        from ..modeling.features import to_manifold
+        child_M = group.get_child_transform(parent_transform)
+        valid_children = [c for c in group.children if c is not None and getattr(c, "vertex_count", 0) > 0]
+        if not valid_children:
+            return manifold3d.Manifold()
+        manis = []
+        for c in valid_children:
+            m = to_manifold(c, parent_transform=child_M)
+            if m is not None and not m.is_empty():
+                manis.append(m)
+        if not manis:
+            return manifold3d.Manifold()
+        if len(manis) == 1:
+            return manis[0]
+        try:
+            return manifold3d.Manifold.batch_boolean(manis, manifold3d.OpType.Add)
+        except Exception:
+            res = manis[0]
+            for m in manis[1:]:
+                res = res + m
+            return res
+
+
+UnionOperation = UnionOp
+
 
 class IntersectionOp(SDFOperation):
     """Boolean Intersection / Maximum: d = max(d0, d1, ...)"""
+    name: str = "Intersection"
+    is_sharp: bool = True
 
     def __call__(self, dists: List[Union[float, np.ndarray]]) -> Union[float, np.ndarray]:
         if not dists:
@@ -61,9 +179,33 @@ class IntersectionOp(SDFOperation):
             return np.maximum.reduce(dists)
         return float(max(dists))
 
+    def construct_manifold(self, group: Any, parent_transform: Optional[np.ndarray] = None) -> Optional[Any]:
+        import manifold3d
+        from ..modeling.features import to_manifold
+        child_M = group.get_child_transform(parent_transform)
+        valid_children = [c for c in group.children if c is not None and getattr(c, "vertex_count", 0) > 0]
+        if not valid_children:
+            return manifold3d.Manifold()
+        manis = []
+        for c in valid_children:
+            m = to_manifold(c, parent_transform=child_M)
+            if m is not None and not m.is_empty():
+                manis.append(m)
+        if not manis:
+            return manifold3d.Manifold()
+        res = manis[0]
+        for m in manis[1:]:
+            res = res ^ m
+        return res
+
+
+IntersectionOperation = IntersectionOp
+
 
 class DifferenceOp(SDFOperation):
     """Boolean Difference / Subtraction: d = max(d0, -d1, -d2, ...)"""
+    name: str = "Difference"
+    is_sharp: bool = True
 
     def __call__(self, dists: List[Union[float, np.ndarray]]) -> Union[float, np.ndarray]:
         if not dists:
@@ -74,6 +216,28 @@ class DifferenceOp(SDFOperation):
         for d in dists[1:]:
             res = np.maximum(res, -d) if isinstance(res, np.ndarray) or isinstance(d, np.ndarray) else max(res, -d)
         return res
+
+    def construct_manifold(self, group: Any, parent_transform: Optional[np.ndarray] = None) -> Optional[Any]:
+        import manifold3d
+        from ..modeling.features import to_manifold
+        child_M = group.get_child_transform(parent_transform)
+        valid_children = [c for c in group.children if c is not None and getattr(c, "vertex_count", 0) > 0]
+        if not valid_children:
+            return manifold3d.Manifold()
+        manis = []
+        for c in valid_children:
+            m = to_manifold(c, parent_transform=child_M)
+            if m is not None and not m.is_empty():
+                manis.append(m)
+        if not manis:
+            return manifold3d.Manifold()
+        res = manis[0]
+        for m in manis[1:]:
+            res = res - m
+        return res
+
+
+DifferenceOperation = DifferenceOp
 
 
 class SmoothUnionOp(SDFOperation):
@@ -226,6 +390,199 @@ class ChamferIntersectionOp(SDFOperation):
         return res
 
 
+class CavitiesOp(SDFOperation):
+    """
+    Extracts enclosed hollow cavity plug(s) from a hollow model or sealed group.
+
+    Given a hollow model and optional closing/sealing objects (e.g. [hornet_base, bottom_seal]),
+    detects enclosed interior negative voids and constructs the 3D solid cavity plug.
+    """
+    name: str = "Cavities / Plug"
+    is_sharp: bool = True
+
+    def __init__(
+        self,
+        axis: str = "Z",
+        min_volume: float = 50.0,
+        step: float = 0.5,
+        max_coord: Optional[float] = None,
+        min_coord: Optional[float] = None,
+        max_z: Optional[float] = None,
+        min_z: Optional[float] = None,
+        plug_index: Optional[int] = None,
+    ):
+        self.axis = str(axis).upper()
+        self.min_volume = float(min_volume)
+        self.step = float(step)
+        self.max_coord = float(max_z if max_z is not None else (max_coord if max_coord is not None else float("inf")))
+        self.min_coord = float(min_z if min_z is not None else (min_coord if min_coord is not None else float("-inf")))
+        self.plug_index = plug_index
+        self._cached_mesh_sdf = None
+
+    def construct_manifold(self, group: Any, parent_transform: Optional[np.ndarray] = None) -> Optional[Any]:
+        import manifold3d
+        from ..analysis.topology import detect_hollow_spaces
+        from ..modeling.features import to_manifold
+
+        child_M = group.get_child_transform(parent_transform)
+        manis = [to_manifold(c, parent_transform=child_M) for c in group.children if c is not None and getattr(c, "vertex_count", 0) > 0]
+        manis = [m for m in manis if not m.is_empty()]
+        if not manis:
+            return manifold3d.Manifold()
+
+        if len(manis) == 1:
+            sealed_m = manis[0]
+        else:
+            try:
+                sealed_m = manifold3d.Manifold.batch_boolean(manis, manifold3d.OpType.Add)
+            except Exception:
+                sealed_m = manis[0]
+                for m in manis[1:]:
+                    sealed_m = sealed_m + m
+
+        mesh = sealed_m.to_mesh()
+        sealed_part = CADPart(
+            name=f"{group.name}_Sealed",
+            vertices=np.asarray(mesh.vert_properties[:, :3], dtype=np.float32),
+            faces=np.asarray(mesh.tri_verts, dtype=np.int32),
+        )
+
+        cav_infos = detect_hollow_spaces(
+            sealed_part,
+            axis=self.axis,
+            step=self.step,
+            min_volume=self.min_volume,
+            min_coord=self.min_coord if math.isfinite(self.min_coord) else None,
+            max_coord=self.max_coord if math.isfinite(self.max_coord) else None,
+        )
+
+        if not cav_infos:
+            return manifold3d.Manifold()
+
+        if self.plug_index is not None and 0 <= self.plug_index < len(cav_infos):
+            selected = [cav_infos[self.plug_index]]
+        else:
+            selected = cav_infos
+
+        plug_manis = []
+        for c in selected:
+            m = to_manifold(c.mesh)
+            if not m.is_empty():
+                plug_manis.append(m)
+
+        if not plug_manis:
+            return manifold3d.Manifold()
+        if len(plug_manis) == 1:
+            res_m = plug_manis[0]
+        else:
+            try:
+                res_m = manifold3d.Manifold.batch_boolean(plug_manis, manifold3d.OpType.Add)
+            except Exception:
+                res_m = plug_manis[0]
+                for m in plug_manis[1:]:
+                    res_m = res_m + m
+
+        # Initialize mesh SDF cache for exact distance queries
+        try:
+            from .mesh_sdf import TriangleMeshSDF
+            dm = res_m.to_mesh()
+            pv = np.asarray(dm.vert_properties[:, :3], dtype=np.float32)
+            pf = np.asarray(dm.tri_verts, dtype=np.int32)
+            self._cached_mesh_sdf = TriangleMeshSDF(pv, pf)
+        except Exception:
+            pass
+
+        return res_m
+
+    def eval_sdf(self, children: Sequence[MeshObject], point: np.ndarray) -> Union[float, np.ndarray]:
+        if self._cached_mesh_sdf is not None:
+            return self._cached_mesh_sdf.signed_distance(point)
+        p = np.asarray(point, dtype=np.float32)
+        return float("inf") if p.ndim == 1 else np.full(len(p), float("inf"), dtype=np.float32)
+
+
+PlugOp = CavitiesOp
+CavityOperation = CavitiesOp
+PlugOperation = CavitiesOp
+
+
+class SolidifyOp(SDFOperation):
+    """
+    Solidifies a hollow object or group by detecting and unioning internal cavity plug(s).
+
+    Given a hollow model and optional closing/sealing objects (e.g. [hornet_base, bottom_seal]),
+    unions the original geometry with the cavity plug(s) to produce a 100% solid watertight body.
+    """
+    name: str = "Solidify"
+    is_sharp: bool = True
+
+    def __init__(
+        self,
+        axis: str = "Z",
+        min_volume: float = 50.0,
+        step: float = 0.5,
+        max_coord: Optional[float] = None,
+        min_coord: Optional[float] = None,
+        max_z: Optional[float] = None,
+        min_z: Optional[float] = None,
+        plug_index: Optional[int] = None,
+    ):
+        self.axis = str(axis).upper()
+        self.min_volume = float(min_volume)
+        self.step = float(step)
+        self.max_coord = float(max_z if max_z is not None else (max_coord if max_coord is not None else float("inf")))
+        self.min_coord = float(min_z if min_z is not None else (min_coord if min_coord is not None else float("-inf")))
+        self.plug_index = plug_index
+        self._cavities_op = CavitiesOp(
+            axis=axis,
+            min_volume=min_volume,
+            step=step,
+            max_coord=max_coord,
+            min_coord=min_coord,
+            max_z=max_z,
+            min_z=min_z,
+            plug_index=plug_index,
+        )
+
+    def construct_manifold(self, group: Any, parent_transform: Optional[np.ndarray] = None) -> Optional[Any]:
+        import manifold3d
+        from ..modeling.features import to_manifold
+
+        child_M = group.get_child_transform(parent_transform)
+        manis = [to_manifold(c, parent_transform=child_M) for c in group.children if c is not None and getattr(c, "vertex_count", 0) > 0]
+        manis = [m for m in manis if not m.is_empty()]
+        if not manis:
+            return manifold3d.Manifold()
+
+        if len(manis) == 1:
+            base_m = manis[0]
+        else:
+            try:
+                base_m = manifold3d.Manifold.batch_boolean(manis, manifold3d.OpType.Add)
+            except Exception:
+                base_m = manis[0]
+                for m in manis[1:]:
+                    base_m = base_m + m
+
+        plug_m = self._cavities_op.construct_manifold(group, parent_transform=parent_transform)
+        if plug_m is None or plug_m.is_empty():
+            return base_m
+
+        return base_m + plug_m
+
+    def eval_sdf(self, children: Sequence[MeshObject], point: np.ndarray) -> Union[float, np.ndarray]:
+        """Solid SDF: min distance between base shell and cavity plug."""
+        d_base = [c.signed_distance(point) for c in children]
+        d_base_val = np.minimum.reduce(d_base) if (d_base and isinstance(d_base[0], np.ndarray)) else min(d_base)
+        d_plug_val = self._cavities_op.eval_sdf(children, point)
+        if isinstance(d_base_val, np.ndarray) or isinstance(d_plug_val, np.ndarray):
+            return np.minimum(d_base_val, d_plug_val)
+        return min(d_base_val, d_plug_val)
+
+
+SolidifyOperation = SolidifyOp
+
+
 # ==============================================================================
 # Helper Factory for SDF Combiner Functors
 # ==============================================================================
@@ -238,6 +595,9 @@ class SDFOps:
     XOR = XorOp()
     ADD = AddOp()
     SUBTRACT = SubtractOp()
+    SOLIDIFY = SolidifyOp()
+    CAVITIES = CavitiesOp()
+    PLUG = CavitiesOp()
 
     @staticmethod
     def union() -> UnionOp:
@@ -250,6 +610,18 @@ class SDFOps:
     @staticmethod
     def difference() -> DifferenceOp:
         return DifferenceOp()
+
+    @staticmethod
+    def solidify(**kwargs) -> SolidifyOp:
+        return SolidifyOp(**kwargs)
+
+    @staticmethod
+    def cavities(**kwargs) -> CavitiesOp:
+        return CavitiesOp(**kwargs)
+
+    @staticmethod
+    def plug(**kwargs) -> CavitiesOp:
+        return CavitiesOp(**kwargs)
 
     @staticmethod
     def smooth_union(k: float = 4.0) -> SmoothUnionOp:
@@ -280,7 +652,11 @@ class SDFOps:
         return ChamferIntersectionOp(r=r)
 
     @classmethod
-    def from_name(cls, name: Union[CSGOperation, str], **kwargs) -> Callable:
+    def from_name(cls, name: Union[CSGOperation, str, SDFOperation], **kwargs) -> SDFOperation:
+        if isinstance(name, SDFOperation):
+            return name
+        if isinstance(name, type) and issubclass(name, SDFOperation):
+            return name(**kwargs)
         if isinstance(name, CSGOperation):
             name_clean = name.value
         else:
@@ -295,6 +671,11 @@ class SDFOps:
             "difference": lambda: cls.DIFFERENCE,
             "subtraction": lambda: cls.DIFFERENCE,
             "subtract": lambda: cls.DIFFERENCE,
+            "solidify": lambda: cls.solidify(**kwargs),
+            "solid": lambda: cls.solidify(**kwargs),
+            "cavities": lambda: cls.cavities(**kwargs),
+            "cavity": lambda: cls.cavities(**kwargs),
+            "plug": lambda: cls.plug(**kwargs),
             "smooth_union": lambda: cls.smooth_union(k_val),
             "smin": lambda: cls.smooth_union(k_val),
             "smooth_intersection": lambda: cls.smooth_intersection(k_val),
@@ -548,21 +929,16 @@ class SDFGroup(ObjectGroup):
             self.construct_mesh()
 
     @property
-    def operation(self) -> Callable:
+    def operation(self) -> SDFOperation:
         return self._op
 
     def set_operation(
         self,
-        op: Union[CSGOperation, str, Callable[[List[Union[float, np.ndarray]]], Union[float, np.ndarray]], SDFOperation],
+        op: Union[CSGOperation, str, Callable, SDFOperation],
         **kwargs
     ) -> SDFGroup:
-        """Set the combination functor (e.g. CSGOperation.UNION, 'difference', 'smooth_union', or a callable)."""
-        if isinstance(op, (str, CSGOperation)):
-            self._op = SDFOps.from_name(op, **kwargs)
-        elif callable(op):
-            self._op = op
-        else:
-            self._op = UnionOp()
+        """Set the operation (e.g. UnionOp(), SolidifyOp(), PlugOp(), CSGOperation.UNION, 'difference', or callable)."""
+        self._op = SDFOperation.from_op(op, **kwargs)
         self.invalidate_cache()
         return self
 
@@ -571,7 +947,7 @@ class SDFGroup(ObjectGroup):
     def signed_distance_local(self, point: np.ndarray) -> Union[float, np.ndarray]:
         """
         Evaluate the combined signed distance field in local coordinates.
-        Delegates to children and applies active combination functor.
+        Delegates to operation.eval_sdf(self.children, pt).
         """
         if not self.children:
             p = np.asarray(point, dtype=np.float32)
@@ -582,6 +958,9 @@ class SDFGroup(ObjectGroup):
             if isinstance(pt, np.ndarray):
                 pt = pt.copy()
                 pt[..., 2] -= self._z_ground_offset
+
+        if hasattr(self._op, "eval_sdf"):
+            return self._op.eval_sdf(self.children, pt)
         child_dists = [child.signed_distance(pt) for child in self.children]
         return self._op(child_dists)
 
@@ -611,8 +990,7 @@ class SDFGroup(ObjectGroup):
         dz = np.array([0.0, 0.0, eps], dtype=np.float32)
 
         def eval_local_op(pt):
-            child_dists = [child.signed_distance(pt) for child in self.children]
-            return self._op(child_dists)
+            return self.signed_distance_local(pt)
 
         d_px = np.asarray(eval_local_op(pts + dx), dtype=np.float32)
         d_nx = np.asarray(eval_local_op(pts - dx), dtype=np.float32)
@@ -663,68 +1041,38 @@ class SDFGroup(ObjectGroup):
             return
 
 
-        # Fast-path: When combining polygonal meshes under standard sharp CSG operations (UNION, DIFFERENCE, INTERSECTION),
+        # Fast-path: When combining polygonal meshes under sharp CSG operations or special operations (Solidify, Cavities/Plug),
         # use exact manifold3d boolean directly if available. This avoids evaluating
         # marching cubes over millions of voxel queries on complex 50k+ triangle mesh geometry.
-        op_k = getattr(self._op, "k", 0.0)
-        op_r = getattr(self._op, "r", 0.0)
-        op_name = type(self._op).__name__
+        is_sharp_op = getattr(self._op, "is_sharp", False)
+        is_special_op = self._op.__class__.__name__ in ("SolidifyOp", "CavitiesOp", "PlugOp")
         has_large_mesh = any(getattr(c, "vertex_count", 0) > 2000 for c in self.children) or any(c.__class__.__name__ == "FileModel" for c in self.children)
-        is_sharp_csg = (
-            chunk_size is None
-            and has_large_mesh
-            and (
-                isinstance(self._op, CSGOperation)
-                or op_name in ("UnionOp", "DifferenceOp", "IntersectionOp")
-                or (hasattr(self._op, "operation") and isinstance(self._op.operation, CSGOperation))
-            )
-            and (op_k <= 1e-4 and op_r <= 1e-4)
-        )
 
-        if is_sharp_csg:
+        if chunk_size is None and is_sharp_op and (has_large_mesh or is_special_op):
             try:
-                import manifold3d
-                from ..modeling.features import to_manifold
-                op_map = {
-                    "UnionOp": manifold3d.OpType.Add,
-                    "DifferenceOp": manifold3d.OpType.Subtract,
-                    "IntersectionOp": manifold3d.OpType.Intersect,
-                    CSGOperation.UNION: manifold3d.OpType.Add,
-                    CSGOperation.DIFFERENCE: manifold3d.OpType.Subtract,
-                    CSGOperation.INTERSECTION: manifold3d.OpType.Intersect,
-                }
-                op_key = self._op if isinstance(self._op, CSGOperation) else (getattr(self._op, "operation", None) if hasattr(self._op, "operation") and isinstance(self._op.operation, CSGOperation) else op_name)
-                if op_key in op_map:
-                    all_manis = []
-                    child_M = self.get_child_transform(None)
-                    valid_children = [c for c in self.children if getattr(c, "vertex_count", 0) > 0]
-                    for c in valid_children:
-                        m = to_manifold(c, parent_transform=child_M)
-                        if m is not None and not m.is_empty():
-                            all_manis.append(m)
-                    if len(all_manis) == len(valid_children) and len(all_manis) > 0:
-                        m_type = op_map[op_key]
-                        if op_key in (CSGOperation.UNION, "UnionOp"):
-                            res_m = manifold3d.Manifold.batch_boolean(all_manis, manifold3d.OpType.Add)
-                        else:
-                            res_m = all_manis[0]
-                            for next_m in all_manis[1:]:
-                                res_m = res_m.boolean(next_m, m_type)
+                res = self._op.construct_mesh(
+                    self,
+                    resolution=res,
+                    simplify=do_simplify,
+                    simplifier=active_simplifier,
+                    chunk_size=chunk_size,
+                    workers=workers,
+                    progress=pm,
+                )
+                if res is not None and len(res[0]) > 0 and len(res[1]) > 0:
+                    self._vertices = np.ascontiguousarray(res[0], dtype=np.float32)
+                    self._faces = np.ascontiguousarray(res[1], dtype=np.int32)
+                    self._mesh_cached = True
+                    if self._origin_mode == OriginMode.GROUND and len(self._vertices) > 0:
+                        min_z = float(np.min(self._vertices[:, 2]))
+                        self._vertices[:, 2] -= min_z
+                        self._z_ground_offset = -min_z
+                    else:
+                        self._z_ground_offset = 0.0
 
-                        res_mesh = res_m.to_mesh()
-                        self._vertices = np.ascontiguousarray(res_mesh.vert_properties[:, :3], dtype=np.float32)
-                        self._faces = np.ascontiguousarray(res_mesh.tri_verts, dtype=np.int32)
-                        self._mesh_cached = True
-                        if self._origin_mode == OriginMode.GROUND and self._vertices is not None and len(self._vertices) > 0:
-                            min_z = float(np.min(self._vertices[:, 2]))
-                            self._vertices[:, 2] -= min_z
-                            self._z_ground_offset = -min_z
-                        else:
-                            self._z_ground_offset = 0.0
-
-                        self.recompute_normals()
-                        self.invalidate_transform_cache()
-                        return
+                    self.recompute_normals()
+                    self.invalidate_transform_cache()
+                    return
             except Exception:
                 pass
 
@@ -1127,9 +1475,20 @@ def merge_to_sdf_group(
 
 __all__ = [
     "SDFOperation",
+    "OperationBase",
+    "CallableOp",
     "UnionOp",
+    "UnionOperation",
     "IntersectionOp",
+    "IntersectionOperation",
     "DifferenceOp",
+    "DifferenceOperation",
+    "SolidifyOp",
+    "SolidifyOperation",
+    "CavitiesOp",
+    "CavityOperation",
+    "PlugOp",
+    "PlugOperation",
     "SmoothUnionOp",
     "SmoothIntersectionOp",
     "SmoothDifferenceOp",

@@ -32,47 +32,11 @@ def to_manifold(obj: MeshObject, parent_transform: Optional[np.ndarray] = None) 
     taking into account compound world transformations.
     """
     if isinstance(obj, ObjectGroup):
-        # If obj is an SDFGroup with sharp CSG operations and children, evaluate exact Manifold boolean tree directly
-        if hasattr(obj, "_op") and getattr(obj, "children", None):
-            op_k = getattr(obj._op, "k", 0.0)
-            op_r = getattr(obj._op, "r", 0.0)
-            op_name = type(obj._op).__name__
-            is_sharp = (
-                isinstance(obj._op, CSGOperation)
-                or op_name in ("UnionOp", "DifferenceOp", "IntersectionOp")
-                or (hasattr(obj._op, "operation") and isinstance(obj._op.operation, CSGOperation))
-            ) and (op_k <= 1e-4 and op_r <= 1e-4)
-            if is_sharp:
-                child_M = obj.get_child_transform(parent_transform)
-                manis: List[manifold3d.Manifold] = []
-                for child in obj.children:
-                    if child is None:
-                        continue
-                    m = to_manifold(child, parent_transform=child_M)
-                    if not m.is_empty():
-                        manis.append(m)
-                if manis:
-                    op_key = obj._op if isinstance(obj._op, CSGOperation) else (getattr(obj._op, "operation", None) if hasattr(obj._op, "operation") and isinstance(obj._op.operation, CSGOperation) else op_name)
-                    if op_key in ("UnionOp", CSGOperation.UNION):
-                        if len(manis) == 1:
-                            return manis[0]
-                        try:
-                            return manifold3d.Manifold.batch_boolean(manis, manifold3d.OpType.Add)
-                        except Exception:
-                            res = manis[0]
-                            for m in manis[1:]:
-                                res = res + m
-                            return res
-                    elif op_key in ("DifferenceOp", CSGOperation.DIFFERENCE):
-                        res = manis[0]
-                        for m in manis[1:]:
-                            res = res - m
-                        return res
-                    elif op_key in ("IntersectionOp", CSGOperation.INTERSECTION):
-                        res = manis[0]
-                        for m in manis[1:]:
-                            res = res ^ m
-                        return res
+        # If obj is an SDFGroup with a sharp operation, construct manifold directly from operation
+        if hasattr(obj, "_op") and getattr(obj._op, "is_sharp", False):
+            m = obj._op.construct_manifold(obj, parent_transform=parent_transform)
+            if m is not None and not m.is_empty():
+                return m
 
         # If obj has a synthesized mesh (e.g. SDFGroup with custom/smooth op), use its own mesh directly
         if hasattr(obj, "_op") or (hasattr(obj, "_mesh_cached") and getattr(obj, "_vertices", None) is not None and len(obj._vertices) > 0):

@@ -569,34 +569,47 @@ class MountedPartScene(CadScene):
         return self.construct_model()
 ```
 
-### Recipe 6: Cavity Detection & Solidify Plugging Workflow
-Detect hollow interior cavities or plug open shells using `detect_cavities` and `fill_cavity`:
+### Recipe 6: First-Class Cavity Detection & Solidify Plugging Workflow
+Detect hollow interior cavities or solidify open shells declaratively using first-class `SolidifyOp` and `CavitiesOp` / `PlugOp`:
 ```python
-from cad.scene import ObjectGroup, CylinderModel, FileModel
-from cad.core.analysis.topology import detect_cavities
-from cad.core.sdf import SDFGroup, CSGOperation
+from cad.scene import (
+    CadScene,
+    FileModel,
+    CylinderModel,
+    SDFGroup,
+    SolidifyOp,
+    CavitiesOp,
+    PlugOp,
+    UnionOp,
+)
 
-# 1. Load an open-bottom hollow model (e.g. hornet_base)
-hollow_mesh = FileModel("hornet_base.stl")
+# 1. Load an open-bottom hollow model (e.g. hornet_base.stl)
+base = FileModel("hornet_base.stl")
 
-# 2. Cover opening with a thin temporary bottom plate/cylinder in a group
-bottom_cover = CylinderModel(radius=40.0, height=0.4).translate(z=-0.2)
-assembly_group = ObjectGroup("OpenShell_With_Cover", [hollow_mesh, bottom_cover])
+# 2. Cover opening with a thin flush seal cylinder
+cx, cy = 374.0, 110.0
+bottom_seal = CylinderModel(radius=78.34, height=0.3).translate(cx, cy, -0.3)
 
-# 3. Detect internal hollow cavities programmatically
-cavities = detect_cavities(assembly_group, axis="Z", step=0.5, min_volume=20.0)
-print(f"Found {len(cavities)} enclosed cavities:")
-for cav in cavities:
-    print(f"  - Cavity #{cav.index}: volume = {cav.volume:.1f} mm³, bounds = {cav.bounds}")
+# 3. Declarative Solidify: automatically detects enclosed cavity voids and fuses the solid plug
+solidified_base = SDFGroup(
+    name="Hornet_Base_Solidified",
+    objects=[base, bottom_seal],
+    op=SolidifyOp(axis="Z", max_z=16.8, min_volume=500.0, step=0.4),
+)
 
-# 4. Plug cavity with an SDFGroup union
-if cavities:
-    plug_mesh = cavities[0].part
-    solidified_group = SDFGroup(
-        name="Hornet_Base_Solidified",
-        objects=[assembly_group, plug_mesh],
-        op=CSGOperation.UNION,
-    )
+# 4. Or extract solely the solid cavity plug
+cavity_plug = SDFGroup(
+    name="Hornet_Cavity_Plug",
+    objects=[base, bottom_seal],
+    op=CavitiesOp(axis="Z", max_z=16.8, min_volume=500.0, step=0.4),
+)
+
+# 5. Multi-part composition via standard UnionOp
+multi_part = SDFGroup(
+    name="Composed_Base",
+    objects=[base, cavity_plug],
+    op=UnionOp(),
+)
 ```
 
 ---

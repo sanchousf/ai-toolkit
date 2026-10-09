@@ -339,6 +339,8 @@ def detect_hollow_spaces(
     axis: str = "Z",
     step: float = 0.5,
     min_volume: float = 50.0,
+    min_coord: Optional[float] = None,
+    max_coord: Optional[float] = None,
 ) -> List[CavityInfo]:
     """
     Detect enclosed hollow spaces and internal cavities inside a 3D model or ObjectGroup.
@@ -409,11 +411,24 @@ def detect_hollow_spaces(
 
     ax_idx = 0 if "X" in axis else (1 if "Y" in axis else 2)
     min_val, max_val = float(bounds[0][ax_idx]), float(bounds[1][ax_idx])
+    if min_coord is not None:
+        min_val = max(min_val, float(min_coord))
+    if max_coord is not None:
+        max_val = min(max_val, float(max_coord))
+
+    if min_val >= max_val:
+        return []
 
     normal = [0.0, 0.0, 0.0]
     normal[ax_idx] = 1.0
 
-    positions = np.arange(min_val + step * 0.5, max_val, step)
+    pos_list = [min_val + min(step * 0.4, 0.08)]
+    p = min_val + step
+    while p < max_val - min(step * 0.4, 0.08):
+        pos_list.append(round(p, 4))
+        p += step
+    pos_list.append(max_val - min(step * 0.4, 0.08))
+    positions = np.array(sorted(list(set(pos_list))), dtype=np.float32)
     if len(positions) < 3:
         return []
 
@@ -490,16 +505,20 @@ def detect_hollow_spaces(
         # Check bottom boundary: a cavity is open if it extends to the very bottom boundary (min_k == 0)
         # or if the slice below it (min_k - 1) has no solid floor
         if min_k == 0:
-            continue
-        if layer_data[min_k - 1][1] is None:
-            continue
+            if min_coord is None:
+                continue
+        elif layer_data[min_k - 1][1] is None:
+            if min_coord is None:
+                continue
 
         # Check top boundary: a cavity is open if it extends to the very top boundary (max_k == len(layer_data) - 1)
         # or if the slice above it (max_k + 1) has no solid ceiling
         if max_k >= len(layer_data) - 1:
-            continue
-        if layer_data[max_k + 1][1] is None:
-            continue
+            if max_coord is None:
+                continue
+        elif layer_data[max_k + 1][1] is None:
+            if max_coord is None:
+                continue
 
         # Construct 3D solid plug for this enclosed cavity component
         comp_slabs: List[manifold3d.Manifold] = []
