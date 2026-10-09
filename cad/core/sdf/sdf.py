@@ -425,6 +425,14 @@ class CavitiesOp(SDFOperation):
         self.smooth = bool(smooth)
         self._cached_mesh_sdf = None
 
+    def __call__(self, dists: List[Union[float, np.ndarray]]) -> Union[float, np.ndarray]:
+        """SDF functor stub for CavitiesOp."""
+        if not dists:
+            return float("inf")
+        if isinstance(dists[0], np.ndarray):
+            return np.full_like(dists[0], float("inf"))
+        return float("inf")
+
     def construct_manifold(self, group: Any, parent_transform: Optional[np.ndarray] = None) -> Optional[Any]:
         import manifold3d
         from ..analysis.topology import detect_hollow_spaces
@@ -1087,8 +1095,19 @@ class SDFGroup(ObjectGroup):
                     self.recompute_normals()
                     self.invalidate_transform_cache()
                     return
+                elif is_special_op:
+                    self._vertices = np.empty((0, 3), dtype=np.float32)
+                    self._faces = np.empty((0, 3), dtype=np.int32)
+                    self._mesh_cached = True
+                    self.invalidate_transform_cache()
+                    return
             except Exception:
-                pass
+                if is_special_op:
+                    self._vertices = np.empty((0, 3), dtype=np.float32)
+                    self._faces = np.empty((0, 3), dtype=np.int32)
+                    self._mesh_cached = True
+                    self.invalidate_transform_cache()
+                    return
 
         # Local bounding box covering all children in SDFGroup's local frame
         child_verts = [child.get_vertices(None) for child in self.children if child.vertex_count > 0]

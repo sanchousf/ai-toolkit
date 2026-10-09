@@ -31,8 +31,11 @@ class Vector3(tuple):
     FORWARD: Vector3
     BACK: Vector3
 
-    def __new__(cls, x: float, y: float, z: float) -> Vector3:
+    def __new__(cls, x: float = 0.0, y: float = 0.0, z: float = 0.0) -> Vector3:
         return super().__new__(cls, (float(x), float(y), float(z)))
+
+    def __reduce__(self):
+        return (Vector3, (self[0], self[1], self[2]))
 
     @property
     def x(self) -> float:
