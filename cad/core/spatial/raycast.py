@@ -163,9 +163,11 @@ def collect_leaf_mesh_objects(
         hasattr(node, "children") and len(getattr(node, "children", [])) > 0
     )
 
-    # If node is an SDFGroup or procedural model without children, ensure its mesh is generated
+    is_sdf_group = hasattr(node, "_op")
+
+    # If node is an SDFGroup or procedural leaf model, ensure its mesh is generated
     if (
-        not has_children
+        (not has_children or is_sdf_group)
         and hasattr(node, "construct_mesh")
         and (getattr(node, "_vertices", None) is None or len(getattr(node, "_vertices", [])) == 0)
     ):
@@ -184,6 +186,9 @@ def collect_leaf_mesh_objects(
 
     if has_own_mesh:
         results.append((node, parent_transform, parent_group))
+        # If node is an SDFGroup, its children are internal combination operands, not distinct leaf parts
+        if is_sdf_group:
+            return results
 
     # If node is a container group with children, recurse into children
     if isinstance(node, ObjectGroup) or hasattr(node, "children"):

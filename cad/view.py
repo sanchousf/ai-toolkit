@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import sys
 import time
+import math
 import argparse
 import inspect
 import importlib
@@ -78,7 +79,23 @@ try:
         load_scene_from_code,
     )
     from .core.geometry import MeshObject, ObjectGroup, STLHelper
-    from .core.sdf import SDFGroup
+    from .core.geometry.enums import CavityAlgorithm, CSGOperation, OriginMode
+    from .core.geometry.vector import Axis
+    from .core.sdf import (
+        SDFGroup,
+        SDFOperation,
+        CompositeOp,
+        UnionOp,
+        IntersectionOp,
+        DifferenceOp,
+        SolidifyOp,
+        CavitiesOp,
+        PlugOp,
+        SmoothUnionOp,
+        SmoothIntersectionOp,
+        SmoothDifferenceOp,
+        BlendOp,
+    )
     from .core.rendering import PreviewRenderer, GizmoMode, GizmoSpace, GridPlane, HAS_OPENGL
     from .core.primitives import get_system_fonts_map, resolve_font_path, get_available_fonts
     from .core.bridge import CollabBridge
@@ -104,7 +121,23 @@ except (ImportError, ValueError):
         load_scene_from_code,
     )
     from core.geometry import MeshObject, ObjectGroup, STLHelper
-    from core.sdf import SDFGroup
+    from core.geometry.enums import CavityAlgorithm, CSGOperation, OriginMode
+    from core.geometry.vector import Axis
+    from core.sdf import (
+        SDFGroup,
+        SDFOperation,
+        CompositeOp,
+        UnionOp,
+        IntersectionOp,
+        DifferenceOp,
+        SolidifyOp,
+        CavitiesOp,
+        PlugOp,
+        SmoothUnionOp,
+        SmoothIntersectionOp,
+        SmoothDifferenceOp,
+        BlendOp,
+    )
     from core.rendering import PreviewRenderer, GizmoMode, GizmoSpace, GridPlane, HAS_OPENGL
     from core.primitives import get_system_fonts_map, resolve_font_path, get_available_fonts
     from core.bridge import CollabBridge
@@ -770,6 +803,11 @@ class InMemScene(CadScene):
 
             # Build dynamic editable properties UI only when required
             if rebuild_props:
+                if dpg.does_item_exist("header_dynamic_properties"):
+                    try:
+                        dpg.set_value("header_dynamic_properties", True)
+                    except Exception:
+                        pass
                 self._build_dynamic_properties_ui(obj)
                 self._sync_scene_tree_selection(obj)
 
@@ -916,12 +954,15 @@ class InMemScene(CadScene):
     def _do_rebuild_scene_objects_tree(self, model: Optional[Any] = None) -> None:
         """Internal worker for constructing the DearPyGui scene objects tree."""
         # 1. Preserve open/collapsed states of existing tree nodes
-        for node_id, item_id in list(self._scene_tree_nodes.items()):
-            if dpg.does_item_exist(item_id):
-                try:
-                    self._tree_node_open_states[node_id] = bool(dpg.get_value(item_id))
-                except Exception:
-                    pass
+        for node_id, item_list in list(self._scene_tree_nodes.items()):
+            items = item_list if isinstance(item_list, list) else [item_list]
+            for item_id in items:
+                if dpg.does_item_exist(item_id):
+                    try:
+                        self._tree_node_open_states[node_id] = bool(dpg.get_value(item_id))
+                        break
+                    except Exception:
+                        pass
 
         self._scene_tree_items.clear()
         self._scene_tree_nodes.clear()
@@ -944,31 +985,35 @@ class InMemScene(CadScene):
             return
 
         filter_q = self._filter_scene_query.lower().strip()
-        filter_visited = set()
 
-        def matches_filter(node: Any) -> bool:
+        def matches_filter(node: Any, path_visited: Optional[Set[int]] = None) -> bool:
             if not filter_q:
                 return True
-            if id(node) in filter_visited:
+            if path_visited is None:
+                path_visited = set()
+            if id(node) in path_visited:
                 return False
-            filter_visited.add(id(node))
+            current_path = path_visited | {id(node)}
             n_name = (getattr(node, "name", "") or "").lower()
             c_name = getattr(node, "__class__", type(node)).__name__.lower()
             u_data = str(getattr(node, "user_data", "") or "").lower()
             if filter_q in n_name or filter_q in c_name or filter_q in u_data:
                 return True
             for ch in getattr(node, "children", []):
-                if matches_filter(ch):
+                if matches_filter(ch, current_path):
                     return True
             return False
 
         total_count = [0]
-        render_visited = set()
 
-        def _render_node(node: Any, parent_ui_tag: Any) -> None:
-            if not dpg.does_item_exist(parent_ui_tag) or id(node) in render_visited:
+        def _render_node(node: Any, parent_ui_tag: Any, path_visited: Optional[Set[int]] = None) -> None:
+            if not dpg.does_item_exist(parent_ui_tag):
                 return
-            render_visited.add(id(node))
+            if path_visited is None:
+                path_visited = set()
+            if id(node) in path_visited:
+                return  # Prevent cycle recursion
+            current_path = path_visited | {id(node)}
 
             total_count[0] += 1
             node_id = id(node)
@@ -996,7 +1041,7 @@ class InMemScene(CadScene):
                     tree_node = None
 
                 if tree_node is not None and dpg.does_item_exist(tree_node):
-                    self._scene_tree_nodes[node_id] = tree_node
+                    self._scene_tree_nodes.setdefault(node_id, []).append(tree_node)
                     self._tree_node_open_states[node_id] = default_open
 
                     # Selectable and visibility toggle for the group itself
@@ -1015,19 +1060,19 @@ class InMemScene(CadScene):
                                 user_data=node,
                                 callback=self._on_scene_tree_item_clicked
                             )
-                        self._scene_tree_items[node_id] = sel_item
+                        self._scene_tree_items.setdefault(node_id, []).append(sel_item)
                     except Exception:
                         pass
 
                     for child in children:
-                        if filter_q and not matches_filter(child):
+                        if filter_q and not matches_filter(child, current_path):
                             continue
-                        _render_node(child, tree_node)
+                        _render_node(child, tree_node, current_path)
                 else:
                     for child in children:
-                        if filter_q and not matches_filter(child):
+                        if filter_q and not matches_filter(child, current_path):
                             continue
-                        _render_node(child, parent_ui_tag)
+                        _render_node(child, parent_ui_tag, current_path)
             else:
                 try:
                     with dpg.group(horizontal=True, parent=parent_ui_tag):
@@ -1044,7 +1089,7 @@ class InMemScene(CadScene):
                             user_data=node,
                             callback=self._on_scene_tree_item_clicked
                         )
-                    self._scene_tree_items[node_id] = sel_item
+                    self._scene_tree_items.setdefault(node_id, []).append(sel_item)
                 except Exception:
                     pass
 
@@ -1078,23 +1123,29 @@ class InMemScene(CadScene):
         """Highlight the currently selected object in the scene hierarchy tree and un-highlight others."""
         target_id = id(selected_obj) if selected_obj is not None else None
 
-        # O(1) update: un-highlight previous item if different
+        # O(1) update: un-highlight previous item(s) if different
         if self._last_selected_tree_node_id is not None and self._last_selected_tree_node_id != target_id:
-            old_item = self._scene_tree_items.get(self._last_selected_tree_node_id)
-            if old_item is not None and dpg.does_item_exist(old_item):
-                try:
-                    dpg.set_value(old_item, False)
-                except Exception:
-                    pass
+            old_items = self._scene_tree_items.get(self._last_selected_tree_node_id, [])
+            if not isinstance(old_items, list):
+                old_items = [old_items]
+            for old_item in old_items:
+                if old_item is not None and dpg.does_item_exist(old_item):
+                    try:
+                        dpg.set_value(old_item, False)
+                    except Exception:
+                        pass
 
-        # Highlight newly selected item
+        # Highlight newly selected item(s)
         if target_id is not None:
-            new_item = self._scene_tree_items.get(target_id)
-            if new_item is not None and dpg.does_item_exist(new_item):
-                try:
-                    dpg.set_value(new_item, True)
-                except Exception:
-                    pass
+            new_items = self._scene_tree_items.get(target_id, [])
+            if not isinstance(new_items, list):
+                new_items = [new_items]
+            for new_item in new_items:
+                if new_item is not None and dpg.does_item_exist(new_item):
+                    try:
+                        dpg.set_value(new_item, True)
+                    except Exception:
+                        pass
 
         self._last_selected_tree_node_id = target_id
 
@@ -1102,13 +1153,16 @@ class InMemScene(CadScene):
         if selected_obj is not None:
             curr = getattr(selected_obj, "_parent", None)
             while curr is not None:
-                p_item = self._scene_tree_nodes.get(id(curr))
-                if p_item is not None and dpg.does_item_exist(p_item):
-                    try:
-                        dpg.set_value(p_item, True)
-                    except Exception:
-                        pass
-                    self._tree_node_open_states[id(curr)] = True
+                p_items = self._scene_tree_nodes.get(id(curr), [])
+                if not isinstance(p_items, list):
+                    p_items = [p_items]
+                for p_item in p_items:
+                    if p_item is not None and dpg.does_item_exist(p_item):
+                        try:
+                            dpg.set_value(p_item, True)
+                        except Exception:
+                            pass
+                self._tree_node_open_states[id(curr)] = True
                 curr = getattr(curr, "_parent", None)
 
     def _on_scene_tree_item_clicked(self, sender: Any, app_data: Any, user_data: Any) -> None:
@@ -1243,6 +1297,18 @@ class InMemScene(CadScene):
                     pass
             self._tree_node_open_states[node_id] = False
 
+    @staticmethod
+    def _is_composite_op(op: Any) -> bool:
+        return op is not None and (hasattr(op, "operations") or "Composite" in op.__class__.__name__ or "Pipeline" in op.__class__.__name__ or "Chain" in op.__class__.__name__)
+
+    @staticmethod
+    def _get_op_stages(op: Any) -> List[Any]:
+        if op is None:
+            return []
+        if SceneViewerApp._is_composite_op(op) and hasattr(op, "operations"):
+            return list(op.operations)
+        return [op]
+
     def _clean_prop_label(self, name: str) -> str:
         """Format property identifier into a clean UI label."""
         return name.replace("_", " ").strip().title()
@@ -1286,7 +1352,245 @@ class InMemScene(CadScene):
         dpg.add_drag_floatx(label="Rotation [R,P,Y]", default_value=list(obj.euler_angles), size=3, speed=1.0, format="%.1f°", min_value=-360.0, max_value=360.0, callback=self._on_dynamic_prop_changed, user_data=("euler_angles", "float3"), parent="group_dynamic_properties")
         dpg.add_drag_floatx(label="Scale [X,Y,Z]", default_value=list(obj.scale), size=3, speed=0.05, format="%.3f", min_value=0.001, max_value=1000.0, callback=self._on_dynamic_prop_changed, user_data=("scale", "float3"), parent="group_dynamic_properties")
 
-        # 2. Group Container / Children Navigation
+        # 2. SDF Container Properties & Operator Pipeline
+        if hasattr(obj, "_op") or hasattr(obj, "operation"):
+            dpg.add_separator(parent="group_dynamic_properties")
+            dpg.add_text("SDF Container Settings:", color=(120, 220, 255, 255), parent="group_dynamic_properties")
+
+            # Mesh resolution
+            curr_res = getattr(obj, "mesh_resolution", getattr(obj, "_mesh_resolution", 32))
+            res_val = int(curr_res if isinstance(curr_res, (int, np.integer)) else curr_res[0])
+            dpg.add_drag_int(
+                label="Resolution",
+                default_value=res_val,
+                speed=2,
+                min_value=8,
+                max_value=512,
+                callback=self._on_dynamic_prop_changed,
+                user_data=("mesh_resolution", int),
+                parent="group_dynamic_properties"
+            )
+
+            # Origin mode
+            orig_m = getattr(obj, "origin_mode", getattr(obj, "_origin_mode", "center"))
+            orig_str = str(orig_m.value if hasattr(orig_m, "value") else orig_m).lower()
+            if orig_str not in ("center", "ground"):
+                orig_str = "center"
+            dpg.add_combo(
+                items=["center", "ground"],
+                default_value=orig_str,
+                label="Origin Mode",
+                callback=self._on_dynamic_prop_changed,
+                user_data=("origin_mode", "origin_mode"),
+                parent="group_dynamic_properties"
+            )
+
+            # Simplify
+            simp_val = bool(getattr(obj, "simplify_enabled", True))
+            dpg.add_checkbox(
+                label="Simplify Mesh",
+                default_value=simp_val,
+                callback=self._on_dynamic_prop_changed,
+                user_data=("simplify_enabled", bool),
+                parent="group_dynamic_properties"
+            )
+
+            # Operators Pipeline
+            curr_op = getattr(obj, "operation", getattr(obj, "_op", None))
+            stages = self._get_op_stages(curr_op)
+
+            dpg.add_separator(parent="group_dynamic_properties")
+            dpg.add_text(f"SDF Operators Pipeline ({len(stages)} stage{'s' if len(stages) != 1 else ''}):", color=(255, 190, 80, 255), parent="group_dynamic_properties")
+
+            type_options = ["Union", "Intersection", "Difference", "Solidify", "Cavities/Plug", "Smooth Union", "Smooth Intersection", "Smooth Difference", "Blend"]
+
+            for stage_idx, stage_op in enumerate(stages):
+                stage_cls = stage_op.__class__.__name__
+                stage_name = getattr(stage_op, "name", stage_cls)
+
+                with dpg.collapsing_header(
+                    label=f"[{stage_idx + 1}] {stage_name} ({stage_cls})",
+                    default_open=True,
+                    parent="group_dynamic_properties"
+                ):
+                    # Determine current type
+                    if "Solidify" in stage_cls:
+                        cur_type = "Solidify"
+                    elif "Cavities" in stage_cls or "Plug" in stage_cls:
+                        cur_type = "Cavities/Plug"
+                    elif "SmoothUnion" in stage_cls:
+                        cur_type = "Smooth Union"
+                    elif "SmoothIntersection" in stage_cls:
+                        cur_type = "Smooth Intersection"
+                    elif "SmoothDifference" in stage_cls:
+                        cur_type = "Smooth Difference"
+                    elif "Blend" in stage_cls:
+                        cur_type = "Blend"
+                    elif "Intersection" in stage_cls:
+                        cur_type = "Intersection"
+                    elif "Difference" in stage_cls:
+                        cur_type = "Difference"
+                    else:
+                        cur_type = "Union"
+
+                    dpg.add_combo(
+                        items=type_options,
+                        default_value=cur_type,
+                        label="Operator",
+                        callback=self._on_operator_type_changed,
+                        user_data=(obj, stage_idx),
+                    )
+
+                    # Properties for SolidifyOp / CavitiesOp
+                    if cur_type in ("Solidify", "Cavities/Plug"):
+                        # Algorithm
+                        algo_val = getattr(stage_op, "algorithm", "manifold")
+                        algo_str = algo_val.value if hasattr(algo_val, "value") else str(algo_val)
+                        if algo_str not in ("manifold", "linear_slice", "step_slice"):
+                            algo_str = "manifold"
+                        dpg.add_combo(
+                            items=["manifold", "linear_slice", "step_slice"],
+                            default_value=algo_str,
+                            label="Algorithm",
+                            callback=self._on_operator_prop_changed,
+                            user_data=(obj, stage_idx, "algorithm", "algo"),
+                        )
+
+                        # Max Z / Coord
+                        max_z = getattr(stage_op, "max_coord", getattr(stage_op, "max_z", float("inf")))
+                        mz_disp = float(max_z) if math.isfinite(max_z) else 16.0
+                        dpg.add_drag_float(
+                            label="Max Z (Ceiling)",
+                            default_value=mz_disp,
+                            speed=0.2,
+                            min_value=-500.0,
+                            max_value=500.0,
+                            format="%.2f mm",
+                            callback=self._on_operator_prop_changed,
+                            user_data=(obj, stage_idx, "max_coord", float),
+                        )
+
+                        # Min Z / Coord
+                        min_z = getattr(stage_op, "min_coord", getattr(stage_op, "min_z", float("-inf")))
+                        mnz_disp = float(min_z) if math.isfinite(min_z) else -10.0
+                        dpg.add_drag_float(
+                            label="Min Z (Floor)",
+                            default_value=mnz_disp,
+                            speed=0.2,
+                            min_value=-500.0,
+                            max_value=500.0,
+                            format="%.2f mm",
+                            callback=self._on_operator_prop_changed,
+                            user_data=(obj, stage_idx, "min_coord", float),
+                        )
+
+                        # Slice step
+                        s_step = float(getattr(stage_op, "step", 0.4))
+                        dpg.add_drag_float(
+                            label="Slice Step",
+                            default_value=s_step,
+                            speed=0.05,
+                            min_value=0.05,
+                            max_value=10.0,
+                            format="%.2f mm",
+                            callback=self._on_operator_prop_changed,
+                            user_data=(obj, stage_idx, "step", float),
+                        )
+
+                        # Min volume
+                        s_vol = float(getattr(stage_op, "min_volume", 500.0))
+                        dpg.add_drag_float(
+                            label="Min Volume",
+                            default_value=s_vol,
+                            speed=10.0,
+                            min_value=1.0,
+                            max_value=100000.0,
+                            format="%.1f mm³",
+                            callback=self._on_operator_prop_changed,
+                            user_data=(obj, stage_idx, "min_volume", float),
+                        )
+
+                        # Auto Cap
+                        s_cap = bool(getattr(stage_op, "auto_cap", False))
+                        dpg.add_checkbox(
+                            label="Auto Cap",
+                            default_value=s_cap,
+                            callback=self._on_operator_prop_changed,
+                            user_data=(obj, stage_idx, "auto_cap", bool),
+                        )
+
+                        # Axis
+                        s_axis = str(getattr(stage_op, "axis", "Z"))
+                        axis_choice = "Z" if "Z" in s_axis or "[0. 0. 1.]" in s_axis else ("Y" if "Y" in s_axis else "X")
+                        dpg.add_combo(
+                            items=["Z", "Y", "X"],
+                            default_value=axis_choice,
+                            label="Axis",
+                            callback=self._on_operator_prop_changed,
+                            user_data=(obj, stage_idx, "axis", "axis"),
+                        )
+
+                    elif cur_type in ("Smooth Union", "Smooth Intersection", "Smooth Difference"):
+                        k_val = float(getattr(stage_op, "k", 2.0))
+                        dpg.add_drag_float(
+                            label="Blend Radius (k)",
+                            default_value=k_val,
+                            speed=0.1,
+                            min_value=0.0,
+                            max_value=100.0,
+                            format="%.2f mm",
+                            callback=self._on_operator_prop_changed,
+                            user_data=(obj, stage_idx, "k", float),
+                        )
+
+                    elif cur_type == "Blend":
+                        f_val = float(getattr(stage_op, "factor", 0.5))
+                        dpg.add_slider_float(
+                            label="Factor",
+                            default_value=f_val,
+                            min_value=0.0,
+                            max_value=1.0,
+                            format="%.2f",
+                            callback=self._on_operator_prop_changed,
+                            user_data=(obj, stage_idx, "factor", float),
+                        )
+
+                    # Stage controls: Up, Down, Remove
+                    with dpg.group(horizontal=True):
+                        if stage_idx > 0:
+                            dpg.add_button(
+                                label="↑ Up",
+                                callback=self._on_operator_move_stage,
+                                user_data=(obj, stage_idx, -1),
+                            )
+                        if stage_idx < len(stages) - 1:
+                            dpg.add_button(
+                                label="↓ Down",
+                                callback=self._on_operator_move_stage,
+                                user_data=(obj, stage_idx, 1),
+                            )
+                        if len(stages) > 1:
+                            dpg.add_button(
+                                label="✕ Remove",
+                                callback=self._on_operator_remove_stage,
+                                user_data=(obj, stage_idx),
+                            )
+
+            # Add stage button & combo
+            with dpg.group(horizontal=True, parent="group_dynamic_properties"):
+                dpg.add_combo(
+                    items=["Union", "Intersection", "Difference", "Solidify", "Cavities/Plug", "Smooth Union"],
+                    default_value="Solidify",
+                    tag="combo_new_stage_type",
+                    width=130,
+                )
+                dpg.add_button(
+                    label="+ Add Stage",
+                    callback=self._on_add_operator_stage,
+                    user_data=obj,
+                )
+
+        # 3. Group Container / Children Navigation
         if hasattr(obj, "children") and len(obj.children) > 0:
             dpg.add_separator(parent="group_dynamic_properties")
             dpg.add_text(f"Child Objects ({len(obj.children)}):", color=(180, 220, 255, 255), parent="group_dynamic_properties")
@@ -1304,7 +1608,7 @@ class InMemScene(CadScene):
                 # Pure container without own mesh parameters
                 return
 
-        # 3. Object-Specific Parameters Discovery
+        # 4. Object-Specific Parameters Discovery
         blacklist = {
             "vertices", "faces", "normals", "vertex_normals", "face_colors",
             "transform_matrix", "inverse_transform_matrix", "quaternion",
@@ -1318,7 +1622,11 @@ class InMemScene(CadScene):
             "drawlist_tag", "_origin_x_mm", "_origin_y_mm", "_pad_px",
             "_mm_per_px", "_sdf_2d_grid", "_effective_resolution",
             "_segments", "_segment_starts", "_segment_ends", "_segment_vecs",
-            "_segment_lens_sq", "_offset"
+            "_segment_lens_sq", "_offset",
+            "_op", "op", "operation", "operations", "_cavities_op",
+            "simplify_enabled", "_origin_mode", "origin_mode",
+            "_mesh_resolution", "mesh_resolution", "_init_done",
+            "simplifier", "_z_ground_offset",
         }
 
         props: Dict[str, Any] = {}
@@ -1369,13 +1677,7 @@ class InMemScene(CadScene):
 
             for p_name, val in props.items():
                 lbl = self._clean_prop_label(p_name)
-                if p_name in ("op", "operation") or hasattr(val, "__name__") or "Op" in type(val).__name__:
-                    op_items = ["union", "intersection", "difference", "smooth_union", "smooth_intersection", "smooth_difference", "blend"]
-                    curr_op = type(val).__name__.lower().replace("op", "")
-                    if curr_op not in op_items:
-                        curr_op = "union"
-                    dpg.add_combo(items=op_items, default_value=curr_op, label=lbl, callback=self._on_dynamic_prop_changed, user_data=(p_name, "csg_op"), parent="group_dynamic_properties")
-                elif p_name == "origin_mode" or hasattr(val, "value"):
+                if p_name == "origin_mode" or hasattr(val, "value"):
                     curr_str = str(val.value if hasattr(val, "value") else val).lower()
                     dpg.add_combo(items=["ground", "center"], default_value=curr_str, label=lbl, callback=self._on_dynamic_prop_changed, user_data=(p_name, "origin_mode"), parent="group_dynamic_properties")
                 elif p_name == "mesh_mode":
@@ -1520,15 +1822,14 @@ class InMemScene(CadScene):
             else:
                 setattr(obj, prop_name, val)
 
-            # If not already handled by a property setter, call construct_mesh if present
-            if not is_property_setter and hasattr(obj, "construct_mesh"):
-                try:
-                    obj.construct_mesh()
-                except Exception:
-                    pass
-
-        # Invalidate caches
+        # Invalidate canonical cache first, then construct mesh
         obj.invalidate_cache()
+        if hasattr(obj, "construct_mesh"):
+            try:
+                obj.construct_mesh()
+            except Exception:
+                pass
+
         p = getattr(obj, "_parent", None)
         while p is not None:
             p.invalidate_cache()
@@ -1549,6 +1850,164 @@ class InMemScene(CadScene):
         self._update_selected_info_labels(obj)
         if hasattr(self, "bridge"):
             self.bridge.record_tweak(str(obj.name), prop_name, val)
+
+    def _create_op_by_name(self, name: str) -> SDFOperation:
+        name_clean = name.lower()
+        if "solidify" in name_clean:
+            return SolidifyOp(axis=Axis.Z, max_z=16.0, step=0.4, min_volume=500.0, algorithm=CavityAlgorithm.MANIFOLD, auto_cap=True)
+        elif "cavities" in name_clean or "plug" in name_clean:
+            return CavitiesOp(axis=Axis.Z, max_z=16.0, step=0.4, min_volume=500.0, algorithm=CavityAlgorithm.MANIFOLD, auto_cap=True)
+        elif "smooth_union" in name_clean or "smooth union" in name_clean:
+            return SmoothUnionOp(k=3.0)
+        elif "smooth_intersection" in name_clean or "smooth intersection" in name_clean:
+            return SmoothIntersectionOp(k=3.0)
+        elif "smooth_difference" in name_clean or "smooth difference" in name_clean:
+            return SmoothDifferenceOp(k=3.0)
+        elif "blend" in name_clean:
+            return BlendOp(factor=0.5)
+        elif "intersection" in name_clean:
+            return IntersectionOp()
+        elif "difference" in name_clean:
+            return DifferenceOp()
+        return UnionOp()
+
+    def _set_obj_stages(self, obj: Any, stages: List[SDFOperation]) -> None:
+        if not stages:
+            new_op = UnionOp()
+        elif len(stages) == 1:
+            new_op = stages[0]
+        else:
+            new_op = CompositeOp(stages)
+
+        if hasattr(obj, "set_operation"):
+            obj.set_operation(new_op)
+        else:
+            obj._op = new_op
+
+        obj.invalidate_cache()
+        if hasattr(obj, "construct_mesh"):
+            obj.construct_mesh()
+
+        p = getattr(obj, "_parent", None)
+        while p is not None:
+            p.invalidate_cache()
+            if hasattr(p, "construct_mesh"):
+                try:
+                    p.construct_mesh()
+                except Exception:
+                    pass
+            p = getattr(p, "_parent", None)
+
+        self.on_model_modified()
+        self.renderer.mark_dirty(reload_geometry=True)
+        self._update_selected_info_labels(obj)
+        self._build_dynamic_properties_ui(obj)
+
+    def _on_operator_prop_changed(self, sender: Any, app_data: Any, user_data: Tuple[Any, int, str, Any]) -> None:
+        obj, stage_idx, prop_name, prop_type = user_data
+        curr_op = getattr(obj, "operation", getattr(obj, "_op", None))
+        stages = self._get_op_stages(curr_op)
+        if stage_idx < 0 or stage_idx >= len(stages):
+            return
+
+        target_op = stages[stage_idx]
+
+        if prop_type is bool:
+            val = bool(app_data)
+        elif prop_type is int:
+            val = int(app_data)
+        elif prop_type is float:
+            val = float(app_data)
+        elif prop_type == "algo":
+            val = CavityAlgorithm.from_value(app_data)
+        elif prop_type == "axis":
+            val = Axis.to_vector(app_data)
+        else:
+            val = app_data
+
+        setattr(target_op, prop_name, val)
+        if prop_name == "max_coord":
+            setattr(target_op, "max_z", val)
+        elif prop_name == "min_coord":
+            setattr(target_op, "min_z", val)
+        elif prop_name == "algorithm":
+            target_op.algorithm = val
+            if hasattr(target_op, "interpolation"):
+                target_op.interpolation = str(val.value if hasattr(val, "value") else val)
+
+        if hasattr(target_op, "_cavities_op") and target_op._cavities_op is not None:
+            cop = target_op._cavities_op
+            if hasattr(cop, prop_name):
+                setattr(cop, prop_name, val)
+            if prop_name == "max_coord":
+                setattr(cop, "max_z", val)
+            elif prop_name == "min_coord":
+                setattr(cop, "min_z", val)
+            elif prop_name == "algorithm":
+                cop.algorithm = val
+                if hasattr(cop, "interpolation"):
+                    cop.interpolation = str(val.value if hasattr(val, "value") else val)
+
+        obj.invalidate_cache()
+        if hasattr(obj, "construct_mesh"):
+            obj.construct_mesh()
+
+        p = getattr(obj, "_parent", None)
+        while p is not None:
+            p.invalidate_cache()
+            if hasattr(p, "construct_mesh"):
+                try:
+                    p.construct_mesh()
+                except Exception:
+                    pass
+            p = getattr(p, "_parent", None)
+
+        self.on_model_modified()
+        self.renderer.mark_dirty(reload_geometry=True)
+        self._update_selected_info_labels(obj)
+
+    def _on_operator_type_changed(self, sender: Any, app_data: Any, user_data: Tuple[Any, int]) -> None:
+        obj, stage_idx = user_data
+        curr_op = getattr(obj, "operation", getattr(obj, "_op", None))
+        stages = self._get_op_stages(curr_op)
+        if stage_idx < 0 or stage_idx >= len(stages):
+            return
+
+        new_op = self._create_op_by_name(str(app_data))
+        stages[stage_idx] = new_op
+        self._set_obj_stages(obj, stages)
+
+    def _on_operator_move_stage(self, sender: Any, app_data: Any, user_data: Tuple[Any, int, int]) -> None:
+        obj, stage_idx, direction = user_data
+        curr_op = getattr(obj, "operation", getattr(obj, "_op", None))
+        stages = self._get_op_stages(curr_op)
+        if len(stages) <= 1:
+            return
+        new_idx = stage_idx + direction
+        if 0 <= new_idx < len(stages):
+            stages[stage_idx], stages[new_idx] = stages[new_idx], stages[stage_idx]
+            self._set_obj_stages(obj, stages)
+
+    def _on_operator_remove_stage(self, sender: Any, app_data: Any, user_data: Tuple[Any, int]) -> None:
+        obj, stage_idx = user_data
+        curr_op = getattr(obj, "operation", getattr(obj, "_op", None))
+        stages = self._get_op_stages(curr_op)
+        if 0 <= stage_idx < len(stages) and len(stages) > 1:
+            stages.pop(stage_idx)
+            self._set_obj_stages(obj, stages)
+
+    def _on_add_operator_stage(self, sender: Any, app_data: Any, user_data: Any) -> None:
+        obj = user_data
+        curr_op = getattr(obj, "operation", getattr(obj, "_op", None))
+        stages = self._get_op_stages(curr_op)
+
+        chosen_type = "Solidify"
+        if dpg.does_item_exist("combo_new_stage_type"):
+            chosen_type = str(dpg.get_value("combo_new_stage_type") or "Solidify")
+
+        new_op = self._create_op_by_name(chosen_type)
+        stages.append(new_op)
+        self._set_obj_stages(obj, stages)
 
     def _on_prop_zone_slider_changed(self, sender: Any, app_data: float, user_data: int) -> None:
         """Live slider tweak callback from the Selected Object Property Panel."""
@@ -2686,7 +3145,7 @@ class InMemScene(CadScene):
                                 dpg.add_slider_float(label="Width", tag="prop_slider_w", min_value=0.01, max_value=1.0, format="%.3f", callback=self._on_prop_zone_slider_changed, user_data=2)
                                 dpg.add_slider_float(label="Height", tag="prop_slider_h", min_value=0.01, max_value=1.0, format="%.3f", callback=self._on_prop_zone_slider_changed, user_data=3)
 
-                            with dpg.collapsing_header(label="Properties", tag="header_dynamic_properties", default_open=False):
+                            with dpg.collapsing_header(label="Properties & Operators", tag="header_dynamic_properties", default_open=True):
                                 with dpg.group(tag="group_dynamic_properties"):
                                     dpg.add_text("(No object selected)", color=(140, 150, 170, 255))
 

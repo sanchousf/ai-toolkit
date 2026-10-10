@@ -110,11 +110,11 @@ class SDFOperation:
     @classmethod
     def from_op(cls, op: Any, **kwargs) -> SDFOperation:
         """Coerce enum, string, callable, composite list/tuple, or SDFOperation into an SDFOperation instance."""
-        if isinstance(op, SDFOperation):
+        if isinstance(op, SDFOperation) or (hasattr(op, "__class__") and any(b.__name__ == "SDFOperation" for b in op.__class__.__mro__)):
             return op
         if isinstance(op, (list, tuple)):
             return CompositeOp([cls.from_op(sub, **kwargs) for sub in op])
-        if isinstance(op, type) and issubclass(op, SDFOperation):
+        if isinstance(op, type) and (issubclass(op, SDFOperation) or any(b.__name__ == "SDFOperation" for b in op.__mro__)):
             return op(**kwargs)
         if isinstance(op, CSGOperation):
             return SDFOps.from_name(op, **kwargs)
@@ -141,6 +141,16 @@ class CallableOp(SDFOperation):
         return self.func(dists)
 
 
+def _is_valid_csg_child(c: Any) -> bool:
+    if c is None:
+        return False
+    if getattr(c, "vertex_count", 0) > 0:
+        return True
+    if hasattr(c, "_op") or hasattr(c, "construct_manifold") or hasattr(c, "children"):
+        return True
+    return False
+
+
 class UnionOp(SDFOperation):
     """Boolean Union / Minimum: d = min(d0, d1, ...)"""
     name: str = "Union"
@@ -157,7 +167,7 @@ class UnionOp(SDFOperation):
         import manifold3d
         from ..modeling.features import to_manifold
         child_M = group.get_child_transform(parent_transform)
-        valid_children = [c for c in group.children if c is not None and getattr(c, "vertex_count", 0) > 0]
+        valid_children = [c for c in group.children if _is_valid_csg_child(c)]
         if not valid_children:
             return manifold3d.Manifold()
         manis = []
@@ -197,7 +207,7 @@ class IntersectionOp(SDFOperation):
         import manifold3d
         from ..modeling.features import to_manifold
         child_M = group.get_child_transform(parent_transform)
-        valid_children = [c for c in group.children if c is not None and getattr(c, "vertex_count", 0) > 0]
+        valid_children = [c for c in group.children if _is_valid_csg_child(c)]
         if not valid_children:
             return manifold3d.Manifold()
         manis = []
@@ -235,7 +245,7 @@ class DifferenceOp(SDFOperation):
         import manifold3d
         from ..modeling.features import to_manifold
         child_M = group.get_child_transform(parent_transform)
-        valid_children = [c for c in group.children if c is not None and getattr(c, "vertex_count", 0) > 0]
+        valid_children = [c for c in group.children if _is_valid_csg_child(c)]
         if not valid_children:
             return manifold3d.Manifold()
         manis = []
@@ -460,7 +470,7 @@ class CavitiesOp(SDFOperation):
         from ..modeling.features import to_manifold
 
         child_M = group.get_child_transform(parent_transform)
-        manis = [to_manifold(c, parent_transform=child_M) for c in group.children if c is not None and getattr(c, "vertex_count", 0) > 0]
+        manis = [to_manifold(c, parent_transform=child_M) for c in group.children if _is_valid_csg_child(c)]
         manis = [m for m in manis if not m.is_empty()]
         if not manis:
             return manifold3d.Manifold()
@@ -601,7 +611,7 @@ class SolidifyOp(SDFOperation):
         from ..modeling.features import to_manifold
 
         child_M = group.get_child_transform(parent_transform)
-        manis = [to_manifold(c, parent_transform=child_M) for c in group.children if c is not None and getattr(c, "vertex_count", 0) > 0]
+        manis = [to_manifold(c, parent_transform=child_M) for c in group.children if _is_valid_csg_child(c)]
         manis = [m for m in manis if not m.is_empty()]
         if not manis:
             return manifold3d.Manifold()

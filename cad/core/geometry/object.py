@@ -969,10 +969,12 @@ class ObjectGroup(MeshObject):
 
                 old_parent = getattr(obj, "_parent", None)
                 if old_parent is not None and old_parent is not self:
-                    try:
-                        old_parent.remove(obj)
-                    except Exception:
-                        pass
+                    is_csg = hasattr(old_parent, "_op") or hasattr(self, "_op")
+                    if not is_csg:
+                        try:
+                            old_parent.remove(obj)
+                        except Exception:
+                            pass
                 obj._parent = self
                 self.children.append(obj)
                 modified = True
