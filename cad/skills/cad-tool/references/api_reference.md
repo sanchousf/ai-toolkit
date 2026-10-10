@@ -490,23 +490,81 @@ distances = compute_mesh_sdf(mesh_or_file_model, query_points_n3)
 
 ## 10. Cavity Detection, Plugs & Mesh Solidification
 
-### 10.1 `detect_cavities(model, axis="Z", step=0.5, min_volume=50.0) -> List[CavityInfo]`
-Detect enclosed hollow spaces and internal cavities inside a 3D model, `CADPart`, or `ObjectGroup`.
+### 10.1 `detect_hollow_spaces(model, axis="Z", step=0.5, min_volume=50.0, min_coord=None, max_coord=None, algorithm="manifold", auto_cap=False) -> List[CavityInfo]`
+Primary topological engine for identifying enclosed hollow void spaces and synthesizing watertight 3D solid plug meshes.
 
 #### Parameters:
 - `model`: Input 3D entity (`MeshObject`, `CADPart`, `FileModel`, or `ObjectGroup`).
-- `axis`: Slicing scan axis (`"Z"`, `"X"`, `"Y"`). Default: `"Z"`.
-- `step`: Layer slicing step increment in millimeters (default: `0.5`).
-- `min_volume`: Minimum cavity volume in mm³ threshold to filter numerical noise (default: `50.0`).
+- `axis`: Slicing/boundary scan axis (`"Z"`, `"X"`, `"Y"`). Default: `"Z"`.
+- `step`: Layer slicing step increment in millimeters for slice-based algorithms (default: `0.5`).
+- `min_volume`: Minimum cavity volume threshold in mm³ to filter numerical noise (default: `50.0`).
+- `min_coord`: Optional lower bound coordinate cutoff along `axis` in mm.
+- `max_coord`: Optional upper bound coordinate cutoff along `axis` in mm.
+- `algorithm`: Cavity detection strategy (`"manifold"` or `CavityAlgorithm.MANIFOLD`, `"linear_slice"` or `CavityAlgorithm.LINEAR_SLICE`, `"step_slice"` or `CavityAlgorithm.STEP_SLICE`). Default: `"manifold"`.
+- `auto_cap`: When `True` in manifold mode, automatically caps boundary openings at `max_coord`/`min_coord` with bounding geometry. Set `False` when using custom perimeter patch seals.
 
 #### Returns:
-List of `CavityInfo` instances for each detected enclosed cavity. Open shells return an empty list unless closed by mating objects within an `ObjectGroup`.
+List of `CavityInfo` instances for each detected enclosed cavity.
 
-### 10.2 `CavityInfo` Dataclass
+---
+
+### 10.2 `CavityAlgorithm` Enum
+```python
+from cad.core.analysis.topology import CavityAlgorithm
+
+class CavityAlgorithm(str, Enum):
+    MANIFOLD = "manifold"         # Exact 2-manifold B-Rep negative shell decomposition
+    LINEAR_SLICE = "linear_slice" # 1st-order linear ruled loft between layer polygon differences
+    STEP_SLICE = "step_slice"     # 0th-order staircase extrusion with micro-overlap buffering
+```
+
+---
+
+### 10.3 Declarative SDF Cavity Operators & Chaining
+Operators configure `SDFGroup` nodes to execute cavity detection, plugging, and solidifying dynamically:
+
+```python
+from cad.scene import SDFGroup, SolidifyOp, CavitiesOp, PlugOp, UnionOp, Axis
+
+# 1. Solidify Operator
+solid_op = SolidifyOp(
+    axis=Axis.Z,
+    max_z=16.8,
+    min_volume=500.0,
+    step=0.4,
+    algorithm="manifold",
+    auto_cap=False,
+)
+
+# 2. Plug / Cavities Operator (extracts only the plug without merging)
+plug_op = PlugOp(
+    axis=Axis.Z,
+    max_z=16.8,
+    min_volume=500.0,
+    step=0.4,
+    algorithm="manifold",
+    auto_cap=False,
+)
+
+# 3. Composite Chaining via '+' operator
+composite_op = UnionOp() + solid_op
+multi_part_plug_op = UnionOp() + plug_op
+
+# 4. Multi-part SDFGroup node
+assembly = SDFGroup(
+    name="Solidified_Assembly",
+    objects=[base_mesh, bottom_seal, feet_seal],
+    op=composite_op,
+)
+```
+
+---
+
+### 10.4 `CavityInfo` Dataclass
 Represents diagnostic telemetry and 3D geometry for an isolated void cavity.
 
 #### Attributes:
-- `index: int` — 0-based cavity index.
+- `index: int` — 1-based cavity index.
 - `volume: float` — Exact volume in mm³.
 - `bounds: Tuple[Tuple[float, float, float], Tuple[float, float, float]]` — Min and max `((min_x, min_y, min_z), (max_x, max_y, max_z))` in mm.
 - `centroid: Tuple[float, float, float]` — Center of mass coordinates `(cx, cy, cz)`.
@@ -514,17 +572,28 @@ Represents diagnostic telemetry and 3D geometry for an isolated void cavity.
 - `is_watertight: bool` — Watertightness status of the synthesized plug.
 - `to_dict() -> Dict[str, Any]` — Serializes cavity telemetry for JSON reporting.
 
-### 10.3 `extract_cavity(model, direction=(0,0,-1), height=None, close_internal_holes=True, buffer_overlap=0.0) -> CADPart`
-Extracts the underside void cavity of an open-bottom hollow model into an isolated solid plug.
+---
 
-### 10.4 `fill_cavity(model, direction=(0,0,-1), height=None, close_internal_holes=True, buffer_overlap=0.0) -> CADPart`
-Solidifies a hollow CAD model by extracting its cavity plug and performing a penetrating boolean fusion to create a watertight solid.
+### 10.5 Hole Sealing & Polygon Winding Requirements
+When authoring custom patch plates to seal leak holes into cavities without obstructing intentional sockets:
+1. Use `shapely.geometry.Polygon` to define patch perimeters.
+2. **MANDATORY**: Apply Counter-Clockwise (CCW) winding order:
+   ```python
+   from shapely.geometry.polygon import orient
+   poly_ccw = orient(poly, sign=1.0)
+   ```
+   *Manifold3D strictly requires positive orientation for planar polygon faces. Clockwise polygons cause inverted surface normals or boolean union failures.*
+3. Extrude using `ExtrusionModel(sketch=poly_ccw, height=thickness)` and wrap in `CADPart(vertices, faces, name="Patch_Name")`.
 
-### 10.5 `fuzzy_union(a, b, overlap=0.0, name=None) -> CADPart`
-Fuses two meshes with a small penetrating boundary buffer to eliminate coplanar seam artifacts and zero-thickness internal walls.
+---
 
-### 10.6 `remove_floating_slivers(model, min_volume=1.0) -> CADPart`
-Decomposes mesh into disconnected topological components and discards floating sub-millimeter debris.
+### 10.6 Legacy Helper Functions
+- `detect_cavities(model, axis="Z", step=0.5, min_volume=50.0)` — Wrapper delegating to `detect_hollow_spaces`.
+- `extract_cavity(model, direction=(0,0,-1), height=None, close_internal_holes=True, buffer_overlap=0.0) -> CADPart` — Underside cavity extractor.
+- `fill_cavity(model, direction=(0,0,-1), height=None, close_internal_holes=True, buffer_overlap=0.0) -> CADPart` — Penetrating fusion cavity fill.
+- `fuzzy_union(a, b, overlap=0.0, name=None) -> CADPart` — Boundary-buffered boolean fusion.
+- `remove_floating_slivers(model, min_volume=1.0) -> CADPart` — Prunes disconnected debris.
+
 
 
 

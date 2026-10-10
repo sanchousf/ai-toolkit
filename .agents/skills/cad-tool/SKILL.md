@@ -42,6 +42,14 @@ This skill teaches agents how to design 3D parts, write parametric scenes, perfo
 | **3D Modeling Operations** | `ExtrusionModel`, `RevolveModel`, `SweepModel`, `LoftModel` | `cad.scene` or `cad.core.modeling.operations` |
 | **Solid Modifiers & Patterns** | `linear_pattern`, `circular_pattern`, `mirror_object`, `align_objects` | `cad.scene` or `cad.core.modeling.modifiers` |
 | **Exact Manifold Booleans** | `obj.union(other)`, `obj.difference(other)`, `obj.intersection(other)` | `MeshObject` (via `manifold3d`) |
+| **Fuzzy / Penetrating Union** | `obj.fuse(other, overlap=0.5)`, `fuzzy_union()`, `obj.remove_slivers()` | `MeshObject` / `cad.core.modeling` |
+| **Cavity Detection & Plugs** | `detect_hollow_spaces()`, `CavityAlgorithm` (`manifold`, `linear_slice`, `step_slice`), `CavityInfo`, `cad-check --cavities` | `cad.core.analysis.topology` |
+| **Cavity Fill & Solidification** | `SolidifyOp`, `CavitiesOp`, `PlugOp`, `fill_cavity()`, `cad-save --solidify`, `cad-bridge solidify` | `cad.scene` / `cad.core.modeling` |
+| **Composite SDF Operators** | `UnionOp() + SolidifyOp()`, `UnionOp() + PlugOp()`, chained declarative pipelines | `cad.scene` or `cad.core.sdf` |
+| **Hole Sealing & Patching** | Targeted perimeter extrusion, `orient(poly, sign=1.0)`, `Bottom_Seal`, `Feet_Seal` | `cad.scene` / `cad.core.modeling` |
+| **Live Slicing & Cross-Section** | `cad --slice`, `cad-bridge section [axis] [offset]`, `set_clip_plane()` | `cad.view` / `cad.core.rendering` |
+| **Topology & Defect Diagnostics** | `obj.inspect_topology()`, `analyze_topology()`, `cad-bridge topology` | `cad.core.analysis.topology` |
+| **Geometry Memoization & Caching**| `@memoize_geometry()`, `self.memoize()`, `GeometryCache` | `cad.scene.cache` |
 | **Assemblies & Constraints** | `CADAssembly`, `CADPart`, mate constraints | `cad.scene` or `cad.core.modeling.assembly` |
 | **Procedural SDF Meshing** | `SDFModel`, `SDFGroup`, `SDFOps`, `SDFMesher` | `cad.scene` or `cad.core.sdf` |
 | **In-Memory Scene Evaluation** | `load_scene_from_code(code, name)` | `cad.scene` or `cad.scene.loader` |
@@ -138,6 +146,15 @@ cad -f scenes/my_scene.py
 # Launch directory with auto-refresh
 cad -d scenes/
 
+# Launch viewer with live cross-section slicing along X axis at offset 0.0 mm
+cad -s assembly_demo --slice --slice-axis X --slice-offset 0.0
+
+# Launch viewer with inverted slice normal
+cad -s housing --slice --slice-axis Z --slice-offset 15.0 --slice-flip
+
+# Automatically detect internal hollow cavities and plug on startup
+cad -s hornet_base --solidify
+
 # Enable debug logging and full tracebacks on scene errors
 cad --debug
 
@@ -145,6 +162,15 @@ cad --debug
 cad --opengl
 cad --cpu
 ```
+
+**Live Slicing & Cavity Solidify Inspector**:
+- **Cross-Section Clipping Plane**: The sidebar provides an interactive slice controller across 3 axes: `Z (Horizontal / Layers)`, `X (Side / Sagittal)`, and `Y (Front / Coronal)` with real-time slider controls and step buttons.
+- **Capped Cross-Section Cuts**: Generates closed polygon caps over cut surfaces with hollow cavity awareness. Trapped internal air pockets and hollow voids remain visible and un-capped.
+- **Relative Bounding-Box Centering**: When an object or sub-assembly is selected, slice offset `0.0 mm` centers precisely at the selected object's bounding-box center.
+- **Cavity Solidify / Plug Workflow**:
+  * For open shells (e.g. hollow bases open at the bottom), place the shell and a thin closure plate/cylinder into an `ObjectGroup`.
+  * Select the group and click **Solidify** in the viewer (or run `cad-bridge solidify`).
+  * The algorithm detects internal enclosed void cavities, extracts watertight solid plugs, and wraps the group and plug into an `SDFGroup` with boolean union (`CSGOperation.UNION`), preserving all unselected scene objects (screws, lids, fasteners).
 
 **Multi-Scene Coexistence & In-Memory Tabs in Viewer**:
 - The viewer displays all scenes in a single synchronized dropdown selector (`combo_scene_select`).
@@ -179,6 +205,12 @@ cad save -s my_scene -e output/model.glb --progress
 # Export STL in human-readable ASCII format instead of default binary
 cad save -s my_scene -e output/model.stl --ascii
 
+# Detect internal hollow cavities and plug them solid before export
+cad save -s hornet_base -o output/solid_base.stl --solidify
+
+# Plug specific 1-based cavity indices (e.g. cavity 1 only)
+cad save -s enclosure -o output/plugged.stl --solidify --plug-indices 1 --cavity-min-vol 20.0
+
 # In-Memory Direct Export (zero files written to disk; returns raw bytes or base64 JSON)
 cad save --code "from cad.scene import BoxModel; model = BoxModel(20, 20, 20)" --memory --format stl --json
 
@@ -195,6 +227,16 @@ cad save -s my_scene -e output/model.stl --debug
 > - **In-Memory & Stdout Export**: `--memory` / `--bytes` / `--to-bytes` (serializes geometry to memory without disk write; returns raw bytes programmatically or base64 in `--json`); `-o -` / `--stdout` (pipes raw bytes to stdout).
 > - **ASCII STL Output**: `--ascii` / `--ascii-stl` (or format `stl_ascii` / `stla`) exports STL as human-readable ASCII text (`solid ... facet normal ... vertex ... endfacet ... endsolid`) instead of default binary.
 > - **Unified Export Target**: `-e`, `-o`, `--export`, `--output` (auto-detects format from `.stl`, `.obj`, `.glb`, `.ply`, `.dxf`, `.svg`).
+> - **Solidify / Cavity Plugging**:
+>   - `--solidify` (aliases: `--fill-cavity`, `--plug-cavity`): Scans for enclosed cavities and plugs them with boolean union before export.
+>   - `--cavity-algorithm` / `--cavity-algo`: Algorithm to use: `manifold` (exact 2-manifold B-Rep negative shell decomposition), `linear_slice` (1st-order smooth ruled lofts), or `step_slice` (staircase step extrusions). Default: `manifold`.
+>   - `--auto-cap` / `--no-auto-cap`: Automatically caps boundary openings at upper/lower bounds with bounding geometry in manifold mode (`default: False`). Set `--no-auto-cap` when relying on targeted custom hole/socket seals.
+>   - `--cavity-max-z` / `--max-coord`: Upper boundary cutoff coordinate in mm along the cavity axis.
+>   - `--cavity-min-z` / `--min-coord`: Lower boundary cutoff coordinate in mm along the cavity axis.
+>   - `--cavity-step`: Layer slicing step increment in mm for slice-based detection (default: `0.5`).
+>   - `--plug-indices`: Comma-separated list of 1-based cavity indices to plug (e.g. `1` or `1,3`). Omit to plug all.
+>   - `--cavity-min-vol`: Minimum cavity volume in mm³ (default: `50.0`).
+>   - `--cavity-axis`: Slicing scan axis (`Z`, `X`, `Y`).
 > - **Merging Strategy**:
 >   - Use `--merge` (or `-m`, `--boolean-merge`) for mechanical assemblies and solid CAD models. It performs an exact 2-manifold CSG boolean union using `manifold3d` with **zero voxelization**, zero precision loss, crisp edges, and near-instant execution.
 >   - Use `--sdf-merge [op]` (aliases: `--merge-sdf`, `--sdf-op`) for organic shapes or procedural smooth blending (e.g. `smooth_union`, `smooth_difference`) with `--sdf-k` blend radius. Set `--voxel-size` (e.g. `0.2` or `0.08`) for fine features.
@@ -257,6 +299,20 @@ cad-bridge sweep -1 2.5
 
 # Convert stroke to a PolylineModel
 cad-bridge polyline -1 1.5
+
+# Interactive cross-section slicing plane
+cad-bridge section Z 5.0          # Set horizontal slice at +5.0 mm
+cad-bridge section X 0.0 --flip   # Set sagittal slice at 0.0 mm with inverted normal
+cad-bridge section clear          # Disable clipping plane
+
+# Cavity solidification & plug creation
+cad-bridge solidify                                             # Solidify active model with default manifold detection
+cad-bridge solidify --algorithm linear_slice --step 0.4         # Solidify using smooth ruled layer lofts
+cad-bridge plug "Housing" --plug-only                           # Extract cavity plug only without merging
+cad-bridge plug "Base" --plug-only --no-auto-cap --max-z 16.8   # Plug with targeted boundaries and preserved sockets
+
+# Deep topology & defect diagnostics
+cad-bridge topology --json
 ```
 
 ### 6. File Objects & External 3D Asset Loading (`FileModel`)
@@ -522,6 +578,242 @@ class MountedPartScene(CadScene):
         return self.construct_model()
 ```
 
+### Recipe 6: First-Class Cavity Detection & Solidify Plugging Workflow
+Detect hollow interior cavities or solidify open shells declaratively using first-class `SolidifyOp` and `CavitiesOp` / `PlugOp`:
+```python
+from cad.scene import (
+    CadScene,
+    FileModel,
+    CylinderModel,
+    SDFGroup,
+    SolidifyOp,
+    CavitiesOp,
+    PlugOp,
+    UnionOp,
+    Axis,
+    Vector3,
+)
+
+# 1. Load an open-bottom hollow model (e.g. hornet_base.stl)
+base = FileModel("hornet_base.stl")
+
+# 2. Cover opening with a thin flush seal cylinder
+cx, cy = 374.0, 110.0
+bottom_seal = CylinderModel(radius=78.34, height=0.3).translate(cx, cy, -0.3)
+
+# 3. Declarative Solidify: automatically detects enclosed cavity voids and fuses the solid plug
+solidified_base = SDFGroup(
+    name="Hornet_Base_Solidified",
+    objects=[base, bottom_seal],
+    op=SolidifyOp(axis=Axis.Z, max_z=16.8, min_volume=500.0, step=0.4),
+)
+
+# 4. Or extract solely the solid cavity plug
+cavity_plug = SDFGroup(
+    name="Hornet_Cavity_Plug",
+    objects=[base, bottom_seal],
+    op=CavitiesOp(axis=Axis.Z, max_z=16.8, min_volume=500.0, step=0.4),
+)
+
+# 5. Multi-part composition via standard UnionOp
+multi_part = SDFGroup(
+    name="Composed_Base",
+    objects=[base, cavity_plug],
+    op=UnionOp(),
+)
+```
+
+---
+
+## 🕳️ Comprehensive Guide: Sealing Holes, Filling Voids, and Creating Plugs
+
+When 3D printing or manufacturing hollow parts, you frequently need to seal openings, eliminate internal suction cavities, or create removable plugs. Depending on whether your model is fully watertight, has planar open boundaries, or contains delicate mounting sockets that must remain open, select the appropriate method from the table and recipes below.
+
+### Void Topology Classification
+1. **Enclosed Internal Voids**: Trapped air pockets completely encapsulated within solid walls (no exterior opening).
+2. **Open-Boundary Shell Cavities**: Hollow shells open to the environment at planar boundaries (e.g. open bottom rim on the build plate).
+3. **Complex Cavities with Functional Pockets & Leak Holes**: Models that have intentional mounting holes/sockets (e.g. feet sockets) open to the outside, but whose floors connect via leak holes into an internal hollow body.
+
+---
+
+### Method Comparison & Decision Matrix
+
+| Method | Best For | Socket / Feature Preservation | Watertight Guarantee | Algorithm / Operator |
+| :--- | :--- | :--- | :--- | :--- |
+| **Method A: Analytical Manifold Auto-Cap** | Planar cutoff shells where all openings should be capped shut | ❌ Caps everything at boundary | 100% Manifold B-Rep | `CavityAlgorithm.MANIFOLD` + `auto_cap=True` |
+| **Method B: Targeted Perimeter Patch** | Open sockets/pockets that must remain open while sealing internal leaks | ✅ Keeps sockets completely open | 100% Manifold B-Rep | `CavityAlgorithm.MANIFOLD` + `auto_cap=False` + Custom CADPart |
+| **Method C: Geometric Primitive Seal** | Simple circular or rectangular open rims (e.g. base plate) | N/A (Seals full base rim) | Exact primitive boolean | `CylinderModel` / `BoxModel` union |
+| **Method D: Smooth Linear Ruled Slicing** | Non-manifold, organic, or self-intersecting meshes where B-Rep fails | ⚠️ Approximates layer cuts | Watertight 1st-order loft | `CavityAlgorithm.LINEAR_SLICE` |
+| **Method E: Staircase Step Extrusion** | Fast 0th-order preview or layered geometry | ⚠️ Stepped layers | Watertight micro-buffered steps | `CavityAlgorithm.STEP_SLICE` |
+| **Method F: Declarative Composite Operators** | Multi-part assemblies, interactive property inspection, and plug extraction | ✅ Full parametric control | Native SDF engine | `UnionOp() + SolidifyOp()` / `UnionOp() + PlugOp()` |
+
+---
+
+### Method A: Analytical Manifold Decomposition with Auto-Cap
+Use when your model is an open shell (e.g. a hollow figurine or housing) and all openings at `max_coord` or `min_coord` should be capped solid.
+
+```python
+from cad.scene import CadScene, FileModel, SDFGroup, SolidifyOp, Axis
+
+class SolidifiedShellScene(CadScene):
+    name = "Solidified Shell"
+
+    def __init__(self):
+        super().__init__()
+        self.base = FileModel("hollow_shell.stl")
+        # auto_cap=True automatically places bounding caps at boundary cutoffs
+        self.model = SDFGroup(
+            name="Solid_Model",
+            objects=[self.base],
+            op=SolidifyOp(
+                axis=Axis.Z,
+                max_z=50.0,
+                min_volume=50.0,
+                algorithm="manifold",
+                auto_cap=True,
+            ),
+        )
+
+    def construct_model(self):
+        return self.model
+```
+**CLI Invocation**:
+```bash
+cad save -s shell.py -o solid.stl --solidify --cavity-algorithm manifold --auto-cap --cavity-max-z 50.0
+```
+
+---
+
+### Method B: Targeted Custom Perimeter Patch Sealing (Socket Preservation)
+Use when a hollow model has functional sockets/pockets (like feet mounting sockets) that **must remain open**, but small connection leak holes link the socket floor to the hollow internal body. Enabling `auto_cap` would close the sockets; disabling `auto_cap` without a patch causes the cavity algorithm to find zero enclosed voids because air leaks through the holes.
+
+#### Procedure:
+1. **Extract Perimeter**: Identify the 2D footprint or hole boundary (e.g. using the viewer scratchpad `cad-bridge drawings --json`, or cross-section slice contours).
+2. **Buffer Boundary**: Buffer the polygon by $\sim 1.5 - 2.0\text{ mm}$ to ensure complete overlap across the hole edges.
+3. **⚠️ MANDATORY Winding Order**: Orient polygon Counter-Clockwise (CCW) using `shapely.geometry.polygon.orient(poly, sign=1.0)`. Manifold3D triangulation fails or produces inverted surface normals if vertices are clockwise.
+4. **Extrude Thin Patch**: Extrude a thin plate ($1.0 - 1.2\text{ mm}$) positioned exactly at the socket floor level ($Z_{min} \rightarrow Z_{max}$).
+5. **Combine with Base & Bottom Seal**: Union the base, bottom rim seal, and patch with `auto_cap=False`.
+
+```python
+from cad.scene import CadScene, FileModel, CylinderModel, ExtrusionModel, CADPart, SDFGroup, SolidifyOp, Axis
+from shapely.geometry import Polygon, MultiPolygon
+from shapely.geometry.polygon import orient
+
+def make_feet_seal_patch() -> CADPart:
+    # 1. Footprint stroke/boundary points (e.g. around socket floor holes)
+    left_pts = [(348.0, 102.0), (354.0, 102.0), (354.0, 114.0), (348.0, 114.0)]
+    right_pts = [(394.0, 104.0), (401.0, 104.0), (401.0, 116.0), (394.0, 116.0)]
+    
+    # 2. Buffer polygons by 2.0 mm to guarantee seal coverage
+    poly_left = Polygon(left_pts).buffer(2.0)
+    poly_right = Polygon(right_pts).buffer(2.0)
+    combined = poly_left.union(poly_right)
+
+    # 3. CRITICAL: Orient CCW (sign=1.0) for Manifold3D
+    oriented_poly = orient(combined, sign=1.0)
+
+    # 4. Extrude thin seal plate (e.g. Z = 16.0 -> 17.2 mm, socket floor is at Z = 16.6 mm)
+    raw_patch = ExtrusionModel(sketch=oriented_poly, height=1.2).translate(z=16.0)
+    return CADPart(raw_patch.vertices, raw_patch.faces, name="Feet_Seal")
+
+class HornetBaseScene(CadScene):
+    name = "Hornet Base Solidified"
+
+    def __init__(self):
+        super().__init__()
+        self.base = FileModel("hornet_base.stl")
+        self.bottom_seal = CylinderModel(radius=78.34, height=0.3).translate(374.0, 110.0, 0.0)
+        self.feet_seal = make_feet_seal_patch()
+
+        # Solidify with auto_cap=False: Sockets remain open; interior cavity solidifies completely!
+        self.model = SDFGroup(
+            name="Hornet_Base_Solidified",
+            objects=[self.base, self.bottom_seal, self.feet_seal],
+            op=SolidifyOp(axis=Axis.Z, min_volume=500.0, algorithm="manifold", auto_cap=False),
+        )
+
+    def construct_model(self):
+        return self.model
+```
+
+---
+
+### Method C: Geometric Primitive Bottom/Top Seal
+Use for simple planar openings, such as a hollow base sitting flush on the print bed ($Z = 0.0\text{ mm}$).
+
+```python
+# Create thin flush circular seal (e.g. 0.3 mm layer height)
+bottom_seal = CylinderModel(radius=78.34, height=0.3).translate(374.0, 110.0, 0.0)
+
+# Or thin rectangular plate for box openings
+plate_seal = BoxModel(length=120.0, width=80.0, height=0.4).translate(0.0, 0.0, -0.4)
+```
+
+---
+
+### Method D: Smooth Linear Ruled Slicing (`CavityAlgorithm.LINEAR_SLICE`)
+Use when dealing with organic geometries, non-manifold meshes, or scanned STL files where `manifold3d` CSG operations report self-intersections or fail to extract negative shells.
+
+- Slices the model into 2D polygon layers along an axis (e.g. every $0.4\text{ mm}$).
+- Computes negative polygon differences layer by layer (`exterior_hull - layer_polygons`).
+- Connects successive layer contours with 1st-order linear ruled loft interpolations.
+
+```python
+op = SolidifyOp(
+    axis=Axis.Z,
+    step=0.4,
+    min_volume=50.0,
+    algorithm="linear_slice",
+)
+```
+**CLI Invocation**:
+```bash
+cad save -s organic.stl -o solid.stl --solidify --cavity-algorithm linear_slice --cavity-step 0.4
+```
+
+---
+
+### Method E: Staircase Step Extrusion (`CavityAlgorithm.STEP_SLICE`)
+Use for ultra-fast 0th-order previews or discrete layered CAD assemblies.
+- Extrudes each layer polygon by `step` height.
+- Adds micro-overlap buffers between steps to eliminate coplanar face seams.
+
+```python
+op = SolidifyOp(
+    axis=Axis.Z,
+    step=0.5,
+    min_volume=50.0,
+    algorithm="step_slice",
+)
+```
+
+---
+
+### Method F: Declarative Composite Operators (`UnionOp() + SolidifyOp()`, `UnionOp() + PlugOp()`)
+Composite operators allow combining base meshes, seals, and plugs into multi-part assemblies with full parametric inspection in the Scene Inspector.
+
+```python
+from cad.scene import SDFGroup, UnionOp, SolidifyOp, PlugOp, CavitiesOp, Axis
+
+# 1. Operator chaining with Python '+' operator
+composite_solidify = UnionOp() + SolidifyOp(axis=Axis.Z, min_volume=500.0, auto_cap=False)
+composite_plug = UnionOp() + PlugOp(axis=Axis.Z, min_volume=500.0, auto_cap=False)
+
+# 2. Multi-Part Assembly: Base + Cavity Plug + Bottom Seal
+# In the Scene Inspector, all objects and operator parameters are fully visible and editable:
+solid_model = SDFGroup(
+    name="Assembly_Solidified",
+    objects=[base_mesh, bottom_seal, feet_seal],
+    op=composite_solidify,
+)
+
+plug_model = SDFGroup(
+    name="Assembly_Plug_Only",
+    objects=[base_mesh, bottom_seal, feet_seal],
+    op=composite_plug,
+)
+```
+
 ---
 
 ## 📚 Detailed References
@@ -530,3 +822,4 @@ Read the corresponding reference files for exhaustive documentation:
 - [API Reference](./references/api_reference.md) — Comprehensive signatures, arguments, and return types for modeling primitives, operations, booleans, modifiers, constraints, and exporters.
 - [CLI Reference](./references/cli_reference.md) — Complete manual for `cad`, `cad-view`, `cad-save`, `cad-check`, and `cad-bridge`.
 - [Scene Authoring Guide](./references/scene_authoring_guide.md) — Standard protocols, Dear PyGui UI architecture, and dynamic rebuild triggers.
+

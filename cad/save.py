@@ -207,6 +207,11 @@ def save_scene(
     plug_indices: Optional[Sequence[int]] = None,
     cavity_min_vol: float = 50.0,
     cavity_axis: str = "Z",
+    cavity_algorithm: str = "manifold",
+    cavity_auto_cap: bool = False,
+    cavity_max_coord: Optional[float] = None,
+    cavity_min_coord: Optional[float] = None,
+    cavity_step: float = 0.5,
     debug: bool = False,
     **kwargs: Any,
 ) -> Union[Path, bytes]:
@@ -334,7 +339,16 @@ def save_scene(
             from .core.analysis.topology import detect_hollow_spaces
         except (ImportError, ValueError):
             from core.analysis.topology import detect_hollow_spaces
-        cav_infos = detect_hollow_spaces(model, axis=cavity_axis, min_volume=cavity_min_vol)
+        cav_infos = detect_hollow_spaces(
+            model,
+            axis=cavity_axis,
+            step=cavity_step,
+            min_volume=cavity_min_vol,
+            min_coord=cavity_min_coord,
+            max_coord=cavity_max_coord,
+            algorithm=cavity_algorithm,
+            auto_cap=cavity_auto_cap,
+        )
         if plug_indices is not None and len(plug_indices) > 0:
             sel_set = set(plug_indices)
             cav_infos = [c for c in cav_infos if c.index in sel_set]
@@ -393,6 +407,11 @@ def save_to_memory(
     plug_indices: Optional[Sequence[int]] = None,
     cavity_min_vol: float = 50.0,
     cavity_axis: str = "Z",
+    cavity_algorithm: str = "manifold",
+    cavity_auto_cap: bool = False,
+    cavity_max_coord: Optional[float] = None,
+    cavity_min_coord: Optional[float] = None,
+    cavity_step: float = 0.5,
     debug: bool = False,
     **kwargs: Any,
 ) -> bytes:
@@ -429,6 +448,11 @@ def save_to_memory(
         plug_indices=plug_indices,
         cavity_min_vol=cavity_min_vol,
         cavity_axis=cavity_axis,
+        cavity_algorithm=cavity_algorithm,
+        cavity_auto_cap=cavity_auto_cap,
+        cavity_max_coord=cavity_max_coord,
+        cavity_min_coord=cavity_min_coord,
+        cavity_step=cavity_step,
         debug=debug,
         **kwargs,
     )
@@ -848,6 +872,49 @@ examples:
         choices=["X", "Y", "Z"],
         help="Slicing axis for layer-based cavity detection (default: 'Z').",
     )
+    solidify_group.add_argument(
+        "--cavity-algorithm", "--cavity-algo",
+        dest="cavity_algorithm",
+        type=str,
+        default="manifold",
+        choices=["manifold", "linear_slice", "step_slice"],
+        help="Algorithm for cavity detection: 'manifold' (analytical B-Rep decomposition), "
+             "'linear_slice' (smooth ruled lofts), or 'step_slice' (staircase extrusion). Default: 'manifold'.",
+    )
+    solidify_group.add_argument(
+        "--auto-cap",
+        dest="cavity_auto_cap",
+        action="store_true",
+        default=False,
+        help="Automatically cap boundary openings at max-z/min-z with bounding cylinders in manifold cavity mode.",
+    )
+    solidify_group.add_argument(
+        "--no-auto-cap",
+        dest="cavity_auto_cap",
+        action="store_false",
+        help="Disable auto-capping of boundary openings (requires watertight enclosed voids or custom hole seals).",
+    )
+    solidify_group.add_argument(
+        "--cavity-max-z", "--max-coord",
+        dest="cavity_max_coord",
+        type=float,
+        default=None,
+        help="Upper bound coordinate cutoff along cavity slicing axis (e.g. ceiling cutoff in mm).",
+    )
+    solidify_group.add_argument(
+        "--cavity-min-z", "--min-coord",
+        dest="cavity_min_coord",
+        type=float,
+        default=None,
+        help="Lower bound coordinate cutoff along cavity slicing axis in mm.",
+    )
+    solidify_group.add_argument(
+        "--cavity-step",
+        dest="cavity_step",
+        type=float,
+        default=0.5,
+        help="Layer slicing distance step in mm for slice-based cavity detection (default: 0.5 mm).",
+    )
 
     parser.add_argument(
         "--config-dir",
@@ -1181,8 +1248,17 @@ def main(argv: Optional[List[str]] = None):
                 from core.analysis.topology import detect_hollow_spaces
 
             if not args.json:
-                print(f"[INFO] Detecting enclosed cavities along {args.cavity_axis} axis (min vol: {args.cavity_min_vol:.1f} mm³)...")
-            cav_infos = detect_hollow_spaces(model, axis=args.cavity_axis, min_volume=args.cavity_min_vol)
+                print(f"[INFO] Detecting enclosed cavities along {args.cavity_axis} axis (min vol: {args.cavity_min_vol:.1f} mm³, algo: {args.cavity_algorithm}, auto_cap: {args.cavity_auto_cap})...")
+            cav_infos = detect_hollow_spaces(
+                model,
+                axis=args.cavity_axis,
+                step=args.cavity_step,
+                min_volume=args.cavity_min_vol,
+                min_coord=args.cavity_min_coord,
+                max_coord=args.cavity_max_coord,
+                algorithm=args.cavity_algorithm,
+                auto_cap=args.cavity_auto_cap,
+            )
             if not cav_infos:
                 if not args.json:
                     print("[INFO] No enclosed cavities detected. Model remains unchanged.")

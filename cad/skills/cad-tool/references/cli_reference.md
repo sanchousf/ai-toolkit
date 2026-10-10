@@ -137,6 +137,11 @@ cad save --code "from cad.scene import BoxModel; model = BoxModel(20, 20, 20)" -
 | `--sdf-origin-mode M`| | `ground` | Origin alignment: `ground` (flush on Z=0) or `center` (centered at origin). |
 | `--workers N` | | `auto` | Number of parallel worker threads for multi-threaded chunk meshing. |
 | `--solidify` | | `False` | Detect internal enclosed cavities and plug with boolean union before export. |
+| `--cavity-algorithm ALGO` | `--cavity-algo` | `manifold` | Cavity detection algorithm: `manifold` (exact B-Rep), `linear_slice` (ruled loft), or `step_slice` (staircase). |
+| `--auto-cap` / `--no-auto-cap` | | `False` | Automatically cap boundary openings in manifold mode. Set `--no-auto-cap` when relying on targeted hole seals. |
+| `--cavity-max-z MM` | `--max-coord` | `None` | Upper boundary coordinate cutoff along cavity slicing axis. |
+| `--cavity-min-z MM` | `--min-coord` | `None` | Lower boundary coordinate cutoff along cavity slicing axis. |
+| `--cavity-step MM` | | `0.5` | Slicing distance step in mm for slice-based detection. |
 | `--plug-indices IDS` | `--plug-index` | `None` | Comma-separated list of 1-based cavity indices to plug (e.g. `1` or `1,3`). |
 | `--cavity-min-vol MM3`| | `50.0` | Minimum cavity volume in mm³ to detect/plug. |
 | `--cavity-axis AXIS` | | `Z` | Slicing axis for layer-based cavity detection (`Z`, `X`, `Y`). |
@@ -344,9 +349,11 @@ cad-bridge section X 0.0 --flip   # Set sagittal slice at 0.0 mm with inverted n
 cad-bridge section clear          # Disable clipping plane
 
 # Solidify cavity / plug hollow space
-cad-bridge solidify               # Solidify active model/group with boolean union
-cad-bridge plug "Housing" --plug-only # Extract cavity plug only without merging
-cad-bridge fill-cavity            # Alias for solidify
+cad-bridge solidify                                             # Solidify active model with boolean union
+cad-bridge solidify --algorithm linear_slice --step 0.4         # Solidify using smooth ruled layer lofts
+cad-bridge plug "Housing" --plug-only                           # Extract cavity plug only without merging
+cad-bridge plug "Base" --plug-only --no-auto-cap --max-z 16.8   # Plug with targeted boundaries and preserved sockets
+cad-bridge fill-cavity                                          # Alias for solidify
 
 # Deep topology & defect diagnostics (Euler, genus, shells, debris)
 cad-bridge topology
@@ -408,6 +415,11 @@ cad check scenes/parametric_demo.py --strict
 | `--bed SPEC` | | `250x250x250` | Build volume — a preset name (`bambu`, `prusa`, `ender`) or dimensions as `WxHxD` in mm (e.g. `300x300x400`). |
 | `--param KEY=VAL` | `-p` | `[]` | Override scene parameter values during validation (supports multiple). |
 | `--cavities` | `--detect-cavities` | `False` | Detect internal enclosed hollow spaces and trapped void cavities. |
+| `--cavity-algorithm ALGO` | `--cavity-algo` | `manifold` | Cavity algorithm: `manifold` (exact B-Rep), `linear_slice` (ruled loft), or `step_slice` (staircase). |
+| `--auto-cap` / `--no-auto-cap` | | `False` | Automatically cap boundary openings in manifold mode. Set `--no-auto-cap` when testing custom hole seals. |
+| `--cavity-max-z MM` | `--max-coord` | `None` | Upper boundary coordinate cutoff along cavity slicing axis. |
+| `--cavity-min-z MM` | `--min-coord` | `None` | Lower boundary coordinate cutoff along cavity slicing axis. |
+| `--cavity-step MM` | | `0.5` | Slicing distance step in mm for slice-based detection. |
 | `--cavity-min-vol MM3`| | `50.0` | Minimum cavity volume in mm³ to detect. |
 | `--cavity-axis AXIS` | | `Z` | Slicing axis for layer-based cavity detection (`Z`, `X`, `Y`). |
 | `--capabilities` | `--caps` | `False` | Display installed optional capabilities (e.g. Blender, Remesh) and exit. |

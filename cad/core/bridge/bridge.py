@@ -423,21 +423,35 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             close_holes = bool(post_data.get("close_internal_holes", True))
             overlap = float(post_data.get("buffer_overlap", 0.5))
             plug_only = bool(post_data.get("plug_only", False))
-            bridge.queue_action({
+            algorithm = post_data.get("algorithm")
+            auto_cap = bool(post_data.get("auto_cap", False))
+            axis = str(post_data.get("axis", "Z"))
+            step = float(post_data.get("step", 0.5))
+            min_vol = float(post_data.get("min_volume", post_data.get("min_vol", 50.0)))
+            min_c = post_data.get("min_coord", post_data.get("min_z"))
+            max_c = post_data.get("max_coord", post_data.get("max_z"))
+            if min_c is not None:
+                min_c = float(min_c)
+            if max_c is not None:
+                max_c = float(max_c)
+            action_payload = {
                 "type": "fill_cavity",
                 "target": target_name,
                 "close_internal_holes": close_holes,
                 "buffer_overlap": overlap,
                 "plug_only": plug_only,
-            })
-            self._send_json_response(200, {
-                "status": "queued",
-                "action": "fill_cavity",
-                "target": target_name,
-                "close_internal_holes": close_holes,
-                "buffer_overlap": overlap,
-                "plug_only": plug_only,
-            })
+                "algorithm": algorithm,
+                "auto_cap": auto_cap,
+                "axis": axis,
+                "step": step,
+                "min_volume": min_vol,
+                "min_coord": min_c,
+                "max_coord": max_c,
+            }
+            bridge.queue_action(action_payload)
+            resp_data = {"status": "queued", "action": "fill_cavity"}
+            resp_data.update(action_payload)
+            self._send_json_response(200, resp_data)
         elif path in ("/export", "/export_cad"):
             file_path = post_data.get("file_path")
             fmt = post_data.get("format") or (Path(file_path).suffix.lstrip(".") if file_path and file_path not in ("-", "memory") else "stl")
@@ -1374,24 +1388,52 @@ class CollabBridge:
                     close_holes = bool(action.get("close_internal_holes", True))
                     overlap = float(action.get("buffer_overlap", 0.5))
                     plug_only = bool(action.get("plug_only", False))
+                    algo = action.get("algorithm")
                     model = self.app.active_scene.get_model() if self.app and self.app.active_scene else None
                     target_obj = self._find_object_by_name(model, target) if target else model
                     if target_obj is not None:
-                        try:
-                            from ..modeling.features import extract_cavity, fill_cavity
-                        except (ImportError, ValueError):
-                            from core.modeling.features import extract_cavity, fill_cavity
-                        if plug_only:
-                            result_part = extract_cavity(target_obj, close_internal_holes=close_holes, buffer_overlap=overlap)
+                        if algo:
+                            try:
+                                from ..analysis.topology import detect_hollow_spaces
+                                from ...scene import SDFGroup, CSGOperation
+                            except (ImportError, ValueError):
+                                from core.analysis.topology import detect_hollow_spaces
+                                from cad.scene import SDFGroup, CSGOperation
+                            cav_infos = detect_hollow_spaces(
+                                target_obj,
+                                axis=str(action.get("axis", "Z")),
+                                step=float(action.get("step", 0.5)),
+                                min_volume=float(action.get("min_volume", 50.0)),
+                                min_coord=action.get("min_coord"),
+                                max_coord=action.get("max_coord"),
+                                algorithm=str(algo),
+                                auto_cap=bool(action.get("auto_cap", False)),
+                            )
+                            if cav_infos:
+                                plug_parts = [c.part for c in cav_infos]
+                                if plug_only:
+                                    result_part = plug_parts[0] if len(plug_parts) == 1 else SDFGroup(objects=plug_parts, op=CSGOperation.UNION, name=f"{getattr(target_obj, 'name', 'Model')}_Plugs")
+                                else:
+                                    result_part = SDFGroup(objects=[target_obj] + plug_parts, op=CSGOperation.UNION, name=f"{getattr(target_obj, 'name', 'Model')}_Solidified")
+                            else:
+                                print(f"[CollabBridge] No cavities detected with algorithm '{algo}'. Model unchanged.")
+                                result_part = target_obj
                         else:
-                            result_part = fill_cavity(target_obj, close_internal_holes=close_holes, buffer_overlap=overlap)
+                            try:
+                                from ..modeling.features import extract_cavity, fill_cavity
+                            except (ImportError, ValueError):
+                                from core.modeling.features import extract_cavity, fill_cavity
+                            if plug_only:
+                                result_part = extract_cavity(target_obj, close_internal_holes=close_holes, buffer_overlap=overlap)
+                            else:
+                                result_part = fill_cavity(target_obj, close_internal_holes=close_holes, buffer_overlap=overlap)
                         if self.app and self.app.active_scene:
                             self.app.active_scene.model = result_part
                         if hasattr(self.app, "renderer"):
                             self.app.renderer.mark_dirty(reload_geometry=True)
                         if hasattr(self.app, "rebuild_scene_objects_tree"):
                             self.app.rebuild_scene_objects_tree(result_part)
-                        print(f"[CollabBridge] Cavity operation completed: '{result_part.name}'")
+                        print(f"[CollabBridge] Cavity operation completed: '{getattr(result_part, 'name', 'Model')}'")
 
                 elif atype == "export_cad":
                     fpath = action.get("file_path", "export.stl")
@@ -1606,6 +1648,14 @@ examples:
     parser.add_argument("--clear", action="store_true", help="Clear section clipping plane")
     parser.add_argument("--close-holes", action="store_true", default=True, help="Close internal hub holes when filling cavity")
     parser.add_argument("--plug-only", action="store_true", help="Return cavity plug only rather than solid merge")
+    parser.add_argument("--algorithm", "--cavity-algo", dest="algorithm", default=None, choices=["manifold", "linear_slice", "step_slice"], help="Cavity detection algorithm ('manifold', 'linear_slice', 'step_slice')")
+    parser.add_argument("--auto-cap", dest="auto_cap", action="store_true", default=False, help="Auto-cap cavity openings at boundary in manifold mode")
+    parser.add_argument("--no-auto-cap", dest="auto_cap", action="store_false", help="Disable auto-capping boundary openings")
+    parser.add_argument("--axis", dest="axis", type=str, default="Z", choices=["X", "Y", "Z"], help="Cavity slicing axis (default: Z)")
+    parser.add_argument("--step", dest="step", type=float, default=0.5, help="Layer slicing step in mm (default: 0.5)")
+    parser.add_argument("--min-vol", "--min-volume", dest="min_vol", type=float, default=50.0, help="Minimum cavity volume in mm³ (default: 50.0)")
+    parser.add_argument("--min-z", "--min-coord", dest="min_coord", type=float, default=None, help="Lower cutoff coordinate in mm")
+    parser.add_argument("--max-z", "--max-coord", dest="max_coord", type=float, default=None, help="Upper cutoff coordinate in mm")
     parser.add_argument("-p", "--port", type=int, default=None, help=f"Bridge HTTP port (default: from config or {DEFAULT_PORT})")
     parser.add_argument("--config-dir", type=str, default=None, help="Directory containing CAD workspace configuration")
     parser.add_argument("--config", type=str, default=None, help="Path to CAD configuration file (.cadrc, .json, .toml)")
@@ -1876,13 +1926,28 @@ examples:
                 print(f"Result: {res}")
         elif args.command in ("fill-cavity", "cavity", "solidify", "plug"):
             target_obj = args.target if args.target not in ("--plug-only", "--close-holes") else None
-            plug_only = bool(getattr(args, "plug_only", False))
+            plug_only = bool(getattr(args, "plug_only", False) or args.command == "plug")
             close_holes = bool(getattr(args, "close_holes", True))
-            res = send_command("fill_cavity", {
+            cmd_data = {
                 "target": target_obj,
                 "plug_only": plug_only,
                 "close_internal_holes": close_holes,
-            }, port=args.port)
+            }
+            if getattr(args, "algorithm", None):
+                cmd_data["algorithm"] = args.algorithm
+            if getattr(args, "auto_cap", False):
+                cmd_data["auto_cap"] = args.auto_cap
+            if getattr(args, "axis", None):
+                cmd_data["axis"] = args.axis
+            if getattr(args, "step", None) is not None:
+                cmd_data["step"] = args.step
+            if getattr(args, "min_vol", None) is not None:
+                cmd_data["min_volume"] = args.min_vol
+            if getattr(args, "min_coord", None) is not None:
+                cmd_data["min_coord"] = args.min_coord
+            if getattr(args, "max_coord", None) is not None:
+                cmd_data["max_coord"] = args.max_coord
+            res = send_command("fill_cavity", cmd_data, port=args.port)
             print(f"Result: {res}")
         elif args.command == "export":
             if not args.target:
