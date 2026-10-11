@@ -1209,9 +1209,9 @@ class SDFGroup(ObjectGroup):
         is_special_op = self._op.__class__.__name__ in ("SolidifyOp", "CavitiesOp", "PlugOp", "CompositeOp", "PipelineOp", "ChainOp") or isinstance(self._op, CompositeOp)
         has_large_mesh = any(getattr(c, "vertex_count", 0) > 2000 for c in self.children) or any("FileModel" in c.__class__.__name__ for c in self.children)
 
-        if chunk_size is None and (is_sharp_op or is_special_op or hasattr(self._op, "construct_manifold")):
+        if chunk_size is None and ((is_sharp_op and has_large_mesh) or is_special_op):
             try:
-                res = self._op.construct_mesh(
+                mesh_data = self._op.construct_mesh(
                     self,
                     resolution=res,
                     simplify=do_simplify,
@@ -1220,9 +1220,9 @@ class SDFGroup(ObjectGroup):
                     workers=workers,
                     progress=pm,
                 )
-                if res is not None and len(res[0]) > 0 and len(res[1]) > 0:
-                    self._vertices = np.ascontiguousarray(res[0], dtype=np.float32)
-                    self._faces = np.ascontiguousarray(res[1], dtype=np.int32)
+                if mesh_data is not None and len(mesh_data[0]) > 0 and len(mesh_data[1]) > 0:
+                    self._vertices = np.array(mesh_data[0], dtype=np.float32, copy=True)
+                    self._faces = np.array(mesh_data[1], dtype=np.int32, copy=True)
                     self._mesh_cached = True
                     if self._origin_mode == OriginMode.GROUND and len(self._vertices) > 0:
                         min_z = float(np.min(self._vertices[:, 2]))
@@ -1320,7 +1320,12 @@ class SDFGroup(ObjectGroup):
         )
 
         if do_simplify and MeshSimplifier is not None and len(verts) > 0 and len(faces) > 0:
-            res_val = res if isinstance(res, int) else max(res)
+            if isinstance(res, (int, float)):
+                res_val = int(res)
+            elif isinstance(res, (tuple, list)) and len(res) > 0:
+                res_val = max(res)
+            else:
+                res_val = 32
             bbox_dim = float(np.max(local_bbox[2]))
             voxel_size = bbox_dim / max(1, res_val - 1)
             s = active_simplifier if active_simplifier is not None else MeshSimplifier(
