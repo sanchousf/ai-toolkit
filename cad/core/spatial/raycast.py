@@ -456,37 +456,69 @@ class SceneSpatialIndex:
         ray_dir: np.ndarray,
         min_t: float = 1e-3,
         max_t: float = 1e6,
+        clip_plane: Optional[Tuple[np.ndarray, float]] = None,
+        cap_triangles: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None,
     ) -> Optional[Tuple[float, np.ndarray, MeshObject]]:
         """
         Accelerated raycast returning the closest intersected mesh object, or None.
+        Accounts for live clipping planes (ignoring sliced-off triangles) and capping surfaces.
         """
-        if len(self.leaf_entries) == 0:
+        if len(self.leaf_entries) == 0 and (cap_triangles is None or len(cap_triangles[0]) == 0):
             return None
 
-        # Vectorized multi-AABB test for rapid candidate identification
-        hit_mask, t_enter = ray_aabbs_intersection(ray_origin, ray_dir, self.all_mins, self.all_maxs, padding=0.5)
-        candidates = np.where(hit_mask & (t_enter <= max_t))[0]
-        if len(candidates) == 0:
-            return None
-
-        # Sort candidate boxes front-to-back by ray entry distance
-        order = candidates[np.argsort(t_enter[candidates])]
         best_t = max_t
         best_obj: Optional[MeshObject] = None
 
-        for idx in order:
-            if t_enter[idx] >= best_t:
-                break
-            child, M, parent_group, v0, v1, v2 = self.leaf_entries[idx]
-            if len(v0) == 0:
-                continue
-            hits = ray_triangles_intersection(ray_origin, ray_dir, v0, v1, v2)
-            valid = (hits >= min_t) & (hits < best_t)
-            if np.any(valid):
-                m = float(np.min(hits[valid]))
-                if m < best_t:
-                    best_t = m
-                    best_obj = child
+        # 1. Test Cross-Section Capping Surface first (if capping is enabled)
+        if cap_triangles is not None and len(cap_triangles[0]) > 0:
+            c_v0, c_v1, c_v2 = cap_triangles
+            cap_hits = ray_triangles_intersection(ray_origin, ray_dir, c_v0, c_v1, c_v2)
+            valid_cap = (cap_hits >= min_t) & (cap_hits < best_t)
+            if np.any(valid_cap):
+                m_cap = float(np.min(cap_hits[valid_cap]))
+                if m_cap < best_t:
+                    best_t = m_cap
+                    cap_dummy = getattr(self, "_cap_dummy_obj", None)
+                    if cap_dummy is None:
+                        cap_dummy = MeshObject(name="Section_Cap")
+                        self._cap_dummy_obj = cap_dummy
+                    best_obj = cap_dummy
+
+        # 2. Test Model Mesh Geometry
+        if len(self.leaf_entries) > 0:
+            hit_mask, t_enter = ray_aabbs_intersection(ray_origin, ray_dir, self.all_mins, self.all_maxs, padding=0.5)
+            candidates = np.where(hit_mask & (t_enter <= max_t))[0]
+            if len(candidates) > 0:
+                order = candidates[np.argsort(t_enter[candidates])]
+
+                if clip_plane is not None:
+                    n_vec = np.asarray(clip_plane[0], dtype=np.float32)
+                    d_val = float(clip_plane[1])
+                    p_orig = float(np.dot(ray_origin, n_vec))
+                    p_dir = float(np.dot(ray_dir, n_vec))
+                else:
+                    n_vec = None
+                    d_val = 0.0
+                    p_orig = 0.0
+                    p_dir = 0.0
+
+                for idx in order:
+                    if t_enter[idx] >= best_t:
+                        break
+                    child, M, parent_group, v0, v1, v2 = self.leaf_entries[idx]
+                    if len(v0) == 0:
+                        continue
+                    hits = ray_triangles_intersection(ray_origin, ray_dir, v0, v1, v2)
+                    valid = (hits >= min_t) & (hits < best_t)
+                    if clip_plane is not None:
+                        # Reject points that are behind/sliced off by the clipping plane: n . p > d
+                        valid = valid & ((p_orig + hits * p_dir) <= (d_val + 1e-4))
+
+                    if np.any(valid):
+                        m = float(np.min(hits[valid]))
+                        if m < best_t:
+                            best_t = m
+                            best_obj = child
 
         if best_t < max_t and best_obj is not None:
             hit_pt = ray_origin + best_t * ray_dir
@@ -499,10 +531,12 @@ class SceneSpatialIndex:
         ray_dir: np.ndarray,
         min_t: float = 1e-3,
         max_t: float = 1e6,
+        clip_plane: Optional[Tuple[np.ndarray, float]] = None,
     ) -> List[Tuple[float, MeshObject, np.ndarray, Optional[MeshObject]]]:
         """
         Pick all objects intersected by a ray, sorted by ascending distance.
         Guarantees returned hit distances are finite (hit_distance < inf).
+        Accounts for live clipping plane if specified.
         """
         if len(self.leaf_entries) == 0:
             return []
@@ -512,6 +546,17 @@ class SceneSpatialIndex:
         if len(candidates) == 0:
             return []
 
+        if clip_plane is not None:
+            n_vec = np.asarray(clip_plane[0], dtype=np.float32)
+            d_val = float(clip_plane[1])
+            p_orig = float(np.dot(ray_origin, n_vec))
+            p_dir = float(np.dot(ray_dir, n_vec))
+        else:
+            n_vec = None
+            d_val = 0.0
+            p_orig = 0.0
+            p_dir = 0.0
+
         hits: List[Tuple[float, MeshObject, np.ndarray, Optional[MeshObject]]] = []
         for idx in candidates:
             child, M, parent_group, v0, v1, v2 = self.leaf_entries[idx]
@@ -519,6 +564,8 @@ class SceneSpatialIndex:
                 continue
             tri_hits = ray_triangles_intersection(ray_origin, ray_dir, v0, v1, v2)
             valid = (tri_hits >= min_t) & (tri_hits <= max_t)
+            if clip_plane is not None:
+                valid = valid & ((p_orig + tri_hits * p_dir) <= (d_val + 1e-4))
             if np.any(valid):
                 min_dist = float(np.min(tri_hits[valid]))
                 if min_dist < float("inf"):
@@ -548,12 +595,117 @@ def get_or_create_spatial_index(model: Optional[Any]) -> Optional[SceneSpatialIn
     return idx
 
 
+# Global cache for cross-section cap geometry: (model_id, target_id, normal_tuple, dist_val) -> (v0, v1, v2, verts, faces)
+_CAP_GEOMETRY_CACHE: Dict[Tuple[int, int, Tuple[float, float, float], float], Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+
+
+def clear_cap_geometry_cache() -> None:
+    """Clear all cached cross-section cap geometry."""
+    _CAP_GEOMETRY_CACHE.clear()
+
+
+def compute_section_cap_geometry(
+    model: Any,
+    clip_plane: Optional[Tuple[np.ndarray, float]],
+    selected_object: Optional[Any] = None,
+) -> Optional[Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
+    """
+    Compute 3D triangulated cross-section cap geometry for a model cut by a clipping plane.
+    
+    Returns:
+        (v0, v1, v2, cap_verts, cap_faces) or None if no cap geometry.
+    """
+    if model is None or clip_plane is None:
+        return None
+
+    try:
+        n_vec = np.asarray(clip_plane[0], dtype=np.float32)
+        n_len = float(np.linalg.norm(n_vec))
+        if n_len < 1e-6:
+            return None
+        n_vec = n_vec / n_len
+        d_val = float(clip_plane[1])
+
+        cap_target = selected_object if (selected_object is not None and selected_object is not model) else model
+        cache_key = (
+            id(model),
+            id(selected_object) if selected_object is not None else 0,
+            (float(round(n_vec[0], 5)), float(round(n_vec[1], 5)), float(round(n_vec[2], 5))),
+            float(round(d_val, 4))
+        )
+        if cache_key in _CAP_GEOMETRY_CACHE:
+            return _CAP_GEOMETRY_CACHE[cache_key]
+
+        try:
+            from ..io.exporter import CADExporter
+            from ..analysis.topology import resolve_planar_solid_polygons
+        except (ImportError, ValueError):
+            from core.io.exporter import CADExporter
+            from core.analysis.topology import resolve_planar_solid_polygons
+        import trimesh
+
+        origin = n_vec * d_val
+
+        if hasattr(CADExporter, "_to_trimesh_leaves"):
+            leaf_meshes = CADExporter._to_trimesh_leaves(cap_target)
+        else:
+            tm = CADExporter._to_trimesh(cap_target)
+            leaf_meshes = [tm] if tm is not None and len(tm.vertices) > 0 else []
+
+        if not leaf_meshes:
+            return None
+
+        all_v = []
+        all_f = []
+        v_off = 0
+        for sub_tm in leaf_meshes:
+            try:
+                section = sub_tm.section(plane_normal=n_vec, plane_origin=origin)
+                if section is None:
+                    continue
+                res = section.to_2D()
+                slice_2d = res[0] if isinstance(res, tuple) else res
+                to_3d = res[1] if isinstance(res, tuple) and len(res) > 1 else None
+                if to_3d is None:
+                    continue
+                raw_closed = list(getattr(slice_2d, "polygons_closed", []))
+                solid_polys = resolve_planar_solid_polygons(raw_closed)
+                for p in solid_polys:
+                    v2d, f2d = trimesh.creation.triangulate_polygon(p)
+                    if len(v2d) == 0 or len(f2d) == 0:
+                        continue
+                    v3d = trimesh.transformations.transform_points(
+                        np.column_stack([v2d, np.zeros(len(v2d), dtype=np.float32)]), to_3d
+                    )
+                    all_v.append(v3d)
+                    all_f.append(f2d + v_off)
+                    v_off += len(v3d)
+            except Exception:
+                continue
+
+        if not all_v or not all_f:
+            return None
+
+        cap_verts = np.vstack(all_v).astype(np.float32)
+        cap_faces = np.vstack(all_f).astype(np.int32)
+        v0 = cap_verts[cap_faces[:, 0]]
+        v1 = cap_verts[cap_faces[:, 1]]
+        v2 = cap_verts[cap_faces[:, 2]]
+        res = (v0, v1, v2, cap_verts, cap_faces)
+        _CAP_GEOMETRY_CACHE[cache_key] = res
+        return res
+    except Exception:
+        return None
+
+
 def raycast_scene_geometry(
     ray_origin: np.ndarray,
     ray_dir: np.ndarray,
     model: Optional[Any],
     min_t: float = 1e-3,
-    max_t: float = 1e6
+    max_t: float = 1e6,
+    clip_plane: Optional[Tuple[np.ndarray, float]] = None,
+    cap_triangles: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None,
 ) -> Optional[Tuple[float, np.ndarray, MeshObject]]:
     """
     Raycast against all leaf mesh geometry in a model hierarchy using spatial acceleration.
@@ -564,6 +716,8 @@ def raycast_scene_geometry(
         model: Root MeshObject or ObjectGroup
         min_t: Minimum valid hit distance along ray (avoids near-plane / behind-camera hits)
         max_t: Maximum valid hit distance along ray
+        clip_plane: Optional (normal, offset) clipping plane. Points with n . p > offset are ignored.
+        cap_triangles: Optional (v0, v1, v2) triangles representing cross-section cap surface.
         
     Returns:
         (hit_distance, hit_point_3d, hit_mesh_object) or None if no intersection
@@ -573,7 +727,14 @@ def raycast_scene_geometry(
 
     index = get_or_create_spatial_index(model)
     if index is not None:
-        return index.raycast(ray_origin, ray_dir, min_t=min_t, max_t=max_t)
+        return index.raycast(
+            ray_origin,
+            ray_dir,
+            min_t=min_t,
+            max_t=max_t,
+            clip_plane=clip_plane,
+            cap_triangles=cap_triangles,
+        )
     return None
 
 

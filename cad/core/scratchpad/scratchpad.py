@@ -222,6 +222,31 @@ class SceneScratchpad:
         self._active_scene_ref: Optional[Any] = None
         self._model: Optional[Any] = None
 
+        # Slicing & Capping states
+        self.clip_plane: Optional[Tuple[np.ndarray, float]] = None
+        self.clip_plane_enabled: bool = False
+        self.cap_enabled: bool = True
+        self.cap_triangles: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None
+
+    def set_clip_plane(
+        self,
+        clip_plane: Optional[Tuple[np.ndarray, float]],
+        enabled: bool = True,
+        cap: bool = True,
+        cap_triangles: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None,
+    ) -> None:
+        """Set active clipping plane and capping geometry for scratchpad raycasting."""
+        self.clip_plane = clip_plane
+        self.clip_plane_enabled = bool(enabled and clip_plane is not None)
+        self.cap_enabled = bool(cap)
+        self.cap_triangles = cap_triangles
+
+    def clear_clip_plane(self) -> None:
+        """Clear active clipping plane in scratchpad."""
+        self.clip_plane = None
+        self.clip_plane_enabled = False
+        self.cap_triangles = None
+
     def set_color(self, color: Any) -> Tuple[int, int, int, int]:
         """
         Set active stroke color for new drawings.
@@ -297,12 +322,15 @@ class SceneScratchpad:
         origin_y: float = 0.0,
         model: Optional[Any] = None,
         ref_point: Optional[np.ndarray] = None,
+        clip_plane: Optional[Tuple[np.ndarray, float]] = None,
+        cap_triangles: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None,
     ) -> np.ndarray:
         """
         Cast a ray from screen coordinates to find the corresponding 3D world position.
         
         Drawing behavior:
-          1. Over objects: If any 3D mesh geometry is under the cursor, draws directly on its surface.
+          1. Over objects: If any 3D mesh geometry or cross-section cut cap is under the cursor, draws directly on its surface.
+             Respects live clipping plane (ignoring sliced-off triangles) and snaps to capping plane if enabled.
           2. No geometry under cursor fallback:
              - Draws on a plane parallel to the camera view plane.
              - If this is a subsequent point in a stroke, the plane passes through the last point drawn (ref_point).
@@ -323,7 +351,10 @@ class SceneScratchpad:
             origin_y=origin_y
         )
 
-        # 1. Test intersection with 3D scene geometry (drawing over objects)
+        active_clip = clip_plane if clip_plane is not None else (self.clip_plane if self.clip_plane_enabled else None)
+        active_cap = cap_triangles if cap_triangles is not None else (self.cap_triangles if (self.clip_plane_enabled and self.cap_enabled) else None)
+
+        # 1. Test intersection with 3D scene geometry (drawing over objects or cut caps)
         target_model = model if model is not None else self._model
         if target_model is None and self._active_scene_ref is not None:
             if hasattr(self._active_scene_ref, "get_model"):
@@ -334,7 +365,14 @@ class SceneScratchpad:
 
         if target_model is not None:
             near_clip = float(getattr(camera, "near_clip", 1.0))
-            hit = raycast_scene_geometry(ray_origin, ray_dir, target_model, min_t=near_clip)
+            hit = raycast_scene_geometry(
+                ray_origin,
+                ray_dir,
+                target_model,
+                min_t=near_clip,
+                clip_plane=active_clip,
+                cap_triangles=active_cap,
+            )
             if hit is not None:
                 hit_dist, hit_pt, _ = hit
                 # Offset slightly towards camera along the ray (0.05 mm) to avoid Z-fighting/clipping
@@ -366,7 +404,9 @@ class SceneScratchpad:
         view_height: float,
         origin_x: float = 0.0,
         origin_y: float = 0.0,
-        model: Optional[Any] = None
+        model: Optional[Any] = None,
+        clip_plane: Optional[Tuple[np.ndarray, float]] = None,
+        cap_triangles: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None,
     ) -> None:
         """Begin a new drawing stroke at the given screen position."""
         if not self.is_enabled:
@@ -385,7 +425,9 @@ class SceneScratchpad:
             origin_x=origin_x,
             origin_y=origin_y,
             model=model,
-            ref_point=None  # Explicitly None so first point uses camera anchor
+            ref_point=None,  # Explicitly None so first point uses camera anchor
+            clip_plane=clip_plane,
+            cap_triangles=cap_triangles,
         )
 
         stroke = DrawStroke(
@@ -407,7 +449,9 @@ class SceneScratchpad:
         view_height: float,
         origin_x: float = 0.0,
         origin_y: float = 0.0,
-        model: Optional[Any] = None
+        model: Optional[Any] = None,
+        clip_plane: Optional[Tuple[np.ndarray, float]] = None,
+        cap_triangles: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None,
     ) -> bool:
         """Add points to the active stroke as the mouse moves. Returns True if a point was added."""
         if not self.is_drawing or self.active_stroke is None:
@@ -434,7 +478,9 @@ class SceneScratchpad:
             origin_x=origin_x,
             origin_y=origin_y,
             model=model,
-            ref_point=last_pt
+            ref_point=last_pt,
+            clip_plane=clip_plane,
+            cap_triangles=cap_triangles,
         )
 
         self.active_stroke.add_point(screen_pos, pt_3d)

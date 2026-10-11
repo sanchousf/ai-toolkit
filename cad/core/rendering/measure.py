@@ -90,6 +90,13 @@ class MeasurementTool:
         self.color_bbox_dim = (80, 220, 255, 240)     # Cyan
         self.badge_bg = (18, 22, 28, 230)
 
+        # Slicing & Capping states
+        self.clip_plane: Optional[Tuple[np.ndarray, float]] = None
+        self.clip_plane_enabled: bool = False
+        self.cap_enabled: bool = True
+        self.cap_triangles: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None
+        self.cap_vertices: Optional[np.ndarray] = None
+
     @property
     def show_bounding_box_dims(self) -> bool:
         return self.show_bounding_dimensions
@@ -97,6 +104,28 @@ class MeasurementTool:
     @show_bounding_box_dims.setter
     def show_bounding_box_dims(self, value: bool) -> None:
         self.show_bounding_dimensions = bool(value)
+
+    def set_clip_plane(
+        self,
+        clip_plane: Optional[Tuple[np.ndarray, float]],
+        enabled: bool = True,
+        cap: bool = True,
+        cap_triangles: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None,
+        cap_vertices: Optional[np.ndarray] = None,
+    ) -> None:
+        """Set active clipping plane and capping geometry for measurement raycasting."""
+        self.clip_plane = clip_plane
+        self.clip_plane_enabled = bool(enabled and clip_plane is not None)
+        self.cap_enabled = bool(cap)
+        self.cap_triangles = cap_triangles
+        self.cap_vertices = cap_vertices
+
+    def clear_clip_plane(self) -> None:
+        """Clear active clipping plane in measurement tool."""
+        self.clip_plane = None
+        self.clip_plane_enabled = False
+        self.cap_triangles = None
+        self.cap_vertices = None
 
     def add_measurement(self, p1: np.ndarray, p2: np.ndarray) -> Measurement:
         """Programmatically add a point-to-point measurement."""
@@ -114,23 +143,56 @@ class MeasurementTool:
         pixel_threshold: float = 16.0,
         origin_x: float = 0.0,
         origin_y: float = 0.0,
+        clip_plane: Optional[Tuple[np.ndarray, float]] = None,
+        cap_vertices: Optional[np.ndarray] = None,
     ) -> Tuple[Optional[np.ndarray], bool]:
         """
         Find closest vertex in model within pixel_threshold of screen_pos.
+        Respects live slicing plane (ignores culled vertices) and includes cross-section cap vertices.
         Returns (snapped_3d_point, True) if within threshold, or (None, False).
         """
+        active_clip = clip_plane if clip_plane is not None else (self.clip_plane if self.clip_plane_enabled else None)
+        active_cap_verts = cap_vertices if cap_vertices is not None else self.cap_vertices
+
+        best_pt = None
+        min_dist_px = pixel_threshold
+
+        # 1. Check cap vertices first (on the cut perimeter)
+        if active_cap_verts is not None and len(active_cap_verts) > 0:
+            sc_cap, _, valid_cap = camera.project_points(active_cap_verts, view_width, view_height, origin_x, origin_y)
+            if np.any(valid_cap):
+                v_idx = np.where(valid_cap)[0]
+                dists_c = np.linalg.norm(sc_cap[v_idx] - np.array(screen_pos), axis=1)
+                min_c_idx = int(np.argmin(dists_c))
+                if dists_c[min_c_idx] <= min_dist_px:
+                    min_dist_px = dists_c[min_c_idx]
+                    best_pt = active_cap_verts[v_idx[min_c_idx]].copy()
+
         if model is None:
-            return None, False
+            return (best_pt, True) if best_pt is not None else (None, False)
 
         from .preview import collect_leaf_mesh_objects
         leaf_objects = collect_leaf_mesh_objects(model)
-        best_pt = None
-        min_dist_px = pixel_threshold
+
+        if active_clip is not None:
+            n_vec = np.asarray(active_clip[0], dtype=np.float32)
+            d_val = float(active_clip[1])
+        else:
+            n_vec = None
+            d_val = 0.0
 
         for child, M, _ in leaf_objects:
             verts = child.get_vertices(M)
             if len(verts) == 0:
                 continue
+
+            # If slicing is active, filter out sliced-off vertices
+            if n_vec is not None:
+                vis_v = np.dot(verts, n_vec) <= (d_val + 1e-4)
+                if not np.any(vis_v):
+                    continue
+                verts = verts[vis_v]
+
             sc_verts, _, valid = camera.project_points(verts, view_width, view_height, origin_x, origin_y)
             if np.any(valid):
                 valid_idx = np.where(valid)[0]
@@ -173,9 +235,12 @@ class MeasurementTool:
         model: Optional[MeshObject] = None,
         origin_x: float = 0.0,
         origin_y: float = 0.0,
+        clip_plane: Optional[Tuple[np.ndarray, float]] = None,
+        cap_triangles: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None,
+        cap_vertices: Optional[np.ndarray] = None,
     ) -> bool:
         """
-        Handle a click in measurement mode. Snaps to closest mesh surface or vertex.
+        Handle a click in measurement mode. Snaps to closest mesh surface, cut cap, or vertex.
         Returns True if a measurement point was set or completed.
         """
         if not self.active or model is None:
@@ -185,26 +250,38 @@ class MeasurementTool:
             screen_pos[0], screen_pos[1], view_width, view_height, origin_x, origin_y
         )
 
-        hit = raycast_scene_geometry(ray_orig, ray_dir, model)
+        active_clip = clip_plane if clip_plane is not None else (self.clip_plane if self.clip_plane_enabled else None)
+        active_cap = cap_triangles if cap_triangles is not None else (self.cap_triangles if (self.clip_plane_enabled and self.cap_enabled) else None)
+        active_cap_verts = cap_vertices if cap_vertices is not None else self.cap_vertices
+
+        hit = raycast_scene_geometry(
+            ray_orig,
+            ray_dir,
+            model,
+            clip_plane=active_clip,
+            cap_triangles=active_cap,
+        )
         if hit is None:
             return False
 
         hit_dist, hit_point, hit_obj = hit
 
-        # Optional: Snap to nearest vertex on the hit mesh if within screen pixel threshold
-        if self.snap_to_vertices and hit_obj is not None:
-            verts = hit_obj.get_vertices()
-            if len(verts) > 0:
-                sc_verts, _, valid = camera.project_points(
-                    verts, view_width, view_height, origin_x, origin_y
-                )
-                if np.any(valid):
-                    valid_idx = np.where(valid)[0]
-                    sc_valid = sc_verts[valid_idx]
-                    dists_px = np.linalg.norm(sc_valid - np.array(screen_pos), axis=1)
-                    min_idx = int(np.argmin(dists_px))
-                    if dists_px[min_idx] <= self.vertex_snap_threshold_px:
-                        hit_point = verts[valid_idx[min_idx]].copy()
+        # Optional: Snap to nearest vertex on the hit mesh or cap boundary if within screen pixel threshold
+        if self.snap_to_vertices:
+            snapped_pt, was_snapped = self.snap_to_vertex(
+                screen_pos,
+                camera,
+                view_width,
+                view_height,
+                model=model,
+                pixel_threshold=self.vertex_snap_threshold_px,
+                origin_x=origin_x,
+                origin_y=origin_y,
+                clip_plane=active_clip,
+                cap_vertices=active_cap_verts,
+            )
+            if was_snapped and snapped_pt is not None:
+                hit_point = snapped_pt
 
         if self.pending_point is None:
             self.pending_point = hit_point.copy()

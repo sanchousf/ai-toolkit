@@ -570,42 +570,15 @@ class OpenGLOffscreenRenderer:
 
             # 1. Filled cross-section cap faces (if cap enabled)
             if getattr(self, "cap_enabled", True):
-                all_v = []
-                all_f = []
-                v_off = 0
-                for sub_tm in leaf_meshes:
-                    try:
-                        section = sub_tm.section(plane_normal=n_vec, plane_origin=origin)
-                        if section is None:
-                            continue
-                        res = section.to_2D()
-                        slice_2d = res[0] if isinstance(res, tuple) else res
-                        to_3d = res[1] if isinstance(res, tuple) and len(res) > 1 else None
-                        if to_3d is not None:
-                            try:
-                                from ..analysis.topology import resolve_planar_solid_polygons
-                            except (ImportError, ValueError):
-                                from core.analysis.topology import resolve_planar_solid_polygons
+                try:
+                    from ..spatial.raycast import compute_section_cap_geometry
+                except (ImportError, ValueError):
+                    from core.spatial.raycast import compute_section_cap_geometry
 
-                            raw_closed = list(getattr(slice_2d, "polygons_closed", []))
-                            solid_polys = resolve_planar_solid_polygons(raw_closed)
-                            for p in solid_polys:
-                                v2d, f2d = trimesh.creation.triangulate_polygon(p)
-                                if len(v2d) == 0 or len(f2d) == 0:
-                                    continue
-                                v3d = trimesh.transformations.transform_points(
-                                    np.column_stack([v2d, np.zeros(len(v2d), dtype=np.float32)]), to_3d
-                                )
-                                all_v.append(v3d)
-                                all_f.append(f2d + v_off)
-                                v_off += len(v3d)
-                    except Exception:
-                        continue
-
-                if all_v and all_f:
+                cap_data = compute_section_cap_geometry(model, self.clip_plane, selected_object=selected_object)
+                if cap_data is not None:
+                    _, _, _, cap_verts, cap_faces = cap_data
                     try:
-                        cap_verts = np.vstack(all_v).astype(np.float32)
-                        cap_faces = np.vstack(all_f).astype(np.int32)
                         cap_unrolled = cap_verts[cap_faces].reshape(-1, 3).astype(np.float32)
 
                         glDisable(GL_CULL_FACE)

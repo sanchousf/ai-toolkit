@@ -448,3 +448,134 @@ def test_pick_at_screen_object_selection():
     assert renderer.selected_object is not None
     assert renderer.selected_object_name is not None
     assert len(renderer.selected_object_name) > 0
+
+
+def test_raycast_scene_geometry_with_clipping_and_capping():
+    """Verify raycasting ignores culled mesh triangles, hits cap geometry, and penetrates interior when uncapped."""
+    from core.spatial.raycast import raycast_scene_geometry, compute_section_cap_geometry
+
+    box = BoxModel(20.0, 20.0, 20.0)
+    box.position = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+    group = ObjectGroup("Root")
+    group.add(box)
+
+    ray_orig = np.array([10.0, 10.0, 50.0], dtype=np.float32)
+    ray_dir = np.array([0.0, 0.0, -1.0], dtype=np.float32)
+
+    # 1. Unclipped: ray hits top face at Z = 20.0
+    hit = raycast_scene_geometry(ray_orig, ray_dir, group)
+    assert hit is not None
+    dist, hit_pt, obj = hit
+    assert math.isclose(hit_pt[2], 20.0, abs_tol=1e-3)
+
+    # 2. Clipped at Z = 10.0 (normal = (0, 0, 1), d = 10.0). Points with Z > 10.0 are culled.
+    clip_plane = (np.array([0.0, 0.0, 1.0], dtype=np.float32), 10.0)
+
+    # Without cap: ray penetrates past culled top face and hits bottom face inside at Z = 0.0
+    hit_uncapped = raycast_scene_geometry(ray_orig, ray_dir, group, clip_plane=clip_plane, cap_triangles=None)
+    assert hit_uncapped is not None
+    dist, hit_pt, obj = hit_uncapped
+    assert math.isclose(hit_pt[2], 0.0, abs_tol=1e-3)
+
+    # 3. With cap geometry: ray hits the cut plane capping at Z = 10.0
+    cap_res = compute_section_cap_geometry(group, clip_plane=clip_plane)
+    assert cap_res is not None
+    v0, v1, v2, cap_verts, cap_faces = cap_res
+    cap_tris = (v0, v1, v2)
+    assert len(v0) > 0
+    hit_capped = raycast_scene_geometry(ray_orig, ray_dir, group, clip_plane=clip_plane, cap_triangles=cap_tris)
+    assert hit_capped is not None
+    dist, hit_pt, obj = hit_capped
+    assert math.isclose(hit_pt[2], 10.0, abs_tol=1e-3)
+
+
+def test_measurement_tool_live_slicing():
+    """Verify MeasurementTool vertex snapping respects clip plane and snaps to cap geometry."""
+    box = BoxModel(20.0, 20.0, 20.0)
+    box.position = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+    cam = FlyingCamera(
+        eye=np.array([10.0, -100.0, 10.0], dtype=np.float32),
+        target=np.array([10.0, 10.0, 10.0], dtype=np.float32),
+    )
+
+    tool = MeasurementTool()
+    clip_plane = (np.array([0.0, 0.0, 1.0], dtype=np.float32), 10.0)
+    cap_triangles = np.array([
+        [[0.0, 0.0, 10.0], [20.0, 0.0, 10.0], [10.0, 20.0, 10.0]]
+    ], dtype=np.float32)
+    cap_vertices = np.array([[10.0, 10.0, 10.0]], dtype=np.float32)
+
+    tool.set_clip_plane(
+        clip_plane=clip_plane,
+        enabled=True,
+        cap=True,
+        cap_triangles=cap_triangles,
+        cap_vertices=cap_vertices,
+    )
+
+    # Vertices with Z > 10.0 are clipped and must not be snapped
+    verts = box.get_vertices()
+    top_verts = [v for v in verts if v[2] > 10.0]
+    for tv in top_verts:
+        s_pts, _, _ = cam.project_points(tv[np.newaxis, :], 800, 600)
+        sx, sy = float(s_pts[0, 0]), float(s_pts[0, 1])
+        snapped, is_v = tool.snap_to_vertex((sx, sy), cam, 800, 600, box, pixel_threshold=5.0)
+        if snapped is not None:
+            assert snapped[2] <= 10.0 + 1e-4
+
+    # Cap perimeter vertex (10, 10, 10) should snap successfully
+    s_cap, _, _ = cam.project_points(cap_vertices, 800, 600)
+    sx_c, sy_c = float(s_cap[0, 0]), float(s_cap[0, 1])
+    snapped_cap, is_cap_v = tool.snap_to_vertex((sx_c, sy_c), cam, 800, 600, box, pixel_threshold=15.0)
+    assert is_cap_v is True
+    assert snapped_cap is not None
+    np.testing.assert_allclose(snapped_cap, [10.0, 10.0, 10.0], atol=1e-3)
+
+
+def test_scratchpad_live_slicing():
+    """Verify SceneScratchpad drawing raycasts to cap geometry or penetrates interior cavity when uncapped."""
+    from core.spatial.raycast import compute_section_cap_geometry
+
+    scratchpad = SceneScratchpad()
+    box = BoxModel(20.0, 20.0, 20.0)
+    box.position = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+    group = ObjectGroup("Root")
+    group.add(box)
+
+    cam = FlyingCamera(
+        eye=np.array([0.0, -10.0, 40.0], dtype=np.float32),
+        target=np.array([0.0, 0.0, 10.0], dtype=np.float32),
+    )
+
+    clip_plane = (np.array([0.0, 0.0, 1.0], dtype=np.float32), 10.0)
+    cap_res = compute_section_cap_geometry(group, clip_plane=clip_plane)
+    assert cap_res is not None
+    v0, v1, v2, cap_verts, cap_faces = cap_res
+    cap_tris = (v0, v1, v2)
+
+    # 1. With capping: drawing hits the cap surface at Z = 10.0 (with slight anti-z-fighting offset towards camera)
+    scratchpad.set_clip_plane(clip_plane, enabled=True, cap=True, cap_triangles=cap_tris)
+    hit_pt = scratchpad.raycast_screen_to_scene(
+        camera=cam,
+        screen_x=400.0,
+        screen_y=300.0,
+        view_width=800.0,
+        view_height=600.0,
+        model=group,
+    )
+    assert hit_pt is not None
+    assert math.isclose(hit_pt[2], 10.0, abs_tol=0.1)
+
+    # 2. Without capping: drawing penetrates inside the sliced volume and hits bottom face at Z = 0.0
+    scratchpad.set_clip_plane(clip_plane, enabled=True, cap=False, cap_triangles=None)
+    hit_pt_inside = scratchpad.raycast_screen_to_scene(
+        camera=cam,
+        screen_x=400.0,
+        screen_y=300.0,
+        view_width=800.0,
+        view_height=600.0,
+        model=group,
+    )
+    assert hit_pt_inside is not None
+    assert math.isclose(hit_pt_inside[2], 0.0, abs_tol=0.1)
+

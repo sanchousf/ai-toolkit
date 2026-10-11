@@ -2095,6 +2095,8 @@ class InMemScene(CadScene):
         self.status_message = f"Tool Mode: {user_data.capitalize()}"
         if dpg.does_item_exist("text_status"):
             dpg.set_value("text_status", self.status_message)
+        if user_data == "measure" and dpg.does_item_exist("header_measurements"):
+            dpg.set_value("header_measurements", True)
 
     def _on_clear_measurements_clicked(self) -> None:
         """Clear all caliper measurements."""
@@ -2104,6 +2106,20 @@ class InMemScene(CadScene):
             self.status_message = "Cleared all measurements."
             if dpg.does_item_exist("text_status"):
                 dpg.set_value("text_status", self.status_message)
+
+    def _on_key_escape_pressed(self) -> None:
+        """Handler for Escape / Delete key to cancel pending measurement or clear all."""
+        if self._is_text_input_or_modifier():
+            return
+        if hasattr(self.renderer, "measure_tool") and self.renderer.measure_tool.active:
+            if self.renderer.measure_tool.pending_point is not None:
+                self.renderer.measure_tool.pending_point = None
+                self.renderer.mark_dirty(False)
+                self.status_message = "Cancelled pending measurement point."
+                if dpg.does_item_exist("text_status"):
+                    dpg.set_value("text_status", self.status_message)
+            elif self.renderer.measure_tool.measurements:
+                self._on_clear_measurements_clicked()
 
     def _on_key_z_pressed(self) -> None:
         """Handler for Ctrl+Z shortcut to undo scratchpad stroke."""
@@ -2176,6 +2192,8 @@ class InMemScene(CadScene):
         self.status_message = "Tool Mode: Caliper Measure (M)"
         if dpg.does_item_exist("text_status"):
             dpg.set_value("text_status", self.status_message)
+        if dpg.does_item_exist("header_measurements"):
+            dpg.set_value("header_measurements", True)
 
     def _on_key_g_pressed(self) -> None:
         if self._is_text_input_or_modifier():
@@ -3548,6 +3566,9 @@ class InMemScene(CadScene):
             dpg.add_mouse_wheel_handler(callback=lambda s, a: self.renderer.on_mouse_wheel(a))
             dpg.add_key_press_handler(key=dpg.mvKey_F5, callback=lambda: self.reload_active_scene(force_file_reload=True, reset_camera=False))
             dpg.add_key_press_handler(key=dpg.mvKey_Z, callback=self._on_key_z_pressed)
+            dpg.add_key_press_handler(key=dpg.mvKey_Escape, callback=self._on_key_escape_pressed)
+            dpg.add_key_press_handler(key=dpg.mvKey_Delete, callback=self._on_key_escape_pressed)
+            dpg.add_key_press_handler(key=dpg.mvKey_Back, callback=self._on_key_escape_pressed)
             dpg.add_key_press_handler(key=dpg.mvKey_W, callback=self._on_key_w_pressed)
             dpg.add_key_press_handler(key=dpg.mvKey_E, callback=self._on_key_e_pressed)
             dpg.add_key_press_handler(key=dpg.mvKey_R, callback=self._on_key_r_pressed)
