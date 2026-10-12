@@ -749,25 +749,22 @@ class PreviewRenderer:
     def set_orbit_selected_object(self, enabled: bool) -> None:
         """Enable or disable orbiting around the center of the selected object in Turntable Orbit mode."""
         self.orbit_selected_object = bool(enabled)
-        if self.orbit_selected_object:
-            self.sync_camera_target_to_selection()
+        self.sync_camera_target_to_selection()
         self.mark_dirty(reload_geometry=False)
 
     def sync_camera_target_to_selection(self) -> bool:
         """
-        If orbit_selected_object is enabled and an object is currently selected
-        (and not in free-flight look mode), set camera.target to the selected object's center.
+        Update camera.orbit_pivot to the selected object's center when orbit_selected_object
+        is enabled, without centering the camera view on the selected object.
         """
-        if not getattr(self, "orbit_selected_object", True):
-            return False
-        if getattr(self, "fly_mode", False):
+        if not getattr(self, "orbit_selected_object", True) or self.selected_object is None:
+            self.camera.orbit_pivot = None
             return False
         center = self.get_selected_object_center()
         if center is not None:
-            self.camera.target = center.copy()
-            self.camera.recompute_angles_from_eye_target()
-            self.mark_dirty(reload_geometry=False)
+            self.camera.orbit_pivot = center.copy()
             return True
+        self.camera.orbit_pivot = None
         return False
 
     def select_object(
@@ -786,7 +783,7 @@ class PreviewRenderer:
 
         if obj is not None and "size" not in self.selected_object_info:
             self.update_selected_object_info(rebuild_props=False)
-        elif obj is not None:
+        else:
             self.sync_camera_target_to_selection()
 
         if self.on_object_selected is not None:
@@ -797,6 +794,7 @@ class PreviewRenderer:
 
     def deselect(self) -> None:
         """Clear active object selection."""
+        self.camera.orbit_pivot = None
         if self.selected_object is not None:
             self.selected_object = None
             self.selected_object_name = ""
@@ -1588,11 +1586,7 @@ class PreviewRenderer:
                         if self.drag_button == 0 or (left_down and not (right_down or middle_down)):
                             if self.fly_mode:
                                 self.fly_mode = False
-                            if getattr(self, "orbit_selected_object", True) and self.selected_object is not None:
-                                center = self.get_selected_object_center()
-                                if center is not None and not np.allclose(self.camera.target, center, atol=1e-4):
-                                    self.camera.target = center.copy()
-                                    self.camera.recompute_angles_from_eye_target()
+                            self.sync_camera_target_to_selection()
                             mult_x = -1.0 if self.invert_x else 1.0
                             mult_y = 1.0 if self.invert_y else -1.0
                             self.camera.orbit(dx * mult_x, dy * mult_y)

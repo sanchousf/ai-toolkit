@@ -77,6 +77,7 @@ class FlyingCamera:
 
         self.recompute_angles_from_eye_target()
 
+        self.orbit_pivot: Optional[np.ndarray] = None
         self.speed_coef: float = speed_coef
         self.pan_speed_coef: Optional[float] = pan_speed_coef
 
@@ -126,23 +127,29 @@ class FlyingCamera:
 
     @property
     def anchor(self) -> np.ndarray:
-        """Anchor point / camera rotation point (alias for target)."""
-        return self.target
+        """Anchor point / camera rotation point (orbit_pivot if set, otherwise target)."""
+        return self.orbit_pivot if self.orbit_pivot is not None else self.target
 
     @anchor.setter
     def anchor(self, val: Any) -> None:
-        self.target = np.array(val, dtype=np.float32)
-        self.recompute_angles_from_eye_target()
+        if val is None:
+            self.orbit_pivot = None
+        else:
+            arr = np.array(val, dtype=np.float32)
+            if self.orbit_pivot is not None:
+                self.orbit_pivot = arr
+            else:
+                self.target = arr
+                self.recompute_angles_from_eye_target()
 
     @property
     def anchor_pos(self) -> np.ndarray:
         """Camera anchor / rotation point in world space."""
-        return self.target
+        return self.anchor
 
     @anchor_pos.setter
     def anchor_pos(self, val: Any) -> None:
-        self.target = np.array(val, dtype=np.float32)
-        self.recompute_angles_from_eye_target()
+        self.anchor = val
 
     @property
     def camera_pos(self) -> np.ndarray:
@@ -156,10 +163,10 @@ class FlyingCamera:
 
     def distance_to_anchor(self) -> float:
         """
-        Euclidean distance between camera position (eye) and anchor position (target):
+        Euclidean distance between camera position (eye) and anchor position (orbit_pivot or target):
         distance(camera_pos, anchor_pos_)
         """
-        diff = self.eye - self.target
+        diff = self.eye - self.anchor
         dist = float(np.linalg.norm(diff))
         return max(1e-4, dist)
 
@@ -213,20 +220,60 @@ class FlyingCamera:
             return u / norm
         return self.world_up
 
-    def orbit(self, delta_x: float, delta_y: float) -> None:
+    def orbit(
+        self,
+        delta_x: float,
+        delta_y: float,
+        pivot: Optional[np.ndarray] = None
+    ) -> None:
         """
-        Orbit camera around target.
+        Orbit camera around pivot (or orbit_pivot if set, otherwise target)
+        without forcing the camera to center its view on the pivot.
         
         Args:
             delta_x: Mouse delta X in pixels.
             delta_y: Mouse delta Y in pixels.
+            pivot: Optional 3D world pivot point to rotate around.
         """
+        old_yaw = self.yaw
+        old_pitch = self.pitch
+
         self.yaw += delta_x * self.rotation_sensitivity
         self.pitch += delta_y * self.rotation_sensitivity
         # Clamp pitch to avoid gimbal flip
         max_pitch = math.radians(89.0)
         self.pitch = max(-max_pitch, min(max_pitch, self.pitch))
-        self.update_eye_from_orbit()
+
+        active_pivot = pivot if pivot is not None else self.orbit_pivot
+        if active_pivot is None:
+            self.update_eye_from_orbit()
+            return
+
+        d_yaw = self.yaw - old_yaw
+        d_pitch = self.pitch - old_pitch
+        P = np.asarray(active_pivot, dtype=np.float32)
+        r = (self.eye - P).astype(np.float32)
+
+        # 1. Rotate around world Z-axis passing through P by d_yaw
+        if abs(d_yaw) > 1e-12:
+            cy = math.cos(d_yaw)
+            sy = math.sin(d_yaw)
+            rx = r[0] * cy - r[1] * sy
+            ry = r[0] * sy + r[1] * cy
+            r = np.array([rx, ry, r[2]], dtype=np.float32)
+
+        # 2. Rotate around camera's horizontal right axis passing through P by -d_pitch
+        if abs(d_pitch) > 1e-12:
+            u = np.array([math.cos(self.yaw), math.sin(self.yaw), 0.0], dtype=np.float32)
+            alpha = -d_pitch
+            ca = math.cos(alpha)
+            sa = math.sin(alpha)
+            u_dot_r = float(np.dot(u, r))
+            u_cross_r = np.cross(u, r)
+            r = r * ca + u_cross_r * sa + u * (u_dot_r * (1.0 - ca))
+
+        self.eye = (P + r).astype(np.float32)
+        self.update_target_from_look()
 
     def look(self, delta_x: float, delta_y: float) -> None:
         """
@@ -254,7 +301,7 @@ class FlyingCamera:
         Pan target and eye in the camera's view plane (middle mouse drag).
         
         Movement speed depends on the distance between camera position (eye)
-        and anchor position (target): distance(camera_pos, anchor_pos_) * speed_coef.
+        and anchor position (orbit_pivot or target): distance(camera_pos, anchor_pos_) * speed_coef.
         
         Args:
             delta_x: Mouse delta X in pixels.
@@ -263,7 +310,8 @@ class FlyingCamera:
             speed_coef: Optional speed coefficient multiplier overriding effective pan_speed_coef.
         """
         dist = self.distance_to_anchor()
-        self.distance = dist
+        if self.orbit_pivot is None:
+            self.distance = dist
 
         coef = speed_coef if speed_coef is not None else self.effective_pan_speed_coef
         factor = (2.0 * dist * math.tan(math.radians(self.fov_degrees) / 2.0) * coef) / max(100.0, viewport_height)
@@ -293,7 +341,7 @@ class FlyingCamera:
         Move camera in 3D flight coordinates (WASD navigation).
         
         Movement speed depends on the distance between camera position (eye)
-        and anchor position (target): distance(camera_pos, anchor_pos_) * speed_coef.
+        and anchor position (orbit_pivot or target): distance(camera_pos, anchor_pos_) * speed_coef.
         
         Args:
             forward: +1 for W, -1 for S.
@@ -304,7 +352,8 @@ class FlyingCamera:
         """
         coef = self.speed_coef if speed_coef is None else speed_coef
         dist = self.distance_to_anchor()
-        self.distance = dist
+        if self.orbit_pivot is None:
+            self.distance = dist
 
         move_dist = (dist * coef) * dt
         delta = (self.forward * forward + self.right * right + self.up * up) * move_dist

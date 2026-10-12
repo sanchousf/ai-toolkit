@@ -1310,13 +1310,15 @@ def test_camera_anchor_properties_and_accessors():
 
 
 def test_orbit_selected_object_center():
-    """Verify turntable orbit centers camera target on the selected object when orbit_selected_object is enabled."""
+    """Verify turntable orbit rotates around the selected object center without centering the camera view on it."""
     from core.rendering.camera import FlyingCamera
     from core.rendering.preview import PreviewRenderer
     from core.primitives import BoxModel
     from unittest.mock import patch
 
-    cam = FlyingCamera(eye=np.array([0.0, -150.0, 50.0]), target=np.array([0.0, 0.0, 0.0]))
+    initial_eye = np.array([0.0, -150.0, 50.0], dtype=np.float32)
+    initial_target = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+    cam = FlyingCamera(eye=initial_eye.copy(), target=initial_target.copy())
     renderer = PreviewRenderer(width=800, height=600, camera=cam, use_opengl=False)
     renderer.gizmo.enabled = False
 
@@ -1328,15 +1330,20 @@ def test_orbit_selected_object_center():
     box.position = np.array([40.0, 60.0, 10.0], dtype=np.float32)
     renderer._current_model = box
 
-    # 2. Selecting the object automatically sets camera.target to the object's center (40, 60, 20)
+    # 2. Selecting the object sets camera.orbit_pivot (anchor) to the object's center WITHOUT centering camera.target
     renderer.select_by_object(box)
     expected_center = np.array([40.0, 60.0, 20.0], dtype=np.float32)
     assert np.allclose(renderer.get_selected_object_center(), expected_center, atol=1e-3)
-    assert np.allclose(renderer.camera.target, expected_center, atol=1e-3)
+    assert np.allclose(renderer.camera.orbit_pivot, expected_center, atol=1e-3)
+    assert np.allclose(renderer.camera.anchor, expected_center, atol=1e-3)
+    # Camera target and eye must NOT jump or re-center on selection!
+    assert np.allclose(renderer.camera.target, initial_target, atol=1e-3)
+    assert np.allclose(renderer.camera.eye, initial_eye, atol=1e-3)
 
-    # 3. If camera target was shifted away (e.g. via pan or look), turntable left-drag snaps target back to object center
-    renderer.camera.target = np.array([-50.0, -50.0, 0.0], dtype=np.float32)
-    renderer.camera.recompute_angles_from_eye_target()
+    # 3. Look around with Right-Drag (look mode), then Orbit with Left-Drag (turntable mode)
+    renderer.camera.look(delta_x=40.0, delta_y=-20.0)
+    look_forward_after_right_drag = renderer.camera.forward.copy()
+    dist_to_pivot_before_orbit = float(np.linalg.norm(renderer.camera.eye - expected_center))
 
     with patch("dearpygui.dearpygui.does_item_exist", return_value=True), \
          patch("dearpygui.dearpygui.get_item_pos", return_value=(0.0, 0.0)), \
@@ -1348,37 +1355,38 @@ def test_orbit_selected_object_center():
              patch("dearpygui.dearpygui.is_mouse_button_down", side_effect=lambda btn: btn == 0):
             renderer.handle_mouse_input()
 
-        # Continue left drag (Turntable Orbit)
+        # Continue left drag (Turntable Orbit around expected_center)
         with patch("dearpygui.dearpygui.get_mouse_pos", return_value=(430.0, 315.0)), \
              patch("dearpygui.dearpygui.is_mouse_button_down", side_effect=lambda btn: btn == 0):
             renderer.handle_mouse_input()
 
-        # Target must be back at the selected object's center, and distance preserved around that center
-        assert np.allclose(renderer.camera.target, expected_center, atol=1e-3)
+        # Distance from camera.eye to the selected object's center is preserved during orbit!
+        dist_to_pivot_after_orbit = float(np.linalg.norm(renderer.camera.eye - expected_center))
+        assert pytest.approx(dist_to_pivot_after_orbit, abs=1e-2) == dist_to_pivot_before_orbit
+        # And camera.target is NOT snapped to expected_center
+        assert not np.allclose(renderer.camera.target, expected_center, atol=1e-2)
 
         # Release mouse
         with patch("dearpygui.dearpygui.get_mouse_pos", return_value=(430.0, 315.0)), \
              patch("dearpygui.dearpygui.is_mouse_button_down", return_value=False):
             renderer.handle_mouse_input()
 
-    # 4. Moving the selected object updates the orbit target
+    # 4. Moving the selected object updates the orbit_pivot without snapping camera.target
+    target_before_move = renderer.camera.target.copy()
     box.position = np.array([-30.0, 20.0, 0.0], dtype=np.float32)
     renderer.update_selected_object_info(rebuild_props=False)
     new_expected_center = np.array([-30.0, 20.0, 10.0], dtype=np.float32)
-    assert np.allclose(renderer.camera.target, new_expected_center, atol=1e-3)
+    assert np.allclose(renderer.camera.orbit_pivot, new_expected_center, atol=1e-3)
+    assert np.allclose(renderer.camera.target, target_before_move, atol=1e-3)
 
-    # 5. Disabling orbit_selected_object stops snapping target to selection
+    # 5. Disabling orbit_selected_object clears orbit_pivot so anchor falls back to camera.target
     renderer.set_orbit_selected_object(False)
     assert renderer.orbit_selected_object is False
-    custom_target = np.array([0.0, 0.0, 0.0], dtype=np.float32)
-    renderer.camera.target = custom_target.copy()
-    renderer.camera.recompute_angles_from_eye_target()
+    assert renderer.camera.orbit_pivot is None
+    assert np.allclose(renderer.camera.anchor, renderer.camera.target, atol=1e-3)
 
-    box.position = np.array([100.0, 100.0, 100.0], dtype=np.float32)
-    renderer.update_selected_object_info(rebuild_props=False)
-    assert np.allclose(renderer.camera.target, custom_target, atol=1e-3)
-
-    # 6. Re-enabling orbit_selected_object immediately snaps target to current selection's center
+    # 6. Re-enabling orbit_selected_object restores orbit_pivot to current selection's center
     renderer.set_orbit_selected_object(True)
     assert renderer.orbit_selected_object is True
-    assert np.allclose(renderer.camera.target, [100.0, 100.0, 110.0], atol=1e-3)
+    assert np.allclose(renderer.camera.orbit_pivot, new_expected_center, atol=1e-3)
+
