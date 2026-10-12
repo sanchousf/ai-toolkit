@@ -280,7 +280,11 @@ def test_printer_bed_spec():
     assert PrinterBedSpec.from_name_or_dimensions("k1").name == "Creality K1"
     assert PrinterBedSpec.from_name_or_dimensions("k1c").name == "Creality K1C"
     assert PrinterBedSpec.from_name_or_dimensions("k1 max").name == "Creality K1 Max"
+    assert PrinterBedSpec.from_name_or_dimensions("k2").dimensions == (260.0, 260.0, 260.0)
+    assert PrinterBedSpec.from_name_or_dimensions("k2 pro").dimensions == (300.0, 300.0, 300.0)
     assert PrinterBedSpec.from_name_or_dimensions("k2_plus").dimensions == (350.0, 350.0, 350.0)
+    assert PrinterBedSpec.from_name_or_dimensions("k3").dimensions == (260.0, 260.0, 260.0)
+    assert PrinterBedSpec.from_name_or_dimensions("sparkx_i7").dimensions == (260.0, 260.0, 255.0)
     assert PrinterBedSpec.from_name_or_dimensions("ender3_v3_plus").dimensions == (300.0, 300.0, 330.0)
     assert PrinterBedSpec.from_name_or_dimensions("prusa mini").name == "Prusa Mini"
 

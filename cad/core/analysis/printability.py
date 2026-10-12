@@ -96,13 +96,17 @@ class PrinterBedSpec:
 
 # Standard Printer Presets
 PRINTER_PRESETS = {
-    # Creality K-Series & Flagships
+    # Creality K-Series, Multicolor & Flagships
     "k1": PrinterBedSpec("Creality K1", 220.0, 220.0, 250.0),
     "k1c": PrinterBedSpec("Creality K1C", 220.0, 220.0, 250.0),
     "k1_se": PrinterBedSpec("Creality K1 SE", 220.0, 220.0, 250.0),
     "k1_max": PrinterBedSpec("Creality K1 Max", 300.0, 300.0, 300.0),
+    "k2": PrinterBedSpec("Creality K2", 260.0, 260.0, 260.0),
+    "k2_pro": PrinterBedSpec("Creality K2 Pro", 300.0, 300.0, 300.0),
     "k2_plus": PrinterBedSpec("Creality K2 Plus", 350.0, 350.0, 350.0),
+    "k3": PrinterBedSpec("Creality K3", 260.0, 260.0, 260.0),
     "creality_hi": PrinterBedSpec("Creality Hi", 260.0, 260.0, 300.0),
+    "sparkx_i7": PrinterBedSpec("Creality SparkX i7", 260.0, 260.0, 255.0),
     # Creality Ender Series
     "ender3": PrinterBedSpec("Creality Ender-3", 220.0, 220.0, 250.0),
     "ender3_v2": PrinterBedSpec("Creality Ender-3 V2 / Neo", 220.0, 220.0, 250.0),
