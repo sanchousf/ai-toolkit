@@ -175,6 +175,15 @@ class PreviewRenderer:
         # Section / Clipping Plane settings
         self.clip_plane: Optional[Tuple[np.ndarray, float]] = None
         self.clip_plane_enabled: bool = False
+        self.clip_plane_axis: str = "Z"
+        self.clip_plane_live_camera: bool = False
+        self.clip_plane_fixed_camera: bool = False
+        self.clip_plane_relative_offset: float = 0.0
+        self.clip_plane_flip: bool = False
+        self._locked_camera_normal: Optional[np.ndarray] = None
+        self._slice_center: Optional[np.ndarray] = None
+        if self.camera is not None:
+            self.camera._on_change = self._on_camera_changed
 
         # Hardware acceleration (OpenGL Z-Buffer) settings
         if use_opengl is not None:
@@ -276,6 +285,66 @@ class PreviewRenderer:
             self.use_opengl = False
         self.mark_dirty(reload_geometry=True)
 
+    def _get_camera_forward_normal(self) -> np.ndarray:
+        """
+        Return unit slicing plane normal collinear with camera's Forward vector.
+        Uses -camera.forward as base normal so points closer to the camera than the cut plane
+        (n . p > d) are clipped away, exposing the cross-section to the camera.
+        """
+        cam = getattr(self, "camera", None)
+        if cam is not None:
+            fwd = np.asarray(getattr(cam, "forward", [0.0, 1.0, 0.0]), dtype=np.float32)
+            norm = float(np.linalg.norm(fwd))
+            if norm > 1e-6:
+                return (-fwd / norm).astype(np.float32)
+        return np.array([0.0, -1.0, 0.0], dtype=np.float32)
+
+    def _get_slice_target_center(self, model: Optional[Any] = None) -> np.ndarray:
+        """
+        Get the 3D world center of the current slice target:
+        the selected object if one is selected, otherwise the whole scene model.
+        """
+        slice_c = getattr(self, "_slice_center", None)
+        if slice_c is not None:
+            return np.asarray(slice_c, dtype=np.float32)
+        if getattr(self, "selected_object", None) is not None:
+            sel_center = self.get_selected_object_center()
+            if sel_center is not None:
+                return sel_center
+        active_model = model if model is not None else (getattr(self, "_current_model", None) or getattr(self, "_cached_model_ref", None))
+        if active_model is not None:
+            try:
+                if hasattr(active_model, "bounding_box") and active_model.bounding_box is not None:
+                    min_xyz, max_xyz, _ = active_model.bounding_box
+                    return ((np.asarray(min_xyz, dtype=np.float32) + np.asarray(max_xyz, dtype=np.float32)) * 0.5).astype(np.float32)
+            except Exception:
+                pass
+        return np.zeros(3, dtype=np.float32)
+
+    def _on_camera_changed(self) -> None:
+        """Callback invoked when camera moves or rotates; updates live camera-forward slice plane."""
+        if getattr(self, "clip_plane_enabled", False) and getattr(self, "clip_plane_live_camera", False):
+            self.update_live_camera_clip_plane()
+
+    def update_live_camera_clip_plane(self, model: Optional[Any] = None) -> None:
+        """Recompute clipping plane normal and offset from current camera forward vector."""
+        if not getattr(self, "clip_plane_enabled", False) or not getattr(self, "clip_plane_live_camera", False):
+            return
+        n_base = self._get_camera_forward_normal()
+        center = self._get_slice_target_center(model=model)
+        rel_offset = float(getattr(self, "clip_plane_relative_offset", 0.0))
+        raw_offset = float(np.dot(n_base, center) + rel_offset)
+        flip = bool(getattr(self, "clip_plane_flip", False))
+        cap = bool(getattr(self, "cap_enabled", True))
+        self.set_clip_plane(
+            axis=n_base,
+            offset=raw_offset,
+            flip=flip,
+            enabled=True,
+            cap=cap,
+            _preserve_camera_mode=True,
+        )
+
     def set_clip_plane(
         self,
         axis: Union[str, Vector3, Sequence[float], np.ndarray] = "Z",
@@ -283,38 +352,96 @@ class PreviewRenderer:
         flip: bool = False,
         enabled: bool = True,
         cap: bool = True,
+        _preserve_camera_mode: bool = False,
     ) -> None:
         """
         Set dynamic clipping / cross-section plane for inspecting internal walls and cavities.
         """
+        if getattr(self, "camera", None) is not None and getattr(self.camera, "_on_change", None) is None:
+            self.camera._on_change = self._on_camera_changed
+
         raw_offset = float(offset)
-        normal = Vector3.from_any(axis)
+        gl_axis: Any = axis
+
+        if isinstance(axis, str):
+            s = axis.strip().upper()
+            if "CAM" in s or "FORWARD" in s:
+                is_fixed = any(k in s for k in ("FIXED", "STATIC", "FROZEN", "LOCK"))
+                if is_fixed:
+                    if not getattr(self, "clip_plane_fixed_camera", False) or getattr(self, "_locked_camera_normal", None) is None:
+                        self._locked_camera_normal = self._get_camera_forward_normal()
+                    self.clip_plane_live_camera = False
+                    self.clip_plane_fixed_camera = True
+                    n_base = self._locked_camera_normal
+                    self.clip_plane_axis = "CAMERA_FIXED"
+                else:
+                    self.clip_plane_live_camera = True
+                    self.clip_plane_fixed_camera = False
+                    self._locked_camera_normal = None
+                    n_base = self._get_camera_forward_normal()
+                    self.clip_plane_axis = "CAMERA_LIVE"
+
+                self.clip_plane_relative_offset = raw_offset
+                center = self._get_slice_target_center()
+                raw_offset = float(np.dot(n_base, center) + self.clip_plane_relative_offset)
+                normal = Vector3.from_any(n_base)
+                gl_axis = normal.to_np_array()
+            else:
+                if not _preserve_camera_mode:
+                    self.clip_plane_live_camera = False
+                    self.clip_plane_fixed_camera = False
+                    self._locked_camera_normal = None
+                if s.startswith("X") and len(s) > 2:
+                    normal = Vector3.X
+                    gl_axis = "X"
+                    self.clip_plane_axis = "X"
+                elif s.startswith("Y") and len(s) > 2:
+                    normal = Vector3.Y
+                    gl_axis = "Y"
+                    self.clip_plane_axis = "Y"
+                elif s.startswith("Z") and len(s) > 2:
+                    normal = Vector3.Z
+                    gl_axis = "Z"
+                    self.clip_plane_axis = "Z"
+                else:
+                    normal = Vector3.from_any(axis)
+                    self.clip_plane_axis = s
+        else:
+            if not _preserve_camera_mode:
+                self.clip_plane_live_camera = False
+                self.clip_plane_fixed_camera = False
+                self._locked_camera_normal = None
+                self.clip_plane_axis = "CUSTOM"
+            normal = Vector3.from_any(axis)
+            gl_axis = normal.to_np_array()
+
+        self.clip_plane_flip = bool(flip)
+        final_offset = raw_offset
         if flip:
             normal = -normal
-            offset = -offset
-        self.clip_plane = (normal.to_np_array(), float(offset))
-        self.clip_plane_axis = str(axis).upper().strip()
+            final_offset = -raw_offset
+        self.clip_plane = (normal.to_np_array(), float(final_offset))
         self.clip_plane_enabled = bool(enabled)
         self.cap_enabled = bool(cap)
         if getattr(self, "gl_renderer", None) is not None and hasattr(self.gl_renderer, "set_clip_plane"):
             try:
-                self.gl_renderer.set_clip_plane(axis=axis, offset=raw_offset, flip=flip, enabled=enabled, cap=cap)
+                self.gl_renderer.set_clip_plane(axis=gl_axis, offset=raw_offset, flip=flip, enabled=enabled, cap=cap)
             except Exception:
                 pass
 
-        active_model = getattr(self, "_current_model", None) or self._cached_model_ref
-        cap_data = self.get_section_cap_geometry(model=active_model, selected_object=self.selected_object) if (enabled and cap) else None
+        active_model = getattr(self, "_current_model", None) or getattr(self, "_cached_model_ref", None)
+        cap_data = self.get_section_cap_geometry(model=active_model, selected_object=getattr(self, "selected_object", None)) if (enabled and cap) else None
         cap_triangles = cap_data[:3] if cap_data is not None else None
         cap_verts = cap_data[3] if cap_data is not None else None
 
-        if hasattr(self, "scratchpad"):
+        if hasattr(self, "scratchpad") and self.scratchpad is not None:
             self.scratchpad.set_clip_plane(
                 self.clip_plane if enabled else None,
                 enabled=enabled,
                 cap=cap,
                 cap_triangles=cap_triangles,
             )
-        if hasattr(self, "measure_tool"):
+        if hasattr(self, "measure_tool") and self.measure_tool is not None:
             self.measure_tool.set_clip_plane(
                 self.clip_plane if enabled else None,
                 enabled=enabled,
@@ -344,15 +471,19 @@ class PreviewRenderer:
         """Clear dynamic cross-section clipping plane."""
         self.clip_plane = None
         self.clip_plane_enabled = False
+        self.clip_plane_live_camera = False
+        self.clip_plane_fixed_camera = False
+        self._locked_camera_normal = None
+        self._slice_center = None
         if getattr(self, "gl_renderer", None) is not None and hasattr(self.gl_renderer, "clear_clip_plane"):
             try:
                 self.gl_renderer.clear_clip_plane()
             except Exception:
                 pass
 
-        if hasattr(self, "scratchpad"):
+        if hasattr(self, "scratchpad") and self.scratchpad is not None:
             self.scratchpad.clear_clip_plane()
-        if hasattr(self, "measure_tool"):
+        if hasattr(self, "measure_tool") and self.measure_tool is not None:
             self.measure_tool.clear_clip_plane()
 
         self.mark_dirty(reload_geometry=True)
@@ -577,11 +708,24 @@ class PreviewRenderer:
                 self._cached_faces = model.faces
                 self._cached_normals = model.normals
                 self._cached_colors = getattr(model, "face_colors", np.empty((0, 4), dtype=np.uint8))
+                self._cached_leaf_face_ranges = []
+                if hasattr(model, "children") and len(getattr(model, "children", [])) > 0 and not hasattr(model, "_op"):
+                    try:
+                        leaves = collect_leaf_mesh_objects(model)
+                        cur_f_idx = 0
+                        for leaf_obj, _, _ in leaves:
+                            f_count = len(getattr(leaf_obj, "faces", []))
+                            if f_count > 0:
+                                self._cached_leaf_face_ranges.append((leaf_obj, cur_f_idx, cur_f_idx + f_count))
+                                cur_f_idx += f_count
+                    except Exception:
+                        self._cached_leaf_face_ranges = []
             except Exception:
                 self._cached_verts = None
                 self._cached_faces = None
                 self._cached_normals = None
                 self._cached_colors = None
+                self._cached_leaf_face_ranges = []
                 return
 
         verts = self._cached_verts
@@ -617,7 +761,22 @@ class PreviewRenderer:
         if getattr(self, "clip_plane_enabled", False) and getattr(self, "clip_plane", None) is not None:
             n_vec, d_val = self.clip_plane
             fc = (verts[faces[:, 0]] + verts[faces[:, 1]] + verts[faces[:, 2]]) / 3.0
-            clip_mask = np.dot(fc, n_vec) <= d_val
+            plane_mask = np.dot(fc, n_vec) <= d_val
+            sel_obj = getattr(self, "selected_object", None)
+            leaf_ranges = getattr(self, "_cached_leaf_face_ranges", None)
+            if sel_obj is not None and sel_obj is not model and leaf_ranges:
+                sel_leaves = {sel_obj}
+                if hasattr(sel_obj, "children"):
+                    try:
+                        sel_leaves.update(obj for obj, _, _ in collect_leaf_mesh_objects(sel_obj))
+                    except Exception:
+                        pass
+                clip_mask = np.ones(len(faces), dtype=bool)
+                for leaf_obj, f_start, f_end in leaf_ranges:
+                    if leaf_obj in sel_leaves:
+                        clip_mask[f_start:f_end] = plane_mask[f_start:f_end]
+            else:
+                clip_mask = plane_mask
             vis_mask = vis_mask & clip_mask
 
         vis_indices = np.where(vis_mask)[0]
@@ -779,6 +938,7 @@ class PreviewRenderer:
         self.selected_object_name = name
         self.selected_object_info = info if info is not None else {}
         self.selected_object_transform = transform
+        self._slice_center = None
         self.mark_dirty(reload_geometry=False)
 
         if obj is not None and "size" not in self.selected_object_info:
@@ -795,6 +955,7 @@ class PreviewRenderer:
     def deselect(self) -> None:
         """Clear active object selection."""
         self.camera.orbit_pivot = None
+        self._slice_center = None
         if self.selected_object is not None:
             self.selected_object = None
             self.selected_object_name = ""

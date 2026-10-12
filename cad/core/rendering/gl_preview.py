@@ -185,15 +185,23 @@ class OpenGLOffscreenRenderer:
         self.clip_plane: Optional[Tuple[np.ndarray, float]] = None
         self.clip_plane_enabled: bool = False
 
-    def set_clip_plane(self, axis: str = "Z", offset: float = 0.0, flip: bool = False, enabled: bool = True, cap: bool = True) -> None:
+    def set_clip_plane(self, axis: Any = "Z", offset: float = 0.0, flip: bool = False, enabled: bool = True, cap: bool = True) -> None:
         """Set dynamic clipping / cross-section plane."""
-        ax = str(axis).upper().strip()
-        if "X" in ax:
-            normal = np.array([1.0, 0.0, 0.0], dtype=np.float32)
-        elif "Y" in ax:
-            normal = np.array([0.0, 1.0, 0.0], dtype=np.float32)
+        if isinstance(axis, (tuple, list, np.ndarray)):
+            arr = np.asarray(axis, dtype=np.float32).ravel()
+            if len(arr) == 3:
+                norm_len = float(np.linalg.norm(arr))
+                normal = (arr / norm_len).astype(np.float32) if norm_len > 1e-8 else np.array([0.0, 0.0, 1.0], dtype=np.float32)
+            else:
+                normal = np.array([0.0, 0.0, 1.0], dtype=np.float32)
         else:
-            normal = np.array([0.0, 0.0, 1.0], dtype=np.float32)
+            ax = str(axis).upper().strip()
+            if ax.startswith("X") or ax.startswith("-X") or ax.startswith("+X"):
+                normal = np.array([-1.0, 0.0, 0.0] if ax.startswith("-") else [1.0, 0.0, 0.0], dtype=np.float32)
+            elif ax.startswith("Y") or ax.startswith("-Y") or ax.startswith("+Y"):
+                normal = np.array([0.0, -1.0, 0.0] if ax.startswith("-") else [0.0, 1.0, 0.0], dtype=np.float32)
+            else:
+                normal = np.array([0.0, 0.0, -1.0] if ax.startswith("-") else [0.0, 0.0, 1.0], dtype=np.float32)
         if flip:
             normal = -normal
             offset = -offset
@@ -739,7 +747,7 @@ class OpenGLOffscreenRenderer:
                         def _draw_arrays_with_clipping(draw_mode, count):
                             has_clip = getattr(self, "clip_plane_enabled", False) and getattr(self, "clip_plane", None) is not None
                             leaf_batches = getattr(self, "_leaf_batches", None)
-                            if has_clip and leaf_batches:
+                            if has_clip and selected_object is not None and selected_object is not model and leaf_batches:
                                 for leaf_obj, start_idx, b_count in leaf_batches:
                                     if self._should_clip_leaf(leaf_obj, selected_object, model):
                                         glEnable(GL_CLIP_PLANE0)
@@ -753,6 +761,8 @@ class OpenGLOffscreenRenderer:
                                 else:
                                     glDisable(GL_CLIP_PLANE0)
                                 glDrawArrays(draw_mode, 0, count)
+                                if has_clip:
+                                    glDisable(GL_CLIP_PLANE0)
 
                         if "Shaded" in render_mode and "Wireframe" in render_mode:
                             # Pass 1: Filled Triangles with polygon offset to prevent Z-fighting

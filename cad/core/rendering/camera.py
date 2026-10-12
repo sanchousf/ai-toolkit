@@ -80,9 +80,19 @@ class FlyingCamera:
         self.orbit_pivot: Optional[np.ndarray] = None
         self.speed_coef: float = speed_coef
         self.pan_speed_coef: Optional[float] = pan_speed_coef
+        self._on_change: Optional[Any] = None
 
         if move_speed is not None:
             self.move_speed = move_speed
+
+    def _notify_change(self) -> None:
+        """Invoke optional listener callback when camera pose or orientation changes."""
+        cb = getattr(self, "_on_change", None)
+        if cb is not None:
+            try:
+                cb()
+            except Exception:
+                pass
 
     def recompute_angles_from_eye_target(self) -> None:
         """Derive yaw, pitch, and distance from current eye and target positions."""
@@ -141,6 +151,7 @@ class FlyingCamera:
             else:
                 self.target = arr
                 self.recompute_angles_from_eye_target()
+        self._notify_change()
 
     @property
     def anchor_pos(self) -> np.ndarray:
@@ -160,6 +171,7 @@ class FlyingCamera:
     def camera_pos(self, val: Any) -> None:
         self.eye = np.array(val, dtype=np.float32)
         self.recompute_angles_from_eye_target()
+        self._notify_change()
 
     def distance_to_anchor(self) -> float:
         """
@@ -247,6 +259,7 @@ class FlyingCamera:
         active_pivot = pivot if pivot is not None else self.orbit_pivot
         if active_pivot is None:
             self.update_eye_from_orbit()
+            self._notify_change()
             return
 
         d_yaw = self.yaw - old_yaw
@@ -274,6 +287,7 @@ class FlyingCamera:
 
         self.eye = (P + r).astype(np.float32)
         self.update_target_from_look()
+        self._notify_change()
 
     def look(self, delta_x: float, delta_y: float) -> None:
         """
@@ -289,6 +303,7 @@ class FlyingCamera:
         max_pitch = math.radians(89.0)
         self.pitch = max(-max_pitch, min(max_pitch, self.pitch))
         self.update_target_from_look()
+        self._notify_change()
 
     def pan(
         self,
@@ -318,6 +333,7 @@ class FlyingCamera:
         pan_vec = (-self.right * delta_x + self.up * delta_y) * factor
         self.target += pan_vec
         self.eye += pan_vec
+        self._notify_change()
 
     def zoom(self, delta_scroll: float) -> None:
         """
@@ -328,6 +344,7 @@ class FlyingCamera:
         max_dist = max(DEFAULT_CAMERA_FAR_CLIP, float(self.far_clip * 0.8))
         self.distance = max(min_dist, min(max_dist, self.distance * zoom_factor))
         self.update_eye_from_orbit()
+        self._notify_change()
 
     def fly(
         self,
@@ -359,6 +376,7 @@ class FlyingCamera:
         delta = (self.forward * forward + self.right * right + self.up * up) * move_dist
         self.eye += delta
         self.target += delta
+        self._notify_change()
 
     def reset_view(self, center: Optional[np.ndarray] = None, extent: float = 50.0) -> None:
         """Reset camera framing to look at the given center point with appropriate distance."""
@@ -377,6 +395,7 @@ class FlyingCamera:
         self.yaw = math.radians(DEFAULT_CAMERA_YAW_DEG)
         self.pitch = math.radians(DEFAULT_CAMERA_PITCH_DEG)
         self.update_eye_from_orbit()
+        self._notify_change()
 
     def project_points(
         self,

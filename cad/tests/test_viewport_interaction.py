@@ -1390,3 +1390,137 @@ def test_orbit_selected_object_center():
     assert renderer.orbit_selected_object is True
     assert np.allclose(renderer.camera.orbit_pivot, new_expected_center, atol=1e-3)
 
+
+def test_slice_axis_camera_forward_live_and_fixed():
+    """Verify 'Camera Forward (Live)' updates clip normal on camera move and 'Camera Forward (Fixed)' locks it."""
+    from view import SceneViewerApp
+    from core.rendering.preview import PreviewRenderer
+    from core.rendering.camera import FlyingCamera
+    from core.primitives import BoxModel
+
+    viewer = SceneViewerApp.__new__(SceneViewerApp)
+    cam = FlyingCamera(eye=np.array([0.0, -100.0, 0.0], dtype=np.float32), target=np.array([0.0, 0.0, 0.0], dtype=np.float32))
+    viewer.renderer = PreviewRenderer(width=400, height=300, camera=cam, use_opengl=False)
+    box = BoxModel(30.0, 30.0, 30.0)
+    viewer.get_model_safe = MagicMock(return_value=box)
+    viewer.status_message = ""
+
+    dpg_vals = {
+        "chk_slice_enable": True,
+        "chk_slice_flip": False,
+        "chk_slice_cap": True,
+        "combo_slice_axis": "Camera Forward (Live)",
+        "slider_slice_pos": 0.0,
+    }
+
+    with patch("view.dpg.does_item_exist", return_value=True), \
+         patch("view.dpg.get_value", side_effect=lambda tag: dpg_vals.get(tag, 0.0)), \
+         patch("view.dpg.set_value"), \
+         patch("view.dpg.configure_item"):
+
+        # 1. Camera Forward (Live): initial normal is collinear with camera.forward ([0, 1, 0])
+        viewer._on_slice_axis_changed(app_data="Camera Forward (Live)")
+        assert viewer.renderer.clip_plane_enabled is True
+        assert viewer.renderer.clip_plane_live_camera is True
+        assert viewer.renderer.clip_plane_fixed_camera is False
+        n_initial = viewer.renderer.clip_plane[0].copy()
+        # Collinear check: |dot(n, cam.forward)| == 1.0
+        assert pytest.approx(abs(float(np.dot(n_initial, cam.forward))), abs=1e-4) == 1.0
+
+        # Move/rotate camera -> Live normal MUST update automatically to stay collinear with new camera.forward
+        cam.orbit(delta_x=60.0, delta_y=25.0)
+        n_after_orbit = viewer.renderer.clip_plane[0].copy()
+        assert not np.allclose(n_after_orbit, n_initial, atol=1e-2)
+        assert pytest.approx(abs(float(np.dot(n_after_orbit, cam.forward))), abs=1e-4) == 1.0
+
+        cam.look(delta_x=-30.0, delta_y=15.0)
+        n_after_look = viewer.renderer.clip_plane[0].copy()
+        assert pytest.approx(abs(float(np.dot(n_after_look, cam.forward))), abs=1e-4) == 1.0
+
+        # 2. Switch to Camera Forward (Fixed): normal is collinear with current camera.forward at selection time
+        dpg_vals["combo_slice_axis"] = "Camera Forward (Fixed)"
+        viewer._on_slice_axis_changed(app_data="Camera Forward (Fixed)")
+        assert viewer.renderer.clip_plane_enabled is True
+        assert viewer.renderer.clip_plane_live_camera is False
+        assert viewer.renderer.clip_plane_fixed_camera is True
+        n_fixed = viewer.renderer.clip_plane[0].copy()
+        assert pytest.approx(abs(float(np.dot(n_fixed, cam.forward))), abs=1e-4) == 1.0
+
+        # Move/rotate camera -> Fixed normal MUST NOT change!
+        cam.orbit(delta_x=80.0, delta_y=-35.0)
+        cam.look(delta_x=45.0, delta_y=20.0)
+        cam.fly(forward=1.0, right=0.5, up=0.0, dt=0.2)
+        assert not np.allclose(abs(float(np.dot(n_fixed, cam.forward))), 1.0, atol=1e-2)
+        np.testing.assert_allclose(viewer.renderer.clip_plane[0], n_fixed, atol=1e-6)
+
+        # Moving slider in Fixed mode shifts plane offset along the locked normal without changing the normal direction
+        dpg_vals["slider_slice_pos"] = 10.0
+        viewer._on_slice_pos_changed()
+        np.testing.assert_allclose(viewer.renderer.clip_plane[0], n_fixed, atol=1e-6)
+
+
+def test_slice_whole_scene_when_no_object_selected():
+    """Verify that when no object is selected, slicing clips the entire scene, and selecting an object clips only that object."""
+    from view import SceneViewerApp
+    from core.rendering.preview import PreviewRenderer
+    from core.rendering.camera import FlyingCamera
+    from core.primitives import BoxModel
+    from core.modeling.assembly import CADAssembly
+
+    viewer = SceneViewerApp.__new__(SceneViewerApp)
+    cam = FlyingCamera(eye=np.array([0.0, -150.0, 50.0], dtype=np.float32), target=np.array([0.0, 0.0, 10.0], dtype=np.float32))
+    viewer.renderer = PreviewRenderer(width=400, height=300, camera=cam, use_opengl=False)
+
+    part_a = BoxModel(20.0, 20.0, 40.0, name="PartA")
+    part_a.position = np.array([-25.0, 0.0, 0.0], dtype=np.float32)
+    part_b = BoxModel(20.0, 20.0, 40.0, name="PartB")
+    part_b.position = np.array([25.0, 0.0, 0.0], dtype=np.float32)
+    asm = CADAssembly(name="TwoPartScene")
+    asm.add_part(part_a)
+    asm.add_part(part_b)
+
+    viewer.get_model_safe = MagicMock(return_value=asm)
+    viewer._sync_scene_tree_selection = MagicMock()
+    viewer.status_message = ""
+
+    dpg_vals = {
+        "chk_slice_enable": True,
+        "chk_slice_flip": False,
+        "chk_slice_cap": False,
+        "combo_slice_axis": "Z (Horizontal / Layers)",
+        "slider_slice_pos": -50.0,  # Well below the boxes (center z=20, offset=-50 -> z=-30) so all faces above z=-30 are clipped
+    }
+
+    with patch("view.dpg.does_item_exist", return_value=True), \
+         patch("view.dpg.get_value", side_effect=lambda tag: dpg_vals.get(tag, 0.0)), \
+         patch("view.dpg.set_value"), \
+         patch("view.dpg.configure_item"), \
+         patch("view.dpg.hide_item"), \
+         patch("dearpygui.dearpygui.does_item_exist", return_value=True), \
+         patch("dearpygui.dearpygui.delete_item"), \
+         patch("dearpygui.dearpygui.draw_line"), \
+         patch("dearpygui.dearpygui.draw_triangle") as mock_draw_tri:
+
+        # 1. No object selected -> target is the whole scene (asm), and ALL parts are clipped
+        assert viewer.renderer.selected_object is None
+        target, center, _ = viewer._get_slice_target_info()
+        assert target is asm
+        viewer._apply_slicing_plane(enabled=True)
+        viewer.renderer.render_mesh(asm)
+        assert mock_draw_tri.call_count == 0  # Whole scene clipped away
+
+        # 2. Select PartA -> only PartA is clipped, PartB is still drawn
+        mock_draw_tri.reset_mock()
+        viewer.renderer.selected_object = part_a
+        viewer._apply_slicing_plane(enabled=True)
+        viewer.renderer.render_mesh(asm)
+        assert mock_draw_tri.call_count > 0  # PartB triangles are still rendered
+
+        # 3. Deselect -> back to slicing the whole scene
+        mock_draw_tri.reset_mock()
+        viewer.deselect_object()
+        assert viewer.renderer.selected_object is None
+        viewer.renderer.render_mesh(asm)
+        assert mock_draw_tri.call_count == 0
+
+
