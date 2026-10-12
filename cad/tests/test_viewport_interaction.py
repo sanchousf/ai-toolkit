@@ -1205,5 +1205,327 @@ def test_live_slicing_flip_and_assembly_screws_preservation():
     assert np.isclose(base_after.position[2], 0.0, atol=0.1)
 
 
+# ==============================================================================
+# 11. Distance-Dependent Navigation Speed & Anchor Tests
+# ==============================================================================
+
+def test_camera_distance_dependent_navigation_speed():
+    """Verify camera movement speed scales with distance(camera_pos, anchor_pos_) for WASD and Pan."""
+    from core.rendering.camera import FlyingCamera, distance
+
+    # 1. Standalone distance helper
+    p1 = np.array([10.0, 0.0, 0.0], dtype=np.float32)
+    p2 = np.array([10.0, 30.0, 40.0], dtype=np.float32)
+    assert pytest.approx(distance(p1, p2), abs=1e-4) == 50.0
+
+    # 2. Distance-dependent WASD flight speed
+    # Camera at distance 50 vs Camera at distance 100
+    cam_close = FlyingCamera(eye=np.array([0.0, -50.0, 0.0]), target=np.array([0.0, 0.0, 0.0]), speed_coef=1.0)
+    cam_far = FlyingCamera(eye=np.array([0.0, -100.0, 0.0]), target=np.array([0.0, 0.0, 0.0]), speed_coef=1.0)
+
+    eye_close_init = cam_close.eye.copy()
+    eye_far_init = cam_far.eye.copy()
+
+    dt = 0.1
+    cam_close.fly(forward=1.0, right=0.0, up=0.0, dt=dt)
+    cam_far.fly(forward=1.0, right=0.0, up=0.0, dt=dt)
+
+    moved_close = float(np.linalg.norm(cam_close.eye - eye_close_init))
+    moved_far = float(np.linalg.norm(cam_far.eye - eye_far_init))
+
+    # Expect: moved = distance * speed_coef * dt
+    # Close: 50 * 1.0 * 0.1 = 5.0
+    # Far: 100 * 1.0 * 0.1 = 10.0
+    assert pytest.approx(moved_close, abs=1e-3) == 5.0
+    assert pytest.approx(moved_far, abs=1e-3) == 10.0
+    assert pytest.approx(moved_far, abs=1e-3) == 2.0 * moved_close
+
+    # Test speed_coef multiplier
+    cam_boosted = FlyingCamera(eye=np.array([0.0, -100.0, 0.0]), target=np.array([0.0, 0.0, 0.0]), speed_coef=2.5)
+    eye_boosted_init = cam_boosted.eye.copy()
+    cam_boosted.fly(forward=1.0, right=0.0, up=0.0, dt=dt)
+    moved_boosted = float(np.linalg.norm(cam_boosted.eye - eye_boosted_init))
+    assert pytest.approx(moved_boosted, abs=1e-3) == 25.0
+
+    # 3. Distance-dependent Middle-Button Pan Speed
+    cam_pan_close = FlyingCamera(eye=np.array([0.0, -50.0, 0.0]), target=np.array([0.0, 0.0, 0.0]), speed_coef=1.0)
+    cam_pan_far = FlyingCamera(eye=np.array([0.0, -100.0, 0.0]), target=np.array([0.0, 0.0, 0.0]), speed_coef=1.0)
+
+    eye_pan_c0 = cam_pan_close.eye.copy()
+    eye_pan_f0 = cam_pan_far.eye.copy()
+
+    cam_pan_close.pan(delta_x=10.0, delta_y=10.0, viewport_height=600.0)
+    cam_pan_far.pan(delta_x=10.0, delta_y=10.0, viewport_height=600.0)
+
+    panned_close = float(np.linalg.norm(cam_pan_close.eye - eye_pan_c0))
+    panned_far = float(np.linalg.norm(cam_pan_far.eye - eye_pan_f0))
+
+    # Panning twice as far from anchor produces exactly twice the world displacement
+    assert pytest.approx(panned_far, abs=1e-3) == 2.0 * panned_close
+
+    # Pan speed coefficient scaling
+    cam_pan_custom = FlyingCamera(eye=np.array([0.0, -100.0, 0.0]), target=np.array([0.0, 0.0, 0.0]), pan_speed_coef=3.0)
+    eye_pan_cust0 = cam_pan_custom.eye.copy()
+    cam_pan_custom.pan(delta_x=10.0, delta_y=10.0, viewport_height=600.0)
+    panned_custom = float(np.linalg.norm(cam_pan_custom.eye - eye_pan_cust0))
+    assert pytest.approx(panned_custom, abs=1e-3) == 3.0 * panned_far
+
+
+def test_camera_anchor_properties_and_accessors():
+    """Verify camera anchor, anchor_pos, camera_pos aliases and move_speed property."""
+    from core.rendering.camera import FlyingCamera
+    from core.rendering.preview import PreviewRenderer
+
+    cam = FlyingCamera(eye=np.array([0.0, 0.0, 120.0]), target=np.array([0.0, 0.0, 20.0]), speed_coef=1.5)
+    assert pytest.approx(cam.distance_to_anchor(), abs=1e-3) == 100.0
+    assert np.allclose(cam.anchor, [0.0, 0.0, 20.0])
+    assert np.allclose(cam.anchor_pos, [0.0, 0.0, 20.0])
+    assert np.allclose(cam.camera_pos, [0.0, 0.0, 120.0])
+    assert pytest.approx(cam.get_movement_speed(), abs=1e-3) == 150.0  # dist 100 * coef 1.5
+
+    # Move speed getter and setter backwards compatibility
+    assert pytest.approx(cam.move_speed, abs=1e-3) == 150.0
+    cam.move_speed = 300.0
+    assert pytest.approx(cam.speed_coef, abs=1e-3) == 3.0
+
+    # Set anchor / anchor_pos updates target and recomputes distance
+    cam.anchor = np.array([0.0, 0.0, 70.0])
+    assert np.allclose(cam.target, [0.0, 0.0, 70.0])
+    assert pytest.approx(cam.distance_to_anchor(), abs=1e-3) == 50.0
+
+    cam.camera_pos = np.array([0.0, 0.0, 170.0])
+    assert np.allclose(cam.eye, [0.0, 0.0, 170.0])
+    assert pytest.approx(cam.distance_to_anchor(), abs=1e-3) == 100.0
+
+    # PreviewRenderer forwarding
+    renderer = PreviewRenderer(width=400, height=300, camera=cam)
+    assert pytest.approx(renderer.speed_coef, abs=1e-3) == 3.0
+    renderer.speed_coef = 2.0
+    assert pytest.approx(cam.speed_coef, abs=1e-3) == 2.0
+
+    assert renderer.pan_speed_coef is None
+    renderer.pan_speed_coef = 1.25
+    assert pytest.approx(cam.pan_speed_coef, abs=1e-3) == 1.25
+    assert pytest.approx(cam.effective_pan_speed_coef, abs=1e-3) == 1.25
+
+
+def test_orbit_selected_object_center():
+    """Verify turntable orbit rotates around the selected object center without centering the camera view on it."""
+    from core.rendering.camera import FlyingCamera
+    from core.rendering.preview import PreviewRenderer
+    from core.primitives import BoxModel
+    from unittest.mock import patch
+
+    initial_eye = np.array([0.0, -150.0, 50.0], dtype=np.float32)
+    initial_target = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+    cam = FlyingCamera(eye=initial_eye.copy(), target=initial_target.copy())
+    renderer = PreviewRenderer(width=800, height=600, camera=cam, use_opengl=False)
+    renderer.gizmo.enabled = False
+
+    # 1. Option is True by default
+    assert renderer.orbit_selected_object is True
+
+    # Create a box offset from the origin: position (40, 60, 10), height 20 -> centroid at (40, 60, 20)
+    box = BoxModel(length=20.0, width=20.0, height=20.0, name="OffsetBox")
+    box.position = np.array([40.0, 60.0, 10.0], dtype=np.float32)
+    renderer._current_model = box
+
+    # 2. Selecting the object sets camera.orbit_pivot (anchor) to the object's center WITHOUT centering camera.target
+    renderer.select_by_object(box)
+    expected_center = np.array([40.0, 60.0, 20.0], dtype=np.float32)
+    assert np.allclose(renderer.get_selected_object_center(), expected_center, atol=1e-3)
+    assert np.allclose(renderer.camera.orbit_pivot, expected_center, atol=1e-3)
+    assert np.allclose(renderer.camera.anchor, expected_center, atol=1e-3)
+    # Camera target and eye must NOT jump or re-center on selection!
+    assert np.allclose(renderer.camera.target, initial_target, atol=1e-3)
+    assert np.allclose(renderer.camera.eye, initial_eye, atol=1e-3)
+
+    # 3. Look around with Right-Drag (look mode), then Orbit with Left-Drag (turntable mode)
+    renderer.camera.look(delta_x=40.0, delta_y=-20.0)
+    look_forward_after_right_drag = renderer.camera.forward.copy()
+    dist_to_pivot_before_orbit = float(np.linalg.norm(renderer.camera.eye - expected_center))
+
+    with patch("dearpygui.dearpygui.does_item_exist", return_value=True), \
+         patch("dearpygui.dearpygui.get_item_pos", return_value=(0.0, 0.0)), \
+         patch("dearpygui.dearpygui.get_item_rect_size", return_value=(800.0, 600.0)), \
+         patch("dearpygui.dearpygui.is_key_down", return_value=False):
+
+        # Start left drag
+        with patch("dearpygui.dearpygui.get_mouse_pos", return_value=(400.0, 300.0)), \
+             patch("dearpygui.dearpygui.is_mouse_button_down", side_effect=lambda btn: btn == 0):
+            renderer.handle_mouse_input()
+
+        # Continue left drag (Turntable Orbit around expected_center)
+        with patch("dearpygui.dearpygui.get_mouse_pos", return_value=(430.0, 315.0)), \
+             patch("dearpygui.dearpygui.is_mouse_button_down", side_effect=lambda btn: btn == 0):
+            renderer.handle_mouse_input()
+
+        # Distance from camera.eye to the selected object's center is preserved during orbit!
+        dist_to_pivot_after_orbit = float(np.linalg.norm(renderer.camera.eye - expected_center))
+        assert pytest.approx(dist_to_pivot_after_orbit, abs=1e-2) == dist_to_pivot_before_orbit
+        # And camera.target is NOT snapped to expected_center
+        assert not np.allclose(renderer.camera.target, expected_center, atol=1e-2)
+
+        # Release mouse
+        with patch("dearpygui.dearpygui.get_mouse_pos", return_value=(430.0, 315.0)), \
+             patch("dearpygui.dearpygui.is_mouse_button_down", return_value=False):
+            renderer.handle_mouse_input()
+
+    # 4. Moving the selected object updates the orbit_pivot without snapping camera.target
+    target_before_move = renderer.camera.target.copy()
+    box.position = np.array([-30.0, 20.0, 0.0], dtype=np.float32)
+    renderer.update_selected_object_info(rebuild_props=False)
+    new_expected_center = np.array([-30.0, 20.0, 10.0], dtype=np.float32)
+    assert np.allclose(renderer.camera.orbit_pivot, new_expected_center, atol=1e-3)
+    assert np.allclose(renderer.camera.target, target_before_move, atol=1e-3)
+
+    # 5. Disabling orbit_selected_object clears orbit_pivot so anchor falls back to camera.target
+    renderer.set_orbit_selected_object(False)
+    assert renderer.orbit_selected_object is False
+    assert renderer.camera.orbit_pivot is None
+    assert np.allclose(renderer.camera.anchor, renderer.camera.target, atol=1e-3)
+
+    # 6. Re-enabling orbit_selected_object restores orbit_pivot to current selection's center
+    renderer.set_orbit_selected_object(True)
+    assert renderer.orbit_selected_object is True
+    assert np.allclose(renderer.camera.orbit_pivot, new_expected_center, atol=1e-3)
+
+
+def test_slice_axis_camera_forward_live_and_fixed():
+    """Verify 'Camera Forward (Live)' updates clip normal on camera move and 'Camera Forward (Fixed)' locks it."""
+    from view import SceneViewerApp
+    from core.rendering.preview import PreviewRenderer
+    from core.rendering.camera import FlyingCamera
+    from core.primitives import BoxModel
+
+    viewer = SceneViewerApp.__new__(SceneViewerApp)
+    cam = FlyingCamera(eye=np.array([0.0, -100.0, 0.0], dtype=np.float32), target=np.array([0.0, 0.0, 0.0], dtype=np.float32))
+    viewer.renderer = PreviewRenderer(width=400, height=300, camera=cam, use_opengl=False)
+    box = BoxModel(30.0, 30.0, 30.0)
+    viewer.get_model_safe = MagicMock(return_value=box)
+    viewer.status_message = ""
+
+    dpg_vals = {
+        "chk_slice_enable": True,
+        "chk_slice_flip": False,
+        "chk_slice_cap": True,
+        "combo_slice_axis": "Camera Forward (Live)",
+        "slider_slice_pos": 0.0,
+    }
+
+    with patch("view.dpg.does_item_exist", return_value=True), \
+         patch("view.dpg.get_value", side_effect=lambda tag: dpg_vals.get(tag, 0.0)), \
+         patch("view.dpg.set_value", side_effect=lambda tag, val: dpg_vals.__setitem__(tag, val)), \
+         patch("view.dpg.configure_item"):
+
+        # 1. Camera Forward (Live): initial normal is collinear with camera.forward ([0, 1, 0])
+        dpg_vals["slider_slice_pos"] = 7.5
+        viewer._on_slice_axis_changed(app_data="Camera Forward (Live)")
+        assert dpg_vals["slider_slice_pos"] == 7.5
+        assert viewer.renderer.clip_plane_enabled is True
+        assert viewer.renderer.clip_plane_live_camera is True
+        assert viewer.renderer.clip_plane_fixed_camera is False
+        n_initial = viewer.renderer.clip_plane[0].copy()
+        # Collinear check: |dot(n, cam.forward)| == 1.0
+        assert pytest.approx(abs(float(np.dot(n_initial, cam.forward))), abs=1e-4) == 1.0
+
+        # Move/rotate camera -> Live normal MUST update automatically to stay collinear with new camera.forward
+        cam.orbit(delta_x=60.0, delta_y=25.0)
+        n_after_orbit = viewer.renderer.clip_plane[0].copy()
+        assert not np.allclose(n_after_orbit, n_initial, atol=1e-2)
+        assert pytest.approx(abs(float(np.dot(n_after_orbit, cam.forward))), abs=1e-4) == 1.0
+
+        cam.look(delta_x=-30.0, delta_y=15.0)
+        n_after_look = viewer.renderer.clip_plane[0].copy()
+        assert pytest.approx(abs(float(np.dot(n_after_look, cam.forward))), abs=1e-4) == 1.0
+        offset_before_mode_switch = viewer.renderer.clip_plane[1]
+
+        # 2. Switch to Camera Forward (Fixed): normal and plane position are preserved at selection time
+        dpg_vals["combo_slice_axis"] = "Camera Forward (Fixed)"
+        viewer._on_slice_axis_changed(app_data="Camera Forward (Fixed)")
+        assert dpg_vals["slider_slice_pos"] == 7.5
+        assert pytest.approx(viewer.renderer.clip_plane[1], abs=1e-5) == offset_before_mode_switch
+        assert viewer.renderer.clip_plane_enabled is True
+        assert viewer.renderer.clip_plane_live_camera is False
+        assert viewer.renderer.clip_plane_fixed_camera is True
+        n_fixed = viewer.renderer.clip_plane[0].copy()
+        assert pytest.approx(abs(float(np.dot(n_fixed, cam.forward))), abs=1e-4) == 1.0
+
+        # Move/rotate camera -> Fixed normal MUST NOT change!
+        cam.orbit(delta_x=80.0, delta_y=-35.0)
+        cam.look(delta_x=45.0, delta_y=20.0)
+        cam.fly(forward=1.0, right=0.5, up=0.0, dt=0.2)
+        assert not np.allclose(abs(float(np.dot(n_fixed, cam.forward))), 1.0, atol=1e-2)
+        np.testing.assert_allclose(viewer.renderer.clip_plane[0], n_fixed, atol=1e-6)
+
+        # Moving slider in Fixed mode shifts plane offset along the locked normal without changing the normal direction
+        dpg_vals["slider_slice_pos"] = 10.0
+        viewer._on_slice_pos_changed()
+        np.testing.assert_allclose(viewer.renderer.clip_plane[0], n_fixed, atol=1e-6)
+
+
+def test_slice_whole_scene_when_no_object_selected():
+    """Verify that when no object is selected, slicing clips the entire scene, and selecting an object clips only that object."""
+    from view import SceneViewerApp
+    from core.rendering.preview import PreviewRenderer
+    from core.rendering.camera import FlyingCamera
+    from core.primitives import BoxModel
+    from core.modeling.assembly import CADAssembly
+
+    viewer = SceneViewerApp.__new__(SceneViewerApp)
+    cam = FlyingCamera(eye=np.array([0.0, -150.0, 50.0], dtype=np.float32), target=np.array([0.0, 0.0, 10.0], dtype=np.float32))
+    viewer.renderer = PreviewRenderer(width=400, height=300, camera=cam, use_opengl=False)
+
+    part_a = BoxModel(20.0, 20.0, 40.0, name="PartA")
+    part_a.position = np.array([-25.0, 0.0, 0.0], dtype=np.float32)
+    part_b = BoxModel(20.0, 20.0, 40.0, name="PartB")
+    part_b.position = np.array([25.0, 0.0, 0.0], dtype=np.float32)
+    asm = CADAssembly(name="TwoPartScene")
+    asm.add_part(part_a)
+    asm.add_part(part_b)
+
+    viewer.get_model_safe = MagicMock(return_value=asm)
+    viewer._sync_scene_tree_selection = MagicMock()
+    viewer.status_message = ""
+
+    dpg_vals = {
+        "chk_slice_enable": True,
+        "chk_slice_flip": False,
+        "chk_slice_cap": False,
+        "combo_slice_axis": "Z (Horizontal / Layers)",
+        "slider_slice_pos": -50.0,  # Well below the boxes (center z=20, offset=-50 -> z=-30) so all faces above z=-30 are clipped
+    }
+
+    with patch("view.dpg.does_item_exist", return_value=True), \
+         patch("view.dpg.get_value", side_effect=lambda tag: dpg_vals.get(tag, 0.0)), \
+         patch("view.dpg.set_value"), \
+         patch("view.dpg.configure_item"), \
+         patch("view.dpg.hide_item"), \
+         patch("dearpygui.dearpygui.does_item_exist", return_value=True), \
+         patch("dearpygui.dearpygui.delete_item"), \
+         patch("dearpygui.dearpygui.draw_line"), \
+         patch("dearpygui.dearpygui.draw_triangle") as mock_draw_tri:
+
+        # 1. No object selected -> target is the whole scene (asm), and ALL parts are clipped
+        assert viewer.renderer.selected_object is None
+        target, center, _ = viewer._get_slice_target_info()
+        assert target is asm
+        viewer._apply_slicing_plane(enabled=True)
+        viewer.renderer.render_mesh(asm)
+        assert mock_draw_tri.call_count == 0  # Whole scene clipped away
+
+        # 2. Select PartA -> only PartA is clipped, PartB is still drawn
+        mock_draw_tri.reset_mock()
+        viewer.renderer.selected_object = part_a
+        viewer._apply_slicing_plane(enabled=True)
+        viewer.renderer.render_mesh(asm)
+        assert mock_draw_tri.call_count > 0  # PartB triangles are still rendered
+
+        # 3. Deselect -> back to slicing the whole scene
+        mock_draw_tri.reset_mock()
+        viewer.deselect_object()
+        assert viewer.renderer.selected_object is None
+        viewer.renderer.render_mesh(asm)
+        assert mock_draw_tri.call_count == 0
 
 

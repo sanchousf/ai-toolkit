@@ -698,17 +698,16 @@ class InMemScene(CadScene):
                 dpg.set_value("text_dim", f"{size_xyz[0]:.1f} x {size_xyz[1]:.1f} x {size_xyz[2]:.1f} mm")
 
             if dpg.does_item_exist("slider_slice_pos"):
-                axis_val = dpg.get_value("combo_slice_axis") if dpg.does_item_exist("combo_slice_axis") else "Z"
-                ax_idx = 0 if "X" in str(axis_val) else (1 if "Y" in str(axis_val) else 2)
-                min_val = float(min_xyz[ax_idx])
-                max_val = float(max_xyz[ax_idx])
-                if min_val >= max_val:
-                    min_val, max_val = min_val - 1.0, max_val + 1.0
+                axis_val = str(dpg.get_value("combo_slice_axis") or "Z") if dpg.does_item_exist("combo_slice_axis") else "Z"
+                half_size = self._get_slice_half_size(axis_val)
+                min_val, max_val = -half_size, half_size
                 curr_val = dpg.get_value("slider_slice_pos")
-                clamped_val = max(min_val, min(max_val, curr_val)) if curr_val is not None else (min_val + max_val) / 2.0
+                clamped_val = max(min_val, min(max_val, curr_val)) if curr_val is not None else 0.0
                 dpg.configure_item("slider_slice_pos", min_value=min_val, max_value=max_val)
                 if curr_val is None or curr_val < min_val or curr_val > max_val:
                     dpg.set_value("slider_slice_pos", clamped_val)
+                if dpg.does_item_exist("chk_slice_enable") and dpg.get_value("chk_slice_enable"):
+                    self._apply_slicing_plane(enabled=True)
 
             # Throttle heavy volume and surface area calculations during active slider dragging
             now = time.perf_counter()
@@ -830,14 +829,12 @@ class InMemScene(CadScene):
             if hasattr(self, "bridge"):
                 self.bridge.update_selection(None, "", {})
 
-        # Refresh live slicing bounds and plane if cross-section is active
+        # Refresh live slicing bounds and plane for the new target (selected object or whole scene)
+        axis_val = str(dpg.get_value("combo_slice_axis") or "Z") if dpg.does_item_exist("combo_slice_axis") else "Z"
+        half_size = self._get_slice_half_size(axis_val)
+        if dpg.does_item_exist("slider_slice_pos"):
+            dpg.configure_item("slider_slice_pos", min_value=-half_size, max_value=half_size)
         if dpg.does_item_exist("chk_slice_enable") and dpg.get_value("chk_slice_enable"):
-            axis_val = str(dpg.get_value("combo_slice_axis") or "Z") if dpg.does_item_exist("combo_slice_axis") else "Z"
-            ax_idx = 0 if "X" in axis_val else (1 if "Y" in axis_val else 2)
-            _, _, ext = self._get_slice_target_info()
-            half_size = float(max(1.0, ext[ax_idx] * 0.6))
-            if dpg.does_item_exist("slider_slice_pos"):
-                dpg.configure_item("slider_slice_pos", min_value=-half_size, max_value=half_size)
             self._apply_slicing_plane(enabled=True)
             if hasattr(self, "renderer"):
                 self.renderer.mark_dirty()
@@ -851,13 +848,11 @@ class InMemScene(CadScene):
         if dpg.does_item_exist("btn_select_parent"):
             dpg.hide_item("btn_select_parent")
 
+        axis_val = str(dpg.get_value("combo_slice_axis") or "Z") if dpg.does_item_exist("combo_slice_axis") else "Z"
+        half_size = self._get_slice_half_size(axis_val)
+        if dpg.does_item_exist("slider_slice_pos"):
+            dpg.configure_item("slider_slice_pos", min_value=-half_size, max_value=half_size)
         if dpg.does_item_exist("chk_slice_enable") and dpg.get_value("chk_slice_enable"):
-            axis_val = str(dpg.get_value("combo_slice_axis") or "Z") if dpg.does_item_exist("combo_slice_axis") else "Z"
-            ax_idx = 0 if "X" in axis_val else (1 if "Y" in axis_val else 2)
-            _, _, ext = self._get_slice_target_info()
-            half_size = float(max(1.0, ext[ax_idx] * 0.6))
-            if dpg.does_item_exist("slider_slice_pos"):
-                dpg.configure_item("slider_slice_pos", min_value=-half_size, max_value=half_size)
             self._apply_slicing_plane(enabled=True)
             if hasattr(self, "renderer"):
                 self.renderer.mark_dirty()
@@ -2568,16 +2563,33 @@ class InMemScene(CadScene):
     # Live Slicing & Cavity Inspector
     # --------------------------------------------------------------------------
     def _get_slice_target_info(self) -> Tuple[Any, np.ndarray, np.ndarray]:
-        """Get the target object for slicing (selected object or full model), its center, and extents."""
-        target = getattr(self.renderer, "selected_object", None) or self.get_model_safe()
+        """Get the target object for slicing (selected object or full scene model), its center, and extents."""
+        selected_obj = getattr(self.renderer, "selected_object", None)
+        target = selected_obj if selected_obj is not None else self.get_model_safe()
         if target is None:
             return None, np.zeros(3, dtype=np.float32), np.array([100.0, 100.0, 100.0], dtype=np.float32)
 
         try:
+            transform = getattr(self.renderer, "selected_object_transform", None) if selected_obj is not None else None
             if hasattr(target, "get_world_bounds"):
                 min_xyz, max_xyz, ext = target.get_world_bounds()
             elif hasattr(target, "bounding_box") and target.bounding_box is not None:
                 min_xyz, max_xyz, ext = target.bounding_box
+                if transform is not None and not np.allclose(transform, np.eye(4)):
+                    corners = np.array([
+                        [min_xyz[0], min_xyz[1], min_xyz[2], 1.0],
+                        [max_xyz[0], min_xyz[1], min_xyz[2], 1.0],
+                        [min_xyz[0], max_xyz[1], min_xyz[2], 1.0],
+                        [max_xyz[0], max_xyz[1], min_xyz[2], 1.0],
+                        [min_xyz[0], min_xyz[1], max_xyz[2], 1.0],
+                        [max_xyz[0], min_xyz[1], max_xyz[2], 1.0],
+                        [min_xyz[0], max_xyz[1], max_xyz[2], 1.0],
+                        [max_xyz[0], max_xyz[1], max_xyz[2], 1.0],
+                    ], dtype=np.float32)
+                    world_corners = (corners @ transform.T)[:, :3]
+                    min_xyz = world_corners.min(axis=0)
+                    max_xyz = world_corners.max(axis=0)
+                    ext = max_xyz - min_xyz
             else:
                 min_xyz, max_xyz, ext = np.array([-50.0, -50.0, 0.0]), np.array([50.0, 50.0, 50.0]), np.array([100.0, 100.0, 50.0])
         except Exception:
@@ -2588,6 +2600,68 @@ class InMemScene(CadScene):
         center = (min_arr + max_arr) * 0.5
         ext_arr = np.maximum(max_arr - min_arr, 1.0)
         return target, center, ext_arr
+
+    def _parse_slice_axis_mode(self, axis_str: Optional[str] = None) -> str:
+        """Parse UI or CLI slice axis string into canonical mode ('X', 'Y', 'Z', 'CAMERA_LIVE', 'CAMERA_FIXED')."""
+        if axis_str is None:
+            axis_str = str(dpg.get_value("combo_slice_axis") or "Z") if dpg.does_item_exist("combo_slice_axis") else "Z"
+        s = str(axis_str).strip().upper()
+        if "CAMERA" in s or "FORWARD" in s or "CAM" in s:
+            if any(k in s for k in ("FIXED", "STATIC", "FREEZE", "FROZEN", "LOCK")):
+                return "CAMERA_FIXED"
+            return "CAMERA_LIVE"
+        if s.startswith("X") or s.startswith("-X") or s.startswith("+X"):
+            return "X"
+        if s.startswith("Y") or s.startswith("-Y") or s.startswith("+Y"):
+            return "Y"
+        return "Z"
+
+    def _get_slice_half_size(self, axis_str: Optional[str] = None, ext: Optional[np.ndarray] = None) -> float:
+        """Compute half-range for the slice position slider along the active slice axis."""
+        if ext is None:
+            _, _, ext = self._get_slice_target_info()
+        mode = self._parse_slice_axis_mode(axis_str)
+        if mode == "X":
+            return float(max(1.0, ext[0] * 0.6))
+        if mode == "Y":
+            return float(max(1.0, ext[1] * 0.6))
+        if mode == "Z":
+            return float(max(1.0, ext[2] * 0.6))
+        diag = float(np.linalg.norm(ext))
+        return float(max(1.0, diag * 0.6))
+
+    def _get_slice_normal_and_origin(
+        self,
+        axis_str: Optional[str] = None,
+        offset: Optional[float] = None,
+    ) -> Tuple[np.ndarray, np.ndarray, float, str]:
+        """Return (normal, origin, plane_d, axis_label) in world coordinates for the active slice configuration."""
+        _, center, _ = self._get_slice_target_info()
+        if offset is None:
+            offset = float(dpg.get_value("slider_slice_pos") or 0.0) if dpg.does_item_exist("slider_slice_pos") else 0.0
+        mode = self._parse_slice_axis_mode(axis_str)
+        if mode in ("X", "Y", "Z"):
+            ax_idx = 0 if mode == "X" else (1 if mode == "Y" else 2)
+            normal = np.zeros(3, dtype=np.float32)
+            normal[ax_idx] = 1.0
+            world_pos = float(center[ax_idx] + offset)
+            origin = center.copy()
+            origin[ax_idx] = world_pos
+            return normal, origin, world_pos, mode
+        elif mode == "CAMERA_LIVE":
+            normal = self.renderer._get_camera_forward_normal()
+            origin = center + normal * float(offset)
+            plane_d = float(np.dot(normal, center) + offset)
+            return normal, origin, plane_d, "CamFwd(Live)"
+        else:
+            locked = getattr(self.renderer, "_locked_camera_normal", None)
+            if locked is None:
+                locked = self.renderer._get_camera_forward_normal()
+                self.renderer._locked_camera_normal = locked.copy()
+            normal = np.asarray(locked, dtype=np.float32)
+            origin = center + normal * float(offset)
+            plane_d = float(np.dot(normal, center) + offset)
+            return normal, origin, plane_d, "CamFwd(Fixed)"
 
     def _apply_slicing_plane(self, enabled: Optional[bool] = None) -> None:
         """Apply dynamic clipping cross-section to viewport renderer based on current UI state."""
@@ -2604,32 +2678,50 @@ class InMemScene(CadScene):
                 self.renderer.clear_clip_plane()
                 return
 
+            self.renderer._current_model = self.get_model_safe()
+            self.renderer._slice_center = center.copy()
+
             axis_str = str(dpg.get_value("combo_slice_axis") or "Z") if dpg.does_item_exist("combo_slice_axis") else "Z"
             offset = float(dpg.get_value("slider_slice_pos") or 0.0) if dpg.does_item_exist("slider_slice_pos") else 0.0
             flip = bool(dpg.get_value("chk_slice_flip")) if dpg.does_item_exist("chk_slice_flip") else False
-
-            ax_idx = 0 if "X" in axis_str else (1 if "Y" in axis_str else 2)
-            axis = "X" if ax_idx == 0 else ("Y" if ax_idx == 1 else "Z")
-            world_pos = float(center[ax_idx] + offset)
             cap = bool(dpg.get_value("chk_slice_cap")) if dpg.does_item_exist("chk_slice_cap") else True
-            self.renderer.set_clip_plane(axis=axis, offset=world_pos, flip=flip, enabled=True, cap=cap)
+
+            mode = self._parse_slice_axis_mode(axis_str)
+            if mode in ("X", "Y", "Z"):
+                ax_idx = 0 if mode == "X" else (1 if mode == "Y" else 2)
+                world_pos = float(center[ax_idx] + offset)
+                self.renderer.set_clip_plane(axis=mode, offset=world_pos, flip=flip, enabled=True, cap=cap)
+            else:
+                self.renderer.set_clip_plane(axis=axis_str, offset=offset, flip=flip, enabled=True, cap=cap)
         except Exception as e:
             print(f"[WARN] Failed to apply slicing plane: {e}")
 
     def _on_live_slicing_toggled(self, sender: Optional[str] = None, app_data: Optional[Any] = None) -> None:
         """Callback when the live cross-section checkbox is toggled."""
         enabled = bool(app_data) if app_data is not None else bool(dpg.get_value("chk_slice_enable"))
+        if enabled:
+            axis_val = str(dpg.get_value("combo_slice_axis") or "Z") if dpg.does_item_exist("combo_slice_axis") else "Z"
+            if self._parse_slice_axis_mode(axis_val) == "CAMERA_FIXED" and getattr(self.renderer, "_locked_camera_normal", None) is None:
+                self.renderer._locked_camera_normal = self.renderer._get_camera_forward_normal()
         self._apply_slicing_plane(enabled=enabled)
 
     def _on_slice_axis_changed(self, sender: Optional[str] = None, app_data: Optional[Any] = None) -> None:
-        """Callback when cross-section axis changes (X, Y, or Z)."""
+        """Callback when cross-section axis changes (X, Y, Z, Camera Forward Live, or Camera Forward Fixed)."""
         target, center, ext = self._get_slice_target_info()
+        axis_val = str(app_data) if app_data is not None else (dpg.get_value("combo_slice_axis") or "Z")
+        mode = self._parse_slice_axis_mode(axis_val)
+        if mode == "CAMERA_FIXED":
+            self.renderer._locked_camera_normal = self.renderer._get_camera_forward_normal()
+        else:
+            self.renderer._locked_camera_normal = None
+
         if target is not None and dpg.does_item_exist("slider_slice_pos"):
-            axis_val = str(app_data) if app_data is not None else (dpg.get_value("combo_slice_axis") or "Z")
-            ax_idx = 0 if "X" in axis_val else (1 if "Y" in axis_val else 2)
-            half_size = float(max(1.0, ext[ax_idx] * 0.6))
+            half_size = self._get_slice_half_size(axis_val, ext=ext)
+            curr_val = dpg.get_value("slider_slice_pos")
+            curr_pos = float(curr_val) if curr_val is not None else 0.0
+            clamped_pos = float(max(-half_size, min(half_size, curr_pos)))
             dpg.configure_item("slider_slice_pos", min_value=-half_size, max_value=half_size)
-            dpg.set_value("slider_slice_pos", 0.0)
+            dpg.set_value("slider_slice_pos", clamped_pos)
 
         if dpg.does_item_exist("chk_slice_enable") and dpg.get_value("chk_slice_enable"):
             self._apply_slicing_plane(enabled=True)
@@ -2683,15 +2775,9 @@ class InMemScene(CadScene):
 
         axis_str = str(dpg.get_value("combo_slice_axis") or "Z") if dpg.does_item_exist("combo_slice_axis") else "Z"
         offset = float(dpg.get_value("slider_slice_pos") or 0.0) if dpg.does_item_exist("slider_slice_pos") else 0.0
-
-        ax_idx = 0 if "X" in axis_str else (1 if "Y" in axis_str else 2)
-        world_pos = float(center[ax_idx] + offset)
-
-        origin = [0.0, 0.0, 0.0]
-        origin[ax_idx] = world_pos
-        normal = [0.0, 0.0, 0.0]
-        normal[ax_idx] = 1.0
-        ax_name = "X" if ax_idx == 0 else ("Y" if ax_idx == 1 else "Z")
+        normal_arr, origin_arr, _, ax_name = self._get_slice_normal_and_origin(axis_str, offset)
+        origin = origin_arr.tolist()
+        normal = normal_arr.tolist()
 
         try:
             try:
@@ -2747,7 +2833,7 @@ class InMemScene(CadScene):
                 dpg.set_value("text_slice_status", msg)
                 dpg.configure_item("text_slice_status", color=color)
             if dpg.does_item_exist("text_slice_details"):
-                target_name = getattr(target, "name", "Selection")
+                target_name = getattr(target, "name", "Scene")
                 dpg.set_value("text_slice_details", f"[{target_name}] {num_contours} perim | {num_holes} void(s) | {total_area:,.1f} mm²")
         except Exception as e:
             if dpg.does_item_exist("text_slice_status"):
@@ -2762,13 +2848,9 @@ class InMemScene(CadScene):
 
         axis_str = str(dpg.get_value("combo_slice_axis") or "Z") if dpg.does_item_exist("combo_slice_axis") else "Z"
         offset = float(dpg.get_value("slider_slice_pos") or 0.0) if dpg.does_item_exist("slider_slice_pos") else 0.0
-        ax_idx = 0 if "X" in axis_str else (1 if "Y" in axis_str else 2)
-        world_pos = float(center[ax_idx] + offset)
-        origin = [0.0, 0.0, 0.0]
-        origin[ax_idx] = world_pos
-        normal = [0.0, 0.0, 0.0]
-        normal[ax_idx] = 1.0
-        ax_name = "X" if ax_idx == 0 else ("Y" if ax_idx == 1 else "Z")
+        normal_arr, origin_arr, _, ax_name = self._get_slice_normal_and_origin(axis_str, offset)
+        origin = origin_arr.tolist()
+        normal = normal_arr.tolist()
 
         try:
             try:
@@ -2803,8 +2885,9 @@ class InMemScene(CadScene):
 
             combined_2d = trimesh.path.util.concatenate(sections_2d) if len(sections_2d) > 1 else sections_2d[0]
             svg_data = combined_2d.export(file_type="svg")
-            target_name = getattr(target, "name", "Selection")
-            out_filename = f"slice_{target_name}_{ax_name}_{offset:+.2f}mm.svg"
+            target_name = getattr(target, "name", "Scene")
+            safe_ax_name = ax_name.replace("(", "_").replace(")", "")
+            out_filename = f"slice_{target_name}_{safe_ax_name}_{offset:+.2f}mm.svg"
             out_path = Path.cwd() / out_filename
             if isinstance(svg_data, str):
                 out_path.write_text(svg_data, encoding="utf-8")
@@ -2840,18 +2923,20 @@ class InMemScene(CadScene):
             target_name = getattr(target, "name", "Model")
 
             axis = "Z"
-            if hasattr(self, "renderer") and getattr(self.renderer, "clip_plane_axis", None):
+            if hasattr(self, "renderer") and getattr(self.renderer, "clip_plane_axis", None) in ("X", "Y", "Z"):
                 axis = getattr(self.renderer, "clip_plane_axis", "Z")
             else:
                 try:
                     if dpg.does_item_exist("combo_slice_axis"):
                         val = dpg.get_value("combo_slice_axis")
                         if val:
-                            axis_str = str(val).upper()
-                            if "X" in axis_str:
-                                axis = "X"
-                            elif "Y" in axis_str:
-                                axis = "Y"
+                            mode = self._parse_slice_axis_mode(str(val))
+                            if mode in ("X", "Y", "Z"):
+                                axis = mode
+                            else:
+                                normal_arr, _, _, _ = self._get_slice_normal_and_origin(str(val), 0.0)
+                                dom_idx = int(np.argmax(np.abs(normal_arr)))
+                                axis = ("X", "Y", "Z")[dom_idx]
                 except Exception:
                     pass
 
@@ -3369,6 +3454,25 @@ class InMemScene(CadScene):
                             default_value=True,
                             callback=lambda s, v: setattr(self.renderer, "invert_y", v)
                         )
+
+                    dpg.add_checkbox(
+                        label="Orbit Selected Object Center",
+                        tag="chk_orbit_selected_object",
+                        default_value=bool(getattr(self.renderer, "orbit_selected_object", True)),
+                        callback=lambda s, v: self.renderer.set_orbit_selected_object(bool(v))
+                    )
+
+                    with dpg.group(horizontal=True):
+                        dpg.add_text("Nav Speed:", color=(200, 200, 200, 255))
+                        dpg.add_slider_float(
+                            tag="slider_camera_speed_coef",
+                            default_value=float(getattr(self.renderer.camera, "speed_coef", 1.0)),
+                            min_value=0.1,
+                            max_value=5.0,
+                            format="%.2fx",
+                            width=240,
+                            callback=lambda s, v: (setattr(self.renderer.camera, "speed_coef", float(v)), self.renderer.mark_dirty(False))
+                        )
                     dpg.add_separator()
 
                     # 5. Scratchpad / Polyline Annotations
@@ -3425,21 +3529,7 @@ class InMemScene(CadScene):
                         )
                     dpg.add_separator()
 
-                    # 6. Assembly & Exploded View Header
-                    with dpg.collapsing_header(label="📦  Multi-Part Assembly & Exploded View", tag="header_assembly_ui", default_open=True):
-                        dpg.add_text("Exploded View Slider:", color=(180, 210, 255, 255))
-                        dpg.add_slider_float(
-                            tag="slider_exploded_ratio",
-                            default_value=0.0,
-                            min_value=0.0,
-                            max_value=1.0,
-                            format="Explosion: %.2f",
-                            width=355,
-                            callback=self.on_exploded_ratio_changed
-                        )
-                    dpg.add_separator()
-
-                    # 7. 3D Printability Diagnostics & Auto-Orientation Header
+                    # 6. 3D Printability Diagnostics & Auto-Orientation Header
                     with dpg.collapsing_header(label="🖨  3D Printability & Auto-Orientation", tag="header_printability_ui", default_open=True):
                         with dpg.group(horizontal=True):
                             dpg.add_text("Printer Bed:")
@@ -3478,7 +3568,13 @@ class InMemScene(CadScene):
                         with dpg.group(horizontal=True):
                             dpg.add_text("Slice Axis:")
                             dpg.add_combo(
-                                items=["Z (Horizontal / Layers)", "X (Side / Sagittal)", "Y (Front / Coronal)"],
+                                items=[
+                                    "Z (Horizontal / Layers)",
+                                    "X (Side / Sagittal)",
+                                    "Y (Front / Coronal)",
+                                    "Camera Forward (Live)",
+                                    "Camera Forward (Fixed)",
+                                ],
                                 default_value="Z (Horizontal / Layers)",
                                 width=235,
                                 tag="combo_slice_axis",
@@ -3681,7 +3777,14 @@ class InMemScene(CadScene):
 
         if getattr(self, "_init_slice_enabled", False):
             if dpg.does_item_exist("combo_slice_axis") and getattr(self, "_init_slice_axis", None):
-                ax_map = {"Z": "Z (Horizontal / Layers)", "X": "X (Side / Sagittal)", "Y": "Y (Front / Coronal)"}
+                ax_map = {
+                    "Z": "Z (Horizontal / Layers)",
+                    "X": "X (Side / Sagittal)",
+                    "Y": "Y (Front / Coronal)",
+                    "CAMERA": "Camera Forward (Live)",
+                    "CAMERA_LIVE": "Camera Forward (Live)",
+                    "CAMERA_FIXED": "Camera Forward (Fixed)",
+                }
                 ax_key = str(self._init_slice_axis).upper()
                 if ax_key in ax_map:
                     dpg.set_value("combo_slice_axis", ax_map[ax_key])
@@ -3999,8 +4102,12 @@ examples:
         dest="slice_axis",
         type=str,
         default="Z",
-        choices=["X", "Y", "Z", "x", "y", "z"],
-        help="Slicing normal axis (Z: Layers/Horizontal, X: Side, Y: Front). Default: 'Z'."
+        choices=[
+            "X", "Y", "Z", "x", "y", "z",
+            "camera", "camera_live", "camera_fixed",
+            "CAMERA", "CAMERA_LIVE", "CAMERA_FIXED",
+        ],
+        help="Slicing normal axis (Z: Layers/Horizontal, X: Side, Y: Front, camera_live, camera_fixed). Default: 'Z'."
     )
     slicing_group.add_argument(
         "--slice-offset", "--slice-pos",
