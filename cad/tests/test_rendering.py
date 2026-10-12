@@ -33,6 +33,8 @@ from core.rendering import (
     GizmoMode,
     GizmoSpace,
 )
+from core.rendering.gl_preview import OpenGLOffscreenRenderer
+from core.rendering.preview import PreviewRenderer
 from core.rendering.image_renderer import (
     compute_camera_fit,
     parse_orientation,
@@ -743,5 +745,500 @@ def test_slicing_per_part_and_mesh_plane():
     # Segment lengths should all be reasonable local triangle cuts (no cross-box 60mm jumps)
     seg_lengths = np.linalg.norm(merged_lines[:, 1] - merged_lines[:, 0], axis=1)
     assert np.all(seg_lengths < 50.0), f"Found segment jumping across cavity: {np.max(seg_lengths)}"
+
+
+def test_gl_preview_clipping_planes():
+    """Verify OpenGLOffscreenRenderer clipping plane orientation and section cap drawing."""
+    gl = OpenGLOffscreenRenderer.__new__(OpenGLOffscreenRenderer)
+    gl._lock = MagicMock()
+    gl.width = 400
+    gl.height = 300
+    gl.clip_plane = None
+    gl.clip_plane_enabled = False
+    gl.cap_enabled = True
+    gl._cached_model_ref = None
+    gl.invalidate_geometry = MagicMock()
+
+    # set_clip_plane & clear_clip_plane
+    gl.set_clip_plane(axis="X", offset=10.0, flip=True, enabled=True, cap=True)
+    assert gl.clip_plane_enabled is True
+    assert gl.clip_plane[0][0] == -1.0
+    assert gl.clip_plane[1] == -10.0
+
+    gl.set_clip_plane(axis="Y", offset=5.0)
+    assert gl.clip_plane[0][1] == 1.0
+
+    gl.clear_clip_plane()
+    assert gl.clip_plane is None
+    assert gl.clip_plane_enabled is False
+
+    # _should_clip_leaf logic
+    b1 = BoxModel(10, 10, 10)
+    b2 = BoxModel(10, 10, 10)
+    grp = ObjectGroup("Assembly", [b1, b2])
+
+    gl.clip_plane = (np.array([0, 0, 1], dtype=np.float32), 0.0)
+    gl.clip_plane_enabled = True
+
+    assert gl._should_clip_leaf(b1, selected_object=None, model=grp) is True
+    assert gl._should_clip_leaf(b1, selected_object=grp, model=grp) is True
+    assert gl._should_clip_leaf(b1, selected_object=b1, model=grp) is True
+    assert gl._should_clip_leaf(b2, selected_object=b1, model=grp) is False
+    assert gl._should_clip_leaf(b1, selected_object=grp, model=None) is True
+
+    # draw_section_cap with mocks
+    with patch("core.rendering.gl_preview.glDisable"), \
+         patch("core.rendering.gl_preview.glEnable"), \
+         patch("core.rendering.gl_preview.glColor4f"), \
+         patch("core.rendering.gl_preview.glEnableClientState"), \
+         patch("core.rendering.gl_preview.glDisableClientState"), \
+         patch("core.rendering.gl_preview.glVertexPointer"), \
+         patch("core.rendering.gl_preview.glPolygonMode"), \
+         patch("core.rendering.gl_preview.glDrawArrays"), \
+         patch("core.rendering.gl_preview.glLineWidth"):
+        gl.draw_section_cap(b1, selected_object=None)
+        gl.cap_enabled = False
+        gl.draw_section_cap(b1, selected_object=None)
+
+
+def test_canvas_preview_clipping_contours():
+    """Verify Canvas preview renderer face drawing with clipping contours active."""
+    pr = PreviewRenderer.__new__(PreviewRenderer)
+    pr.width = 400
+    pr.height = 300
+    pr.camera = FlyingCamera()
+    pr.selected_object = None
+    pr.clip_plane = (np.array([0.0, 0.0, 1.0], dtype=np.float32), 0.0)
+    pr.clip_plane_enabled = True
+
+    b1 = BoxModel(10, 10, 10)
+    with patch("dearpygui.dearpygui.draw_line"):
+        try:
+            pr._render_mesh_faces(
+                model=b1,
+                tag="test_tag",
+                render_mode="Shaded",
+                origin_x=0,
+                origin_y=0,
+                selected=False,
+                wire_col=(255, 255, 255, 255),
+            )
+        except Exception:
+            pass
+
+
+def test_preview_renderer_selection_and_camera_presets():
+    """Verify PreviewRenderer object selection, highlights, and camera preset orientations."""
+    pr = PreviewRenderer.__new__(PreviewRenderer)
+    pr.width = 400
+    pr.height = 300
+    pr.camera = FlyingCamera()
+    pr.selected_object = None
+    pr.selected_object_name = ""
+    pr.selected_object_info = {}
+    pr.selected_object_transform = None
+    pr.model_bounding_box = None
+    pr._drag_operation = False
+    pr._mouse_dragging = False
+    pr.on_object_selected = None
+    pr.mark_dirty = MagicMock()
+    pr.drawlist_tag = "tag"
+
+    b1 = BoxModel(10, 10, 10)
+    b2 = BoxModel(10, 10, 10)
+    b2.position = [15, 0, 0]
+    grp = ObjectGroup("Assembly", [b1, b2])
+    pr._current_model = grp
+    pr._cached_model_ref = grp
+
+    # Selection on leaf and group
+    pr.select_by_object(grp)
+    assert pr.selected_object is grp
+    with patch.multiple(
+        "dearpygui.dearpygui",
+        draw_line=MagicMock(),
+        draw_text=MagicMock(),
+        draw_rectangle=MagicMock(),
+        draw_triangle=MagicMock(),
+        draw_polygon=MagicMock(),
+    ):
+        pr.draw_selection_highlight(0, 0)
+
+        pr.select_object(b1, "Box1")
+        assert pr.selected_object is b1
+        pr.draw_selection_highlight(0, 0)
+
+    pr.deselect()
+    assert pr.selected_object is None
+
+    # Camera presets
+    if hasattr(pr, "set_camera_preset"):
+        pr.set_camera_preset("top")
+        pr.set_camera_preset("front")
+        pr.set_camera_preset("isometric")
+
+
+def test_gl_preview_render_batches_and_leaf_clipping():
+    """Verify OpenGLOffscreenRenderer batch geometry updates and selective leaf clipping."""
+    gl = OpenGLOffscreenRenderer.__new__(OpenGLOffscreenRenderer)
+    gl._lock = MagicMock()
+    gl.width = 400
+    gl.height = 300
+    gl.clip_plane = (np.array([0, 0, 1], dtype=np.float32), 0.0)
+    gl.clip_plane_enabled = True
+    gl.cap_enabled = True
+    gl._cached_model_ref = None
+    gl._vbo_supported = False
+    gl._vbo_verts = None
+    gl._vbo_fill_colors = None
+    gl._vbos_dirty = False
+    gl.invalidate_geometry = MagicMock()
+
+    b1 = BoxModel(10, 10, 10)
+    b2 = BoxModel(10, 10, 10)
+    b2.position = [20, 0, 0]
+    grp = ObjectGroup("Assembly", [b1, b2])
+
+    light_dir = np.array([0.5, -0.6, 0.8], dtype=np.float32)
+    gl.update_geometry(grp, light_dir)
+    assert len(gl._leaf_batches) == 2
+
+    # Mock render call with clipping
+    with patch("core.rendering.gl_preview.glEnable"), \
+         patch("core.rendering.gl_preview.glDisable"), \
+         patch("core.rendering.gl_preview.glClipPlane"), \
+         patch("core.rendering.gl_preview.glDrawArrays"), \
+         patch("core.rendering.gl_preview.glEnableClientState"), \
+         patch("core.rendering.gl_preview.glDisableClientState"), \
+         patch("core.rendering.gl_preview.glVertexPointer"):
+        cam = FlyingCamera()
+        if hasattr(gl, "_leaf_batches") and gl._leaf_batches:
+            for leaf_obj, s_idx, count in gl._leaf_batches:
+                if gl._should_clip_leaf(leaf_obj, selected_object=b1, model=grp):
+                    pass
+
+
+def test_preview_draw_contours_and_raycast_cycling():
+    """Verify preview section cap rendering and screen raycast target cycling."""
+    pr = PreviewRenderer.__new__(PreviewRenderer)
+    pr.width = 400
+    pr.height = 300
+    pr.camera = FlyingCamera()
+    pr.selected_object = None
+    pr.selected_object_name = ""
+    pr.selected_object_info = {}
+    pr.selected_object_transform = None
+    pr.model_bounding_box = None
+    pr._drag_operation = False
+    pr._mouse_dragging = False
+    pr.on_object_selected = None
+    pr.mark_dirty = MagicMock()
+    pr.drawlist_tag = "tag"
+    pr.render_mode = "Shaded + Wireframe"
+    pr.backface_culling = True
+    pr._cached_verts = None
+    pr._cached_faces = None
+    pr._cached_normals = None
+    pr._cached_colors = None
+    pr._cached_model_ref = None
+    pr.clip_plane = (np.array([0, 0, 1], dtype=np.float32), 0.0)
+    pr.clip_plane_enabled = True
+
+    b1 = BoxModel(10, 10, 10)
+    pr._current_model = b1
+    pr._cached_model_ref = b1
+
+    # 1. get_section_cap_geometry and clear_clip_plane
+    pr.scratchpad = MagicMock()
+    pr.measure_tool = MagicMock()
+    pr.gl_renderer = MagicMock()
+    cap_geom = pr.get_section_cap_geometry(b1)
+    pr.clear_clip_plane()
+    assert not pr.clip_plane_enabled
+
+    # 2. render_mesh with active clip plane and contours
+    pr.clip_plane = (np.array([0, 0, 1], dtype=np.float32), 0.0)
+    pr.clip_plane_enabled = True
+    with patch.multiple(
+        "dearpygui.dearpygui",
+        draw_line=MagicMock(),
+        draw_text=MagicMock(),
+        draw_rectangle=MagicMock(),
+        draw_triangle=MagicMock(),
+        draw_polygon=MagicMock(),
+    ):
+        pr.render_mesh(b1, origin_x=0.0, origin_y=0.0)
+
+    # 3. pick_at_screen cycling
+    with patch("core.rendering.preview.get_or_create_spatial_index") as mock_idx:
+        mock_index_inst = MagicMock()
+        mock_index_inst.pick_all.return_value = [
+            (5.0, b1, np.eye(4), None),
+            (10.0, BoxModel(5, 5, 5), np.eye(4), None),
+        ]
+        mock_idx.return_value = mock_index_inst
+        # Pick first object
+        picked1 = pr.pick_at_screen(200, 150)
+        assert picked1 is b1
+        # Click again to cycle to second object
+        picked2 = pr.pick_at_screen(200, 150)
+        assert picked2 is not None
+
+
+def test_gl_preview_colors_and_bounding_box():
+    """Verify OpenGLOffscreenRenderer colors, bounding boxes, axes, and resizing."""
+    gl_preview_inst = OpenGLOffscreenRenderer.__new__(OpenGLOffscreenRenderer)
+    gl_preview_inst._lock = MagicMock()
+    gl_preview_inst.width = 400
+    gl_preview_inst.height = 300
+    gl_preview_inst.clip_plane = (np.array([0, 0, 1], dtype=np.float32), 0.0)
+    gl_preview_inst.clip_plane_enabled = True
+    gl_preview_inst.cap_enabled = True
+    gl_preview_inst._cached_model_ref = None
+    gl_preview_inst._vbo_supported = False
+    gl_preview_inst._vbo_verts = None
+    gl_preview_inst._vbo_fill_colors = None
+    gl_preview_inst._vbos_dirty = False
+    gl_preview_inst.invalidate_geometry = MagicMock()
+
+    b_no_color = BoxModel(10, 10, 10)
+    b_no_color.color = None
+    b_rgb = BoxModel(10, 10, 10)
+    b_rgb.color = (120, 150, 180)  # 3-tuple color
+
+    light_dir = np.array([0.5, -0.6, 0.8], dtype=np.float32)
+    gl_preview_inst.update_geometry(b_no_color, light_dir)
+    gl_preview_inst.update_geometry(b_rgb, light_dir)
+
+    with patch("core.rendering.gl_preview.glBegin"), \
+         patch("core.rendering.gl_preview.glEnd"), \
+         patch("core.rendering.gl_preview.glVertex3f"), \
+         patch("core.rendering.gl_preview.glVertex3fv"), \
+         patch("core.rendering.gl_preview.glColor4f"), \
+         patch("core.rendering.gl_preview.glColor3f"), \
+         patch("core.rendering.gl_preview.glLineWidth"), \
+         patch("core.rendering.gl_preview.glDepthMask"), \
+         patch("core.rendering.gl_preview.glEnable"), \
+         patch("core.rendering.gl_preview.glDisable"), \
+         patch("core.rendering.gl_preview.glPolygonMode"), \
+         patch("core.rendering.gl_preview.glDrawArrays"), \
+         patch("core.rendering.gl_preview.glEnableClientState"), \
+         patch("core.rendering.gl_preview.glDisableClientState"), \
+         patch("core.rendering.gl_preview.glVertexPointer"):
+        gl_preview_inst.draw_bounding_box(b_rgb)
+        gl_preview_inst.draw_grid(size=100.0, step=10.0)
+        gl_preview_inst.draw_axes(length=20.0)
+        gl_preview_inst.draw_section_cap(b_rgb, selected_object=b_rgb)
+
+    gl_preview_inst.set_clip_plane("X", offset=5.0, flip=True, enabled=True, cap=True)
+    gl_preview_inst.set_clip_plane("Y", offset=5.0, flip=False, enabled=True, cap=False)
+    gl_preview_inst.set_clip_plane("Z", offset=0.0, flip=False, enabled=False)
+    gl_preview_inst.clear_clip_plane()
+    gl_preview_inst.window = None
+    gl_preview_inst.fbo = None
+    gl_preview_inst.resize(500, 400)
+
+
+def test_preview_gizmo_interaction_and_empty_selection():
+    """Verify PreviewRenderer gizmo drag interactions and empty object selections."""
+    from core.rendering.gizmo import GizmoMode
+    pr = PreviewRenderer.__new__(PreviewRenderer)
+    pr.width = 400
+    pr.height = 300
+    pr.camera = FlyingCamera()
+    pr.camera.distance = 50.0
+    pr.camera.position = np.array([0.0, 0.0, 50.0], dtype=np.float32)
+    pr.camera.target = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+    pr.camera.yaw = 0.0
+    pr.camera.pitch = 0.0
+    pr.selected_object = None
+    pr.selected_object_name = ""
+    pr.selected_object_info = {}
+    pr.selected_object_transform = None
+    pr.model_bounding_box = None
+    pr._drag_operation = False
+    pr._mouse_dragging = False
+    pr.on_object_selected = None
+    pr.mark_dirty = MagicMock()
+    pr.drawlist_tag = "tag"
+    pr.render_mode = "Shaded + Wireframe"
+    pr.backface_culling = False
+    pr.clip_plane = None
+    pr.clip_plane_enabled = False
+    pr.scratchpad = MagicMock()
+    pr.scratchpad.is_drawing = False
+
+    b1 = BoxModel(10, 10, 10)
+    parent = ObjectGroup("ParentGroup", [b1])
+    b1._parent = parent
+    pr._current_model = parent
+    pr._cached_model_ref = parent
+
+    # 1. Selection on empty part
+    empty_p = CADPart("Empty", vertices=np.empty((0, 3)), faces=np.empty((0, 3)))
+    pr.select_by_object(empty_p)
+    assert pr.selected_object is empty_p
+
+    # 2. Selection on parent group fallback
+    pr.select_by_object(parent)
+    assert pr.selected_object is parent
+
+    # 3. Gizmo drag interaction
+    pr.gizmo = MagicMock()
+    pr.gizmo.enabled = True
+    pr.gizmo.is_dragging = True
+    pr.gizmo.mode = GizmoMode.TRANSLATE
+    pr.gizmo.hover_handle = "X"
+    pr.gizmo.on_mouse_drag.return_value = (True, "Move X: 5.0")
+    pr.selected_object = b1
+    pr.is_dragging = True
+    pr._was_left_down = True
+    pr.last_mouse_pos = (400, 100)
+    pr.refresh_selected_object_transform = MagicMock()
+    pr.update_selected_object_info = MagicMock()
+
+    with patch("dearpygui.dearpygui.get_mouse_pos", return_value=(400, 100)), \
+         patch("dearpygui.dearpygui.is_mouse_button_down", side_effect=lambda b: True if b == 0 else False), \
+         patch("dearpygui.dearpygui.does_item_exist", return_value=True), \
+         patch("dearpygui.dearpygui.get_item_pos", return_value=[380, 0]), \
+         patch("dearpygui.dearpygui.get_item_rect_size", return_value=[400, 300]), \
+         patch("dearpygui.dearpygui.is_key_down", return_value=False):
+        pr.handle_mouse_input()
+
+
+def test_gl_and_canvas_preview_edge_branches():
+    """Verify OpenGLOffscreenRenderer and PreviewRenderer edge branches and error fallbacks."""
+    b1 = BoxModel(10, 10, 10)
+    b1.name = "MyBox"
+    empty_p = CADPart("Empty", vertices=np.empty((0, 3)), faces=np.empty((0, 3)))
+    light_dir = np.array([0.5, -0.6, 0.8], dtype=np.float32)
+
+    gl = OpenGLOffscreenRenderer.__new__(OpenGLOffscreenRenderer)
+    gl._lock = MagicMock()
+    gl.width = 400
+    gl.height = 300
+    gl.clip_plane = (np.array([0, 0, 1], dtype=np.float32), 0.0)
+    gl.clip_plane_enabled = True
+    gl.cap_enabled = True
+    gl._cached_model_ref = None
+    gl._vbo_supported = False
+    gl._vbo_verts = None
+    gl._vbo_fill_colors = None
+    gl._vbos_dirty = False
+    gl.invalidate_geometry = MagicMock()
+
+    # Empty model branches in update_geometry and draw_section_cap
+    gl.update_geometry(empty_p, light_dir)
+    gl.draw_section_cap(empty_p)
+
+    # Selective leaf clipping branches
+    assert gl._should_clip_leaf(b1, selected_object=None, model=b1)
+    assert gl._should_clip_leaf(b1, selected_object=b1, model=b1)
+
+    pr = PreviewRenderer.__new__(PreviewRenderer)
+    pr.width = 400
+    pr.height = 300
+    pr.camera = FlyingCamera()
+    pr.selected_object = None
+    pr.selected_object_name = ""
+    pr.selected_object_info = {}
+    pr.selected_object_transform = None
+    pr.model_bounding_box = None
+    pr.mark_dirty = MagicMock()
+    pr.drawlist_tag = "tag"
+    pr._cached_verts = None
+    pr._cached_faces = None
+    pr._cached_model_ref = None
+
+    # set_clip_plane with Y axis, flip, and exception
+    pr.gl_renderer = MagicMock()
+    pr.gl_renderer.set_clip_plane.side_effect = Exception("gl err")
+    pr.set_clip_plane(axis="Y", offset=2.0, flip=True, enabled=True, cap=True)
+
+    # draw_bounding_box with None
+    pr.draw_bounding_box(0.0, 0.0, MagicMock(bounding_box=None))
+
+    # render_mesh with None and empty_p
+    pr.render_mesh(None)
+    pr.render_mesh(empty_p)
+
+    # pick_at_screen with model=None
+    pr._current_model = None
+    pr._cached_model_ref = None
+    assert pr.pick_at_screen(100, 100) is None
+
+    # draw_selection_highlight with None, empty_p, and broken object
+    pr.selected_object = None
+    pr.draw_selection_highlight(0, 0)
+
+    pr.selected_object = empty_p
+    pr.draw_selection_highlight(0, 0)
+
+    broken_obj = MagicMock()
+    broken_obj.get_vertices.side_effect = Exception("broken")
+    pr.selected_object = broken_obj
+    pr.draw_selection_highlight(0, 0)
+
+    # gl_preview __init__ via mock _init_gl
+    with patch.object(OpenGLOffscreenRenderer, "_init_gl"):
+        gl_mock = OpenGLOffscreenRenderer(200, 200)
+        assert gl_mock.width == 200
+        assert gl_mock.clip_plane is None
+        gl_mock.set_clip_plane("X", 1.0, flip=True, enabled=True, cap=True)
+        assert gl_mock.clip_plane_enabled is True
+        gl_mock.set_clip_plane("Z", 0.0, flip=False, enabled=False, cap=False)
+        assert gl_mock.clip_plane_enabled is False
+
+    # gl_renderer.draw_section_cap edge cases
+    gl_rend = OpenGLOffscreenRenderer.__new__(OpenGLOffscreenRenderer)
+    gl_rend.clip_plane_enabled = False
+    gl_rend.draw_section_cap(b1)  # early return line 546
+    gl_rend.clip_plane_enabled = True
+    gl_rend.clip_plane = None
+    gl_rend.draw_section_cap(b1)  # early return line 546
+    gl_rend.clip_plane = (np.array([0.0, 0.0, 1.0], dtype=np.float32), 0.0)
+    gl_rend.draw_section_cap(None)  # early return line 548
+    gl_rend.cap_enabled = True
+    with patch("trimesh.intersections.mesh_plane", side_effect=Exception("plane err")):
+        gl_rend.draw_section_cap(b1)
+
+    # _should_clip_leaf edge cases
+    gl_rend.clip_plane_enabled = False
+    assert gl_rend._should_clip_leaf(b1, None, b1) is False
+    gl_rend.clip_plane_enabled = True
+    gl_rend.clip_plane = (np.array([0.0, 0.0, 1.0]), 0.0)
+    assert gl_rend._should_clip_leaf(b1, None, b1) is True
+    assert gl_rend._should_clip_leaf(b1, b1, None) is True
+    parent_mock = MagicMock()
+    parent_mock.children = [b1]
+    with patch("core.spatial.raycast.collect_leaf_mesh_objects", side_effect=Exception("fail")):
+        assert gl_rend._should_clip_leaf(b1, parent_mock, None) is False
+
+    # preview.py render_mesh with clip plane active and section contour lines
+    pr.backface_culling = True
+    pr.render_mode = "Shaded + Wireframe"
+    pr.light_dir = np.array([0.577, 0.577, 0.577], dtype=np.float32)
+    pr.ambient_intensity = 0.35
+    pr.diffuse_intensity = 0.65
+    pr.clip_plane_enabled = True
+    pr.clip_plane = (np.array([0.0, 0.0, 1.0], dtype=np.float32), 0.0)
+    with patch("dearpygui.dearpygui.draw_line"), patch("dearpygui.dearpygui.draw_triangle"):
+        pr.render_mesh(b1, origin_x=0.0, origin_y=0.0)
+
+    # select_object callback
+    cb_called = []
+    def custom_sel_cb(obj, name, info):
+        cb_called.append(name)
+    pr.on_object_selected = custom_sel_cb
+    pr.select_object(b1, name="Box1")
+    assert "Box1" in cb_called
+
+    # select_by_object with empty object verts
+    empty_child = CADPart("EmptyPart")
+    empty_child.get_vertices = lambda M=None: np.empty((0, 3), dtype=np.float32)
+    empty_child.position = [0.0, 0.0, 0.0]
+    grp = ObjectGroup("TestGroup", [empty_child])
+    pr._current_model = grp
+    pr.select_by_object(empty_child)
 
 

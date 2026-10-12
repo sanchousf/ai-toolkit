@@ -14,6 +14,7 @@ from .printability import (
 from .topology import (
     TopologyReport,
     analyze_topology,
+    safe_trimesh_volume,
     CavityInfo,
     CavityAlgorithm,
     resolve_planar_solid_polygons,
@@ -35,6 +36,7 @@ __all__ = [
     "find_optimal_print_orientation",
     "TopologyReport",
     "analyze_topology",
+    "safe_trimesh_volume",
     "CavityInfo",
     "CavityAlgorithm",
     "resolve_planar_solid_polygons",

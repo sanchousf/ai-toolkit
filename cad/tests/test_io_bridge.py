@@ -1945,3 +1945,216 @@ def test_blender_fake_native_export_and_load(tmp_path: Path):
             assert load_blend(out_blend) is not None
 
 
+def test_collab_bridge_solidify_and_slice():
+    """Verify CollabBridge execution of solidify and section/slice actions."""
+    bridge = CollabBridge()
+    bridge.app = MagicMock()
+    mock_scene = MagicMock()
+    box = BoxModel(20, 20, 20)
+    mock_scene.get_model.return_value = box
+    bridge.app.active_scene = mock_scene
+
+    # Test solidify action with algorithm="step_slice"
+    action_solidify = {
+        "type": "solidify",
+        "algorithm": "step_slice",
+        "step": 1.0,
+        "min_volume": 10.0,
+        "plug_only": True,
+        "auto_cap": True,
+    }
+    with patch("core.analysis.topology.detect_hollow_spaces") as mock_detect:
+        cav_mock = MagicMock()
+        cav_mock.part = CADPart("Plug", vertices=box.vertices, faces=box.faces)
+        mock_detect.return_value = [cav_mock]
+        bridge._action_queue.put(action_solidify)
+        bridge.process_pending_actions()
+        assert mock_scene.model is not None
+
+    # Test solidify action with plug_only=False
+    action_solidify_full = {
+        "type": "solidify",
+        "algorithm": "linear_slice",
+        "plug_only": False,
+    }
+    with patch("core.analysis.topology.detect_hollow_spaces") as mock_detect:
+        cav_mock = MagicMock()
+        cav_mock.part = CADPart("Plug", vertices=box.vertices, faces=box.faces)
+        mock_detect.return_value = [cav_mock]
+        bridge._action_queue.put(action_solidify_full)
+        bridge.process_pending_actions()
+        assert mock_scene.model is not None
+
+    # Test section / slice bridge commands
+    action_section = {
+        "type": "section",
+        "axis": "Z",
+        "offset": 5.0,
+        "enabled": True,
+        "cap": True,
+    }
+    bridge._action_queue.put(action_section)
+    bridge.process_pending_actions()
+
+
+def test_bridge_visibility_and_export_actions():
+    """Verify fill_cavity fallbacks, export_cad, object selection and visibility actions."""
+    bridge = CollabBridge()
+    bridge.app = MagicMock()
+    mock_scene = MagicMock()
+    box = BoxModel(20, 20, 20)
+    mock_scene.get_model.return_value = box
+    bridge.app.active_scene = mock_scene
+
+    # 1. fill_cavity action without algo (fallback to fill_cavity)
+    action_solidify_simple = {"type": "fill_cavity", "plug_only": False}
+    with patch("core.modeling.features.fill_cavity") as mock_fill:
+        mock_fill.return_value = box
+        bridge._action_queue.put(action_solidify_simple)
+        bridge.process_pending_actions()
+        assert mock_fill.called
+
+    # 2. fill_cavity action with plug_only=True and no algo (fallback to extract_cavity)
+    action_plug_simple = {"type": "fill_cavity", "plug_only": True}
+    with patch("core.modeling.features.extract_cavity") as mock_extract:
+        mock_extract.return_value = box
+        bridge._action_queue.put(action_plug_simple)
+        bridge.process_pending_actions()
+        assert mock_extract.called
+
+    # 3. export_cad action
+    action_export = {"type": "export_cad", "file_path": "test.stl", "format": "stl"}
+    with patch("core.io.CADExporter.export") as mock_export:
+        mock_export.return_value = "test.stl"
+        bridge._action_queue.put(action_export)
+        bridge.process_pending_actions()
+        assert mock_export.called
+
+    # 4. select_object and deselect actions
+    bridge._action_queue.put({"type": "select_object", "name": "Box"})
+    bridge.process_pending_actions()
+    bridge._action_queue.put({"type": "deselect"})
+    bridge.process_pending_actions()
+
+    # 5. set_visibility action
+    bridge._action_queue.put({"type": "set_visibility", "name": "Box", "visible": True})
+    bridge.process_pending_actions()
+
+
+def test_bridge_object_info_and_queued_commands():
+    """Verify CollabBridge object inspection and queue actions processing."""
+    b1 = BoxModel(10, 10, 10)
+    b1.name = "MyBox"
+
+    app = MagicMock()
+    scene = MagicMock()
+    scene.get_model.return_value = b1
+    app.active_scene = scene
+    app._last_valid_model = b1
+
+    bridge = CollabBridge(app=app, port=0)
+
+    # 1. get_object_info with non-existent and existing object
+    assert bridge.get_object_info("") is None
+    assert bridge.get_object_info("GhostObject") is None
+    info = bridge.get_object_info("MyBox")
+    assert info is not None
+    assert info.get("name") == "MyBox"
+
+    # 2. queue_action with "type" for all handlers in process_pending_actions
+    bridge.queue_action({
+        "type": "fill_cavity",
+        "algorithm": "linear_slice",
+        "plug_only": True,
+        "axis": "Z",
+        "step": 2.0,
+        "min_volume": 10.0,
+    })
+    bridge.queue_action({
+        "type": "fill_cavity",
+        "close_internal_holes": True,
+        "buffer_overlap": 0.5,
+        "plug_only": False,
+    })
+    bridge.queue_action({
+        "type": "set_section_plane",
+        "enabled": True,
+        "axis": "Z",
+        "offset": 5.0,
+        "flip": False,
+    })
+    bridge.queue_action({
+        "type": "set_section_plane",
+        "enabled": False,
+    })
+    bridge.queue_action({
+        "type": "set_exploded_ratio",
+        "ratio": 0.5,
+    })
+    bridge.queue_action({
+        "type": "stroke_to_polyline",
+        "stroke_index": 0,
+        "thickness": 2.0,
+    })
+    bridge.queue_action({
+        "type": "clear_drawings",
+    })
+    bridge.queue_action({
+        "type": "set_stroke_color",
+        "stroke_index": 0,
+        "color": "red",
+    })
+    bridge.queue_action({
+        "type": "camera",
+        "action": "reset",
+    })
+
+    bridge.process_pending_actions()
+    bridge.stop()
+
+
+def test_bridge_post_endpoints_and_cavity_handling():
+    """Verify HTTP REST POST handlers for select, scene, and scratchpad color."""
+    import io
+    from core.bridge.bridge import _BridgeRequestHandler
+
+    b1 = BoxModel(10, 10, 10)
+    b1.name = "MyBox"
+
+    app = MagicMock()
+    scene = MagicMock()
+    scene.get_model.return_value = b1
+    app.active_scene = scene
+    bridge = CollabBridge(app=app, port=0)
+
+    # Mock detect_hollow_spaces returning cavity plugs for both plug_only=True and plug_only=False
+    with patch("core.analysis.topology.detect_hollow_spaces") as mock_det:
+        mock_cav = MagicMock()
+        mock_cav.part = b1
+        mock_det.return_value = [mock_cav]
+        bridge.queue_action({"type": "fill_cavity", "algorithm": "linear_slice", "plug_only": True})
+        bridge.queue_action({"type": "fill_cavity", "algorithm": "linear_slice", "plug_only": False})
+        bridge.process_pending_actions()
+
+    # REST handler POST branches
+    handler = _BridgeRequestHandler.__new__(_BridgeRequestHandler)
+    handler.server = MagicMock()
+    handler.server.bridge = bridge
+    handler.headers = {"Content-Length": "2"}
+    handler._send_json_response = MagicMock()
+
+    handler.path = "/select"
+    handler.rfile = io.BytesIO(b"{}")
+    handler.do_POST()
+
+    handler.path = "/scene"
+    handler.rfile = io.BytesIO(b"{}")
+    handler.do_POST()
+
+    handler.path = "/scratchpad/color"
+    handler.rfile = io.BytesIO(b'{"color": "green", "stroke_index": 1}')
+    handler.headers = {"Content-Length": str(len(b'{"color": "green", "stroke_index": 1}'))}
+    handler.do_POST()
+    bridge.stop()
+
+

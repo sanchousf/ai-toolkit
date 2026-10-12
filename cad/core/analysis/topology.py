@@ -7,6 +7,7 @@ connected shells, floating debris/slivers, non-manifold edges, and internal copl
 from __future__ import annotations
 from dataclasses import dataclass, field, asdict
 from typing import List, Dict, Tuple, Optional, Union, Sequence, Any, Set
+import warnings
 import numpy as np
 import trimesh
 import manifold3d
@@ -99,6 +100,29 @@ class TopologyReport:
         return d
 
 
+def safe_trimesh_volume(mesh: Any) -> float:
+    """
+    Safely compute the volume of a trimesh or watertight mesh component.
+
+    Prevents runtime divide-by-zero warnings emitted by Trimesh when inspecting
+    degenerate, flat (2D planar), or zero-volume watertight shells. Returns 0.0
+    if the mesh is not watertight or if an exception occurs during evaluation.
+    """
+    if not getattr(mesh, "is_watertight", False):
+        return 0.0
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            vol = float(abs(mesh.volume))
+            return 0.0 if np.isnan(vol) else vol
+    except Exception:
+        return 0.0
+
+
+# Backward-compatible alias
+_safe_trimesh_volume = safe_trimesh_volume
+
+
 def analyze_topology(
     mesh_or_part: Union[MeshObject, trimesh.Trimesh, Any],
     min_debris_volume: float = 1.0,
@@ -149,7 +173,7 @@ def analyze_topology(
     tm = trimesh.Trimesh(vertices=verts, faces=faces, process=False)
     is_watertight = bool(tm.is_watertight)
     euler_number = int(tm.euler_number)
-    vol_mm3 = float(abs(tm.volume)) if is_watertight else 0.0
+    vol_mm3 = safe_trimesh_volume(tm)
     area_mm2 = float(tm.area)
 
     # Boundary edges & non-manifold edges
@@ -191,7 +215,7 @@ def analyze_topology(
     floating_debris_volume = 0.0
 
     if shells_count > 1:
-        comp_vols = [float(abs(c.volume)) if c.is_watertight else 0.0 for c in comps]
+        comp_vols = [safe_trimesh_volume(c) for c in comps]
         max_v = max(comp_vols) if comp_vols else 0.0
         for i, c in enumerate(comps):
             c_vol = comp_vols[i]

@@ -8,7 +8,7 @@ and automatic fallback to CPU Painter's algorithm.
 from __future__ import annotations
 import math
 import time
-from typing import Optional, Tuple, List, Dict, Any, Callable
+from typing import Optional, Tuple, List, Dict, Any, Callable, Union, Sequence
 import numpy as np
 import dearpygui.dearpygui as dpg
 
@@ -20,6 +20,7 @@ from .measure import MeasurementTool, Measurement
 
 try:
     from ..geometry.object import MeshObject, ObjectGroup
+    from ..geometry.vector import Vector3
     from ..scratchpad.scratchpad import SceneScratchpad
     from ..common.constants import (
         GEOMETRIC_TOLERANCE,
@@ -46,6 +47,7 @@ try:
     )
 except ImportError:
     from core.geometry.object import MeshObject, ObjectGroup
+    from core.geometry.vector import Vector3
     from core.scratchpad.scratchpad import SceneScratchpad
     from core.common.constants import (
         GEOMETRIC_TOLERANCE,
@@ -255,23 +257,24 @@ class PreviewRenderer:
             self.use_opengl = False
         self.mark_dirty(reload_geometry=True)
 
-    def set_clip_plane(self, axis: str = "Z", offset: float = 0.0, flip: bool = False, enabled: bool = True, cap: bool = True) -> None:
+    def set_clip_plane(
+        self,
+        axis: Union[str, Vector3, Sequence[float], np.ndarray] = "Z",
+        offset: float = 0.0,
+        flip: bool = False,
+        enabled: bool = True,
+        cap: bool = True,
+    ) -> None:
         """
         Set dynamic clipping / cross-section plane for inspecting internal walls and cavities.
         """
-        ax = str(axis).upper().strip()
-        if "X" in ax:
-            normal = np.array([1.0, 0.0, 0.0], dtype=np.float32)
-        elif "Y" in ax:
-            normal = np.array([0.0, 1.0, 0.0], dtype=np.float32)
-        else:
-            normal = np.array([0.0, 0.0, 1.0], dtype=np.float32)
         raw_offset = float(offset)
+        normal = Vector3.from_any(axis)
         if flip:
             normal = -normal
             offset = -offset
-        self.clip_plane = (normal, float(offset))
-        self.clip_plane_axis = ax
+        self.clip_plane = (normal.to_np_array(), float(offset))
+        self.clip_plane_axis = str(axis).upper().strip()
         self.clip_plane_enabled = bool(enabled)
         self.cap_enabled = bool(cap)
         if getattr(self, "gl_renderer", None) is not None and hasattr(self.gl_renderer, "set_clip_plane"):

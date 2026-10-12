@@ -485,7 +485,12 @@ def extract_cavity(
     if R is not None:
         mesh_c = column.to_mesh()
         c_verts = np.asarray(mesh_c.vert_properties[:, :3], dtype=np.float32) @ R
-        column = manifold3d.Manifold(manifold3d.Mesh(vert_properties=c_verts, tri_verts=mesh_c.tri_verts))
+        column = manifold3d.Manifold(
+            manifold3d.Mesh(
+                vert_properties=np.ascontiguousarray(c_verts, dtype=np.float32),
+                tri_verts=np.ascontiguousarray(mesh_c.tri_verts, dtype=np.uint32),
+            )
+        )
 
     void = column - m_model
     parts = void.decompose()

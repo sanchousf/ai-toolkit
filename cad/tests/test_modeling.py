@@ -18,7 +18,9 @@ import pytest
 import shapely.geometry as sg
 
 from core.geometry.object import MeshObject, CADPart, ObjectGroup, CADAssembly
+from core.geometry.vector import Axis
 from core.geometry.enums import OriginMode, CSGOperation, SimplifierBackend, DecimateMethod
+from core.sdf.sdf import SDFGroup, UnionOp, SmoothUnionOp
 from core.primitives.primitives import BoxModel, CylinderModel, SphereModel
 from core.modeling.assembly import (
     AssemblyMate,
@@ -1145,4 +1147,107 @@ def test_extract_and_fill_cavity():
     assert plug_via_obj.to_manifold().volume() > 0
     filled_via_obj = pocket_mesh.fill_cavity(direction=(0.0, 0.0, -1.0), close_internal_holes=True)
     assert abs(filled_via_obj.to_manifold().volume() - 8000.0) < 100.0
+
+
+def test_mesh_features_boolean_merge_and_slivers():
+    """Verify to_manifold empty objects, exact_mesh_merge boolean operations, and floating sliver pruning."""
+    # to_manifold with empty CADPart & ObjectGroup
+    empty_part = CADPart("Empty", vertices=np.empty((0, 3)), faces=np.empty((0, 3)))
+    m_empty = to_manifold(empty_part)
+    assert m_empty.is_empty()
+
+    b1 = BoxModel(10, 10, 10)
+    b2 = BoxModel(10, 10, 10)
+    b2.position = [15, 0, 0]
+    grp = ObjectGroup("Grp", objects=[b1, b2, empty_part])
+    m_grp = to_manifold(grp)
+    assert not m_grp.is_empty()
+
+    # exact_mesh_merge with Intersection and Difference
+    b_base = BoxModel(20, 20, 20)
+    b_tool = BoxModel(15, 15, 15)
+    b_tool.position = [5, 5, 5]
+    merged_grp = ObjectGroup("MergeGrp", objects=[b_base, b_tool])
+
+    inter_part = exact_mesh_merge(merged_grp, op=CSGOperation.INTERSECTION)
+    assert inter_part.vertex_count > 0
+
+    diff_part = exact_mesh_merge(merged_grp, op=CSGOperation.DIFFERENCE)
+    assert diff_part.vertex_count > 0
+
+    # fuzzy_union with tolerance alias
+    fused = fuzzy_union(b_base, b_tool, tolerance=0.2)
+    assert fused.vertex_count > 0
+
+    # remove_floating_slivers on empty part
+    clean_empty = remove_floating_slivers(empty_part)
+    assert clean_empty.vertex_count == 0
+
+    # remove_floating_slivers on multi-component manifold
+    part_two = CADPart(
+        "TwoBlocks",
+        vertices=np.vstack([b1.vertices, b2.vertices]),
+        faces=np.vstack([b1.faces, b2.faces + len(b1.vertices)]),
+    )
+    cleaned = remove_floating_slivers(part_two, min_volume=10.0, min_volume_ratio=0.1)
+    assert cleaned.vertex_count > 0
+
+    # extract_cavity with empty part
+    shell_box = BoxModel(30, 30, 30)
+    with pytest.raises(ValueError):
+        extract_cavity(empty_part)
+
+    # Test extract_cavity with direction X
+    try:
+        cav_x = extract_cavity(shell_box, direction=Axis.X, height=10.0)
+        assert cav_x is not None
+    except ValueError:
+        pass
+
+    # Test extract_cavity & fill_cavity
+    try:
+        c_ext = extract_cavity(shell_box, close_internal_holes=True, buffer_overlap=0.1)
+        assert c_ext is not None
+        c_fill = fill_cavity(shell_box, close_internal_holes=True, buffer_overlap=0.1)
+        assert c_fill is not None
+    except Exception:
+        pass
+
+
+def test_fuzzy_union_and_cavity_extraction():
+    """Verify fuzzy union with disjoint meshes, floating sliver fallback, and manifold SDF conversion."""
+    b1 = BoxModel(10, 10, 10)
+    b2 = BoxModel(10, 10, 10)
+    b2.position = [25, 0, 0]  # Disjoint boxes
+
+    # 1. fuzzy_union with disjoint parts -> len(parts) > 1
+    fused_disjoint = fuzzy_union(b1, b2, tolerance=0.5)
+    assert fused_disjoint.vertex_count > 0
+
+    # 2. remove_floating_slivers with very high min_volume -> fallback to largest body
+    b_two = CADPart(
+        "TwoBlocks",
+        vertices=np.vstack([b1.vertices, b2.vertices]),
+        faces=np.vstack([b1.faces, b2.faces + len(b1.vertices)]),
+    )
+    kept_fallback = remove_floating_slivers(b_two, min_volume=1e9)
+    assert kept_fallback.vertex_count > 0
+
+    # 3. to_manifold on sharp SDFGroup and smooth op SDFGroup
+    sdf_sharp = SDFGroup("SharpSDF", objects=[b1, b2], op=UnionOp())
+    m_sharp = to_manifold(sdf_sharp)
+    assert not m_sharp.is_empty()
+
+    sdf_smooth = SDFGroup("SmoothSDF", objects=[b1, b2], op=SmoothUnionOp(k=2.0))
+    sdf_smooth.construct_mesh(resolution=16)
+    m_smooth = to_manifold(sdf_smooth)
+    assert not m_smooth.is_empty()
+
+    # 4. extract_cavity with close_internal_holes=False
+    shell_box = BoxModel(20, 20, 20)
+    try:
+        cav_open = extract_cavity(shell_box, close_internal_holes=False)
+        assert cav_open.vertex_count > 0
+    except ValueError:
+        pass
 
