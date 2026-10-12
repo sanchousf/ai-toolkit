@@ -1415,11 +1415,13 @@ def test_slice_axis_camera_forward_live_and_fixed():
 
     with patch("view.dpg.does_item_exist", return_value=True), \
          patch("view.dpg.get_value", side_effect=lambda tag: dpg_vals.get(tag, 0.0)), \
-         patch("view.dpg.set_value"), \
+         patch("view.dpg.set_value", side_effect=lambda tag, val: dpg_vals.__setitem__(tag, val)), \
          patch("view.dpg.configure_item"):
 
         # 1. Camera Forward (Live): initial normal is collinear with camera.forward ([0, 1, 0])
+        dpg_vals["slider_slice_pos"] = 7.5
         viewer._on_slice_axis_changed(app_data="Camera Forward (Live)")
+        assert dpg_vals["slider_slice_pos"] == 7.5
         assert viewer.renderer.clip_plane_enabled is True
         assert viewer.renderer.clip_plane_live_camera is True
         assert viewer.renderer.clip_plane_fixed_camera is False
@@ -1436,10 +1438,13 @@ def test_slice_axis_camera_forward_live_and_fixed():
         cam.look(delta_x=-30.0, delta_y=15.0)
         n_after_look = viewer.renderer.clip_plane[0].copy()
         assert pytest.approx(abs(float(np.dot(n_after_look, cam.forward))), abs=1e-4) == 1.0
+        offset_before_mode_switch = viewer.renderer.clip_plane[1]
 
-        # 2. Switch to Camera Forward (Fixed): normal is collinear with current camera.forward at selection time
+        # 2. Switch to Camera Forward (Fixed): normal and plane position are preserved at selection time
         dpg_vals["combo_slice_axis"] = "Camera Forward (Fixed)"
         viewer._on_slice_axis_changed(app_data="Camera Forward (Fixed)")
+        assert dpg_vals["slider_slice_pos"] == 7.5
+        assert pytest.approx(viewer.renderer.clip_plane[1], abs=1e-5) == offset_before_mode_switch
         assert viewer.renderer.clip_plane_enabled is True
         assert viewer.renderer.clip_plane_live_camera is False
         assert viewer.renderer.clip_plane_fixed_camera is True

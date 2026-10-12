@@ -2717,8 +2717,11 @@ class InMemScene(CadScene):
 
         if target is not None and dpg.does_item_exist("slider_slice_pos"):
             half_size = self._get_slice_half_size(axis_val, ext=ext)
+            curr_val = dpg.get_value("slider_slice_pos")
+            curr_pos = float(curr_val) if curr_val is not None else 0.0
+            clamped_pos = float(max(-half_size, min(half_size, curr_pos)))
             dpg.configure_item("slider_slice_pos", min_value=-half_size, max_value=half_size)
-            dpg.set_value("slider_slice_pos", 0.0)
+            dpg.set_value("slider_slice_pos", clamped_pos)
 
         if dpg.does_item_exist("chk_slice_enable") and dpg.get_value("chk_slice_enable"):
             self._apply_slicing_plane(enabled=True)
