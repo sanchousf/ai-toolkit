@@ -54,21 +54,25 @@ class PrinterBedSpec:
             return cls(name=name, size_x=sx, size_y=sy, size_z=sz, shape=shape)
         
         s = str(val).lower().strip()
-        if "bambu" in s:
-            return cls(name="Bambu Lab X1/P1/A1", size_x=256.0, size_y=256.0, size_z=256.0)
-        elif "mini" in s and "prusa" in s:
-            return cls(name="Prusa Mini", size_x=180.0, size_y=180.0, size_z=180.0)
-        elif "prusa" in s:
-            return cls(name="Prusa MK3/MK4", size_x=250.0, size_y=210.0, size_z=220.0)
-        elif "k1 max" in s:
-            return cls(name="Creality K1 Max", size_x=300.0, size_y=300.0, size_z=300.0)
-        elif "k1" in s:
-            return cls(name="Creality K1", size_x=220.0, size_y=220.0, size_z=250.0)
-        elif "ender" in s:
-            return cls(name="Creality Ender-3", size_x=220.0, size_y=220.0, size_z=250.0)
-        elif "voron" in s:
-            return cls(name="Voron 2.4 (350)", size_x=350.0, size_y=350.0, size_z=350.0)
-        
+        s_norm = s.replace("-", "_").replace(" ", "_")
+
+        if s in PRINTER_PRESETS:
+            return PRINTER_PRESETS[s]
+        if s_norm in PRINTER_PRESETS:
+            return PRINTER_PRESETS[s_norm]
+        for preset in PRINTER_PRESETS.values():
+            if preset.name.lower() == s:
+                return preset
+
+        for key, preset in sorted(
+            PRINTER_PRESETS.items(),
+            key=lambda kv: (len(kv[0]), len(kv[1].name)),
+            reverse=True,
+        ):
+            key_words = key.lower().replace("_", " ")
+            if key.lower() in s_norm or key_words in s or (s and s in preset.name.lower()):
+                return preset
+
         # Try parse '250x210x220'
         if "x" in s:
             parts = s.split("x")
@@ -82,7 +86,7 @@ class PrinterBedSpec:
             except Exception:
                 pass
 
-        return cls(name="Bambu Lab X1/P1/A1", size_x=256.0, size_y=256.0, size_z=256.0)
+        return next(iter(PRINTER_PRESETS.values()), cls())
 
 
 # Standard Printer Presets

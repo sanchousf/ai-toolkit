@@ -101,7 +101,7 @@ try:
     from .core.bridge import CollabBridge
     from .core.io import CADExporter, CADLoader
     from .core.modeling import fill_cavity
-    from .core.analysis import analyze_printability, find_optimal_print_orientation, PrinterBedSpec
+    from .core.analysis import analyze_printability, find_optimal_print_orientation, PrinterBedSpec, PRINTER_PRESETS
     from .core.common import (
         is_blender_installed,
         is_remesh_installed,
@@ -143,7 +143,7 @@ except (ImportError, ValueError):
     from core.bridge import CollabBridge
     from core.io import CADExporter, CADLoader
     from core.modeling import fill_cavity
-    from core.analysis import analyze_printability, find_optimal_print_orientation, PrinterBedSpec
+    from core.analysis import analyze_printability, find_optimal_print_orientation, PrinterBedSpec, PRINTER_PRESETS
     from core.common import (
         is_blender_installed,
         is_remesh_installed,
@@ -3531,11 +3531,27 @@ class InMemScene(CadScene):
 
                     # 6. 3D Printability Diagnostics & Auto-Orientation Header
                     with dpg.collapsing_header(label="🖨  3D Printability & Auto-Orientation", tag="header_printability_ui", default_open=True):
+                        printer_items = [spec.name for spec in PRINTER_PRESETS.values()]
+                        default_printer = printer_items[0] if printer_items else "[NONE]"
+                        try:
+                            try:
+                                from .core.config import get_printer_bed
+                            except (ImportError, ValueError):
+                                from core.config import get_printer_bed
+                            cfg_bed = get_printer_bed(config_dir=self._config_dir, config_file=self._config_file)
+                            resolved_bed = PrinterBedSpec.from_name_or_dimensions(cfg_bed)
+                            if resolved_bed.name not in printer_items:
+                                printer_items.append(resolved_bed.name)
+                            default_printer = resolved_bed.name
+                        except Exception:
+                            pass
+                        if not printer_items:
+                            printer_items = ["[NONE]"]
                         with dpg.group(horizontal=True):
                             dpg.add_text("Printer Bed:")
                             dpg.add_combo(
-                                items=["Bambu Lab X1/P1/A1", "Prusa MK3/MK4", "Prusa Mini", "Creality Ender-3", "Voron 2.4 (350)"],
-                                default_value="Bambu Lab X1/P1/A1",
+                                items=printer_items,
+                                default_value=default_printer,
                                 width=220,
                                 tag="combo_printer_bed"
                             )
