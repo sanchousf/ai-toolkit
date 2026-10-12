@@ -3369,6 +3369,18 @@ class InMemScene(CadScene):
                             default_value=True,
                             callback=lambda s, v: setattr(self.renderer, "invert_y", v)
                         )
+
+                    with dpg.group(horizontal=True):
+                        dpg.add_text("Nav Speed:", color=(200, 200, 200, 255))
+                        dpg.add_slider_float(
+                            tag="slider_camera_speed_coef",
+                            default_value=float(getattr(self.renderer.camera, "speed_coef", 1.0)),
+                            min_value=0.1,
+                            max_value=5.0,
+                            format="%.2fx",
+                            width=240,
+                            callback=lambda s, v: (setattr(self.renderer.camera, "speed_coef", float(v)), self.renderer.mark_dirty(False))
+                        )
                     dpg.add_separator()
 
                     # 5. Scratchpad / Polyline Annotations

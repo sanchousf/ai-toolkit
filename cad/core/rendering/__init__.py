@@ -3,7 +3,7 @@ Core Rendering Subpackage.
 Provides viewport previews, flying camera controls, OpenGL FBO hardware rendering, and headless snapshot rendering.
 """
 
-from .camera import FlyingCamera
+from .camera import FlyingCamera, distance
 from .gl_preview import OpenGLOffscreenRenderer, HAS_OPENGL
 from .preview import PreviewRenderer, find_object_parent_transform
 from .gizmo import TransformGizmo, GizmoMode, GizmoSpace
@@ -18,6 +18,7 @@ from .image_renderer import (
 
 __all__ = [
     "FlyingCamera",
+    "distance",
     "OpenGLOffscreenRenderer",
     "HAS_OPENGL",
     "PreviewRenderer",

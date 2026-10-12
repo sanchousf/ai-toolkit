@@ -19,6 +19,8 @@ class PreviewRenderer:
     show_bbox: bool
     show_axes: bool
     supersample: int
+    speed_coef: float
+    pan_speed_coef: Optional[float]
     def __init__(
         self,
         width: int = ...,

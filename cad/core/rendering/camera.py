@@ -5,7 +5,7 @@ Uses Z-Up Cartesian coordinate system standard in 3D Slicers (Creality, Cura, Pr
 
 from __future__ import annotations
 import math
-from typing import Tuple, Optional
+from typing import Tuple, Optional, Any
 import numpy as np
 
 try:
@@ -26,10 +26,19 @@ except ImportError:
     )
 
 
+def distance(p1: Any, p2: Any) -> float:
+    """Compute Euclidean distance between two 3D positions."""
+    return float(np.linalg.norm(np.asarray(p1, dtype=np.float32) - np.asarray(p2, dtype=np.float32)))
+
+
 class FlyingCamera:
     """
     Object-Oriented 3D Camera supporting both Free-Flight navigation (WASD + mouse look)
     and Model Orbiting (turntable inspection & distance zooming).
+    
+    Camera movement speed for WASD flight and middle-button panning dynamically scales
+    with distance to the anchor point (camera rotation point):
+        speed = distance(camera_pos, anchor_pos_) * speed_coef
     """
 
     def __init__(
@@ -37,7 +46,9 @@ class FlyingCamera:
         eye: Optional[np.ndarray] = None,
         target: Optional[np.ndarray] = None,
         fov_degrees: float = 55.0,
-        move_speed: float = 60.0,  # mm/sec
+        move_speed: Optional[float] = None,
+        speed_coef: float = 1.0,
+        pan_speed_coef: Optional[float] = None,
         rotation_sensitivity: float = 0.005,
         near_clip: float = 1.0,
         far_clip: float = DEFAULT_CAMERA_FAR_CLIP
@@ -55,7 +66,6 @@ class FlyingCamera:
         self.world_up: np.ndarray = np.array([0.0, 0.0, 1.0], dtype=np.float32)
         
         self.fov_degrees: float = fov_degrees
-        self.move_speed: float = move_speed
         self.rotation_sensitivity: float = rotation_sensitivity
         self.near_clip: float = near_clip
         self.far_clip: float = far_clip
@@ -66,6 +76,12 @@ class FlyingCamera:
         self.distance: float = 150.0
 
         self.recompute_angles_from_eye_target()
+
+        self.speed_coef: float = speed_coef
+        self.pan_speed_coef: Optional[float] = pan_speed_coef
+
+        if move_speed is not None:
+            self.move_speed = move_speed
 
     def recompute_angles_from_eye_target(self) -> None:
         """Derive yaw, pitch, and distance from current eye and target positions."""
@@ -107,6 +123,68 @@ class FlyingCamera:
             self.distance * sp
         ], dtype=np.float32)
         self.target = self.eye - offset
+
+    @property
+    def anchor(self) -> np.ndarray:
+        """Anchor point / camera rotation point (alias for target)."""
+        return self.target
+
+    @anchor.setter
+    def anchor(self, val: Any) -> None:
+        self.target = np.array(val, dtype=np.float32)
+        self.recompute_angles_from_eye_target()
+
+    @property
+    def anchor_pos(self) -> np.ndarray:
+        """Camera anchor / rotation point in world space."""
+        return self.target
+
+    @anchor_pos.setter
+    def anchor_pos(self, val: Any) -> None:
+        self.target = np.array(val, dtype=np.float32)
+        self.recompute_angles_from_eye_target()
+
+    @property
+    def camera_pos(self) -> np.ndarray:
+        """Camera position (eye) in world space."""
+        return self.eye
+
+    @camera_pos.setter
+    def camera_pos(self, val: Any) -> None:
+        self.eye = np.array(val, dtype=np.float32)
+        self.recompute_angles_from_eye_target()
+
+    def distance_to_anchor(self) -> float:
+        """
+        Euclidean distance between camera position (eye) and anchor position (target):
+        distance(camera_pos, anchor_pos_)
+        """
+        diff = self.eye - self.target
+        dist = float(np.linalg.norm(diff))
+        return max(1e-4, dist)
+
+    @property
+    def effective_pan_speed_coef(self) -> float:
+        """Effective panning speed coefficient (defaults to speed_coef)."""
+        return self.pan_speed_coef if self.pan_speed_coef is not None else self.speed_coef
+
+    @property
+    def move_speed(self) -> float:
+        """Current movement speed based on distance to anchor point and speed_coef."""
+        return self.distance_to_anchor() * self.speed_coef
+
+    @move_speed.setter
+    def move_speed(self, value: float) -> None:
+        dist = self.distance_to_anchor()
+        self.speed_coef = max(1e-4, float(value) / dist)
+
+    def get_movement_speed(self, speed_coef: Optional[float] = None) -> float:
+        """
+        Calculate camera movement speed proportional to distance to anchor:
+        speed = distance(camera_pos, anchor_pos_) * speed_coef
+        """
+        coef = self.speed_coef if speed_coef is None else speed_coef
+        return self.distance_to_anchor() * coef
 
     @property
     def forward(self) -> np.ndarray:
@@ -165,11 +243,30 @@ class FlyingCamera:
         self.pitch = max(-max_pitch, min(max_pitch, self.pitch))
         self.update_target_from_look()
 
-    def pan(self, delta_x: float, delta_y: float, viewport_height: float) -> None:
+    def pan(
+        self,
+        delta_x: float,
+        delta_y: float,
+        viewport_height: float = 600.0,
+        speed_coef: Optional[float] = None
+    ) -> None:
         """
-        Pan target and eye in the camera's view plane.
+        Pan target and eye in the camera's view plane (middle mouse drag).
+        
+        Movement speed depends on the distance between camera position (eye)
+        and anchor position (target): distance(camera_pos, anchor_pos_) * speed_coef.
+        
+        Args:
+            delta_x: Mouse delta X in pixels.
+            delta_y: Mouse delta Y in pixels.
+            viewport_height: Viewport height in pixels.
+            speed_coef: Optional speed coefficient multiplier overriding effective pan_speed_coef.
         """
-        factor = (2.0 * self.distance * math.tan(math.radians(self.fov_degrees) / 2.0)) / max(100.0, viewport_height)
+        dist = self.distance_to_anchor()
+        self.distance = dist
+
+        coef = speed_coef if speed_coef is not None else self.effective_pan_speed_coef
+        factor = (2.0 * dist * math.tan(math.radians(self.fov_degrees) / 2.0) * coef) / max(100.0, viewport_height)
         pan_vec = (-self.right * delta_x + self.up * delta_y) * factor
         self.target += pan_vec
         self.eye += pan_vec
@@ -184,17 +281,32 @@ class FlyingCamera:
         self.distance = max(min_dist, min(max_dist, self.distance * zoom_factor))
         self.update_eye_from_orbit()
 
-    def fly(self, forward: float, right: float, up: float, dt: float) -> None:
+    def fly(
+        self,
+        forward: float,
+        right: float,
+        up: float,
+        dt: float,
+        speed_coef: Optional[float] = None
+    ) -> None:
         """
-        Move camera in 3D flight coordinates.
+        Move camera in 3D flight coordinates (WASD navigation).
+        
+        Movement speed depends on the distance between camera position (eye)
+        and anchor position (target): distance(camera_pos, anchor_pos_) * speed_coef.
         
         Args:
             forward: +1 for W, -1 for S.
             right: +1 for D, -1 for A.
             up: +1 for Space/E, -1 for Shift/Q.
             dt: Delta time in seconds.
+            speed_coef: Optional speed coefficient multiplier overriding self.speed_coef.
         """
-        move_dist = self.move_speed * dt
+        coef = self.speed_coef if speed_coef is None else speed_coef
+        dist = self.distance_to_anchor()
+        self.distance = dist
+
+        move_dist = (dist * coef) * dt
         delta = (self.forward * forward + self.right * right + self.up * up) * move_dist
         self.eye += delta
         self.target += delta
@@ -318,3 +430,5 @@ class FlyingCamera:
 
         return self.eye.copy().astype(np.float32), world_dir.astype(np.float32)
 
+
+__all__ = ["FlyingCamera", "distance"]

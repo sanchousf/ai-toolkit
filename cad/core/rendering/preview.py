@@ -214,6 +214,24 @@ class PreviewRenderer:
         self.tool_mode: str = "select"  # "select", "translate", "rotate", "scale", "measure", "scratchpad"
         self._gizmo_feedback_msg: str = ""
 
+    @property
+    def speed_coef(self) -> float:
+        """Camera navigation movement speed coefficient."""
+        return self.camera.speed_coef
+
+    @speed_coef.setter
+    def speed_coef(self, value: float) -> None:
+        self.camera.speed_coef = float(value)
+
+    @property
+    def pan_speed_coef(self) -> Optional[float]:
+        """Camera middle-button panning speed coefficient."""
+        return self.camera.pan_speed_coef
+
+    @pan_speed_coef.setter
+    def pan_speed_coef(self, value: Optional[float]) -> None:
+        self.camera.pan_speed_coef = float(value) if value is not None else None
+
     def set_tool_mode(self, mode: str) -> None:
         """Set active viewport tool mode: select, translate, rotate, scale, measure, scratchpad."""
         m = str(mode).lower().strip()
@@ -1069,9 +1087,10 @@ class PreviewRenderer:
 
         eye = self.camera.eye
         backend_str = "OpenGL Z-Buffer (HW)" if self.use_opengl else "CPU Painter's"
+        cam_dist = self.camera.distance_to_anchor()
         dpg.draw_text(
             (origin_x + 22, origin_y + 18),
-            f"Cam: [{eye[0]:.1f}, {eye[1]:.1f}, {eye[2]:.1f}]  FPS: {self.fps:.1f}  [{backend_str}]",
+            f"Cam: [{eye[0]:.1f}, {eye[1]:.1f}, {eye[2]:.1f}]  Dist: {cam_dist:.1f}  FPS: {self.fps:.1f}  [{backend_str}]",
             color=(200, 220, 255, 255),
             size=13,
             parent=self.drawlist_tag

@@ -1205,5 +1205,105 @@ def test_live_slicing_flip_and_assembly_screws_preservation():
     assert np.isclose(base_after.position[2], 0.0, atol=0.1)
 
 
+# ==============================================================================
+# 11. Distance-Dependent Navigation Speed & Anchor Tests
+# ==============================================================================
+
+def test_camera_distance_dependent_navigation_speed():
+    """Verify camera movement speed scales with distance(camera_pos, anchor_pos_) for WASD and Pan."""
+    from core.rendering.camera import FlyingCamera, distance
+
+    # 1. Standalone distance helper
+    p1 = np.array([10.0, 0.0, 0.0], dtype=np.float32)
+    p2 = np.array([10.0, 30.0, 40.0], dtype=np.float32)
+    assert pytest.approx(distance(p1, p2), abs=1e-4) == 50.0
+
+    # 2. Distance-dependent WASD flight speed
+    # Camera at distance 50 vs Camera at distance 100
+    cam_close = FlyingCamera(eye=np.array([0.0, -50.0, 0.0]), target=np.array([0.0, 0.0, 0.0]), speed_coef=1.0)
+    cam_far = FlyingCamera(eye=np.array([0.0, -100.0, 0.0]), target=np.array([0.0, 0.0, 0.0]), speed_coef=1.0)
+
+    eye_close_init = cam_close.eye.copy()
+    eye_far_init = cam_far.eye.copy()
+
+    dt = 0.1
+    cam_close.fly(forward=1.0, right=0.0, up=0.0, dt=dt)
+    cam_far.fly(forward=1.0, right=0.0, up=0.0, dt=dt)
+
+    moved_close = float(np.linalg.norm(cam_close.eye - eye_close_init))
+    moved_far = float(np.linalg.norm(cam_far.eye - eye_far_init))
+
+    # Expect: moved = distance * speed_coef * dt
+    # Close: 50 * 1.0 * 0.1 = 5.0
+    # Far: 100 * 1.0 * 0.1 = 10.0
+    assert pytest.approx(moved_close, abs=1e-3) == 5.0
+    assert pytest.approx(moved_far, abs=1e-3) == 10.0
+    assert pytest.approx(moved_far, abs=1e-3) == 2.0 * moved_close
+
+    # Test speed_coef multiplier
+    cam_boosted = FlyingCamera(eye=np.array([0.0, -100.0, 0.0]), target=np.array([0.0, 0.0, 0.0]), speed_coef=2.5)
+    eye_boosted_init = cam_boosted.eye.copy()
+    cam_boosted.fly(forward=1.0, right=0.0, up=0.0, dt=dt)
+    moved_boosted = float(np.linalg.norm(cam_boosted.eye - eye_boosted_init))
+    assert pytest.approx(moved_boosted, abs=1e-3) == 25.0
+
+    # 3. Distance-dependent Middle-Button Pan Speed
+    cam_pan_close = FlyingCamera(eye=np.array([0.0, -50.0, 0.0]), target=np.array([0.0, 0.0, 0.0]), speed_coef=1.0)
+    cam_pan_far = FlyingCamera(eye=np.array([0.0, -100.0, 0.0]), target=np.array([0.0, 0.0, 0.0]), speed_coef=1.0)
+
+    eye_pan_c0 = cam_pan_close.eye.copy()
+    eye_pan_f0 = cam_pan_far.eye.copy()
+
+    cam_pan_close.pan(delta_x=10.0, delta_y=10.0, viewport_height=600.0)
+    cam_pan_far.pan(delta_x=10.0, delta_y=10.0, viewport_height=600.0)
+
+    panned_close = float(np.linalg.norm(cam_pan_close.eye - eye_pan_c0))
+    panned_far = float(np.linalg.norm(cam_pan_far.eye - eye_pan_f0))
+
+    # Panning twice as far from anchor produces exactly twice the world displacement
+    assert pytest.approx(panned_far, abs=1e-3) == 2.0 * panned_close
+
+    # Pan speed coefficient scaling
+    cam_pan_custom = FlyingCamera(eye=np.array([0.0, -100.0, 0.0]), target=np.array([0.0, 0.0, 0.0]), pan_speed_coef=3.0)
+    eye_pan_cust0 = cam_pan_custom.eye.copy()
+    cam_pan_custom.pan(delta_x=10.0, delta_y=10.0, viewport_height=600.0)
+    panned_custom = float(np.linalg.norm(cam_pan_custom.eye - eye_pan_cust0))
+    assert pytest.approx(panned_custom, abs=1e-3) == 3.0 * panned_far
 
 
+def test_camera_anchor_properties_and_accessors():
+    """Verify camera anchor, anchor_pos, camera_pos aliases and move_speed property."""
+    from core.rendering.camera import FlyingCamera
+    from core.rendering.preview import PreviewRenderer
+
+    cam = FlyingCamera(eye=np.array([0.0, 0.0, 120.0]), target=np.array([0.0, 0.0, 20.0]), speed_coef=1.5)
+    assert pytest.approx(cam.distance_to_anchor(), abs=1e-3) == 100.0
+    assert np.allclose(cam.anchor, [0.0, 0.0, 20.0])
+    assert np.allclose(cam.anchor_pos, [0.0, 0.0, 20.0])
+    assert np.allclose(cam.camera_pos, [0.0, 0.0, 120.0])
+    assert pytest.approx(cam.get_movement_speed(), abs=1e-3) == 150.0  # dist 100 * coef 1.5
+
+    # Move speed getter and setter backwards compatibility
+    assert pytest.approx(cam.move_speed, abs=1e-3) == 150.0
+    cam.move_speed = 300.0
+    assert pytest.approx(cam.speed_coef, abs=1e-3) == 3.0
+
+    # Set anchor / anchor_pos updates target and recomputes distance
+    cam.anchor = np.array([0.0, 0.0, 70.0])
+    assert np.allclose(cam.target, [0.0, 0.0, 70.0])
+    assert pytest.approx(cam.distance_to_anchor(), abs=1e-3) == 50.0
+
+    cam.camera_pos = np.array([0.0, 0.0, 170.0])
+    assert np.allclose(cam.eye, [0.0, 0.0, 170.0])
+    assert pytest.approx(cam.distance_to_anchor(), abs=1e-3) == 100.0
+
+    # PreviewRenderer forwarding
+    renderer = PreviewRenderer(width=400, height=300, camera=cam)
+    assert pytest.approx(renderer.speed_coef, abs=1e-3) == 3.0
+    renderer.speed_coef = 2.0
+    assert pytest.approx(cam.speed_coef, abs=1e-3) == 2.0
+
+    assert renderer.pan_speed_coef is None
+    renderer.pan_speed_coef = 1.25
+    assert pytest.approx(cam.pan_speed_coef, abs=1e-3) == 1.25
+    assert pytest.approx(cam.effective_pan_speed_coef, abs=1e-3) == 1.25
