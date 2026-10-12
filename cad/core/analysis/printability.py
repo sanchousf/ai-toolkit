@@ -70,8 +70,13 @@ class PrinterBedSpec:
             reverse=True,
         ):
             key_words = key.lower().replace("_", " ")
-            if key.lower() in s_norm or key_words in s or (s and s in preset.name.lower()):
+            if key.lower() in s_norm or key_words in s or preset.name.lower() in s:
                 return preset
+
+        if s:
+            for key, preset in PRINTER_PRESETS.items():
+                if s in key.lower() or s in preset.name.lower():
+                    return preset
 
         # Try parse '250x210x220'
         if "x" in s:
@@ -91,13 +96,55 @@ class PrinterBedSpec:
 
 # Standard Printer Presets
 PRINTER_PRESETS = {
+    # Creality K-Series & Flagships
     "k1": PrinterBedSpec("Creality K1", 220.0, 220.0, 250.0),
+    "k1c": PrinterBedSpec("Creality K1C", 220.0, 220.0, 250.0),
+    "k1_se": PrinterBedSpec("Creality K1 SE", 220.0, 220.0, 250.0),
     "k1_max": PrinterBedSpec("Creality K1 Max", 300.0, 300.0, 300.0),
-    "bambu": PrinterBedSpec("Bambu Lab X1/P1/A1", 256.0, 256.0, 256.0),
-    "prusa": PrinterBedSpec("Prusa MK3/MK4", 250.0, 210.0, 220.0),
-    "prusa_mini": PrinterBedSpec("Prusa Mini", 180.0, 180.0, 180.0),
+    "k2_plus": PrinterBedSpec("Creality K2 Plus", 350.0, 350.0, 350.0),
+    "creality_hi": PrinterBedSpec("Creality Hi", 260.0, 260.0, 300.0),
+    # Creality Ender Series
     "ender3": PrinterBedSpec("Creality Ender-3", 220.0, 220.0, 250.0),
+    "ender3_v2": PrinterBedSpec("Creality Ender-3 V2 / Neo", 220.0, 220.0, 250.0),
+    "ender3_s1": PrinterBedSpec("Creality Ender-3 S1 / Pro", 220.0, 220.0, 270.0),
+    "ender3_s1_plus": PrinterBedSpec("Creality Ender-3 S1 Plus", 300.0, 300.0, 300.0),
+    "ender3_v3": PrinterBedSpec("Creality Ender-3 V3 / KE / SE", 220.0, 220.0, 250.0),
+    "ender3_v3_plus": PrinterBedSpec("Creality Ender-3 V3 Plus", 300.0, 300.0, 330.0),
+    "ender3_max": PrinterBedSpec("Creality Ender-3 Max / Neo", 300.0, 300.0, 320.0),
+    "ender5": PrinterBedSpec("Creality Ender-5 / Pro / S1", 220.0, 220.0, 280.0),
+    "ender5_plus": PrinterBedSpec("Creality Ender-5 Plus", 350.0, 350.0, 400.0),
+    "ender5_max": PrinterBedSpec("Creality Ender-5 Max", 400.0, 400.0, 400.0),
+    # Creality CR Series
+    "cr10_se": PrinterBedSpec("Creality CR-10 SE", 220.0, 220.0, 265.0),
+    "cr10": PrinterBedSpec("Creality CR-10 / Smart Pro", 300.0, 300.0, 400.0),
+    "cr10_max": PrinterBedSpec("Creality CR-10 Max", 450.0, 450.0, 470.0),
+    "cr_m4": PrinterBedSpec("Creality CR-M4", 450.0, 450.0, 470.0),
+    # Bambu Lab
+    "bambu": PrinterBedSpec("Bambu Lab X1/P1/A1", 256.0, 256.0, 256.0),
+    "bambu_a1_mini": PrinterBedSpec("Bambu Lab A1 Mini", 180.0, 180.0, 180.0),
+    "bambu_h2d": PrinterBedSpec("Bambu Lab H2D", 350.0, 320.0, 325.0),
+    # Prusa Research
+    "prusa": PrinterBedSpec("Prusa MK3/MK4", 250.0, 210.0, 220.0),
+    "prusa_core_one": PrinterBedSpec("Prusa CORE One", 250.0, 220.0, 270.0),
+    "prusa_mini": PrinterBedSpec("Prusa Mini", 180.0, 180.0, 180.0),
+    "prusa_xl": PrinterBedSpec("Prusa XL", 360.0, 360.0, 360.0),
+    # Voron Design
     "voron350": PrinterBedSpec("Voron 2.4 (350)", 350.0, 350.0, 350.0),
+    "voron300": PrinterBedSpec("Voron 2.4 / Trident (300)", 300.0, 300.0, 300.0),
+    "voron250": PrinterBedSpec("Voron 2.4 / Trident (250)", 250.0, 250.0, 250.0),
+    "voron0": PrinterBedSpec("Voron 0.2 (120)", 120.0, 120.0, 120.0),
+    # Elegoo
+    "elegoo_centauri_carbon": PrinterBedSpec("Elegoo Centauri Carbon", 256.0, 256.0, 256.0),
+    "elegoo_neptune4": PrinterBedSpec("Elegoo Neptune 4 / Pro", 225.0, 225.0, 265.0),
+    "elegoo_neptune4_plus": PrinterBedSpec("Elegoo Neptune 4 Plus", 320.0, 320.0, 385.0),
+    "elegoo_neptune4_max": PrinterBedSpec("Elegoo Neptune 4 Max", 420.0, 420.0, 480.0),
+    # Anycubic, Qidi, Sovol, Flashforge, RatRig
+    "anycubic_kobra3": PrinterBedSpec("Anycubic Kobra 3", 250.0, 250.0, 260.0),
+    "anycubic_kobra_max": PrinterBedSpec("Anycubic Kobra 2 / 3 Max", 420.0, 420.0, 500.0),
+    "qidi_plus4": PrinterBedSpec("Qidi Plus 4", 305.0, 305.0, 280.0),
+    "sovol_sv08": PrinterBedSpec("Sovol SV08", 350.0, 350.0, 345.0),
+    "flashforge_ad5m": PrinterBedSpec("Flashforge Adventurer 5M", 220.0, 220.0, 220.0),
+    "ratrig_vcore400": PrinterBedSpec("RatRig V-Core (400)", 400.0, 400.0, 400.0),
 }
 
 

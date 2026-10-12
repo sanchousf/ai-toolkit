@@ -272,10 +272,17 @@ def test_assembly_exploded_view():
 # ==============================================================================
 
 def test_printer_bed_spec():
-    """Test printer bed envelope fitting."""
+    """Test printer bed envelope fitting and preset lookup."""
     bambu = PRINTER_PRESETS["bambu"]
     assert bambu.fits([200.0, 200.0, 200.0])
     assert not bambu.fits([300.0, 200.0, 200.0])
+
+    assert PrinterBedSpec.from_name_or_dimensions("k1").name == "Creality K1"
+    assert PrinterBedSpec.from_name_or_dimensions("k1c").name == "Creality K1C"
+    assert PrinterBedSpec.from_name_or_dimensions("k1 max").name == "Creality K1 Max"
+    assert PrinterBedSpec.from_name_or_dimensions("k2_plus").dimensions == (350.0, 350.0, 350.0)
+    assert PrinterBedSpec.from_name_or_dimensions("ender3_v3_plus").dimensions == (300.0, 300.0, 330.0)
+    assert PrinterBedSpec.from_name_or_dimensions("prusa mini").name == "Prusa Mini"
 
     spec_custom = PrinterBedSpec.from_name_or_dimensions("200x200x200")
     assert spec_custom.size_x == 200.0
