@@ -3,7 +3,7 @@ Core Geometry Subpackage.
 Provides 3D spatial entities, scene graph hierarchy, transforms, enums, and STL I/O.
 """
 
-from .enums import OriginMode, CSGOperation, DecimateMethod, SimplifierBackend
+from .enums import OriginMode, CSGOperation, DecimateMethod, SimplifierBackend, CavityAlgorithm
 from .transform import (
     quat_to_matrix,
     matrix_to_quat,
@@ -17,6 +17,7 @@ from .transform import (
     world_to_local,
     transform_normals,
 )
+from .vector import Vector3, Axis
 from .stl_helper import STLHelper
 from .object import (
     MeshObject,
@@ -40,6 +41,7 @@ from .file_model import (
 __all__ = [
     "OriginMode",
     "CSGOperation",
+    "CavityAlgorithm",
     "DecimateMethod",
     "SimplifierBackend",
     "quat_to_matrix",
@@ -68,5 +70,7 @@ __all__ = [
     "SceneModel",
     "SceneObject",
     "FileGroup",
+    "Vector3",
+    "Axis",
 ]
 

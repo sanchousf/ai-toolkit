@@ -8,7 +8,7 @@ and automatic fallback to CPU Painter's algorithm.
 from __future__ import annotations
 import math
 import time
-from typing import Optional, Tuple, List, Dict, Any, Callable
+from typing import Optional, Tuple, List, Dict, Any, Callable, Union, Sequence
 import numpy as np
 import dearpygui.dearpygui as dpg
 
@@ -20,6 +20,7 @@ from .measure import MeasurementTool, Measurement
 
 try:
     from ..geometry.object import MeshObject, ObjectGroup
+    from ..geometry.vector import Vector3
     from ..scratchpad.scratchpad import SceneScratchpad
     from ..common.constants import (
         GEOMETRIC_TOLERANCE,
@@ -46,6 +47,7 @@ try:
     )
 except ImportError:
     from core.geometry.object import MeshObject, ObjectGroup
+    from core.geometry.vector import Vector3
     from core.scratchpad.scratchpad import SceneScratchpad
     from core.common.constants import (
         GEOMETRIC_TOLERANCE,
@@ -169,6 +171,10 @@ class PreviewRenderer:
         self._cached_normals: Optional[np.ndarray] = None
         self._cached_colors: Optional[np.ndarray] = None
 
+        # Section / Clipping Plane settings
+        self.clip_plane: Optional[Tuple[np.ndarray, float]] = None
+        self.clip_plane_enabled: bool = False
+
         # Hardware acceleration (OpenGL Z-Buffer) settings
         if use_opengl is not None:
             self.use_opengl: bool = bool(use_opengl and HAS_OPENGL)
@@ -249,6 +255,87 @@ class PreviewRenderer:
             self._ensure_texture()
         else:
             self.use_opengl = False
+        self.mark_dirty(reload_geometry=True)
+
+    def set_clip_plane(
+        self,
+        axis: Union[str, Vector3, Sequence[float], np.ndarray] = "Z",
+        offset: float = 0.0,
+        flip: bool = False,
+        enabled: bool = True,
+        cap: bool = True,
+    ) -> None:
+        """
+        Set dynamic clipping / cross-section plane for inspecting internal walls and cavities.
+        """
+        raw_offset = float(offset)
+        normal = Vector3.from_any(axis)
+        if flip:
+            normal = -normal
+            offset = -offset
+        self.clip_plane = (normal.to_np_array(), float(offset))
+        self.clip_plane_axis = str(axis).upper().strip()
+        self.clip_plane_enabled = bool(enabled)
+        self.cap_enabled = bool(cap)
+        if getattr(self, "gl_renderer", None) is not None and hasattr(self.gl_renderer, "set_clip_plane"):
+            try:
+                self.gl_renderer.set_clip_plane(axis=axis, offset=raw_offset, flip=flip, enabled=enabled, cap=cap)
+            except Exception:
+                pass
+
+        active_model = getattr(self, "_current_model", None) or self._cached_model_ref
+        cap_data = self.get_section_cap_geometry(model=active_model, selected_object=self.selected_object) if (enabled and cap) else None
+        cap_triangles = cap_data[:3] if cap_data is not None else None
+        cap_verts = cap_data[3] if cap_data is not None else None
+
+        if hasattr(self, "scratchpad"):
+            self.scratchpad.set_clip_plane(
+                self.clip_plane if enabled else None,
+                enabled=enabled,
+                cap=cap,
+                cap_triangles=cap_triangles,
+            )
+        if hasattr(self, "measure_tool"):
+            self.measure_tool.set_clip_plane(
+                self.clip_plane if enabled else None,
+                enabled=enabled,
+                cap=cap,
+                cap_triangles=cap_triangles,
+                cap_vertices=cap_verts,
+            )
+
+        self.mark_dirty(reload_geometry=True)
+
+    def get_section_cap_geometry(
+        self, model: Optional[Any] = None, selected_object: Optional[Any] = None
+    ) -> Optional[Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
+        """Retrieve cross-section cap geometry for active clipping plane."""
+        if not getattr(self, "clip_plane_enabled", False) or getattr(self, "clip_plane", None) is None:
+            return None
+        target_model = model if model is not None else (getattr(self, "_current_model", None) or self._cached_model_ref)
+        if target_model is None:
+            return None
+        try:
+            from ..spatial.raycast import compute_section_cap_geometry
+        except (ImportError, ValueError):
+            from core.spatial.raycast import compute_section_cap_geometry
+        return compute_section_cap_geometry(target_model, self.clip_plane, selected_object=selected_object)
+
+    def clear_clip_plane(self) -> None:
+        """Clear dynamic cross-section clipping plane."""
+        self.clip_plane = None
+        self.clip_plane_enabled = False
+        if getattr(self, "gl_renderer", None) is not None and hasattr(self.gl_renderer, "clear_clip_plane"):
+            try:
+                self.gl_renderer.clear_clip_plane()
+            except Exception:
+                pass
+
+        if hasattr(self, "scratchpad"):
+            self.scratchpad.clear_clip_plane()
+        if hasattr(self, "measure_tool"):
+            self.measure_tool.clear_clip_plane()
+
         self.mark_dirty(reload_geometry=True)
 
     def _ensure_texture(self) -> None:
@@ -457,7 +544,7 @@ class PreviewRenderer:
                     parent=self.drawlist_tag
                 )
 
-    def render_mesh(self, model: Optional[MeshObject], origin_x: float, origin_y: float) -> None:
+    def render_mesh(self, model: Optional[MeshObject], origin_x: float = 0.0, origin_y: float = 0.0) -> None:
         """
         CPU fallback: Render 3D mesh with vectorized projection, 2D backface culling, and Painter's algorithm.
         """
@@ -507,6 +594,12 @@ class PreviewRenderer:
             vis_mask = valid_tri & (cross2d < 0)
         else:
             vis_mask = valid_tri
+
+        if getattr(self, "clip_plane_enabled", False) and getattr(self, "clip_plane", None) is not None:
+            n_vec, d_val = self.clip_plane
+            fc = (verts[faces[:, 0]] + verts[faces[:, 1]] + verts[faces[:, 2]]) / 3.0
+            clip_mask = np.dot(fc, n_vec) <= d_val
+            vis_mask = vis_mask & clip_mask
 
         vis_indices = np.where(vis_mask)[0]
         if len(vis_indices) == 0:
@@ -564,6 +657,50 @@ class PreviewRenderer:
             wire_col = (80, 200, 255, 255)
             for k in range(len(sort_order)):
                 draw_tri(p0_sorted[k], p1_sorted[k], p2_sorted[k], color=wire_col, fill=(0, 0, 0, 0), thickness=1.0, parent=tag)
+
+        # Draw crisp section contour lines along cut plane boundary if active
+        if getattr(self, "clip_plane_enabled", False) and getattr(self, "clip_plane", None) is not None:
+            try:
+                try:
+                    from .io.exporter import CADExporter
+                except (ImportError, ValueError):
+                    from core.io.exporter import CADExporter
+                import trimesh
+                n_vec, d_val = self.clip_plane
+                origin = n_vec * d_val
+                cap_target = self.selected_object if (self.selected_object is not None and self.selected_object is not model) else model
+                if hasattr(CADExporter, "_to_trimesh_leaves"):
+                    leaf_meshes = CADExporter._to_trimesh_leaves(cap_target)
+                else:
+                    tm = CADExporter._to_trimesh(cap_target)
+                    leaf_meshes = [tm] if tm is not None and len(tm.vertices) > 0 else []
+
+                all_lines = []
+                for sub_tm in leaf_meshes:
+                    try:
+                        lines = trimesh.intersections.mesh_plane(sub_tm, plane_normal=n_vec, plane_origin=origin)
+                        if lines is not None and len(lines) > 0:
+                            all_lines.append(lines)
+                    except Exception:
+                        continue
+
+                if all_lines:
+                    merged_lines = np.vstack(all_lines)
+                    p0 = merged_lines[:, 0, :]
+                    p1 = merged_lines[:, 1, :]
+                    pts0_2d, _, valid0 = self.camera.project_points(p0, self.width, self.height, origin_x, origin_y)
+                    pts1_2d, _, valid1 = self.camera.project_points(p1, self.width, self.height, origin_x, origin_y)
+                    valid_mask = valid0 & valid1
+                    for pt0, pt1 in zip(pts0_2d[valid_mask], pts1_2d[valid_mask]):
+                        dpg.draw_line(
+                            pt0.tolist(),
+                            pt1.tolist(),
+                            color=(255, 215, 0, 255),
+                            thickness=2.5,
+                            parent=tag
+                        )
+            except Exception:
+                pass
 
     def select_object(
         self,
@@ -624,7 +761,8 @@ class PreviewRenderer:
             self.deselect()
             return None
 
-        hits = index.pick_all(ray_origin, ray_dir)
+        active_clip = self.clip_plane if getattr(self, "clip_plane_enabled", False) else None
+        hits = index.pick_all(ray_origin, ray_dir, clip_plane=active_clip)
         if not hits:
             self.deselect()
             return None
@@ -1087,7 +1225,8 @@ class PreviewRenderer:
                 backface_culling=self.backface_culling,
                 light_dir=self.light_dir,
                 ambient=self.ambient_intensity,
-                diffuse=self.diffuse_intensity
+                diffuse=self.diffuse_intensity,
+                selected_object=self.selected_object
             )
             expected_size = self.width * self.height * 4
             if pixels is not None and len(pixels) == expected_size:
@@ -1237,6 +1376,9 @@ class PreviewRenderer:
             local_x = mouse_pos[0] - vx
             local_y = mouse_pos[1] - vy
             active_model = getattr(self, "_current_model", None) or self._cached_model_ref
+            active_clip = self.clip_plane if getattr(self, "clip_plane_enabled", False) else None
+            cap_data = self.get_section_cap_geometry(model=active_model, selected_object=self.selected_object) if (active_clip is not None and getattr(self, "cap_enabled", True)) else None
+            cap_triangles = cap_data[:3] if cap_data is not None else None
 
             if left_down:
                 if not self.scratchpad.is_drawing:
@@ -1247,7 +1389,9 @@ class PreviewRenderer:
                         self.height,
                         origin_x=0.0,
                         origin_y=0.0,
-                        model=active_model
+                        model=active_model,
+                        clip_plane=active_clip,
+                        cap_triangles=cap_triangles,
                     )
                     self.is_dirty = True
                 else:
@@ -1258,7 +1402,9 @@ class PreviewRenderer:
                         self.height,
                         origin_x=0.0,
                         origin_y=0.0,
-                        model=active_model
+                        model=active_model,
+                        clip_plane=active_clip,
+                        cap_triangles=cap_triangles,
                     ):
                         self.is_dirty = True
             else:
@@ -1391,8 +1537,19 @@ class PreviewRenderer:
 
                     if hasattr(self, "measure_tool") and self.measure_tool.active:
                         active_model = getattr(self, "_current_model", None) or self._cached_model_ref
+                        active_clip = self.clip_plane if getattr(self, "clip_plane_enabled", False) else None
+                        cap_data = self.get_section_cap_geometry(model=active_model, selected_object=self.selected_object) if (active_clip is not None and getattr(self, "cap_enabled", True)) else None
+                        cap_triangles = cap_data[:3] if cap_data is not None else None
+                        cap_verts = cap_data[3] if cap_data is not None else None
                         if self.measure_tool.on_click(
-                            (local_x, local_y), self.camera, self.width, self.height, model=active_model
+                            (local_x, local_y),
+                            self.camera,
+                            self.width,
+                            self.height,
+                            model=active_model,
+                            clip_plane=active_clip,
+                            cap_triangles=cap_triangles,
+                            cap_vertices=cap_verts,
                         ):
                             self.is_dirty = True
                     else:

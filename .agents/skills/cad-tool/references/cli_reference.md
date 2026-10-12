@@ -41,7 +41,18 @@ cad-view [OPTIONS] [TARGET]
 | `--install-skill [DEST]`| | Install premade agent skill. `DEST` is `workspace` (default), `global`, `print`, or a custom directory path. Use `--agent` to target a specific AI agent convention and `--folder-name` to override the subfolder name. |
 | `--agent AGENT` | | AI agent convention for `--install-skill`: `antigravity` (default), `claude`, `cursor`, `windsurf`, `copilot`. |
 | `--folder-name NAME` | | Skill sub-folder name for `--install-skill` (default: `cad-tool`). |
+| `--slice` | | Enable live cross-section clipping plane on launch. |
+| `--slice-axis AXIS` | | Slicing normal axis (`Z`: Layers/Horizontal, `X`: Side, `Y`: Front). Default: `Z`. |
+| `--slice-offset MM` | `--slice-pos` | Cross-section plane offset in mm relative to selected object's center (default: `0.0`). |
+| `--slice-flip` | | Flip direction of cross-section clipping plane normal. |
+| `--solidify` | | Automatically detect and plug internal cavities/hollow spaces on launch. |
 | `--help` | `-h` | Display command usage and available arguments. |
+
+### Live Slicing & Cavity Solidify Inspector
+- **Interactive Cross-Section Slicing**: Slices along `Z`, `X`, or `Y` axis with real-time positional scrubbing and step adjustments.
+- **Hollow-Aware Capped Cuts**: Cut surfaces are capped with closed polygon fills while accurately preserving and showing hollow interior cavities.
+- **Relative Bounding-Box Centering**: Slicing offset `0.0 mm` is relative to the center of the currently selected object or assembly group.
+- **Solidify Cavity Plugging**: Detects enclosed interior void cavities and fuses solid plugs into an `SDFGroup` union, leaving all unselected parts unaffected.
 
 ### In-Memory Scenes & Multi-Scene Coexistence
 - **Zero Disk Footprint**: Launching with `--code "..."` or piping `cat script.py | cad --code -` evaluates and renders Python scene code without writing temporary `.py` files.
@@ -125,6 +136,20 @@ cad save --code "from cad.scene import BoxModel; model = BoxModel(20, 20, 20)" -
 | `--progress` | | `True` | Render multi-stage Rich progress bar during processing (`--no-progress` to disable). |
 | `--sdf-origin-mode M`| | `ground` | Origin alignment: `ground` (flush on Z=0) or `center` (centered at origin). |
 | `--workers N` | | `auto` | Number of parallel worker threads for multi-threaded chunk meshing. |
+| `--solidify` | | `False` | Detect internal enclosed cavities and plug with boolean union before export. |
+| `--cavity-algorithm ALGO` | `--cavity-algo` | `manifold` | Cavity detection algorithm: `manifold` (exact B-Rep), `linear_slice` (ruled loft), or `step_slice` (staircase). |
+| `--auto-cap` / `--no-auto-cap` | | `False` | Automatically cap boundary openings in manifold mode. Set `--no-auto-cap` when relying on targeted hole seals. |
+| `--cavity-max-z MM` | `--max-coord` | `None` | Upper boundary coordinate cutoff along cavity slicing axis. |
+| `--cavity-min-z MM` | `--min-coord` | `None` | Lower boundary coordinate cutoff along cavity slicing axis. |
+| `--cavity-step MM` | | `0.5` | Slicing distance step in mm for slice-based detection. |
+| `--plug-indices IDS` | `--plug-index` | `None` | Comma-separated list of 1-based cavity indices to plug (e.g. `1` or `1,3`). |
+| `--cavity-min-vol MM3`| | `50.0` | Minimum cavity volume in mm³ to detect/plug. |
+| `--cavity-axis AXIS` | | `Z` | Slicing axis for layer-based cavity detection (`Z`, `X`, `Y`). |
+| `--image PATH` | `-i`, `-p` | `None` | Save a preview snapshot of the scene to an image file (`.png`, `.jpg`, `.webp`). |
+| `--resolution WxH` | `--res` | `1920x1080`| Output image resolution (e.g. `1920x1080`, `1280x720`). |
+| `--render-mode MODE` | `--mode` | `Shaded + Wireframe` | Shading mode: `Shaded + Wireframe`, `Shaded`, `Wireframe`. |
+| `--background COLOR` | `--bg` | `dark` | Background color (`dark`, `slate`, `white`, `transparent`, `#RRGGBB`). |
+| `--supersample N` | `--ssaa` | `2` | Anti-aliasing factor: `1` (fast), `2` (crisp), `4` (ultra). |
 | `--analyze-print` | | `False` | Run printability diagnostics (watertight, volume, bounding box, bed fit). |
 | `--json` | | `False` | Emit pure, machine-readable JSON output for automated agent tooling (includes `data_text` and `is_ascii: true` for text/ASCII formats, and `data_base64` for memory export). |
 
@@ -306,14 +331,33 @@ cad-bridge color "#3399FF"
 # Recolor existing stroke by index (e.g. stroke #0 to green)
 cad-bridge color green 0
 
-# Clear all scratchpad annotations
+# Clear all scratchpad drawings
 cad-bridge clear-drawings
 
-# Convert last stroke to swept solid tube CADPart
+# Convert last stroke to a 3D swept solid CADPart (or specify index and radius)
 cad-bridge sweep -1 2.5
 
-# Convert last stroke to a PolylineModel
+# Convert stroke to a PolylineModel
 cad-bridge polyline -1 1.5
+```
+
+### CLI Subcommands for Slicing & Cavity Solidify
+```bash
+# Toggle cross-section clipping plane
+cad-bridge section Z 5.0          # Set horizontal slice at +5.0 mm
+cad-bridge section X 0.0 --flip   # Set sagittal slice at 0.0 mm with inverted normal
+cad-bridge section clear          # Disable clipping plane
+
+# Solidify cavity / plug hollow space
+cad-bridge solidify                                             # Solidify active model with boolean union
+cad-bridge solidify --algorithm linear_slice --step 0.4         # Solidify using smooth ruled layer lofts
+cad-bridge plug "Housing" --plug-only                           # Extract cavity plug only without merging
+cad-bridge plug "Base" --plug-only --no-auto-cap --max-z 16.8   # Plug with targeted boundaries and preserved sockets
+cad-bridge fill-cavity                                          # Alias for solidify
+
+# Deep topology & defect diagnostics (Euler, genus, shells, debris)
+cad-bridge topology
+cad-bridge topology --json
 ```
 
 ---
@@ -370,6 +414,15 @@ cad check scenes/parametric_demo.py --strict
 | `--strict` | | `False` | Exit with status code 1 if any scene geometry is non-watertight or fails bed check. |
 | `--bed SPEC` | | `250x250x250` | Build volume — a preset name (`bambu`, `prusa`, `ender`) or dimensions as `WxHxD` in mm (e.g. `300x300x400`). |
 | `--param KEY=VAL` | `-p` | `[]` | Override scene parameter values during validation (supports multiple). |
+| `--cavities` | `--detect-cavities` | `False` | Detect internal enclosed hollow spaces and trapped void cavities. |
+| `--cavity-algorithm ALGO` | `--cavity-algo` | `manifold` | Cavity algorithm: `manifold` (exact B-Rep), `linear_slice` (ruled loft), or `step_slice` (staircase). |
+| `--auto-cap` / `--no-auto-cap` | | `False` | Automatically cap boundary openings in manifold mode. Set `--no-auto-cap` when testing custom hole seals. |
+| `--cavity-max-z MM` | `--max-coord` | `None` | Upper boundary coordinate cutoff along cavity slicing axis. |
+| `--cavity-min-z MM` | `--min-coord` | `None` | Lower boundary coordinate cutoff along cavity slicing axis. |
+| `--cavity-step MM` | | `0.5` | Slicing distance step in mm for slice-based detection. |
+| `--cavity-min-vol MM3`| | `50.0` | Minimum cavity volume in mm³ to detect. |
+| `--cavity-axis AXIS` | | `Z` | Slicing axis for layer-based cavity detection (`Z`, `X`, `Y`). |
+| `--capabilities` | `--caps` | `False` | Display installed optional capabilities (e.g. Blender, Remesh) and exit. |
 
 ---
 

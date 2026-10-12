@@ -20,6 +20,42 @@ def mesh_boolean(
     name: Optional[str] = ...,
 ) -> CADPart: ...
 
+def remove_floating_slivers(
+    model: MeshObject,
+    min_volume: float = ...,
+    min_ratio: float = ...,
+    min_volume_ratio: Optional[float] = ...,
+    name: Optional[str] = ...,
+) -> CADPart: ...
+
+def fuzzy_union(
+    a: MeshObject,
+    b: MeshObject,
+    overlap: float = ...,
+    tolerance: Optional[float] = ...,
+    name: Optional[str] = ...,
+) -> CADPart: ...
+
+def extract_cavity(
+    model: MeshObject,
+    direction: Sequence[float] = ...,
+    height: Optional[float] = ...,
+    close_internal_holes: bool = ...,
+    buffer_overlap: float = ...,
+    min_sliver_volume: float = ...,
+    name: Optional[str] = ...,
+) -> CADPart: ...
+
+def fill_cavity(
+    model: MeshObject,
+    direction: Sequence[float] = ...,
+    height: Optional[float] = ...,
+    close_internal_holes: bool = ...,
+    buffer_overlap: float = ...,
+    min_sliver_volume: float = ...,
+    name: Optional[str] = ...,
+) -> CADPart: ...
+
 class Feature:
     id: str
     name: str

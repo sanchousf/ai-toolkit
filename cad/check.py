@@ -82,6 +82,8 @@ class GeometryHealth:
     fits_bed: bool
     bed_name: str
     overhang_percentage: float
+    euler_number: Optional[int] = None
+    genus: Optional[int] = None
     warnings: List[str] = field(default_factory=list)
 
 
@@ -99,6 +101,7 @@ class SceneValidationResult:
     warnings: List[str] = field(default_factory=list)
     ui_controls: Dict[str, Any] = field(default_factory=dict)
     geometry: Optional[GeometryHealth] = None
+    cavities: Optional[List[Dict[str, Any]]] = None
     duration_ms: float = 0.0
 
     def to_dict(self) -> Dict[str, Any]:
@@ -113,6 +116,14 @@ def validate_scene(
     config_dir: Optional[Union[str, Path]] = None,
     config_file: Optional[Union[str, Path]] = None,
     debug: bool = False,
+    check_cavities: bool = False,
+    cavity_min_vol: float = 50.0,
+    cavity_axis: str = "Z",
+    cavity_algorithm: str = "manifold",
+    cavity_auto_cap: bool = False,
+    cavity_max_coord: Optional[float] = None,
+    cavity_min_coord: Optional[float] = None,
+    cavity_step: float = 0.5,
 ) -> SceneValidationResult:
     """
     Run complete headless validation on a single CAD scene.
@@ -138,6 +149,7 @@ def validate_scene(
     ui_eval_ok = False
     ui_controls_summary: Dict[str, Any] = {}
     geom_health: Optional[GeometryHealth] = None
+    cavities_data: Optional[List[Dict[str, Any]]] = None
     target_bed = get_printer_bed(bed_spec, config_dir=config_dir, config_file=config_file)
 
     scene: Optional[BaseScene] = None
@@ -147,6 +159,15 @@ def validate_scene(
         if isinstance(scene_source, BaseScene):
             scene = scene_source
             scene_name = getattr(scene, "name", scene.__class__.__name__)
+            import_ok = True
+            instantiation_ok = True
+        elif isinstance(scene_source, (MeshObject, ObjectGroup)):
+            try:
+                from .scene.base import ModelWrapperScene
+            except (ImportError, ValueError):
+                from scene.base import ModelWrapperScene
+            scene = ModelWrapperScene(scene_source, name=getattr(scene_source, "name", "Model"))
+            scene_name = scene.name
             import_ok = True
             instantiation_ok = True
         elif isinstance(scene_source, SceneEntry):
@@ -310,8 +331,40 @@ def validate_scene(
                         fits_bed=report.fits_bed,
                         bed_name=report.bed_spec.name,
                         overhang_percentage=round(report.overhang_percentage, 1),
+                        euler_number=getattr(report, "euler_number", None),
+                        genus=max(0, int((2 - report.euler_number) // 2)) if hasattr(report, "euler_number") else None,
                         warnings=report.warnings,
                     )
+
+                    if check_cavities:
+                        try:
+                            from .core.analysis.topology import detect_hollow_spaces
+                        except (ImportError, ValueError):
+                            from core.analysis.topology import detect_hollow_spaces
+                        try:
+                            cav_infos = detect_hollow_spaces(
+                                model,
+                                axis=cavity_axis,
+                                step=cavity_step,
+                                min_volume=cavity_min_vol,
+                                min_coord=cavity_min_coord,
+                                max_coord=cavity_max_coord,
+                                algorithm=cavity_algorithm,
+                                auto_cap=cavity_auto_cap,
+                            )
+                            cavities_data = []
+                            for c in cav_infos:
+                                cavities_data.append({
+                                    "index": c.index,
+                                    "volume_mm3": round(c.volume_mm3, 2),
+                                    "bounds": [
+                                        [round(float(x), 2) for x in c.bounds[0]],
+                                        [round(float(x), 2) for x in c.bounds[1]],
+                                    ],
+                                    "centroid": [round(float(x), 2) for x in c.centroid],
+                                })
+                        except Exception as ce:
+                            warnings.append(f"Cavity detection failed: {ce}")
             except Exception as e:
                 loc = extract_location_from_exc(e)
                 cad_err = CADGeometryError(code=201, title="Geometry Evaluation Failed", message=str(e), location=loc, original_exc=e)
@@ -342,6 +395,7 @@ def validate_scene(
         warnings=warnings,
         ui_controls=ui_controls_summary,
         geometry=geom_health,
+        cavities=cavities_data,
         duration_ms=duration_ms,
     )
 
@@ -352,6 +406,14 @@ def validate_all_scenes(
     config_dir: Optional[Union[str, Path]] = None,
     config_file: Optional[Union[str, Path]] = None,
     debug: bool = False,
+    check_cavities: bool = False,
+    cavity_min_vol: float = 50.0,
+    cavity_axis: str = "Z",
+    cavity_algorithm: str = "manifold",
+    cavity_auto_cap: bool = False,
+    cavity_max_coord: Optional[float] = None,
+    cavity_min_coord: Optional[float] = None,
+    cavity_step: float = 0.5,
 ) -> List[SceneValidationResult]:
     """Discover and validate all scenes in the target scenes directory."""
     target_dir = resolve_scenes_dir(
@@ -371,6 +433,14 @@ def validate_all_scenes(
             config_dir=config_dir,
             config_file=config_file,
             debug=debug,
+            check_cavities=check_cavities,
+            cavity_min_vol=cavity_min_vol,
+            cavity_axis=cavity_axis,
+            cavity_algorithm=cavity_algorithm,
+            cavity_auto_cap=cavity_auto_cap,
+            cavity_max_coord=cavity_max_coord,
+            cavity_min_coord=cavity_min_coord,
+            cavity_step=cavity_step,
         ))
     return results
 
@@ -386,6 +456,20 @@ def format_human_summary(result: SceneValidationResult) -> str:
         lines.append(f"  * Geometry: {g.triangles} triangles, {g.vertices} vertices")
         lines.append(f"  * Dimensions: {g.dimensions_mm[0]} x {g.dimensions_mm[1]} x {g.dimensions_mm[2]} mm (Vol: {g.volume_mm3:.1f} mm³)")
         lines.append(f"  * Health: Watertight: {'YES' if g.is_watertight else 'NO'} | Manifold: {'YES' if g.is_manifold else 'NO'} | Bed Fit ({g.bed_name}): {'YES' if g.fits_bed else 'EXCEEDS'}")
+
+    if result.cavities is not None:
+        if len(result.cavities) == 0:
+            lines.append("  * Enclosed Cavities: 0 detected (no internal hollow spaces)")
+        else:
+            lines.append(f"  * Enclosed Cavities: {len(result.cavities)} detected")
+            for c in result.cavities:
+                b_min, b_max = c["bounds"]
+                centroid = c["centroid"]
+                lines.append(
+                    f"    - Cavity #{c['index']}: Vol: {c['volume_mm3']:.1f} mm³ | "
+                    f"Centroid: ({centroid[0]:.1f}, {centroid[1]:.1f}, {centroid[2]:.1f}) | "
+                    f"Bounds: [{b_min[0]:.1f}, {b_min[1]:.1f}, {b_min[2]:.1f}] to [{b_max[0]:.1f}, {b_max[1]:.1f}, {b_max[2]:.1f}]"
+                )
 
     if result.ui_controls:
         lines.append(f"  * UI Dry-Run: {len(result.ui_controls)} controls registered")
@@ -435,6 +519,15 @@ examples:
 
   # Headlessly test parameter overrides
   cad-check scenes/parametric_demo.py --param "plate_length=120"
+
+  # Detect internal enclosed cavities and trapped void spaces
+  cad-check scenes/housing.py --cavities --json
+
+  # Detect cavities using exact Manifold3D decomposition with auto-capping
+  cad-check scenes/housing.py --cavities --cavity-algorithm manifold --auto-cap --cavity-max-z 16.0
+
+  # Detect cavities using smooth linear ruled surface slicing
+  cad-check scenes/organic_shell.py --cavities --cavity-algorithm linear_slice --cavity-step 0.4
 """
     )
     parser.add_argument(
@@ -515,6 +608,68 @@ examples:
         action="store_true",
         help="Display installed optional capabilities (e.g. Blender, Remesh) and exit."
     )
+    parser.add_argument(
+        "--cavities", "--detect-cavities",
+        action="store_true",
+        dest="cavities",
+        help="Analyze and detect internal enclosed hollow spaces / cavities."
+    )
+    parser.add_argument(
+        "--cavity-min-vol",
+        type=float,
+        default=50.0,
+        help="Minimum cavity volume in mm³ to consider (default: 50.0 mm³)."
+    )
+    parser.add_argument(
+        "--cavity-axis",
+        type=str,
+        default="Z",
+        choices=["X", "Y", "Z"],
+        help="Slicing axis for layer-based cavity detection (default: 'Z')."
+    )
+    parser.add_argument(
+        "--cavity-algorithm", "--cavity-algo",
+        dest="cavity_algorithm",
+        type=str,
+        default="manifold",
+        choices=["manifold", "linear_slice", "step_slice"],
+        help="Algorithm for cavity detection: 'manifold' (analytical B-Rep decomposition), "
+             "'linear_slice' (smooth ruled lofts), or 'step_slice' (staircase extrusion). Default: 'manifold'."
+    )
+    parser.add_argument(
+        "--auto-cap",
+        dest="cavity_auto_cap",
+        action="store_true",
+        default=False,
+        help="Automatically cap boundary openings at max-z/min-z with bounding cylinders in manifold cavity mode."
+    )
+    parser.add_argument(
+        "--no-auto-cap",
+        dest="cavity_auto_cap",
+        action="store_false",
+        help="Disable auto-capping of boundary openings (requires watertight enclosed voids or custom hole seals)."
+    )
+    parser.add_argument(
+        "--cavity-max-z", "--max-coord",
+        dest="cavity_max_coord",
+        type=float,
+        default=None,
+        help="Upper bound coordinate cutoff along cavity slicing axis (e.g. ceiling cutoff in mm)."
+    )
+    parser.add_argument(
+        "--cavity-min-z", "--min-coord",
+        dest="cavity_min_coord",
+        type=float,
+        default=None,
+        help="Lower bound coordinate cutoff along cavity slicing axis in mm."
+    )
+    parser.add_argument(
+        "--cavity-step",
+        dest="cavity_step",
+        type=float,
+        default=0.5,
+        help="Layer slicing distance step in mm for slice-based cavity detection (default: 0.5 mm)."
+    )
 
     args = parser.parse_args(argv)
 
@@ -570,6 +725,14 @@ examples:
                 config_dir=args.config_dir,
                 config_file=args.config,
                 debug=is_debug,
+                check_cavities=args.cavities,
+                cavity_min_vol=args.cavity_min_vol,
+                cavity_axis=args.cavity_axis,
+                cavity_algorithm=args.cavity_algorithm,
+                cavity_auto_cap=args.cavity_auto_cap,
+                cavity_max_coord=args.cavity_max_coord,
+                cavity_min_coord=args.cavity_min_coord,
+                cavity_step=args.cavity_step,
             )]
         except Exception as e:
             res = SceneValidationResult(
@@ -590,6 +753,14 @@ examples:
             config_dir=args.config_dir,
             config_file=args.config,
             debug=is_debug,
+            check_cavities=args.cavities,
+            cavity_min_vol=args.cavity_min_vol,
+            cavity_axis=args.cavity_axis,
+            cavity_algorithm=args.cavity_algorithm,
+            cavity_auto_cap=args.cavity_auto_cap,
+            cavity_max_coord=args.cavity_max_coord,
+            cavity_min_coord=args.cavity_min_coord,
+            cavity_step=args.cavity_step,
         )
     elif args.target:
         target_path = Path(args.target).expanduser().resolve()
@@ -600,6 +771,14 @@ examples:
                 config_dir=args.config_dir,
                 config_file=args.config,
                 debug=is_debug,
+                check_cavities=args.cavities,
+                cavity_min_vol=args.cavity_min_vol,
+                cavity_axis=args.cavity_axis,
+                cavity_algorithm=args.cavity_algorithm,
+                cavity_auto_cap=args.cavity_auto_cap,
+                cavity_max_coord=args.cavity_max_coord,
+                cavity_min_coord=args.cavity_min_coord,
+                cavity_step=args.cavity_step,
             )
         else:
             results = [validate_scene(
@@ -609,6 +788,14 @@ examples:
                 config_dir=args.config_dir,
                 config_file=args.config,
                 debug=is_debug,
+                check_cavities=args.cavities,
+                cavity_min_vol=args.cavity_min_vol,
+                cavity_axis=args.cavity_axis,
+                cavity_algorithm=args.cavity_algorithm,
+                cavity_auto_cap=args.cavity_auto_cap,
+                cavity_max_coord=args.cavity_max_coord,
+                cavity_min_coord=args.cavity_min_coord,
+                cavity_step=args.cavity_step,
             )]
     else:
         results = validate_all_scenes(
@@ -617,6 +804,14 @@ examples:
             config_dir=args.config_dir,
             config_file=args.config,
             debug=is_debug,
+            check_cavities=args.cavities,
+            cavity_min_vol=args.cavity_min_vol,
+            cavity_axis=args.cavity_axis,
+            cavity_algorithm=args.cavity_algorithm,
+            cavity_auto_cap=args.cavity_auto_cap,
+            cavity_max_coord=args.cavity_max_coord,
+            cavity_min_coord=args.cavity_min_coord,
+            cavity_step=args.cavity_step,
         )
 
     total = len(results)

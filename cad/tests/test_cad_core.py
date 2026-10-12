@@ -3,6 +3,7 @@ Unit Tests for CAD Core Engine, CADPart, CADAssembly, and SceneLoader.
 Validates the decoupled 3D architecture, modular subpackages, and arbitrary disk scene loading.
 """
 
+import math
 import os
 import sys
 import tempfile
@@ -23,6 +24,7 @@ from core.geometry import (
     OriginMode,
     CSGOperation,
 )
+from core.geometry.vector import Vector3, Axis
 from core.primitives import (
     BoxModel,
     SphereModel,
@@ -413,3 +415,103 @@ def test_normalize_color_utility():
     assert normalize_color("invalid_color_string") == DEFAULT_CAD_COLOR
     assert normalize_color("invalid_color_string", default=None) is None
     assert normalize_color([object()]) == DEFAULT_CAD_COLOR
+
+
+def test_vector3_and_axis_operations():
+    """Verify Vector3 arithmetic, numpy conversions, reductions, and Axis vector parsing."""
+    # Constructors & Reductions
+    v = Vector3(1.0, 2.0, 3.0)
+    assert v.x == 1.0 and v.y == 2.0 and v.z == 3.0
+    reduced = v.__reduce__()
+    assert reduced[0] is Vector3 and reduced[1] == (1.0, 2.0, 3.0)
+
+    # Array representations
+    arr = np.asarray(v)
+    assert isinstance(arr, np.ndarray) and len(arr) == 3
+    assert np.allclose(v.to_np_array(), [1, 2, 3])
+    assert np.allclose(v.to_numpy(), [1, 2, 3])
+    assert np.allclose(v.to_array(), [1, 2, 3])
+    assert np.allclose(v.as_array(), [1, 2, 3])
+    assert np.allclose(v.as_numpy(), [1, 2, 3])
+    assert np.allclose(v.numpy, [1, 2, 3])
+    assert np.allclose(v.array, [1, 2, 3])
+    assert v.to_tuple() == (1.0, 2.0, 3.0)
+    assert repr(v) == "Vector3(1, 2, 3)"
+
+    # Arithmetic
+    v2 = Vector3(4.0, 5.0, 6.0)
+    assert (v + [4, 5, 6]) == Vector3(5, 7, 9)
+    assert ([4, 5, 6] + v) == Vector3(5, 7, 9)
+    assert v.__add__(5) is NotImplemented
+    assert (v - [1, 1, 1]) == Vector3(0, 1, 2)
+    assert ([4, 5, 6] - v) == Vector3(3, 3, 3)
+    assert v.__sub__(5) is NotImplemented
+    assert (-v) == Vector3(-1, -2, -3)
+    assert (v * 2.5) == Vector3(2.5, 5.0, 7.5)
+    assert (2.5 * v) == Vector3(2.5, 5.0, 7.5)
+    assert v.__mul__("bad") is NotImplemented
+
+    v_div = v / 2.0
+    assert v_div == Vector3(0.5, 1.0, 1.5)
+    assert v.__truediv__("bad") is NotImplemented
+    with pytest.raises(ZeroDivisionError):
+        _ = v / 0.0
+
+    # Geometric properties
+    assert math.isclose(v.magnitude, math.sqrt(14.0))
+    assert math.isclose(v.length_squared(), 14.0)
+    norm = v.normalized()
+    assert math.isclose(norm.length(), 1.0)
+    zero_norm = Vector3.ZERO.normalized()
+    assert zero_norm == Vector3(0, 0, 0)
+
+    # Dot & Cross
+    assert v.dot([1, 0, 0]) == 1.0
+    assert Vector3.X.cross(Vector3.Y) == Vector3.Z
+
+    # from_any
+    assert Vector3.from_any("Z") == Vector3.Z
+
+    # Axis class conversions
+    assert Axis.to_vector(None) == Axis.Z
+    assert Axis.to_vector(Vector3(0, 10, 0)) == Vector3.Y
+    assert Axis.to_vector("Z") == Axis.Z
+    assert Axis.to_vector("+Z") == Axis.Z
+    assert Axis.to_vector("POS_Z") == Axis.Z
+    assert Axis.to_vector("UP") == Axis.UP
+    assert Axis.to_vector("-Z") == Axis.DOWN
+    assert Axis.to_vector("NEG_Z") == Axis.DOWN
+    assert Axis.to_vector("DOWN") == Axis.DOWN
+    assert Axis.to_vector("X") == Axis.X
+    assert Axis.to_vector("+X") == Axis.X
+    assert Axis.to_vector("POS_X") == Axis.X
+    assert Axis.to_vector("RIGHT") == Axis.RIGHT
+    assert Axis.to_vector("-X") == Axis.LEFT
+    assert Axis.to_vector("NEG_X") == Axis.LEFT
+    assert Axis.to_vector("LEFT") == Axis.LEFT
+    assert Axis.to_vector("Y") == Axis.Y
+    assert Axis.to_vector("+Y") == Axis.Y
+    assert Axis.to_vector("POS_Y") == Axis.Y
+    assert Axis.to_vector("FORWARD") == Axis.FORWARD
+    assert Axis.to_vector("FRONT") == Axis.FORWARD
+    assert Axis.to_vector("-Y") == Axis.BACK
+    assert Axis.to_vector("NEG_Y") == Axis.BACK
+    assert Axis.to_vector("BACK") == Axis.BACK
+    assert Axis.to_vector("REAR") == Axis.BACK
+    assert Axis.to_vector("0, 0, 1") == Axis.Z
+    assert Axis.to_vector("1 0 0") == Axis.X
+    with pytest.raises(ValueError):
+        Axis.to_vector("0, 0")
+    with pytest.raises(ValueError):
+        Axis.to_vector("INVALID_STRING")
+
+    assert Axis.to_vector([0, 2, 0]) == Axis.Y
+    assert Axis.to_vector((0, 0, 3)) == Axis.Z
+    assert Axis.to_vector(np.array([4, 0, 0])) == Axis.X
+    with pytest.raises(TypeError):
+        Axis.to_vector(12345)
+    with pytest.raises(TypeError):
+        Axis.to_vector([1, 2])
+
+    assert np.allclose(Axis.to_np_array("X"), [1, 0, 0])
+    assert np.allclose(Axis.to_numpy("Y"), [0, 1, 0])

@@ -83,6 +83,19 @@ from .modeling import (
     simplify_mesh,
     to_manifold,
     exact_mesh_merge,
+    remove_floating_slivers,
+    fuzzy_union,
+    extract_cavity,
+    fill_cavity,
+)
+from .analysis import (
+    PrinterBedSpec,
+    PRINTER_PRESETS,
+    PrintabilityReport,
+    analyze_printability,
+    find_optimal_print_orientation,
+    TopologyReport,
+    analyze_topology,
 )
 from .spatial import (
     ray_triangles_intersection,
@@ -236,6 +249,18 @@ __all__ = [
     "simplify_mesh",
     "to_manifold",
     "exact_mesh_merge",
+    "remove_floating_slivers",
+    "fuzzy_union",
+    "extract_cavity",
+    "fill_cavity",
+    # Analysis
+    "PrinterBedSpec",
+    "PRINTER_PRESETS",
+    "PrintabilityReport",
+    "analyze_printability",
+    "find_optimal_print_orientation",
+    "TopologyReport",
+    "analyze_topology",
     # Spatial
     "ray_triangles_intersection",
     "ray_aabb_intersection",

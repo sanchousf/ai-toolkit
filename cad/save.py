@@ -203,6 +203,15 @@ def save_scene(
     config_dir: Optional[str] = None,
     config_file: Optional[str] = None,
     scenes_dir: Optional[Union[str, Path]] = None,
+    solidify: bool = False,
+    plug_indices: Optional[Sequence[int]] = None,
+    cavity_min_vol: float = 50.0,
+    cavity_axis: str = "Z",
+    cavity_algorithm: str = "manifold",
+    cavity_auto_cap: bool = False,
+    cavity_max_coord: Optional[float] = None,
+    cavity_min_coord: Optional[float] = None,
+    cavity_step: float = 0.5,
     debug: bool = False,
     **kwargs: Any,
 ) -> Union[Path, bytes]:
@@ -325,6 +334,32 @@ def save_scene(
             verbose=debug,
         )
 
+    if solidify:
+        try:
+            from .core.analysis.topology import detect_hollow_spaces
+        except (ImportError, ValueError):
+            from core.analysis.topology import detect_hollow_spaces
+        cav_infos = detect_hollow_spaces(
+            model,
+            axis=cavity_axis,
+            step=cavity_step,
+            min_volume=cavity_min_vol,
+            min_coord=cavity_min_coord,
+            max_coord=cavity_max_coord,
+            algorithm=cavity_algorithm,
+            auto_cap=cavity_auto_cap,
+        )
+        if plug_indices is not None and len(plug_indices) > 0:
+            sel_set = set(plug_indices)
+            cav_infos = [c for c in cav_infos if c.index in sel_set]
+        if cav_infos:
+            plug_parts = [c.part for c in cav_infos]
+            model = SDFGroup(
+                objects=[model] + plug_parts,
+                op=CSGOperation.UNION,
+                name=f"{getattr(model, 'name', 'Model')}_Solidified",
+            )
+
     # Determine format
     fmt = (
         format
@@ -368,6 +403,15 @@ def save_to_memory(
     config_dir: Optional[str] = None,
     config_file: Optional[str] = None,
     scenes_dir: Optional[Union[str, Path]] = None,
+    solidify: bool = False,
+    plug_indices: Optional[Sequence[int]] = None,
+    cavity_min_vol: float = 50.0,
+    cavity_axis: str = "Z",
+    cavity_algorithm: str = "manifold",
+    cavity_auto_cap: bool = False,
+    cavity_max_coord: Optional[float] = None,
+    cavity_min_coord: Optional[float] = None,
+    cavity_step: float = 0.5,
     debug: bool = False,
     **kwargs: Any,
 ) -> bytes:
@@ -400,6 +444,15 @@ def save_to_memory(
         config_dir=config_dir,
         config_file=config_file,
         scenes_dir=scenes_dir,
+        solidify=solidify,
+        plug_indices=plug_indices,
+        cavity_min_vol=cavity_min_vol,
+        cavity_axis=cavity_axis,
+        cavity_algorithm=cavity_algorithm,
+        cavity_auto_cap=cavity_auto_cap,
+        cavity_max_coord=cavity_max_coord,
+        cavity_min_coord=cavity_min_coord,
+        cavity_step=cavity_step,
         debug=debug,
         **kwargs,
     )
@@ -439,6 +492,12 @@ examples:
 
   # Generate preview snapshot image with print analysis
   cad-save -s my_scene -i preview.png --analyze-print
+
+  # Detect and plug internal hollow cavities before exporting STL
+  cad-save -s hornet_base -o output/solid_base.stl --solidify
+
+  # Plug specific cavity indices (e.g. cavity 1 only)
+  cad-save -s enclosure -o output/plugged.stl --solidify --plug-indices 1
 """
     )
     parser.add_argument(
@@ -782,6 +841,81 @@ examples:
         help="Number of parallel worker threads for chunk meshing (default: auto CPU count up to 8)."
     )
 
+    # 7. Cavity Detection & Solidify Plugging
+    solidify_group = parser.add_argument_group("Cavity Detection & Solidify Plugging")
+    solidify_group.add_argument(
+        "--solidify", "--fill-cavity", "--plug-cavity",
+        dest="solidify",
+        action="store_true",
+        default=False,
+        help="Detect internal enclosed cavities/hollow spaces and plug them with boolean union before export.",
+    )
+    solidify_group.add_argument(
+        "--plug-indices", "--plug-index",
+        dest="plug_indices",
+        type=str,
+        default=None,
+        help="Comma-separated list of 1-based cavity indices to plug (e.g. '1' or '1,3'). If omitted, all detected cavities are plugged.",
+    )
+    solidify_group.add_argument(
+        "--cavity-min-vol",
+        dest="cavity_min_vol",
+        type=float,
+        default=50.0,
+        help="Minimum cavity volume in mm³ to detect/plug (default: 50.0 mm³).",
+    )
+    solidify_group.add_argument(
+        "--cavity-axis",
+        dest="cavity_axis",
+        type=str,
+        default="Z",
+        choices=["X", "Y", "Z"],
+        help="Slicing axis for layer-based cavity detection (default: 'Z').",
+    )
+    solidify_group.add_argument(
+        "--cavity-algorithm", "--cavity-algo",
+        dest="cavity_algorithm",
+        type=str,
+        default="manifold",
+        choices=["manifold", "linear_slice", "step_slice"],
+        help="Algorithm for cavity detection: 'manifold' (analytical B-Rep decomposition), "
+             "'linear_slice' (smooth ruled lofts), or 'step_slice' (staircase extrusion). Default: 'manifold'.",
+    )
+    solidify_group.add_argument(
+        "--auto-cap",
+        dest="cavity_auto_cap",
+        action="store_true",
+        default=False,
+        help="Automatically cap boundary openings at max-z/min-z with bounding cylinders in manifold cavity mode.",
+    )
+    solidify_group.add_argument(
+        "--no-auto-cap",
+        dest="cavity_auto_cap",
+        action="store_false",
+        help="Disable auto-capping of boundary openings (requires watertight enclosed voids or custom hole seals).",
+    )
+    solidify_group.add_argument(
+        "--cavity-max-z", "--max-coord",
+        dest="cavity_max_coord",
+        type=float,
+        default=None,
+        help="Upper bound coordinate cutoff along cavity slicing axis (e.g. ceiling cutoff in mm).",
+    )
+    solidify_group.add_argument(
+        "--cavity-min-z", "--min-coord",
+        dest="cavity_min_coord",
+        type=float,
+        default=None,
+        help="Lower bound coordinate cutoff along cavity slicing axis in mm.",
+    )
+    solidify_group.add_argument(
+        "--cavity-step",
+        dest="cavity_step",
+        type=float,
+        default=0.5,
+        help="Layer slicing distance step in mm for slice-based cavity detection (default: 0.5 mm).",
+    )
+
     parser.add_argument(
         "--config-dir",
         type=str,
@@ -923,10 +1057,11 @@ def main(argv: Optional[List[str]] = None):
 
     target_printer_bed = get_printer_bed(args.printer_bed, config_dir=args.config_dir, config_file=args.config)
     if not args.json:
-        print(f"[INFO] Active Scene: {scene_display_name}")
+        print(f"[INFO] Active Scene: {scene_display_name}", flush=True)
+        print(f"[INFO] [1/4] Instantiating scene and loading geometry...", flush=True)
 
     if is_debug:
-        print(f"[DEBUG] Instantiating scene '{scene_display_name}' via {entry.factory}...")
+        print(f"[DEBUG] Instantiating scene '{scene_display_name}' via {entry.factory}...", flush=True)
     try:
         scene = entry.factory()
     except Exception as e:
@@ -972,7 +1107,7 @@ def main(argv: Optional[List[str]] = None):
                 scene.model = ObjectGroup(name="Combined_Primitives", objects=matched_objs)
 
     if is_debug:
-        print(f"[DEBUG] Evaluating scene.get_model() for '{scene_display_name}'...")
+        print(f"[DEBUG] Evaluating scene.get_model() for '{scene_display_name}'...", flush=True)
     try:
         model = scene.get_model()
     except Exception as e:
@@ -1004,8 +1139,13 @@ def main(argv: Optional[List[str]] = None):
             print(cad_err.format_diagnostic(show_traceback=is_debug), file=sys.stderr)
         sys.exit(1)
 
+    if not args.json:
+        child_count = len(getattr(model, "children", []))
+        comp_desc = f" ({child_count} components)" if child_count > 0 else ""
+        print(f"[INFO] [2/4] Scene model ready: '{model.name}'{comp_desc}", flush=True)
+
     if is_debug:
-        print(f"[DEBUG] Model ready: '{model.name}' ({model.face_count:,} faces, {model.vertex_count:,} vertices)")
+        print(f"[DEBUG] Model ready: '{model.name}' ({model.face_count:,} faces, {model.vertex_count:,} vertices)", flush=True)
 
     # Resolve exact boolean merge vs SDF merge
     do_boolean_merge = bool(args.boolean_merge) if args.boolean_merge is not None else bool(cfg.get("merge") or cfg.get("boolean_merge", False))
@@ -1018,13 +1158,16 @@ def main(argv: Optional[List[str]] = None):
 
     with ProgressManager(description="OfficePlan Pipeline", enabled=args.progress) as pm:
         if do_boolean_merge:
-            print(f"[INFO] Merging scene objects via exact Manifold3D boolean union...")
+            print(f"[INFO] [3/4] Merging scene objects via exact Manifold3D boolean union...", flush=True)
+            import time as _t
+            t_m_start = _t.perf_counter()
             try:
                 from .core.modeling.features import exact_mesh_merge
             except (ImportError, ValueError):
                 from core.modeling.features import exact_mesh_merge
             model = exact_mesh_merge(model, name=f"{model.name}_Merged")
-            print(f"[SUCCESS] Exact boolean union complete: {model.face_count:,} faces, {model.vertex_count:,} vertices.")
+            t_m_dur = _t.perf_counter() - t_m_start
+            print(f"[SUCCESS] [3/4] Exact boolean union complete in {t_m_dur:.2f}s: {model.face_count:,} faces, {model.vertex_count:,} vertices.", flush=True)
         elif sdf_merge_op is not None:
             print(f"[INFO] Putting scene objects into SDFGroup and merging via {sdf_merge_op.value.upper()}...")
             # Parse explicit resolution or voxel size in mm
@@ -1089,6 +1232,53 @@ def main(argv: Optional[List[str]] = None):
                 f"       Bounding Box: Min=[{min_xyz[0]:.1f}, {min_xyz[1]:.1f}, {min_xyz[2]:.1f}] "
                 f"Max=[{max_xyz[0]:.1f}, {max_xyz[1]:.1f}, {max_xyz[2]:.1f}]"
             )
+
+        # Handle Solidify Cavity Plugging
+        if args.solidify:
+            plug_idx_list = None
+            if args.plug_indices:
+                try:
+                    plug_idx_list = [int(x.strip()) for x in args.plug_indices.split(",") if x.strip()]
+                except ValueError:
+                    print(f"[WARNING] Invalid --plug-indices '{args.plug_indices}'. Expected comma-separated integers.", file=sys.stderr)
+
+            try:
+                from .core.analysis.topology import detect_hollow_spaces
+            except (ImportError, ValueError):
+                from core.analysis.topology import detect_hollow_spaces
+
+            if not args.json:
+                print(f"[INFO] Detecting enclosed cavities along {args.cavity_axis} axis (min vol: {args.cavity_min_vol:.1f} mm³, algo: {args.cavity_algorithm}, auto_cap: {args.cavity_auto_cap})...")
+            cav_infos = detect_hollow_spaces(
+                model,
+                axis=args.cavity_axis,
+                step=args.cavity_step,
+                min_volume=args.cavity_min_vol,
+                min_coord=args.cavity_min_coord,
+                max_coord=args.cavity_max_coord,
+                algorithm=args.cavity_algorithm,
+                auto_cap=args.cavity_auto_cap,
+            )
+            if not cav_infos:
+                if not args.json:
+                    print("[INFO] No enclosed cavities detected. Model remains unchanged.")
+            else:
+                if plug_idx_list is not None and len(plug_idx_list) > 0:
+                    sel_set = set(plug_idx_list)
+                    cav_infos = [c for c in cav_infos if c.index in sel_set]
+
+                if not cav_infos:
+                    if not args.json:
+                        print(f"[INFO] None of the selected cavity indices {plug_idx_list} matched detected cavities.")
+                else:
+                    if not args.json:
+                        print(f"[INFO] Plugging {len(cav_infos)} cavity/cavities into SDFGroup union...")
+                    plug_parts = [c.part for c in cav_infos]
+                    model = SDFGroup(
+                        objects=[model] + plug_parts,
+                        op=CSGOperation.UNION,
+                        name=f"{getattr(model, 'name', 'Model')}_Solidified",
+                    )
 
         did_save_action = False
 

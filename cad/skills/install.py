@@ -46,9 +46,18 @@ DEFAULT_AGENT = "antigravity"
 DEFAULT_FOLDER_NAME = "cad-tool"
 
 
-def get_skill_dir() -> Path:
-    """Return the directory containing the bundled cad-tool skill."""
-    return Path(__file__).resolve().parent / "cad-tool"
+def list_bundled_skills() -> list[str]:
+    """Return all bundled skill names that contain a SKILL.md."""
+    skills_root = Path(__file__).resolve().parent
+    return sorted([
+        d.name for d in skills_root.iterdir()
+        if d.is_dir() and (d / "SKILL.md").exists()
+    ])
+
+
+def get_skill_dir(skill_name: str = "cad-tool") -> Path:
+    """Return the directory containing the requested bundled skill."""
+    return Path(__file__).resolve().parent / skill_name
 
 
 def find_workspace_root(start_dir: Optional[Union[str, Path]] = None) -> Path:
@@ -69,7 +78,8 @@ def install_skill(
     destination: str = "workspace",
     target_path: Optional[Union[str, Path]] = None,
     agent: str = DEFAULT_AGENT,
-    folder_name: str = DEFAULT_FOLDER_NAME,
+    folder_name: Optional[str] = None,
+    skill_name: str = DEFAULT_FOLDER_NAME,
 ) -> Path:
     """
     Install the bundled cad-tool skill into an agent skills directory.
@@ -119,9 +129,10 @@ def install_skill(
         # Install to a completely custom path
         install_skill(target_path="/some/custom/dir/cad-tool")
     """
-    source_dir = get_skill_dir()
+    effective_folder = folder_name or skill_name
+    source_dir = get_skill_dir(skill_name)
     if not source_dir.exists():
-        raise FileNotFoundError(f"Bundled CAD skill directory not found at: {source_dir}")
+        raise FileNotFoundError(f"Bundled CAD skill '{skill_name}' directory not found at: {source_dir}")
 
     if destination == "print":
         print(str(source_dir))
@@ -142,7 +153,7 @@ def install_skill(
 
         if destination == "workspace":
             ws_root = find_workspace_root()
-            target = ws_root / ws_subdir / folder_name
+            target = ws_root / ws_subdir / effective_folder
         else:  # global
             if global_subdir is None:
                 raise ValueError(
@@ -150,12 +161,12 @@ def install_skill(
                     "Configure it in the agent's settings UI, or use target_path= to "
                     "specify a custom directory."
                 )
-            target = Path.home() / global_subdir / folder_name
+            target = Path.home() / global_subdir / effective_folder
     else:
         # Treat destination as a custom directory path
         target = Path(destination).expanduser().resolve()
-        if target.name != folder_name:
-            target = target / folder_name
+        if target.name != effective_folder:
+            target = target / effective_folder
 
     # Avoid copying onto itself
     if target.resolve() == source_dir.resolve():
@@ -164,8 +175,20 @@ def install_skill(
 
     target.mkdir(parents=True, exist_ok=True)
     shutil.copytree(source_dir, target, dirs_exist_ok=True)
-    print(f"[CAD Skill] Successfully installed cad-tool skill to: {target}")
+    print(f"[CAD Skill] Successfully installed {skill_name} skill to: {target}")
     return target
+
+
+def install_all_skills(
+    destination: str = "workspace",
+    agent: str = DEFAULT_AGENT,
+) -> list[Path]:
+    """Install all bundled CAD skills into the target agent environment."""
+    installed = []
+    for sk in list_bundled_skills():
+        p = install_skill(destination=destination, agent=agent, skill_name=sk)
+        installed.append(p)
+    return installed
 
 
 def main(args_list: Optional[list[str]] = None) -> None:
@@ -184,7 +207,7 @@ def main(args_list: Optional[list[str]] = None) -> None:
 
     parser = argparse.ArgumentParser(
         prog="python -m cad.skills.install",
-        description="Install the bundled cad-tool agent skill.",
+        description="Install bundled CAD agent skills.",
     )
     parser.add_argument(
         "-v", "-V", "--version",
@@ -207,10 +230,21 @@ def main(args_list: Optional[list[str]] = None) -> None:
         help=f"Target AI agent convention (default: {DEFAULT_AGENT}).",
     )
     parser.add_argument(
-        "--folder-name", "-n",
+        "--skill", "-s",
         default=DEFAULT_FOLDER_NAME,
+        choices=list_bundled_skills(),
+        help=f"Specific bundled skill to install (default: {DEFAULT_FOLDER_NAME}).",
+    )
+    parser.add_argument(
+        "--all",
+        action="store_true",
+        help="Install all bundled CAD skills simultaneously.",
+    )
+    parser.add_argument(
+        "--folder-name", "-n",
+        default=None,
         dest="folder_name",
-        help=f"Skill sub-folder name (default: {DEFAULT_FOLDER_NAME}).",
+        help="Skill sub-folder override name.",
     )
     parser.add_argument(
         "--target-path", "-t",
@@ -223,8 +257,18 @@ def main(args_list: Optional[list[str]] = None) -> None:
         action="store_true",
         help="Print the list of supported agent names and exit.",
     )
+    parser.add_argument(
+        "--list-skills",
+        action="store_true",
+        help="Print the list of bundled CAD skills and exit.",
+    )
 
     args = parser.parse_args(args_list)
+
+    if args.list_skills:
+        for sk in list_bundled_skills():
+            print(f"  * {sk}")
+        return
 
     if args.list_agents:
         for name in list_agents():
@@ -233,12 +277,16 @@ def main(args_list: Optional[list[str]] = None) -> None:
             print(f"  {name:<14} workspace: <root>/{ws}/<folder>  |  global: {gl_str}")
         return
 
-    install_skill(
-        destination=args.destination,
-        target_path=args.target_path,
-        agent=args.agent,
-        folder_name=args.folder_name,
-    )
+    if args.all:
+        install_all_skills(destination=args.destination, agent=args.agent)
+    else:
+        install_skill(
+            destination=args.destination,
+            target_path=args.target_path,
+            agent=args.agent,
+            folder_name=args.folder_name,
+            skill_name=args.skill,
+        )
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import sys
 import time
+import math
 import argparse
 import inspect
 import importlib
@@ -78,11 +79,28 @@ try:
         load_scene_from_code,
     )
     from .core.geometry import MeshObject, ObjectGroup, STLHelper
-    from .core.sdf import SDFGroup
+    from .core.geometry.enums import CavityAlgorithm, CSGOperation, OriginMode
+    from .core.geometry.vector import Axis
+    from .core.sdf import (
+        SDFGroup,
+        SDFOperation,
+        CompositeOp,
+        UnionOp,
+        IntersectionOp,
+        DifferenceOp,
+        SolidifyOp,
+        CavitiesOp,
+        PlugOp,
+        SmoothUnionOp,
+        SmoothIntersectionOp,
+        SmoothDifferenceOp,
+        BlendOp,
+    )
     from .core.rendering import PreviewRenderer, GizmoMode, GizmoSpace, GridPlane, HAS_OPENGL
     from .core.primitives import get_system_fonts_map, resolve_font_path, get_available_fonts
     from .core.bridge import CollabBridge
     from .core.io import CADExporter, CADLoader
+    from .core.modeling import fill_cavity
     from .core.analysis import analyze_printability, find_optimal_print_orientation, PrinterBedSpec
     from .core.common import (
         is_blender_installed,
@@ -103,11 +121,28 @@ except (ImportError, ValueError):
         load_scene_from_code,
     )
     from core.geometry import MeshObject, ObjectGroup, STLHelper
-    from core.sdf import SDFGroup
+    from core.geometry.enums import CavityAlgorithm, CSGOperation, OriginMode
+    from core.geometry.vector import Axis
+    from core.sdf import (
+        SDFGroup,
+        SDFOperation,
+        CompositeOp,
+        UnionOp,
+        IntersectionOp,
+        DifferenceOp,
+        SolidifyOp,
+        CavitiesOp,
+        PlugOp,
+        SmoothUnionOp,
+        SmoothIntersectionOp,
+        SmoothDifferenceOp,
+        BlendOp,
+    )
     from core.rendering import PreviewRenderer, GizmoMode, GizmoSpace, GridPlane, HAS_OPENGL
     from core.primitives import get_system_fonts_map, resolve_font_path, get_available_fonts
     from core.bridge import CollabBridge
     from core.io import CADExporter, CADLoader
+    from core.modeling import fill_cavity
     from core.analysis import analyze_printability, find_optimal_print_orientation, PrinterBedSpec
     from core.common import (
         is_blender_installed,
@@ -176,6 +211,11 @@ class SceneViewerApp:
         config_file: Optional[Union[str, Path]] = None,
         debug: bool = False,
         in_memory_code: Optional[str] = None,
+        slice_enabled: bool = False,
+        slice_axis: str = "Z",
+        slice_offset: float = 0.0,
+        slice_flip: bool = False,
+        solidify: bool = False,
     ):
         self.window_width: int = window_width
         self.window_height: int = window_height
@@ -184,6 +224,11 @@ class SceneViewerApp:
         self._config_file = config_file
         self.debug: bool = debug
         self._last_error: Optional[Dict[str, Any]] = None
+        self._init_slice_enabled: bool = bool(slice_enabled)
+        self._init_slice_axis: str = str(slice_axis or "Z").upper()
+        self._init_slice_offset: float = float(slice_offset or 0.0)
+        self._init_slice_flip: bool = bool(slice_flip)
+        self._init_solidify: bool = bool(solidify)
 
         if self.debug:
             print("[DEBUG] Initializing SceneViewerApp...")
@@ -652,6 +697,19 @@ class InMemScene(CadScene):
             if dpg.does_item_exist("text_dim"):
                 dpg.set_value("text_dim", f"{size_xyz[0]:.1f} x {size_xyz[1]:.1f} x {size_xyz[2]:.1f} mm")
 
+            if dpg.does_item_exist("slider_slice_pos"):
+                axis_val = dpg.get_value("combo_slice_axis") if dpg.does_item_exist("combo_slice_axis") else "Z"
+                ax_idx = 0 if "X" in str(axis_val) else (1 if "Y" in str(axis_val) else 2)
+                min_val = float(min_xyz[ax_idx])
+                max_val = float(max_xyz[ax_idx])
+                if min_val >= max_val:
+                    min_val, max_val = min_val - 1.0, max_val + 1.0
+                curr_val = dpg.get_value("slider_slice_pos")
+                clamped_val = max(min_val, min(max_val, curr_val)) if curr_val is not None else (min_val + max_val) / 2.0
+                dpg.configure_item("slider_slice_pos", min_value=min_val, max_value=max_val)
+                if curr_val is None or curr_val < min_val or curr_val > max_val:
+                    dpg.set_value("slider_slice_pos", clamped_val)
+
             # Throttle heavy volume and surface area calculations during active slider dragging
             now = time.perf_counter()
             if not force and hasattr(self, "_last_stats_calc") and (now - self._last_stats_calc) < 0.15:
@@ -745,6 +803,11 @@ class InMemScene(CadScene):
 
             # Build dynamic editable properties UI only when required
             if rebuild_props:
+                if dpg.does_item_exist("header_dynamic_properties"):
+                    try:
+                        dpg.set_value("header_dynamic_properties", True)
+                    except Exception:
+                        pass
                 self._build_dynamic_properties_ui(obj)
                 self._sync_scene_tree_selection(obj)
 
@@ -767,6 +830,18 @@ class InMemScene(CadScene):
             if hasattr(self, "bridge"):
                 self.bridge.update_selection(None, "", {})
 
+        # Refresh live slicing bounds and plane if cross-section is active
+        if dpg.does_item_exist("chk_slice_enable") and dpg.get_value("chk_slice_enable"):
+            axis_val = str(dpg.get_value("combo_slice_axis") or "Z") if dpg.does_item_exist("combo_slice_axis") else "Z"
+            ax_idx = 0 if "X" in axis_val else (1 if "Y" in axis_val else 2)
+            _, _, ext = self._get_slice_target_info()
+            half_size = float(max(1.0, ext[ax_idx] * 0.6))
+            if dpg.does_item_exist("slider_slice_pos"):
+                dpg.configure_item("slider_slice_pos", min_value=-half_size, max_value=half_size)
+            self._apply_slicing_plane(enabled=True)
+            if hasattr(self, "renderer"):
+                self.renderer.mark_dirty()
+
     def deselect_object(self, sender: Optional[Any] = None, app_data: Optional[Any] = None, user_data: Optional[Any] = None) -> None:
         """Deselect the currently selected object."""
         self.renderer.deselect()
@@ -775,6 +850,17 @@ class InMemScene(CadScene):
             self.bridge.update_selection(None, "", {})
         if dpg.does_item_exist("btn_select_parent"):
             dpg.hide_item("btn_select_parent")
+
+        if dpg.does_item_exist("chk_slice_enable") and dpg.get_value("chk_slice_enable"):
+            axis_val = str(dpg.get_value("combo_slice_axis") or "Z") if dpg.does_item_exist("combo_slice_axis") else "Z"
+            ax_idx = 0 if "X" in axis_val else (1 if "Y" in axis_val else 2)
+            _, _, ext = self._get_slice_target_info()
+            half_size = float(max(1.0, ext[ax_idx] * 0.6))
+            if dpg.does_item_exist("slider_slice_pos"):
+                dpg.configure_item("slider_slice_pos", min_value=-half_size, max_value=half_size)
+            self._apply_slicing_plane(enabled=True)
+            if hasattr(self, "renderer"):
+                self.renderer.mark_dirty()
 
     def _on_select_parent_clicked(self, sender: Any, app_data: Any, user_data: Any) -> None:
         """Select the parent group of the currently selected object."""
@@ -868,12 +954,15 @@ class InMemScene(CadScene):
     def _do_rebuild_scene_objects_tree(self, model: Optional[Any] = None) -> None:
         """Internal worker for constructing the DearPyGui scene objects tree."""
         # 1. Preserve open/collapsed states of existing tree nodes
-        for node_id, item_id in list(self._scene_tree_nodes.items()):
-            if dpg.does_item_exist(item_id):
-                try:
-                    self._tree_node_open_states[node_id] = bool(dpg.get_value(item_id))
-                except Exception:
-                    pass
+        for node_id, item_list in list(self._scene_tree_nodes.items()):
+            items = item_list if isinstance(item_list, list) else [item_list]
+            for item_id in items:
+                if dpg.does_item_exist(item_id):
+                    try:
+                        self._tree_node_open_states[node_id] = bool(dpg.get_value(item_id))
+                        break
+                    except Exception:
+                        pass
 
         self._scene_tree_items.clear()
         self._scene_tree_nodes.clear()
@@ -896,31 +985,35 @@ class InMemScene(CadScene):
             return
 
         filter_q = self._filter_scene_query.lower().strip()
-        filter_visited = set()
 
-        def matches_filter(node: Any) -> bool:
+        def matches_filter(node: Any, path_visited: Optional[Set[int]] = None) -> bool:
             if not filter_q:
                 return True
-            if id(node) in filter_visited:
+            if path_visited is None:
+                path_visited = set()
+            if id(node) in path_visited:
                 return False
-            filter_visited.add(id(node))
+            current_path = path_visited | {id(node)}
             n_name = (getattr(node, "name", "") or "").lower()
             c_name = getattr(node, "__class__", type(node)).__name__.lower()
             u_data = str(getattr(node, "user_data", "") or "").lower()
             if filter_q in n_name or filter_q in c_name or filter_q in u_data:
                 return True
             for ch in getattr(node, "children", []):
-                if matches_filter(ch):
+                if matches_filter(ch, current_path):
                     return True
             return False
 
         total_count = [0]
-        render_visited = set()
 
-        def _render_node(node: Any, parent_ui_tag: Any) -> None:
-            if not dpg.does_item_exist(parent_ui_tag) or id(node) in render_visited:
+        def _render_node(node: Any, parent_ui_tag: Any, path_visited: Optional[Set[int]] = None) -> None:
+            if not dpg.does_item_exist(parent_ui_tag):
                 return
-            render_visited.add(id(node))
+            if path_visited is None:
+                path_visited = set()
+            if id(node) in path_visited:
+                return  # Prevent cycle recursion
+            current_path = path_visited | {id(node)}
 
             total_count[0] += 1
             node_id = id(node)
@@ -948,7 +1041,7 @@ class InMemScene(CadScene):
                     tree_node = None
 
                 if tree_node is not None and dpg.does_item_exist(tree_node):
-                    self._scene_tree_nodes[node_id] = tree_node
+                    self._scene_tree_nodes.setdefault(node_id, []).append(tree_node)
                     self._tree_node_open_states[node_id] = default_open
 
                     # Selectable and visibility toggle for the group itself
@@ -967,19 +1060,19 @@ class InMemScene(CadScene):
                                 user_data=node,
                                 callback=self._on_scene_tree_item_clicked
                             )
-                        self._scene_tree_items[node_id] = sel_item
+                        self._scene_tree_items.setdefault(node_id, []).append(sel_item)
                     except Exception:
                         pass
 
                     for child in children:
-                        if filter_q and not matches_filter(child):
+                        if filter_q and not matches_filter(child, current_path):
                             continue
-                        _render_node(child, tree_node)
+                        _render_node(child, tree_node, current_path)
                 else:
                     for child in children:
-                        if filter_q and not matches_filter(child):
+                        if filter_q and not matches_filter(child, current_path):
                             continue
-                        _render_node(child, parent_ui_tag)
+                        _render_node(child, parent_ui_tag, current_path)
             else:
                 try:
                     with dpg.group(horizontal=True, parent=parent_ui_tag):
@@ -996,7 +1089,7 @@ class InMemScene(CadScene):
                             user_data=node,
                             callback=self._on_scene_tree_item_clicked
                         )
-                    self._scene_tree_items[node_id] = sel_item
+                    self._scene_tree_items.setdefault(node_id, []).append(sel_item)
                 except Exception:
                     pass
 
@@ -1030,23 +1123,29 @@ class InMemScene(CadScene):
         """Highlight the currently selected object in the scene hierarchy tree and un-highlight others."""
         target_id = id(selected_obj) if selected_obj is not None else None
 
-        # O(1) update: un-highlight previous item if different
+        # O(1) update: un-highlight previous item(s) if different
         if self._last_selected_tree_node_id is not None and self._last_selected_tree_node_id != target_id:
-            old_item = self._scene_tree_items.get(self._last_selected_tree_node_id)
-            if old_item is not None and dpg.does_item_exist(old_item):
-                try:
-                    dpg.set_value(old_item, False)
-                except Exception:
-                    pass
+            old_items = self._scene_tree_items.get(self._last_selected_tree_node_id, [])
+            if not isinstance(old_items, list):
+                old_items = [old_items]
+            for old_item in old_items:
+                if old_item is not None and dpg.does_item_exist(old_item):
+                    try:
+                        dpg.set_value(old_item, False)
+                    except Exception:
+                        pass
 
-        # Highlight newly selected item
+        # Highlight newly selected item(s)
         if target_id is not None:
-            new_item = self._scene_tree_items.get(target_id)
-            if new_item is not None and dpg.does_item_exist(new_item):
-                try:
-                    dpg.set_value(new_item, True)
-                except Exception:
-                    pass
+            new_items = self._scene_tree_items.get(target_id, [])
+            if not isinstance(new_items, list):
+                new_items = [new_items]
+            for new_item in new_items:
+                if new_item is not None and dpg.does_item_exist(new_item):
+                    try:
+                        dpg.set_value(new_item, True)
+                    except Exception:
+                        pass
 
         self._last_selected_tree_node_id = target_id
 
@@ -1054,13 +1153,16 @@ class InMemScene(CadScene):
         if selected_obj is not None:
             curr = getattr(selected_obj, "_parent", None)
             while curr is not None:
-                p_item = self._scene_tree_nodes.get(id(curr))
-                if p_item is not None and dpg.does_item_exist(p_item):
-                    try:
-                        dpg.set_value(p_item, True)
-                    except Exception:
-                        pass
-                    self._tree_node_open_states[id(curr)] = True
+                p_items = self._scene_tree_nodes.get(id(curr), [])
+                if not isinstance(p_items, list):
+                    p_items = [p_items]
+                for p_item in p_items:
+                    if p_item is not None and dpg.does_item_exist(p_item):
+                        try:
+                            dpg.set_value(p_item, True)
+                        except Exception:
+                            pass
+                self._tree_node_open_states[id(curr)] = True
                 curr = getattr(curr, "_parent", None)
 
     def _on_scene_tree_item_clicked(self, sender: Any, app_data: Any, user_data: Any) -> None:
@@ -1195,6 +1297,18 @@ class InMemScene(CadScene):
                     pass
             self._tree_node_open_states[node_id] = False
 
+    @staticmethod
+    def _is_composite_op(op: Any) -> bool:
+        return op is not None and (hasattr(op, "operations") or "Composite" in op.__class__.__name__ or "Pipeline" in op.__class__.__name__ or "Chain" in op.__class__.__name__)
+
+    @staticmethod
+    def _get_op_stages(op: Any) -> List[Any]:
+        if op is None:
+            return []
+        if SceneViewerApp._is_composite_op(op) and hasattr(op, "operations"):
+            return list(op.operations)
+        return [op]
+
     def _clean_prop_label(self, name: str) -> str:
         """Format property identifier into a clean UI label."""
         return name.replace("_", " ").strip().title()
@@ -1238,7 +1352,245 @@ class InMemScene(CadScene):
         dpg.add_drag_floatx(label="Rotation [R,P,Y]", default_value=list(obj.euler_angles), size=3, speed=1.0, format="%.1f°", min_value=-360.0, max_value=360.0, callback=self._on_dynamic_prop_changed, user_data=("euler_angles", "float3"), parent="group_dynamic_properties")
         dpg.add_drag_floatx(label="Scale [X,Y,Z]", default_value=list(obj.scale), size=3, speed=0.05, format="%.3f", min_value=0.001, max_value=1000.0, callback=self._on_dynamic_prop_changed, user_data=("scale", "float3"), parent="group_dynamic_properties")
 
-        # 2. Group Container / Children Navigation
+        # 2. SDF Container Properties & Operator Pipeline
+        if hasattr(obj, "_op") or hasattr(obj, "operation"):
+            dpg.add_separator(parent="group_dynamic_properties")
+            dpg.add_text("SDF Container Settings:", color=(120, 220, 255, 255), parent="group_dynamic_properties")
+
+            # Mesh resolution
+            curr_res = getattr(obj, "mesh_resolution", getattr(obj, "_mesh_resolution", 32))
+            res_val = int(curr_res if isinstance(curr_res, (int, np.integer)) else curr_res[0])
+            dpg.add_drag_int(
+                label="Resolution",
+                default_value=res_val,
+                speed=2,
+                min_value=8,
+                max_value=512,
+                callback=self._on_dynamic_prop_changed,
+                user_data=("mesh_resolution", int),
+                parent="group_dynamic_properties"
+            )
+
+            # Origin mode
+            orig_m = getattr(obj, "origin_mode", getattr(obj, "_origin_mode", "center"))
+            orig_str = str(orig_m.value if hasattr(orig_m, "value") else orig_m).lower()
+            if orig_str not in ("center", "ground"):
+                orig_str = "center"
+            dpg.add_combo(
+                items=["center", "ground"],
+                default_value=orig_str,
+                label="Origin Mode",
+                callback=self._on_dynamic_prop_changed,
+                user_data=("origin_mode", "origin_mode"),
+                parent="group_dynamic_properties"
+            )
+
+            # Simplify
+            simp_val = bool(getattr(obj, "simplify_enabled", True))
+            dpg.add_checkbox(
+                label="Simplify Mesh",
+                default_value=simp_val,
+                callback=self._on_dynamic_prop_changed,
+                user_data=("simplify_enabled", bool),
+                parent="group_dynamic_properties"
+            )
+
+            # Operators Pipeline
+            curr_op = getattr(obj, "operation", getattr(obj, "_op", None))
+            stages = self._get_op_stages(curr_op)
+
+            dpg.add_separator(parent="group_dynamic_properties")
+            dpg.add_text(f"SDF Operators Pipeline ({len(stages)} stage{'s' if len(stages) != 1 else ''}):", color=(255, 190, 80, 255), parent="group_dynamic_properties")
+
+            type_options = ["Union", "Intersection", "Difference", "Solidify", "Cavities/Plug", "Smooth Union", "Smooth Intersection", "Smooth Difference", "Blend"]
+
+            for stage_idx, stage_op in enumerate(stages):
+                stage_cls = stage_op.__class__.__name__
+                stage_name = getattr(stage_op, "name", stage_cls)
+
+                with dpg.collapsing_header(
+                    label=f"[{stage_idx + 1}] {stage_name} ({stage_cls})",
+                    default_open=True,
+                    parent="group_dynamic_properties"
+                ):
+                    # Determine current type
+                    if "Solidify" in stage_cls:
+                        cur_type = "Solidify"
+                    elif "Cavities" in stage_cls or "Plug" in stage_cls:
+                        cur_type = "Cavities/Plug"
+                    elif "SmoothUnion" in stage_cls:
+                        cur_type = "Smooth Union"
+                    elif "SmoothIntersection" in stage_cls:
+                        cur_type = "Smooth Intersection"
+                    elif "SmoothDifference" in stage_cls:
+                        cur_type = "Smooth Difference"
+                    elif "Blend" in stage_cls:
+                        cur_type = "Blend"
+                    elif "Intersection" in stage_cls:
+                        cur_type = "Intersection"
+                    elif "Difference" in stage_cls:
+                        cur_type = "Difference"
+                    else:
+                        cur_type = "Union"
+
+                    dpg.add_combo(
+                        items=type_options,
+                        default_value=cur_type,
+                        label="Operator",
+                        callback=self._on_operator_type_changed,
+                        user_data=(obj, stage_idx),
+                    )
+
+                    # Properties for SolidifyOp / CavitiesOp
+                    if cur_type in ("Solidify", "Cavities/Plug"):
+                        # Algorithm
+                        algo_val = getattr(stage_op, "algorithm", "manifold")
+                        algo_str = algo_val.value if hasattr(algo_val, "value") else str(algo_val)
+                        if algo_str not in ("manifold", "linear_slice", "step_slice"):
+                            algo_str = "manifold"
+                        dpg.add_combo(
+                            items=["manifold", "linear_slice", "step_slice"],
+                            default_value=algo_str,
+                            label="Algorithm",
+                            callback=self._on_operator_prop_changed,
+                            user_data=(obj, stage_idx, "algorithm", "algo"),
+                        )
+
+                        # Max Z / Coord
+                        max_z = getattr(stage_op, "max_coord", getattr(stage_op, "max_z", float("inf")))
+                        mz_disp = float(max_z) if math.isfinite(max_z) else 16.0
+                        dpg.add_drag_float(
+                            label="Max Z (Ceiling)",
+                            default_value=mz_disp,
+                            speed=0.2,
+                            min_value=-500.0,
+                            max_value=500.0,
+                            format="%.2f mm",
+                            callback=self._on_operator_prop_changed,
+                            user_data=(obj, stage_idx, "max_coord", float),
+                        )
+
+                        # Min Z / Coord
+                        min_z = getattr(stage_op, "min_coord", getattr(stage_op, "min_z", float("-inf")))
+                        mnz_disp = float(min_z) if math.isfinite(min_z) else -10.0
+                        dpg.add_drag_float(
+                            label="Min Z (Floor)",
+                            default_value=mnz_disp,
+                            speed=0.2,
+                            min_value=-500.0,
+                            max_value=500.0,
+                            format="%.2f mm",
+                            callback=self._on_operator_prop_changed,
+                            user_data=(obj, stage_idx, "min_coord", float),
+                        )
+
+                        # Slice step
+                        s_step = float(getattr(stage_op, "step", 0.4))
+                        dpg.add_drag_float(
+                            label="Slice Step",
+                            default_value=s_step,
+                            speed=0.05,
+                            min_value=0.05,
+                            max_value=10.0,
+                            format="%.2f mm",
+                            callback=self._on_operator_prop_changed,
+                            user_data=(obj, stage_idx, "step", float),
+                        )
+
+                        # Min volume
+                        s_vol = float(getattr(stage_op, "min_volume", 500.0))
+                        dpg.add_drag_float(
+                            label="Min Volume",
+                            default_value=s_vol,
+                            speed=10.0,
+                            min_value=1.0,
+                            max_value=100000.0,
+                            format="%.1f mm³",
+                            callback=self._on_operator_prop_changed,
+                            user_data=(obj, stage_idx, "min_volume", float),
+                        )
+
+                        # Auto Cap
+                        s_cap = bool(getattr(stage_op, "auto_cap", False))
+                        dpg.add_checkbox(
+                            label="Auto Cap",
+                            default_value=s_cap,
+                            callback=self._on_operator_prop_changed,
+                            user_data=(obj, stage_idx, "auto_cap", bool),
+                        )
+
+                        # Axis
+                        s_axis = str(getattr(stage_op, "axis", "Z"))
+                        axis_choice = "Z" if "Z" in s_axis or "[0. 0. 1.]" in s_axis else ("Y" if "Y" in s_axis else "X")
+                        dpg.add_combo(
+                            items=["Z", "Y", "X"],
+                            default_value=axis_choice,
+                            label="Axis",
+                            callback=self._on_operator_prop_changed,
+                            user_data=(obj, stage_idx, "axis", "axis"),
+                        )
+
+                    elif cur_type in ("Smooth Union", "Smooth Intersection", "Smooth Difference"):
+                        k_val = float(getattr(stage_op, "k", 2.0))
+                        dpg.add_drag_float(
+                            label="Blend Radius (k)",
+                            default_value=k_val,
+                            speed=0.1,
+                            min_value=0.0,
+                            max_value=100.0,
+                            format="%.2f mm",
+                            callback=self._on_operator_prop_changed,
+                            user_data=(obj, stage_idx, "k", float),
+                        )
+
+                    elif cur_type == "Blend":
+                        f_val = float(getattr(stage_op, "factor", 0.5))
+                        dpg.add_slider_float(
+                            label="Factor",
+                            default_value=f_val,
+                            min_value=0.0,
+                            max_value=1.0,
+                            format="%.2f",
+                            callback=self._on_operator_prop_changed,
+                            user_data=(obj, stage_idx, "factor", float),
+                        )
+
+                    # Stage controls: Up, Down, Remove
+                    with dpg.group(horizontal=True):
+                        if stage_idx > 0:
+                            dpg.add_button(
+                                label="↑ Up",
+                                callback=self._on_operator_move_stage,
+                                user_data=(obj, stage_idx, -1),
+                            )
+                        if stage_idx < len(stages) - 1:
+                            dpg.add_button(
+                                label="↓ Down",
+                                callback=self._on_operator_move_stage,
+                                user_data=(obj, stage_idx, 1),
+                            )
+                        if len(stages) > 1:
+                            dpg.add_button(
+                                label="✕ Remove",
+                                callback=self._on_operator_remove_stage,
+                                user_data=(obj, stage_idx),
+                            )
+
+            # Add stage button & combo
+            with dpg.group(horizontal=True, parent="group_dynamic_properties"):
+                dpg.add_combo(
+                    items=["Union", "Intersection", "Difference", "Solidify", "Cavities/Plug", "Smooth Union"],
+                    default_value="Solidify",
+                    tag="combo_new_stage_type",
+                    width=130,
+                )
+                dpg.add_button(
+                    label="+ Add Stage",
+                    callback=self._on_add_operator_stage,
+                    user_data=obj,
+                )
+
+        # 3. Group Container / Children Navigation
         if hasattr(obj, "children") and len(obj.children) > 0:
             dpg.add_separator(parent="group_dynamic_properties")
             dpg.add_text(f"Child Objects ({len(obj.children)}):", color=(180, 220, 255, 255), parent="group_dynamic_properties")
@@ -1256,7 +1608,7 @@ class InMemScene(CadScene):
                 # Pure container without own mesh parameters
                 return
 
-        # 3. Object-Specific Parameters Discovery
+        # 4. Object-Specific Parameters Discovery
         blacklist = {
             "vertices", "faces", "normals", "vertex_normals", "face_colors",
             "transform_matrix", "inverse_transform_matrix", "quaternion",
@@ -1270,7 +1622,11 @@ class InMemScene(CadScene):
             "drawlist_tag", "_origin_x_mm", "_origin_y_mm", "_pad_px",
             "_mm_per_px", "_sdf_2d_grid", "_effective_resolution",
             "_segments", "_segment_starts", "_segment_ends", "_segment_vecs",
-            "_segment_lens_sq", "_offset"
+            "_segment_lens_sq", "_offset",
+            "_op", "op", "operation", "operations", "_cavities_op",
+            "simplify_enabled", "_origin_mode", "origin_mode",
+            "_mesh_resolution", "mesh_resolution", "_init_done",
+            "simplifier", "_z_ground_offset",
         }
 
         props: Dict[str, Any] = {}
@@ -1321,13 +1677,7 @@ class InMemScene(CadScene):
 
             for p_name, val in props.items():
                 lbl = self._clean_prop_label(p_name)
-                if p_name in ("op", "operation") or hasattr(val, "__name__") or "Op" in type(val).__name__:
-                    op_items = ["union", "intersection", "difference", "smooth_union", "smooth_intersection", "smooth_difference", "blend"]
-                    curr_op = type(val).__name__.lower().replace("op", "")
-                    if curr_op not in op_items:
-                        curr_op = "union"
-                    dpg.add_combo(items=op_items, default_value=curr_op, label=lbl, callback=self._on_dynamic_prop_changed, user_data=(p_name, "csg_op"), parent="group_dynamic_properties")
-                elif p_name == "origin_mode" or hasattr(val, "value"):
+                if p_name == "origin_mode" or hasattr(val, "value"):
                     curr_str = str(val.value if hasattr(val, "value") else val).lower()
                     dpg.add_combo(items=["ground", "center"], default_value=curr_str, label=lbl, callback=self._on_dynamic_prop_changed, user_data=(p_name, "origin_mode"), parent="group_dynamic_properties")
                 elif p_name == "mesh_mode":
@@ -1472,15 +1822,14 @@ class InMemScene(CadScene):
             else:
                 setattr(obj, prop_name, val)
 
-            # If not already handled by a property setter, call construct_mesh if present
-            if not is_property_setter and hasattr(obj, "construct_mesh"):
-                try:
-                    obj.construct_mesh()
-                except Exception:
-                    pass
-
-        # Invalidate caches
+        # Invalidate canonical cache first, then construct mesh
         obj.invalidate_cache()
+        if hasattr(obj, "construct_mesh"):
+            try:
+                obj.construct_mesh()
+            except Exception:
+                pass
+
         p = getattr(obj, "_parent", None)
         while p is not None:
             p.invalidate_cache()
@@ -1501,6 +1850,164 @@ class InMemScene(CadScene):
         self._update_selected_info_labels(obj)
         if hasattr(self, "bridge"):
             self.bridge.record_tweak(str(obj.name), prop_name, val)
+
+    def _create_op_by_name(self, name: str) -> SDFOperation:
+        name_clean = name.lower()
+        if "solidify" in name_clean:
+            return SolidifyOp(axis=Axis.Z, max_z=16.0, step=0.4, min_volume=500.0, algorithm=CavityAlgorithm.MANIFOLD, auto_cap=True)
+        elif "cavities" in name_clean or "plug" in name_clean:
+            return CavitiesOp(axis=Axis.Z, max_z=16.0, step=0.4, min_volume=500.0, algorithm=CavityAlgorithm.MANIFOLD, auto_cap=True)
+        elif "smooth_union" in name_clean or "smooth union" in name_clean:
+            return SmoothUnionOp(k=3.0)
+        elif "smooth_intersection" in name_clean or "smooth intersection" in name_clean:
+            return SmoothIntersectionOp(k=3.0)
+        elif "smooth_difference" in name_clean or "smooth difference" in name_clean:
+            return SmoothDifferenceOp(k=3.0)
+        elif "blend" in name_clean:
+            return BlendOp(factor=0.5)
+        elif "intersection" in name_clean:
+            return IntersectionOp()
+        elif "difference" in name_clean:
+            return DifferenceOp()
+        return UnionOp()
+
+    def _set_obj_stages(self, obj: Any, stages: List[SDFOperation]) -> None:
+        if not stages:
+            new_op = UnionOp()
+        elif len(stages) == 1:
+            new_op = stages[0]
+        else:
+            new_op = CompositeOp(stages)
+
+        if hasattr(obj, "set_operation"):
+            obj.set_operation(new_op)
+        else:
+            obj._op = new_op
+
+        obj.invalidate_cache()
+        if hasattr(obj, "construct_mesh"):
+            obj.construct_mesh()
+
+        p = getattr(obj, "_parent", None)
+        while p is not None:
+            p.invalidate_cache()
+            if hasattr(p, "construct_mesh"):
+                try:
+                    p.construct_mesh()
+                except Exception:
+                    pass
+            p = getattr(p, "_parent", None)
+
+        self.on_model_modified()
+        self.renderer.mark_dirty(reload_geometry=True)
+        self._update_selected_info_labels(obj)
+        self._build_dynamic_properties_ui(obj)
+
+    def _on_operator_prop_changed(self, sender: Any, app_data: Any, user_data: Tuple[Any, int, str, Any]) -> None:
+        obj, stage_idx, prop_name, prop_type = user_data
+        curr_op = getattr(obj, "operation", getattr(obj, "_op", None))
+        stages = self._get_op_stages(curr_op)
+        if stage_idx < 0 or stage_idx >= len(stages):
+            return
+
+        target_op = stages[stage_idx]
+
+        if prop_type is bool:
+            val = bool(app_data)
+        elif prop_type is int:
+            val = int(app_data)
+        elif prop_type is float:
+            val = float(app_data)
+        elif prop_type == "algo":
+            val = CavityAlgorithm.from_value(app_data)
+        elif prop_type == "axis":
+            val = Axis.to_vector(app_data)
+        else:
+            val = app_data
+
+        setattr(target_op, prop_name, val)
+        if prop_name == "max_coord":
+            setattr(target_op, "max_z", val)
+        elif prop_name == "min_coord":
+            setattr(target_op, "min_z", val)
+        elif prop_name == "algorithm":
+            target_op.algorithm = val
+            if hasattr(target_op, "interpolation"):
+                target_op.interpolation = str(val.value if hasattr(val, "value") else val)
+
+        if hasattr(target_op, "_cavities_op") and target_op._cavities_op is not None:
+            cop = target_op._cavities_op
+            if hasattr(cop, prop_name):
+                setattr(cop, prop_name, val)
+            if prop_name == "max_coord":
+                setattr(cop, "max_z", val)
+            elif prop_name == "min_coord":
+                setattr(cop, "min_z", val)
+            elif prop_name == "algorithm":
+                cop.algorithm = val
+                if hasattr(cop, "interpolation"):
+                    cop.interpolation = str(val.value if hasattr(val, "value") else val)
+
+        obj.invalidate_cache()
+        if hasattr(obj, "construct_mesh"):
+            obj.construct_mesh()
+
+        p = getattr(obj, "_parent", None)
+        while p is not None:
+            p.invalidate_cache()
+            if hasattr(p, "construct_mesh"):
+                try:
+                    p.construct_mesh()
+                except Exception:
+                    pass
+            p = getattr(p, "_parent", None)
+
+        self.on_model_modified()
+        self.renderer.mark_dirty(reload_geometry=True)
+        self._update_selected_info_labels(obj)
+
+    def _on_operator_type_changed(self, sender: Any, app_data: Any, user_data: Tuple[Any, int]) -> None:
+        obj, stage_idx = user_data
+        curr_op = getattr(obj, "operation", getattr(obj, "_op", None))
+        stages = self._get_op_stages(curr_op)
+        if stage_idx < 0 or stage_idx >= len(stages):
+            return
+
+        new_op = self._create_op_by_name(str(app_data))
+        stages[stage_idx] = new_op
+        self._set_obj_stages(obj, stages)
+
+    def _on_operator_move_stage(self, sender: Any, app_data: Any, user_data: Tuple[Any, int, int]) -> None:
+        obj, stage_idx, direction = user_data
+        curr_op = getattr(obj, "operation", getattr(obj, "_op", None))
+        stages = self._get_op_stages(curr_op)
+        if len(stages) <= 1:
+            return
+        new_idx = stage_idx + direction
+        if 0 <= new_idx < len(stages):
+            stages[stage_idx], stages[new_idx] = stages[new_idx], stages[stage_idx]
+            self._set_obj_stages(obj, stages)
+
+    def _on_operator_remove_stage(self, sender: Any, app_data: Any, user_data: Tuple[Any, int]) -> None:
+        obj, stage_idx = user_data
+        curr_op = getattr(obj, "operation", getattr(obj, "_op", None))
+        stages = self._get_op_stages(curr_op)
+        if 0 <= stage_idx < len(stages) and len(stages) > 1:
+            stages.pop(stage_idx)
+            self._set_obj_stages(obj, stages)
+
+    def _on_add_operator_stage(self, sender: Any, app_data: Any, user_data: Any) -> None:
+        obj = user_data
+        curr_op = getattr(obj, "operation", getattr(obj, "_op", None))
+        stages = self._get_op_stages(curr_op)
+
+        chosen_type = "Solidify"
+        if dpg.does_item_exist("combo_new_stage_type"):
+            chosen_type = str(dpg.get_value("combo_new_stage_type") or "Solidify")
+
+        new_op = self._create_op_by_name(chosen_type)
+        stages.append(new_op)
+        self._set_obj_stages(obj, stages)
 
     def _on_prop_zone_slider_changed(self, sender: Any, app_data: float, user_data: int) -> None:
         """Live slider tweak callback from the Selected Object Property Panel."""
@@ -1588,6 +2095,8 @@ class InMemScene(CadScene):
         self.status_message = f"Tool Mode: {user_data.capitalize()}"
         if dpg.does_item_exist("text_status"):
             dpg.set_value("text_status", self.status_message)
+        if user_data == "measure" and dpg.does_item_exist("header_measurements"):
+            dpg.set_value("header_measurements", True)
 
     def _on_clear_measurements_clicked(self) -> None:
         """Clear all caliper measurements."""
@@ -1597,6 +2106,20 @@ class InMemScene(CadScene):
             self.status_message = "Cleared all measurements."
             if dpg.does_item_exist("text_status"):
                 dpg.set_value("text_status", self.status_message)
+
+    def _on_key_escape_pressed(self) -> None:
+        """Handler for Escape / Delete key to cancel pending measurement or clear all."""
+        if self._is_text_input_or_modifier():
+            return
+        if hasattr(self.renderer, "measure_tool") and self.renderer.measure_tool.active:
+            if self.renderer.measure_tool.pending_point is not None:
+                self.renderer.measure_tool.pending_point = None
+                self.renderer.mark_dirty(False)
+                self.status_message = "Cancelled pending measurement point."
+                if dpg.does_item_exist("text_status"):
+                    dpg.set_value("text_status", self.status_message)
+            elif self.renderer.measure_tool.measurements:
+                self._on_clear_measurements_clicked()
 
     def _on_key_z_pressed(self) -> None:
         """Handler for Ctrl+Z shortcut to undo scratchpad stroke."""
@@ -1669,6 +2192,8 @@ class InMemScene(CadScene):
         self.status_message = "Tool Mode: Caliper Measure (M)"
         if dpg.does_item_exist("text_status"):
             dpg.set_value("text_status", self.status_message)
+        if dpg.does_item_exist("header_measurements"):
+            dpg.set_value("header_measurements", True)
 
     def _on_key_g_pressed(self) -> None:
         if self._is_text_input_or_modifier():
@@ -2039,6 +2564,377 @@ class InMemScene(CadScene):
         self.renderer.mark_dirty(reload_geometry=True)
         self.run_printability_check()
 
+    # --------------------------------------------------------------------------
+    # Live Slicing & Cavity Inspector
+    # --------------------------------------------------------------------------
+    def _get_slice_target_info(self) -> Tuple[Any, np.ndarray, np.ndarray]:
+        """Get the target object for slicing (selected object or full model), its center, and extents."""
+        target = getattr(self.renderer, "selected_object", None) or self.get_model_safe()
+        if target is None:
+            return None, np.zeros(3, dtype=np.float32), np.array([100.0, 100.0, 100.0], dtype=np.float32)
+
+        try:
+            if hasattr(target, "get_world_bounds"):
+                min_xyz, max_xyz, ext = target.get_world_bounds()
+            elif hasattr(target, "bounding_box") and target.bounding_box is not None:
+                min_xyz, max_xyz, ext = target.bounding_box
+            else:
+                min_xyz, max_xyz, ext = np.array([-50.0, -50.0, 0.0]), np.array([50.0, 50.0, 50.0]), np.array([100.0, 100.0, 50.0])
+        except Exception:
+            min_xyz, max_xyz, ext = np.array([-50.0, -50.0, 0.0]), np.array([50.0, 50.0, 50.0]), np.array([100.0, 100.0, 50.0])
+
+        min_arr = np.asarray(min_xyz, dtype=np.float32)
+        max_arr = np.asarray(max_xyz, dtype=np.float32)
+        center = (min_arr + max_arr) * 0.5
+        ext_arr = np.maximum(max_arr - min_arr, 1.0)
+        return target, center, ext_arr
+
+    def _apply_slicing_plane(self, enabled: Optional[bool] = None) -> None:
+        """Apply dynamic clipping cross-section to viewport renderer based on current UI state."""
+        try:
+            if enabled is None:
+                enabled = bool(dpg.get_value("chk_slice_enable")) if dpg.does_item_exist("chk_slice_enable") else False
+
+            if not enabled:
+                self.renderer.clear_clip_plane()
+                return
+
+            target, center, ext = self._get_slice_target_info()
+            if target is None:
+                self.renderer.clear_clip_plane()
+                return
+
+            axis_str = str(dpg.get_value("combo_slice_axis") or "Z") if dpg.does_item_exist("combo_slice_axis") else "Z"
+            offset = float(dpg.get_value("slider_slice_pos") or 0.0) if dpg.does_item_exist("slider_slice_pos") else 0.0
+            flip = bool(dpg.get_value("chk_slice_flip")) if dpg.does_item_exist("chk_slice_flip") else False
+
+            ax_idx = 0 if "X" in axis_str else (1 if "Y" in axis_str else 2)
+            axis = "X" if ax_idx == 0 else ("Y" if ax_idx == 1 else "Z")
+            world_pos = float(center[ax_idx] + offset)
+            cap = bool(dpg.get_value("chk_slice_cap")) if dpg.does_item_exist("chk_slice_cap") else True
+            self.renderer.set_clip_plane(axis=axis, offset=world_pos, flip=flip, enabled=True, cap=cap)
+        except Exception as e:
+            print(f"[WARN] Failed to apply slicing plane: {e}")
+
+    def _on_live_slicing_toggled(self, sender: Optional[str] = None, app_data: Optional[Any] = None) -> None:
+        """Callback when the live cross-section checkbox is toggled."""
+        enabled = bool(app_data) if app_data is not None else bool(dpg.get_value("chk_slice_enable"))
+        self._apply_slicing_plane(enabled=enabled)
+
+    def _on_slice_axis_changed(self, sender: Optional[str] = None, app_data: Optional[Any] = None) -> None:
+        """Callback when cross-section axis changes (X, Y, or Z)."""
+        target, center, ext = self._get_slice_target_info()
+        if target is not None and dpg.does_item_exist("slider_slice_pos"):
+            axis_val = str(app_data) if app_data is not None else (dpg.get_value("combo_slice_axis") or "Z")
+            ax_idx = 0 if "X" in axis_val else (1 if "Y" in axis_val else 2)
+            half_size = float(max(1.0, ext[ax_idx] * 0.6))
+            dpg.configure_item("slider_slice_pos", min_value=-half_size, max_value=half_size)
+            dpg.set_value("slider_slice_pos", 0.0)
+
+        if dpg.does_item_exist("chk_slice_enable") and dpg.get_value("chk_slice_enable"):
+            self._apply_slicing_plane(enabled=True)
+
+    def _on_slice_pos_changed(self, sender: Optional[str] = None, app_data: Optional[Any] = None) -> None:
+        """Callback when slicing slider position changes."""
+        if dpg.does_item_exist("chk_slice_enable") and dpg.get_value("chk_slice_enable"):
+            self._apply_slicing_plane(enabled=True)
+
+    def _on_slice_flip_toggled(self, sender: Optional[str] = None, app_data: Optional[Any] = None) -> None:
+        """Callback when normal flip is toggled."""
+        if dpg.does_item_exist("chk_slice_enable") and dpg.get_value("chk_slice_enable"):
+            self._apply_slicing_plane(enabled=True)
+
+    def _on_slice_cap_toggled(self, sender: Optional[str] = None, app_data: Optional[Any] = None) -> None:
+        """Callback when cap cut surface checkbox is toggled."""
+        if dpg.does_item_exist("chk_slice_enable") and dpg.get_value("chk_slice_enable"):
+            self._apply_slicing_plane(enabled=True)
+
+    def _on_slice_reset_clicked(self, sender: Optional[str] = None, app_data: Optional[Any] = None) -> None:
+        """Reset slicing plane to center (offset 0.0 mm) and clear clipping."""
+        if dpg.does_item_exist("slider_slice_pos"):
+            dpg.set_value("slider_slice_pos", 0.0)
+        if dpg.does_item_exist("chk_slice_flip"):
+            dpg.set_value("chk_slice_flip", False)
+        if dpg.does_item_exist("chk_slice_enable"):
+            dpg.set_value("chk_slice_enable", False)
+        self.renderer.clear_clip_plane()
+
+    def _on_slice_step_clicked(self, sign: int = 1) -> None:
+        """Step slice position forwards or backwards by layer height relative to center."""
+        step = 0.2
+        if dpg.does_item_exist("input_slice_step"):
+            step = float(dpg.get_value("input_slice_step") or 0.2)
+        curr = 0.0
+        if dpg.does_item_exist("slider_slice_pos"):
+            curr = float(dpg.get_value("slider_slice_pos") or 0.0)
+            new_pos = curr + float(sign) * step
+            dpg.set_value("slider_slice_pos", new_pos)
+        if dpg.does_item_exist("chk_slice_enable") and not dpg.get_value("chk_slice_enable"):
+            dpg.set_value("chk_slice_enable", True)
+        self._apply_slicing_plane(enabled=True)
+
+    def _on_analyze_layer_clicked(self, sender: Optional[str] = None, app_data: Optional[Any] = None) -> None:
+        """Slice the 2D cross-section at current plane position, detecting perimeters, holes, and internal cavities."""
+        target, center, ext = self._get_slice_target_info()
+        if target is None:
+            if dpg.does_item_exist("text_slice_status"):
+                dpg.set_value("text_slice_status", "No model loaded")
+            return
+
+        axis_str = str(dpg.get_value("combo_slice_axis") or "Z") if dpg.does_item_exist("combo_slice_axis") else "Z"
+        offset = float(dpg.get_value("slider_slice_pos") or 0.0) if dpg.does_item_exist("slider_slice_pos") else 0.0
+
+        ax_idx = 0 if "X" in axis_str else (1 if "Y" in axis_str else 2)
+        world_pos = float(center[ax_idx] + offset)
+
+        origin = [0.0, 0.0, 0.0]
+        origin[ax_idx] = world_pos
+        normal = [0.0, 0.0, 0.0]
+        normal[ax_idx] = 1.0
+        ax_name = "X" if ax_idx == 0 else ("Y" if ax_idx == 1 else "Z")
+
+        try:
+            try:
+                from .core.io.exporter import CADExporter
+            except (ImportError, ValueError):
+                from core.io.exporter import CADExporter
+
+            leaf_meshes = CADExporter._to_trimesh_leaves(target) if hasattr(CADExporter, "_to_trimesh_leaves") else [CADExporter._to_trimesh(target)]
+            all_polygons = []
+            for sub_tm in leaf_meshes:
+                try:
+                    section = sub_tm.section(plane_origin=origin, plane_normal=normal)
+                    if section is None:
+                        continue
+                    if hasattr(section, "to_2D"):
+                        res = section.to_2D()
+                        slice_2d = res[0] if isinstance(res, tuple) else res
+                    elif hasattr(section, "to_planar"):
+                        slice_2d, _ = section.to_planar()
+                    else:
+                        slice_2d = section
+                    all_polygons.extend(list(getattr(slice_2d, "polygons_closed", [])))
+                except Exception:
+                    continue
+
+            if not all_polygons:
+                if dpg.does_item_exist("text_slice_status"):
+                    dpg.set_value("text_slice_status", f"Empty slice at {ax_name} {offset:+.2f} mm")
+                    dpg.configure_item("text_slice_status", color=(180, 180, 180, 255))
+                if dpg.does_item_exist("text_slice_details"):
+                    dpg.set_value("text_slice_details", "0 contours | 0 mm²")
+                return
+
+            try:
+                from .core.analysis.topology import resolve_planar_solid_polygons
+            except (ImportError, ValueError):
+                from core.analysis.topology import resolve_planar_solid_polygons
+
+            solid_polys = resolve_planar_solid_polygons(all_polygons)
+            num_contours = len(solid_polys)
+            interior_holes = sum(len(p.interiors) for p in solid_polys)
+            num_holes = interior_holes
+            total_area = sum(p.area for p in solid_polys)
+
+            if num_holes > 0:
+                msg = f"⚠️ CAVITY DETECTED: {num_holes} Void(s)"
+                color = (255, 100, 100, 255)
+            else:
+                msg = "✅ PASS: Solid Layer"
+                color = (120, 230, 150, 255)
+
+            if dpg.does_item_exist("text_slice_status"):
+                dpg.set_value("text_slice_status", msg)
+                dpg.configure_item("text_slice_status", color=color)
+            if dpg.does_item_exist("text_slice_details"):
+                target_name = getattr(target, "name", "Selection")
+                dpg.set_value("text_slice_details", f"[{target_name}] {num_contours} perim | {num_holes} void(s) | {total_area:,.1f} mm²")
+        except Exception as e:
+            if dpg.does_item_exist("text_slice_status"):
+                dpg.set_value("text_slice_status", f"Error: {e}")
+                dpg.configure_item("text_slice_status", color=(255, 100, 100, 255))
+
+    def _on_slice_export_svg_clicked(self, sender: Optional[str] = None, app_data: Optional[Any] = None) -> None:
+        """Export current 2D cross-section to an SVG vector file."""
+        target, center, ext = self._get_slice_target_info()
+        if target is None:
+            return
+
+        axis_str = str(dpg.get_value("combo_slice_axis") or "Z") if dpg.does_item_exist("combo_slice_axis") else "Z"
+        offset = float(dpg.get_value("slider_slice_pos") or 0.0) if dpg.does_item_exist("slider_slice_pos") else 0.0
+        ax_idx = 0 if "X" in axis_str else (1 if "Y" in axis_str else 2)
+        world_pos = float(center[ax_idx] + offset)
+        origin = [0.0, 0.0, 0.0]
+        origin[ax_idx] = world_pos
+        normal = [0.0, 0.0, 0.0]
+        normal[ax_idx] = 1.0
+        ax_name = "X" if ax_idx == 0 else ("Y" if ax_idx == 1 else "Z")
+
+        try:
+            try:
+                from .core.io.exporter import CADExporter
+            except (ImportError, ValueError):
+                from core.io.exporter import CADExporter
+
+            import trimesh
+            leaf_meshes = CADExporter._to_trimesh_leaves(target) if hasattr(CADExporter, "_to_trimesh_leaves") else [CADExporter._to_trimesh(target)]
+            sections_2d = []
+            for sub_tm in leaf_meshes:
+                try:
+                    section = sub_tm.section(plane_origin=origin, plane_normal=normal)
+                    if section is None:
+                        continue
+                    if hasattr(section, "to_2D"):
+                        res = section.to_2D()
+                        slice_2d = res[0] if isinstance(res, tuple) else res
+                    elif hasattr(section, "to_planar"):
+                        slice_2d, _ = section.to_planar()
+                    else:
+                        slice_2d = section
+                    sections_2d.append(slice_2d)
+                except Exception:
+                    continue
+
+            if not sections_2d:
+                self.status_message = "Cannot export SVG: no cross-section at this position."
+                if dpg.does_item_exist("text_status"):
+                    dpg.set_value("text_status", self.status_message)
+                return
+
+            combined_2d = trimesh.path.util.concatenate(sections_2d) if len(sections_2d) > 1 else sections_2d[0]
+            svg_data = combined_2d.export(file_type="svg")
+            target_name = getattr(target, "name", "Selection")
+            out_filename = f"slice_{target_name}_{ax_name}_{offset:+.2f}mm.svg"
+            out_path = Path.cwd() / out_filename
+            if isinstance(svg_data, str):
+                out_path.write_text(svg_data, encoding="utf-8")
+            else:
+                out_path.write_bytes(svg_data)
+
+            self.status_message = f"Exported slice SVG to {out_filename}"
+            if dpg.does_item_exist("text_status"):
+                dpg.set_value("text_status", self.status_message)
+        except Exception as e:
+            self.status_message = f"SVG export error: {e}"
+            if dpg.does_item_exist("text_status"):
+                dpg.set_value("text_status", self.status_message)
+
+    def _on_slice_fill_cavity_clicked(self, sender: Optional[str] = None, app_data: Optional[Any] = None) -> None:
+        """Detect and plug hollow spaces inside target object or group, adding each plug to an SDFGroup boolean union."""
+        model = self.get_model_safe()
+        if model is None:
+            return
+
+        try:
+            try:
+                from .core.analysis.topology import detect_hollow_spaces
+                from .core.sdf import SDFGroup
+                from .core.geometry.enums import CSGOperation
+            except (ImportError, ValueError):
+                from core.analysis.topology import detect_hollow_spaces
+                from core.sdf import SDFGroup
+                from core.geometry.enums import CSGOperation
+
+            selected_obj = getattr(self.renderer, "selected_object", None)
+            target = selected_obj if selected_obj is not None else model
+            target_name = getattr(target, "name", "Model")
+
+            axis = "Z"
+            if hasattr(self, "renderer") and getattr(self.renderer, "clip_plane_axis", None):
+                axis = getattr(self.renderer, "clip_plane_axis", "Z")
+            else:
+                try:
+                    if dpg.does_item_exist("combo_slice_axis"):
+                        val = dpg.get_value("combo_slice_axis")
+                        if val:
+                            axis_str = str(val).upper()
+                            if "X" in axis_str:
+                                axis = "X"
+                            elif "Y" in axis_str:
+                                axis = "Y"
+                except Exception:
+                    pass
+
+            cavities = detect_hollow_spaces(target, axis=axis, min_volume=50.0)
+
+            if not cavities:
+                self.status_message = f"Solidify: No enclosed hollow spaces found in '{target_name}'. (Mesh is solid or open)."
+                try:
+                    if dpg.does_item_exist("text_status"):
+                        dpg.set_value("text_status", self.status_message)
+                except Exception:
+                    pass
+                return
+
+            plugs = [c.mesh for c in cavities]
+            for idx, p in enumerate(plugs):
+                p.name = f"{target_name}_Plug_{idx+1}"
+
+            # Record original parent and position before target is reparented
+            target_parent = getattr(target, "_parent", None)
+            parent_idx = None
+            if target_parent is not None and hasattr(target_parent, "children") and target in target_parent.children:
+                parent_idx = target_parent.children.index(target)
+            elif hasattr(model, "children") and target in model.children:
+                target_parent = model
+                parent_idx = model.children.index(target)
+
+            # Create SDFGroup with boolean union containing original target and all extracted plugs
+            plugged_group = SDFGroup(
+                name=f"{target_name}_Solidified",
+                objects=[target, *plugs],
+                op=CSGOperation.UNION,
+            )
+
+            # Insert plugged_group into the scene hierarchy replacing target, preserving all unselected objects
+            if target_parent is not None and parent_idx is not None:
+                target_parent.children.insert(parent_idx, plugged_group)
+                plugged_group._parent = target_parent
+
+                if hasattr(target_parent, "_solved_poses"):
+                    target_parent._solved_poses[plugged_group.name] = (plugged_group.position.copy(), plugged_group.rotation.copy())
+                if hasattr(target_parent, "grounded_part") and target_parent.grounded_part is target:
+                    target_parent.grounded_part = plugged_group
+                if hasattr(target_parent, "mates"):
+                    for m in target_parent.mates:
+                        if getattr(m, "part_a", None) is target:
+                            m.part_a = plugged_group
+                        if getattr(m, "part_b", None) is target:
+                            m.part_b = plugged_group
+
+                if hasattr(target_parent, "invalidate_cache"):
+                    target_parent.invalidate_cache()
+                if hasattr(model, "invalidate_cache"):
+                    model.invalidate_cache()
+                if hasattr(target_parent, "solve_constraints"):
+                    target_parent.solve_constraints()
+                if hasattr(target_parent, "set_exploded_ratio"):
+                    target_parent.set_exploded_ratio(getattr(target_parent, "exploded_ratio", 0.0))
+            else:
+                # Target was the root model
+                if self.active_scene:
+                    self.active_scene.model = plugged_group
+                model = plugged_group
+
+            self.renderer.selected_object = plugged_group
+            self.rebuild_scene_objects_tree(self.get_model_safe())
+            self.renderer.mark_dirty(reload_geometry=True)
+            self.update_stats_ui(force=True)
+            self._on_analyze_layer_clicked()
+            self.status_message = f"Filled interior cavity: added SDFGroup '{plugged_group.name}' with {len(plugs)} plug(s); preserved other scene objects."
+            try:
+                if dpg.does_item_exist("text_status"):
+                    dpg.set_value("text_status", self.status_message)
+            except Exception:
+                pass
+        except Exception as e:
+            self.status_message = f"Solidify error: {e}"
+            try:
+                if dpg.does_item_exist("text_status"):
+                    dpg.set_value("text_status", self.status_message)
+            except Exception:
+                pass
+
     def reset_camera_callback(self, sender: Optional[str] = None, app_data: Optional[Any] = None, user_data: Optional[Any] = None) -> None:
         """Reset camera view to frame the model nicely."""
         model = self.get_model_safe()
@@ -2267,7 +3163,7 @@ class InMemScene(CadScene):
                                 dpg.add_slider_float(label="Width", tag="prop_slider_w", min_value=0.01, max_value=1.0, format="%.3f", callback=self._on_prop_zone_slider_changed, user_data=2)
                                 dpg.add_slider_float(label="Height", tag="prop_slider_h", min_value=0.01, max_value=1.0, format="%.3f", callback=self._on_prop_zone_slider_changed, user_data=3)
 
-                            with dpg.collapsing_header(label="Properties", tag="header_dynamic_properties", default_open=False):
+                            with dpg.collapsing_header(label="Properties & Operators", tag="header_dynamic_properties", default_open=True):
                                 with dpg.group(tag="group_dynamic_properties"):
                                     dpg.add_text("(No object selected)", color=(140, 150, 170, 255))
 
@@ -2573,6 +3469,49 @@ class InMemScene(CadScene):
                             dpg.add_text("-", tag="text_print_contact", color=(120, 230, 150, 255))
                     dpg.add_separator()
 
+                    # 8. Live Slicing & Cavity Inspector Header
+                    with dpg.collapsing_header(label="🔪  Live Slicing & Cavity Inspector", tag="header_live_slicing_ui", default_open=True):
+                        with dpg.group(horizontal=True):
+                            dpg.add_checkbox(label="Enable Cross-Section", tag="chk_slice_enable", default_value=False, callback=self._on_live_slicing_toggled)
+                            dpg.add_checkbox(label="Flip Direction", tag="chk_slice_flip", default_value=False, callback=self._on_slice_flip_toggled)
+                            dpg.add_checkbox(label="Cap Cut", tag="chk_slice_cap", default_value=True, callback=self._on_slice_cap_toggled)
+                        with dpg.group(horizontal=True):
+                            dpg.add_text("Slice Axis:")
+                            dpg.add_combo(
+                                items=["Z (Horizontal / Layers)", "X (Side / Sagittal)", "Y (Front / Coronal)"],
+                                default_value="Z (Horizontal / Layers)",
+                                width=235,
+                                tag="combo_slice_axis",
+                                callback=self._on_slice_axis_changed
+                            )
+                        dpg.add_slider_float(
+                            label="Position (mm)",
+                            tag="slider_slice_pos",
+                            default_value=0.0,
+                            min_value=-100.0,
+                            max_value=100.0,
+                            format="%.2f mm",
+                            width=355,
+                            callback=self._on_slice_pos_changed
+                        )
+                        with dpg.group(horizontal=True):
+                            dpg.add_button(label="◀ Prev", width=75, callback=lambda: self._on_slice_step_clicked(-1))
+                            dpg.add_input_float(tag="input_slice_step", default_value=0.2, step=0.04, width=175, format="Step: %.2f mm")
+                            dpg.add_button(label="Next ▶", width=75, callback=lambda: self._on_slice_step_clicked(1))
+                        with dpg.group(horizontal=True):
+                            dpg.add_button(label="🔍 Analyze Layer", width=175, callback=self._on_analyze_layer_clicked)
+                            dpg.add_button(label="Solidify", width=175, callback=self._on_slice_fill_cavity_clicked)
+                        with dpg.group(horizontal=True):
+                            dpg.add_button(label="Reset Plane", width=175, callback=self._on_slice_reset_clicked)
+                            dpg.add_button(label="Export Slice SVG", width=175, callback=self._on_slice_export_svg_clicked)
+                        with dpg.group(horizontal=True):
+                            dpg.add_text("Contour Status: ")
+                            dpg.add_text("Ready", tag="text_slice_status", color=(180, 255, 180, 255))
+                        with dpg.group(horizontal=True):
+                            dpg.add_text("Layer Voids: ")
+                            dpg.add_text("-", tag="text_slice_details", color=(255, 220, 100, 255))
+                    dpg.add_separator()
+
                     # 6. Model Statistics
                     dpg.add_text("Model Statistics:", color=(100, 200, 255, 255))
                     with dpg.group(horizontal=True):
@@ -2627,6 +3566,9 @@ class InMemScene(CadScene):
             dpg.add_mouse_wheel_handler(callback=lambda s, a: self.renderer.on_mouse_wheel(a))
             dpg.add_key_press_handler(key=dpg.mvKey_F5, callback=lambda: self.reload_active_scene(force_file_reload=True, reset_camera=False))
             dpg.add_key_press_handler(key=dpg.mvKey_Z, callback=self._on_key_z_pressed)
+            dpg.add_key_press_handler(key=dpg.mvKey_Escape, callback=self._on_key_escape_pressed)
+            dpg.add_key_press_handler(key=dpg.mvKey_Delete, callback=self._on_key_escape_pressed)
+            dpg.add_key_press_handler(key=dpg.mvKey_Back, callback=self._on_key_escape_pressed)
             dpg.add_key_press_handler(key=dpg.mvKey_W, callback=self._on_key_w_pressed)
             dpg.add_key_press_handler(key=dpg.mvKey_E, callback=self._on_key_e_pressed)
             dpg.add_key_press_handler(key=dpg.mvKey_R, callback=self._on_key_r_pressed)
@@ -2728,6 +3670,28 @@ class InMemScene(CadScene):
                 self.renderer.selected_object_name,
                 getattr(self.renderer, "selected_object_info", {})
             )
+
+        # Apply CLI startup overrides (slicing inspector & cavity solidify)
+        if getattr(self, "_init_solidify", False):
+            try:
+                self._on_slice_fill_cavity_clicked()
+            except Exception as e:
+                if getattr(self, "debug", False):
+                    print(f"[DEBUG] CLI solidify failed: {e}")
+
+        if getattr(self, "_init_slice_enabled", False):
+            if dpg.does_item_exist("combo_slice_axis") and getattr(self, "_init_slice_axis", None):
+                ax_map = {"Z": "Z (Horizontal / Layers)", "X": "X (Side / Sagittal)", "Y": "Y (Front / Coronal)"}
+                ax_key = str(self._init_slice_axis).upper()
+                if ax_key in ax_map:
+                    dpg.set_value("combo_slice_axis", ax_map[ax_key])
+            if dpg.does_item_exist("slider_slice_pos") and getattr(self, "_init_slice_offset", None) is not None:
+                dpg.set_value("slider_slice_pos", float(self._init_slice_offset))
+            if dpg.does_item_exist("chk_slice_flip") and getattr(self, "_init_slice_flip", False):
+                dpg.set_value("chk_slice_flip", True)
+            if dpg.does_item_exist("chk_slice_enable"):
+                dpg.set_value("chk_slice_enable", True)
+                self._on_live_slicing_toggled(None, True)
 
     def on_viewport_resize(self) -> None:
         """Instant responsive callback triggered continuously as the window border is dragged."""
@@ -2897,6 +3861,12 @@ examples:
   cad -f scenes/my_scene.py
   cad -d scenes/ -s MyScene
 
+  # Launch viewer with live cross-section slicing enabled along X axis at 0.0 mm
+  cad -s assembly_demo --slice --slice-axis X --slice-offset 0.0
+
+  # Launch viewer and solidify cavities in model on startup
+  cad -s hornet_base --solidify
+
   # Force rendering backend (use --cpu for environments without hardware GPU)
   cad --opengl
   cad --cpu
@@ -3014,6 +3984,45 @@ examples:
         dest="folder_name",
         help="Skill sub-folder name for --install-skill (default: cad-tool).",
     )
+
+    # Live Slicing & Cavity Solidify Inspector
+    slicing_group = parser.add_argument_group("Live Slicing & Cavity Solidify Inspector")
+    slicing_group.add_argument(
+        "--slice", "--enable-slice",
+        dest="slice_enabled",
+        action="store_true",
+        default=False,
+        help="Enable live cross-section clipping plane on launch."
+    )
+    slicing_group.add_argument(
+        "--slice-axis",
+        dest="slice_axis",
+        type=str,
+        default="Z",
+        choices=["X", "Y", "Z", "x", "y", "z"],
+        help="Slicing normal axis (Z: Layers/Horizontal, X: Side, Y: Front). Default: 'Z'."
+    )
+    slicing_group.add_argument(
+        "--slice-offset", "--slice-pos",
+        dest="slice_offset",
+        type=float,
+        default=0.0,
+        help="Cross-section plane offset in millimeters relative to selected object's center (default: 0.0 mm)."
+    )
+    slicing_group.add_argument(
+        "--slice-flip",
+        dest="slice_flip",
+        action="store_true",
+        default=False,
+        help="Flip direction of cross-section clipping plane normal."
+    )
+    slicing_group.add_argument(
+        "--solidify",
+        dest="solidify",
+        action="store_true",
+        default=False,
+        help="Automatically detect and plug internal cavities/hollow spaces on launch."
+    )
     args = parser.parse_args(args_list)
 
     if args.install_skill is not None:
@@ -3082,6 +4091,11 @@ examples:
         config_file=args.config,
         debug=(args.debug or args.trace),
         in_memory_code=in_memory_code,
+        slice_enabled=args.slice_enabled,
+        slice_axis=args.slice_axis,
+        slice_offset=args.slice_offset,
+        slice_flip=args.slice_flip,
+        solidify=args.solidify,
     )
     app.run()
 

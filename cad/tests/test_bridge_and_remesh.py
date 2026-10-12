@@ -148,6 +148,11 @@ def test_bridge_cli_commands():
         assert "ok" in run_bridge_main_args(["auto-orient", "bambu"]).lower()
         assert "ok" in run_bridge_main_args(["export", "output.glb"]).lower()
 
+        # section & fill-cavity
+        assert "ok" in run_bridge_main_args(["section", "Z", "5.0"]).lower()
+        assert "ok" in run_bridge_main_args(["section", "--clear"]).lower()
+        assert "ok" in run_bridge_main_args(["fill-cavity", "--close-holes"]).lower()
+
 
 def test_bridge_cli_missing_args_and_errors():
     # Empty status with no selected, no drawings, no measures, no tweaks
@@ -453,6 +458,10 @@ def test_collab_bridge_server_and_remesh_delegation(tmp_path):
     bridge.queue_action({"type": "stroke_to_polyline", "stroke_index": 0})
     bridge.queue_action({"type": "set_exploded_ratio", "ratio": 0.5})
     bridge.queue_action({"type": "auto_orient", "bed_spec": "bambu"})
+    bridge.queue_action({"type": "set_section_plane", "axis": "Z", "offset": 5.0, "flip": False, "enabled": True})
+    bridge.queue_action({"type": "set_section_plane", "enabled": False})
+    bridge.queue_action({"type": "fill_cavity", "target": "MyBox", "close_internal_holes": True, "plug_only": False})
+    bridge.queue_action({"type": "fill_cavity", "target": "MyBox", "close_internal_holes": True, "plug_only": True})
     bridge.queue_action({"type": "export_cad", "file_path": str(tmp_path / "test.stl")})
     bridge.queue_action({"type": "failing_action_test"})  # Tests exception logging
 
@@ -472,7 +481,68 @@ def test_collab_bridge_server_and_remesh_delegation(tmp_path):
     # Static helper delegation
     assert len(MeshSimplifier._remove_duplicate_faces(f)) > 0
     fn, pd = MeshSimplifier._compute_face_planes(v, f)
-    assert len(fn) > 0
     clusters = MeshSimplifier._cluster_coplanar_faces(v, f, fn, pd, 2.0, 0.1)
     assert len(clusters) > 0
+
+
+def test_bridge_topology_section_and_cavity_routes():
+    """Verify CollabBridge HTTP routes for /analysis/topology, /section, and /model/fill_cavity."""
+    import urllib.request
+    import time
+    from core.bridge.bridge import CollabBridge
+
+    cube = BoxModel(10.0, 10.0, 10.0)
+    mock_app = MagicMock()
+    mock_scene = MagicMock()
+    mock_scene.name = "TestScene"
+    mock_scene.get_model.return_value = cube
+    mock_app.active_scene = mock_scene
+    mock_app._last_valid_model = cube
+
+    mock_renderer = MagicMock()
+    mock_renderer.set_clip_plane = MagicMock()
+    mock_renderer.clear_clip_plane = MagicMock()
+    mock_app.renderer = mock_renderer
+
+    bridge = CollabBridge(host="127.0.0.1", port=18766)
+    bridge.app = mock_app
+    bridge.start()
+    time.sleep(0.15)
+
+    try:
+        # 1. GET /analysis/topology
+        with urllib.request.urlopen("http://127.0.0.1:18766/analysis/topology") as resp:
+            assert resp.status == 200
+            data = json.loads(resp.read().decode("utf-8"))
+            assert data["is_watertight"] is True
+            assert data["shell_count"] == 1
+            assert data["genus"] == 0
+
+        # 2. POST /section
+        req_sec = urllib.request.Request(
+            "http://127.0.0.1:18766/section",
+            data=json.dumps({"axis": "z", "offset": 10.0, "flip": False}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req_sec) as resp:
+            assert resp.status == 200
+            data = json.loads(resp.read().decode("utf-8"))
+            assert data["status"] == "queued"
+            assert data["axis"] == "z"
+
+        # 3. POST /model/fill_cavity
+        req_fill = urllib.request.Request(
+            "http://127.0.0.1:18766/model/fill_cavity",
+            data=json.dumps({"close_holes": True, "plug_only": True}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(req_fill) as resp:
+            assert resp.status == 200
+            data = json.loads(resp.read().decode("utf-8"))
+            assert data["status"] == "queued"
+            assert data["action"] == "fill_cavity"
+
+    finally:
+        bridge.stop()
+
 

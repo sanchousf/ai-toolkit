@@ -2,6 +2,7 @@ from typing import Dict, Any, Optional, Type, Callable, List, Tuple, Sequence, U
 from pathlib import Path
 from .base import BaseScene, CadScene, EmptyScene, ErrorScene, ModelWrapperScene
 from .mock_ui import MockDearPyGui, UIControlRecord, headless_ui
+from .cache import GeometryCache as GeometryCache, memoize_geometry as memoize_geometry
 from .loader import SceneEntry, SceneLoader, load_scene_from_file, load_scene_from_code, discover_scenes, resolve_scene
 from ..core.geometry.object import MeshObject, ObjectGroup, ObjectsGroup, CADPart, CADAssembly, OriginMode, CSGOperation
 from ..core.primitives.primitives import (

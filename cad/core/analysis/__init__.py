@@ -11,6 +11,22 @@ from .printability import (
     analyze_printability,
     find_optimal_print_orientation,
 )
+from .topology import (
+    TopologyReport,
+    analyze_topology,
+    safe_trimesh_volume,
+    CavityInfo,
+    CavityAlgorithm,
+    resolve_planar_solid_polygons,
+    detect_hollow_spaces,
+    detect_hollow_spaces_manifold,
+    detect_hollow_spaces_linear_slice,
+    detect_hollow_spaces_step_slice,
+    detect_cavities,
+    detect_cavities_manifold,
+    detect_cavities_linear_slice,
+    detect_cavities_step_slice,
+)
 
 __all__ = [
     "PrinterBedSpec",
@@ -18,5 +34,19 @@ __all__ = [
     "PrintabilityReport",
     "analyze_printability",
     "find_optimal_print_orientation",
+    "TopologyReport",
+    "analyze_topology",
+    "safe_trimesh_volume",
+    "CavityInfo",
+    "CavityAlgorithm",
+    "resolve_planar_solid_polygons",
+    "detect_hollow_spaces",
+    "detect_hollow_spaces_manifold",
+    "detect_hollow_spaces_linear_slice",
+    "detect_hollow_spaces_step_slice",
+    "detect_cavities",
+    "detect_cavities_manifold",
+    "detect_cavities_linear_slice",
+    "detect_cavities_step_slice",
 ]
 

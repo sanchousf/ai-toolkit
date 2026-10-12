@@ -316,4 +316,69 @@ class AssembledEnclosureScene(CadScene):
 - **Both `CadScene` and `BaseScene`**: Either name can be imported from `cad.scene`.
 - **Interchangeable `get_model` and `construct_model`**: `BaseScene` automatically provides bidirectional fallback between `get_model()` and `construct_model()`.
 
+---
+
+## 6. Multi-Part Assembly, Hole Sealing & Solidify Inspection Patterns
+
+When authoring complex print-prep scenes (such as sealing hollow bases while keeping mounting sockets functional), structure the scene with configurable visual modes so users can inspect, solidify, or extract plugs with a single dropdown:
+
+```python
+from cad.scene import (
+    BaseScene,
+    FileModel,
+    CylinderModel,
+    ExtrusionModel,
+    CADPart,
+    SDFGroup,
+    ObjectGroup,
+    UnionOp,
+    SolidifyOp,
+    PlugOp,
+    Axis,
+)
+from shapely.geometry import Polygon
+from shapely.geometry.polygon import orient
+
+class MultiPartSolidifyScene(BaseScene):
+    name = "Multi-Part Solidify Demo"
+
+    def __init__(self):
+        super().__init__()
+        self.mode = "Solidified"  # "Inspection", "Solidified", "Multi-Part"
+
+        # 1. Base mesh
+        self.base = FileModel("housing.stl")
+
+        # 2. Flush bottom seal
+        self.bottom_seal = CylinderModel(radius=78.34, height=0.3).translate(374.0, 110.0, 0.0)
+        self.bottom_seal.name = "Bottom_Seal"
+
+        # 3. Custom perimeter patch sealing internal connection leak holes
+        # (orient CCW is mandatory for Manifold3D)
+        hole_poly = orient(Polygon([(348, 102), (354, 102), (354, 114), (348, 114)]).buffer(2.0), sign=1.0)
+        raw_patch = ExtrusionModel(sketch=hole_poly, height=1.2).translate(z=16.0)
+        self.feet_seal = CADPart(raw_patch.vertices, raw_patch.faces, name="Feet_Seal")
+
+        self.model = self.construct_model()
+
+    def construct_model(self):
+        components = [self.base, self.bottom_seal, self.feet_seal]
+
+        if self.mode == "Inspection":
+            # Transparent / distinct colors to inspect alignment in viewer
+            return ObjectGroup("Inspection_Assembly", objects=components)
+        elif self.mode == "Multi-Part":
+            # Chained operator: Combines seals and extracts cavity plug
+            op = UnionOp() + PlugOp(axis=Axis.Z, min_volume=500.0, auto_cap=False)
+            return SDFGroup(name="Cavity_Plugs", objects=components, op=op)
+        else: # "Solidified"
+            # Solidifies internal cavity without sealing external sockets
+            op = UnionOp() + SolidifyOp(axis=Axis.Z, min_volume=500.0, auto_cap=False)
+            return SDFGroup(name="Solidified_Base", objects=components, op=op)
+
+    def get_model(self):
+        return self.construct_model()
+```
+
+
 

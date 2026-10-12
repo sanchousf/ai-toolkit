@@ -1006,3 +1006,204 @@ def test_import_and_export_file_selector_dialog_filters(tmp_path):
         mock_set.assert_any_call("combo_file_format", "3MF")
 
 
+def test_live_slicing_inspector_controls():
+    """Verify live slicing inspector plane positioning, stepping, flipping, and renderer updates."""
+    from view import SceneViewerApp
+    from core.rendering.preview import PreviewRenderer
+    from core.rendering.camera import FlyingCamera
+
+    viewer = SceneViewerApp.__new__(SceneViewerApp)
+    cam = FlyingCamera()
+    viewer.renderer = PreviewRenderer(width=400, height=300, camera=cam)
+    box = BoxModel(30.0, 30.0, 30.0)
+    viewer.get_model_safe = MagicMock(return_value=box)
+    viewer.status_message = ""
+
+    dpg_vals = {
+        "chk_slice_enable": True,
+        "chk_slice_flip": False,
+        "combo_slice_axis": "Z (Horizontal / Layers)",
+        "slider_slice_pos": 5.0,
+        "input_slice_step": 0.2,
+    }
+
+    with patch("view.dpg.does_item_exist", return_value=True), \
+         patch("view.dpg.get_value", side_effect=lambda tag: dpg_vals.get(tag, 0.0)), \
+         patch("view.dpg.set_value") as mock_set, \
+         patch("view.dpg.configure_item") as mock_cfg:
+
+        # 1. Apply slicing plane
+        viewer._apply_slicing_plane(enabled=True)
+        assert viewer.renderer.clip_plane_enabled is True
+        assert viewer.renderer.clip_plane is not None
+        np.testing.assert_allclose(viewer.renderer.clip_plane[0], [0.0, 0.0, 1.0])
+        # Offset is relative to object center (box 30mm height -> center z=15.0, offset=5.0 -> 20.0)
+        assert viewer.renderer.clip_plane[1] == 20.0
+
+        # 2. Flip normal
+        dpg_vals["chk_slice_flip"] = True
+        viewer._on_slice_flip_toggled()
+        np.testing.assert_allclose(viewer.renderer.clip_plane[0], [0.0, 0.0, -1.0])
+        assert viewer.renderer.clip_plane[1] == -20.0
+
+        # 3. Change axis to X
+        dpg_vals["combo_slice_axis"] = "X (Side / Sagittal)"
+        viewer._on_slice_axis_changed(app_data="X (Side / Sagittal)")
+        assert mock_cfg.called
+
+        # 4. Step slice position forward and backward
+        viewer._on_slice_step_clicked(sign=1)
+        mock_set.assert_any_call("slider_slice_pos", 5.2)
+
+        viewer._on_slice_step_clicked(sign=-1)
+        mock_set.assert_any_call("slider_slice_pos", 4.8)
+
+        # 5. Disable slicing plane
+        viewer._on_live_slicing_toggled(app_data=False)
+        assert viewer.renderer.clip_plane_enabled is False
+        assert viewer.renderer.clip_plane is None
+
+        # 6. Reset slicing plane
+        viewer._on_slice_reset_clicked()
+        assert viewer.renderer.clip_plane_enabled is False
+
+
+def test_live_slicing_layer_analysis_and_cavity_filling(tmp_path):
+    """Verify layer contour analysis, cavity detection, filling, and SVG export."""
+    from view import SceneViewerApp
+    from core.rendering.preview import PreviewRenderer
+    from core.rendering.camera import FlyingCamera
+    import trimesh
+
+    viewer = SceneViewerApp.__new__(SceneViewerApp)
+    cam = FlyingCamera()
+    viewer.renderer = PreviewRenderer(width=400, height=300, camera=cam)
+    viewer.active_scene = MagicMock()
+    viewer.rebuild_scene_objects_tree = MagicMock()
+    viewer.update_stats_ui = MagicMock()
+    viewer.status_message = ""
+
+    # Create solid box
+    box = BoxModel(20.0, 20.0, 20.0)
+    viewer.get_model_safe = MagicMock(return_value=box)
+
+    dpg_vals = {
+        "chk_slice_enable": True,
+        "chk_slice_flip": False,
+        "combo_slice_axis": "Z (Horizontal / Layers)",
+        "slider_slice_pos": 0.0,
+    }
+
+    with patch("view.dpg.does_item_exist", return_value=True), \
+         patch("view.dpg.get_value", side_effect=lambda tag: dpg_vals.get(tag, 0.0)), \
+         patch("view.dpg.set_value") as mock_set, \
+         patch("view.dpg.configure_item") as mock_cfg:
+
+        # 1. Analyze solid layer -> should pass solid
+        viewer._on_analyze_layer_clicked()
+        mock_set.assert_any_call("text_slice_status", "✅ PASS: Solid Layer")
+
+        # 2. Analyze model with an internal cavity
+        # Outer box 40mm, inner void box 20mm (inverted normals)
+        outer_box = trimesh.creation.box(extents=(40.0, 40.0, 40.0))
+        inner_box = trimesh.creation.box(extents=(20.0, 20.0, 20.0))
+        inner_box.invert()
+        hollow_mesh = outer_box + inner_box
+        hollow_obj = CADPart("hollow", vertices=hollow_mesh.vertices, faces=hollow_mesh.faces)
+        viewer.get_model_safe = MagicMock(return_value=hollow_obj)
+
+        viewer._on_analyze_layer_clicked()
+        # Should detect cavity / void
+        assert any("CAVITY DETECTED" in str(call) for call in mock_set.call_args_list)
+
+        # 3. Fill cavity button
+        viewer._on_slice_fill_cavity_clicked()
+        assert viewer.rebuild_scene_objects_tree.called
+        assert "Filled interior cavity" in viewer.status_message
+
+        # 4. SVG export at slice plane
+        original_cwd = Path.cwd()
+        try:
+            import os
+            os.chdir(tmp_path)
+            viewer._on_slice_export_svg_clicked()
+            assert "Exported slice SVG" in viewer.status_message
+            exported_svgs = list(tmp_path.glob("*.svg"))
+            assert len(exported_svgs) >= 1
+            assert exported_svgs[0].stat().st_size > 0
+        finally:
+            os.chdir(original_cwd)
+
+
+def test_live_slicing_flip_and_assembly_screws_preservation():
+    """Verify Z-axis flip does not double-negate offset and fill_cavity preserves assembly fasteners."""
+    from view import SceneViewerApp
+    from core.rendering.preview import PreviewRenderer
+    from core.rendering.gl_preview import OpenGLOffscreenRenderer
+    from core.rendering.camera import FlyingCamera
+    from scenes.assembly_demo import AssemblyDemoScene
+
+    viewer = SceneViewerApp.__new__(SceneViewerApp)
+    cam = FlyingCamera()
+    viewer.renderer = PreviewRenderer(width=400, height=300, camera=cam)
+    # Attach a mock gl_renderer with set_clip_plane
+    gl_mock = MagicMock()
+    viewer.renderer.gl_renderer = gl_mock
+    viewer.status_message = ""
+
+    # 1. Verify set_clip_plane passes raw_offset to gl_renderer when flip=True
+    viewer.renderer.set_clip_plane(axis="Z", offset=15.0, flip=True, enabled=True, cap=True)
+    assert viewer.renderer.clip_plane_enabled is True
+    # CPU clip plane: normal is [0, 0, -1], offset is -15.0
+    np.testing.assert_allclose(viewer.renderer.clip_plane[0], [0.0, 0.0, -1.0])
+    assert viewer.renderer.clip_plane[1] == -15.0
+    # GL renderer must receive raw_offset=15.0, flip=True, so it does not double negate!
+    gl_mock.set_clip_plane.assert_called_with(axis="Z", offset=15.0, flip=True, enabled=True, cap=True)
+
+    # 2. Verify OpenGLOffscreenRenderer itself sets the exact same normal and offset
+    with patch("core.rendering.gl_preview.glfw"):
+        gl_renderer = OpenGLOffscreenRenderer.__new__(OpenGLOffscreenRenderer)
+        gl_renderer.invalidate_geometry = MagicMock()
+        gl_renderer.set_clip_plane(axis="Z", offset=15.0, flip=True, enabled=True, cap=True)
+        np.testing.assert_allclose(gl_renderer.clip_plane[0], [0.0, 0.0, -1.0])
+        assert gl_renderer.clip_plane[1] == -15.0
+
+    # 3. Verify fill_cavity on an assembly demo preserves all screws and lid
+    scene = AssemblyDemoScene()
+    asm = scene.construct_model()
+    viewer.active_scene = scene
+    viewer.rebuild_scene_objects_tree = MagicMock()
+    viewer.update_stats_ui = MagicMock()
+    viewer.get_model_safe = MagicMock(return_value=asm)
+    viewer._on_analyze_layer_clicked = MagicMock()
+
+    part_names_before = [p.name for p in asm.parts]
+    assert "Screw_M3_1" in part_names_before
+    assert "Enclosure_Lid" in part_names_before
+    assert len(part_names_before) == 6
+
+    with patch("view.dpg.does_item_exist", return_value=True), \
+         patch("view.dpg.get_value", return_value="Z"), \
+         patch("view.dpg.set_value"):
+        viewer._on_slice_fill_cavity_clicked()
+
+    part_names_after = [p.name for p in asm.parts]
+    # Screws and lid MUST remain intact in the assembly!
+    assert "Screw_M3_1" in part_names_after
+    assert "Screw_M3_2" in part_names_after
+    assert "Screw_M3_3" in part_names_after
+    assert "Screw_M3_4" in part_names_after
+    assert "Enclosure_Lid" in part_names_after
+    assert len(part_names_after) == 6
+    assert "preserved" in viewer.status_message
+
+    # Ensure no doubled transforms / floating parts
+    lid_after = next(p for p in asm.parts if p.name == "Enclosure_Lid")
+    assert np.isclose(lid_after.position[2], 24.0, atol=0.1)
+    assert lid_after.get_vertices()[:, 2].max() <= 28.0
+    base_after = next(p for p in asm.parts if "Enclosure_Base" in p.name)
+    assert np.isclose(base_after.position[2], 0.0, atol=0.1)
+
+
+
+

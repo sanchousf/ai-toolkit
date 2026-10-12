@@ -154,7 +154,7 @@ class CADExporter:
         if isinstance(model, trimesh.Trimesh):
             return model
 
-        if isinstance(model, ObjectGroup):
+        if isinstance(model, ObjectGroup) or (hasattr(model, "children") and len(getattr(model, "children", [])) > 0):
             # If model is an SDFGroup or has a synthesized merged mesh cached, use its own mesh directly
             if hasattr(model, "_op") or (hasattr(model, "_mesh_cached") and getattr(model, "_vertices", None) is not None and len(model._vertices) > 0):
                 verts = model.get_vertices(parent_transform)
@@ -166,7 +166,7 @@ class CADExporter:
                     return tm
 
             # Merge all meshes from container group recursively passing compound parent transform
-            child_M = model.get_child_transform(parent_transform)
+            child_M = model.get_child_transform(parent_transform) if hasattr(model, "get_child_transform") else parent_transform
             meshes = []
             for child in model.children:
                 if child is None:
@@ -187,6 +187,44 @@ class CADExporter:
         if hasattr(model, "color") and model.color is not None:
             tm.visual.vertex_colors = model.color
         return tm
+
+    @classmethod
+    def _to_trimesh_leaves(
+        cls,
+        model: Union[MeshObject, trimesh.Trimesh],
+        parent_transform: Optional[np.ndarray] = None,
+    ) -> List[trimesh.Trimesh]:
+        """Convert any MeshObject, CADPart, or Assembly/ObjectGroup into a list of leaf Trimesh objects."""
+        if isinstance(model, trimesh.Trimesh):
+            return [model]
+
+        if hasattr(model, "to_mesh") and not hasattr(model, "get_vertices"):
+            try:
+                m = model.to_mesh()
+                return [trimesh.Trimesh(vertices=m.vert_properties[:, :3], faces=m.tri_verts, process=False)]
+            except Exception:
+                pass
+
+        if (isinstance(model, ObjectGroup) or hasattr(model, "children")) and not hasattr(model, "_op"):
+            children = getattr(model, "children", [])
+            if children:
+                child_M = model.get_child_transform(parent_transform) if hasattr(model, "get_child_transform") else parent_transform
+                meshes: List[trimesh.Trimesh] = []
+                for child in children:
+                    if child is not None:
+                        meshes.extend(cls._to_trimesh_leaves(child, parent_transform=child_M))
+                if meshes:
+                    return meshes
+
+        verts = model.get_vertices(parent_transform)
+        faces = model.get_faces()
+        if len(verts) == 0 or len(faces) == 0:
+            return []
+
+        tm = trimesh.Trimesh(vertices=verts, faces=faces, process=False)
+        if hasattr(model, "color") and model.color is not None:
+            tm.visual.vertex_colors = model.color
+        return [tm]
 
     @classmethod
     def _export_2d(
