@@ -3370,6 +3370,13 @@ class InMemScene(CadScene):
                             callback=lambda s, v: setattr(self.renderer, "invert_y", v)
                         )
 
+                    dpg.add_checkbox(
+                        label="Orbit Selected Object Center",
+                        tag="chk_orbit_selected_object",
+                        default_value=bool(getattr(self.renderer, "orbit_selected_object", True)),
+                        callback=lambda s, v: self.renderer.set_orbit_selected_object(bool(v))
+                    )
+
                     with dpg.group(horizontal=True):
                         dpg.add_text("Nav Speed:", color=(200, 200, 200, 255))
                         dpg.add_slider_float(

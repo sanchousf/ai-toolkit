@@ -1307,3 +1307,78 @@ def test_camera_anchor_properties_and_accessors():
     renderer.pan_speed_coef = 1.25
     assert pytest.approx(cam.pan_speed_coef, abs=1e-3) == 1.25
     assert pytest.approx(cam.effective_pan_speed_coef, abs=1e-3) == 1.25
+
+
+def test_orbit_selected_object_center():
+    """Verify turntable orbit centers camera target on the selected object when orbit_selected_object is enabled."""
+    from core.rendering.camera import FlyingCamera
+    from core.rendering.preview import PreviewRenderer
+    from core.primitives import BoxModel
+    from unittest.mock import patch
+
+    cam = FlyingCamera(eye=np.array([0.0, -150.0, 50.0]), target=np.array([0.0, 0.0, 0.0]))
+    renderer = PreviewRenderer(width=800, height=600, camera=cam, use_opengl=False)
+    renderer.gizmo.enabled = False
+
+    # 1. Option is True by default
+    assert renderer.orbit_selected_object is True
+
+    # Create a box offset from the origin: position (40, 60, 10), height 20 -> centroid at (40, 60, 20)
+    box = BoxModel(length=20.0, width=20.0, height=20.0, name="OffsetBox")
+    box.position = np.array([40.0, 60.0, 10.0], dtype=np.float32)
+    renderer._current_model = box
+
+    # 2. Selecting the object automatically sets camera.target to the object's center (40, 60, 20)
+    renderer.select_by_object(box)
+    expected_center = np.array([40.0, 60.0, 20.0], dtype=np.float32)
+    assert np.allclose(renderer.get_selected_object_center(), expected_center, atol=1e-3)
+    assert np.allclose(renderer.camera.target, expected_center, atol=1e-3)
+
+    # 3. If camera target was shifted away (e.g. via pan or look), turntable left-drag snaps target back to object center
+    renderer.camera.target = np.array([-50.0, -50.0, 0.0], dtype=np.float32)
+    renderer.camera.recompute_angles_from_eye_target()
+
+    with patch("dearpygui.dearpygui.does_item_exist", return_value=True), \
+         patch("dearpygui.dearpygui.get_item_pos", return_value=(0.0, 0.0)), \
+         patch("dearpygui.dearpygui.get_item_rect_size", return_value=(800.0, 600.0)), \
+         patch("dearpygui.dearpygui.is_key_down", return_value=False):
+
+        # Start left drag
+        with patch("dearpygui.dearpygui.get_mouse_pos", return_value=(400.0, 300.0)), \
+             patch("dearpygui.dearpygui.is_mouse_button_down", side_effect=lambda btn: btn == 0):
+            renderer.handle_mouse_input()
+
+        # Continue left drag (Turntable Orbit)
+        with patch("dearpygui.dearpygui.get_mouse_pos", return_value=(430.0, 315.0)), \
+             patch("dearpygui.dearpygui.is_mouse_button_down", side_effect=lambda btn: btn == 0):
+            renderer.handle_mouse_input()
+
+        # Target must be back at the selected object's center, and distance preserved around that center
+        assert np.allclose(renderer.camera.target, expected_center, atol=1e-3)
+
+        # Release mouse
+        with patch("dearpygui.dearpygui.get_mouse_pos", return_value=(430.0, 315.0)), \
+             patch("dearpygui.dearpygui.is_mouse_button_down", return_value=False):
+            renderer.handle_mouse_input()
+
+    # 4. Moving the selected object updates the orbit target
+    box.position = np.array([-30.0, 20.0, 0.0], dtype=np.float32)
+    renderer.update_selected_object_info(rebuild_props=False)
+    new_expected_center = np.array([-30.0, 20.0, 10.0], dtype=np.float32)
+    assert np.allclose(renderer.camera.target, new_expected_center, atol=1e-3)
+
+    # 5. Disabling orbit_selected_object stops snapping target to selection
+    renderer.set_orbit_selected_object(False)
+    assert renderer.orbit_selected_object is False
+    custom_target = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+    renderer.camera.target = custom_target.copy()
+    renderer.camera.recompute_angles_from_eye_target()
+
+    box.position = np.array([100.0, 100.0, 100.0], dtype=np.float32)
+    renderer.update_selected_object_info(rebuild_props=False)
+    assert np.allclose(renderer.camera.target, custom_target, atol=1e-3)
+
+    # 6. Re-enabling orbit_selected_object immediately snaps target to current selection's center
+    renderer.set_orbit_selected_object(True)
+    assert renderer.orbit_selected_object is True
+    assert np.allclose(renderer.camera.target, [100.0, 100.0, 110.0], atol=1e-3)

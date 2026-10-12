@@ -153,6 +153,7 @@ class PreviewRenderer:
         # Mouse rotation inversion settings (default True for natural CAD orbit)
         self.invert_x: bool = True
         self.invert_y: bool = True
+        self.orbit_selected_object: bool = True
 
         # Input state tracking
         self.last_mouse_pos: Optional[Tuple[float, float]] = None
@@ -720,6 +721,55 @@ class PreviewRenderer:
             except Exception:
                 pass
 
+    def get_selected_object_center(self) -> Optional[np.ndarray]:
+        """Return the world-space center (bounding-box centroid) of the currently selected object."""
+        if self.selected_object is None:
+            return None
+        if self.selected_object_info and "centroid" in self.selected_object_info:
+            c = self.selected_object_info["centroid"]
+            if c is not None and len(c) == 3:
+                return np.array(c, dtype=np.float32)
+        try:
+            verts = self.selected_object.get_vertices(self.selected_object_transform)
+            if len(verts) > 0:
+                min_p = np.min(verts, axis=0)
+                max_p = np.max(verts, axis=0)
+                return ((min_p + max_p) / 2.0).astype(np.float32)
+        except Exception:
+            pass
+        if hasattr(self.selected_object, "centroid"):
+            try:
+                return np.array(self.selected_object.centroid, dtype=np.float32)
+            except Exception:
+                pass
+        if hasattr(self.selected_object, "position"):
+            return np.array(self.selected_object.position, dtype=np.float32)
+        return None
+
+    def set_orbit_selected_object(self, enabled: bool) -> None:
+        """Enable or disable orbiting around the center of the selected object in Turntable Orbit mode."""
+        self.orbit_selected_object = bool(enabled)
+        if self.orbit_selected_object:
+            self.sync_camera_target_to_selection()
+        self.mark_dirty(reload_geometry=False)
+
+    def sync_camera_target_to_selection(self) -> bool:
+        """
+        If orbit_selected_object is enabled and an object is currently selected
+        (and not in free-flight look mode), set camera.target to the selected object's center.
+        """
+        if not getattr(self, "orbit_selected_object", True):
+            return False
+        if getattr(self, "fly_mode", False):
+            return False
+        center = self.get_selected_object_center()
+        if center is not None:
+            self.camera.target = center.copy()
+            self.camera.recompute_angles_from_eye_target()
+            self.mark_dirty(reload_geometry=False)
+            return True
+        return False
+
     def select_object(
         self,
         obj: Optional[MeshObject],
@@ -736,6 +786,8 @@ class PreviewRenderer:
 
         if obj is not None and "size" not in self.selected_object_info:
             self.update_selected_object_info(rebuild_props=False)
+        elif obj is not None:
+            self.sync_camera_target_to_selection()
 
         if self.on_object_selected is not None:
             try:
@@ -881,6 +933,7 @@ class PreviewRenderer:
             "min_xyz": [float(m) for m in min_p],
             "max_xyz": [float(m) for m in max_p],
         })
+        self.sync_camera_target_to_selection()
         if self.on_object_selected is not None:
             try:
                 import inspect
@@ -1533,11 +1586,16 @@ class PreviewRenderer:
                     if dx != 0 or dy != 0:
                         self.is_dirty = True
                         if self.drag_button == 0 or (left_down and not (right_down or middle_down)):
+                            if self.fly_mode:
+                                self.fly_mode = False
+                            if getattr(self, "orbit_selected_object", True) and self.selected_object is not None:
+                                center = self.get_selected_object_center()
+                                if center is not None and not np.allclose(self.camera.target, center, atol=1e-4):
+                                    self.camera.target = center.copy()
+                                    self.camera.recompute_angles_from_eye_target()
                             mult_x = -1.0 if self.invert_x else 1.0
                             mult_y = 1.0 if self.invert_y else -1.0
                             self.camera.orbit(dx * mult_x, dy * mult_y)
-                            if self.fly_mode:
-                                self.fly_mode = False
                         elif self.drag_button == 1 or right_down:
                             look_mult_x = 1.0 if self.invert_x else -1.0
                             look_mult_y = 1.0 if self.invert_y else -1.0
