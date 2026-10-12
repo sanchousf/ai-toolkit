@@ -293,11 +293,12 @@ class PreviewRenderer:
         """
         cam = getattr(self, "camera", None)
         if cam is not None:
-            fwd = np.asarray(getattr(cam, "forward", [0.0, 1.0, 0.0]), dtype=np.float32)
-            norm = float(np.linalg.norm(fwd))
-            if norm > 1e-6:
-                return (-fwd / norm).astype(np.float32)
-        return np.array([0.0, -1.0, 0.0], dtype=np.float32)
+            fwd = getattr(cam, "forward", None)
+            if fwd is not None:
+                vec = Vector3.from_any(fwd)
+                if vec.length_squared() > 1e-12:
+                    return (-vec).to_np_array()
+        return (-Vector3.FORWARD).to_np_array()
 
     def _get_slice_target_center(self, model: Optional[Any] = None) -> np.ndarray:
         """

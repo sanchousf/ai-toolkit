@@ -22,6 +22,7 @@ except ImportError:
     HAS_OPENGL = False
 
 try:
+    from ..geometry.vector import Vector3
     from ..common.constants import (
         GEOMETRIC_TOLERANCE,
         DEFAULT_BUILD_PLATE_SIZE,
@@ -36,6 +37,7 @@ try:
         DEFAULT_CAD_COLOR,
     )
 except ImportError:
+    from core.geometry.vector import Vector3
     from core.common.constants import (
         GEOMETRIC_TOLERANCE,
         DEFAULT_BUILD_PLATE_SIZE,
@@ -187,25 +189,22 @@ class OpenGLOffscreenRenderer:
 
     def set_clip_plane(self, axis: Any = "Z", offset: float = 0.0, flip: bool = False, enabled: bool = True, cap: bool = True) -> None:
         """Set dynamic clipping / cross-section plane."""
-        if isinstance(axis, (tuple, list, np.ndarray)):
-            arr = np.asarray(axis, dtype=np.float32).ravel()
-            if len(arr) == 3:
-                norm_len = float(np.linalg.norm(arr))
-                normal = (arr / norm_len).astype(np.float32) if norm_len > 1e-8 else np.array([0.0, 0.0, 1.0], dtype=np.float32)
-            else:
-                normal = np.array([0.0, 0.0, 1.0], dtype=np.float32)
-        else:
+        try:
+            vec = Vector3.from_any(axis)
+            if vec.length_squared() < 1e-12:
+                vec = Vector3.Z
+        except (ValueError, TypeError):
             ax = str(axis).upper().strip()
             if ax.startswith("X") or ax.startswith("-X") or ax.startswith("+X"):
-                normal = np.array([-1.0, 0.0, 0.0] if ax.startswith("-") else [1.0, 0.0, 0.0], dtype=np.float32)
+                vec = -Vector3.X if ax.startswith("-") else Vector3.X
             elif ax.startswith("Y") or ax.startswith("-Y") or ax.startswith("+Y"):
-                normal = np.array([0.0, -1.0, 0.0] if ax.startswith("-") else [0.0, 1.0, 0.0], dtype=np.float32)
+                vec = -Vector3.Y if ax.startswith("-") else Vector3.Y
             else:
-                normal = np.array([0.0, 0.0, -1.0] if ax.startswith("-") else [0.0, 0.0, 1.0], dtype=np.float32)
+                vec = -Vector3.Z if ax.startswith("-") else Vector3.Z
         if flip:
-            normal = -normal
+            vec = -vec
             offset = -offset
-        self.clip_plane = (normal, float(offset))
+        self.clip_plane = (vec.to_np_array(), float(offset))
         self.clip_plane_enabled = bool(enabled)
         self.cap_enabled = bool(cap)
         self.invalidate_geometry()
