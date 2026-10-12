@@ -3444,21 +3444,7 @@ class InMemScene(CadScene):
                         )
                     dpg.add_separator()
 
-                    # 6. Assembly & Exploded View Header
-                    with dpg.collapsing_header(label="📦  Multi-Part Assembly & Exploded View", tag="header_assembly_ui", default_open=True):
-                        dpg.add_text("Exploded View Slider:", color=(180, 210, 255, 255))
-                        dpg.add_slider_float(
-                            tag="slider_exploded_ratio",
-                            default_value=0.0,
-                            min_value=0.0,
-                            max_value=1.0,
-                            format="Explosion: %.2f",
-                            width=355,
-                            callback=self.on_exploded_ratio_changed
-                        )
-                    dpg.add_separator()
-
-                    # 7. 3D Printability Diagnostics & Auto-Orientation Header
+                    # 6. 3D Printability Diagnostics & Auto-Orientation Header
                     with dpg.collapsing_header(label="🖨  3D Printability & Auto-Orientation", tag="header_printability_ui", default_open=True):
                         with dpg.group(horizontal=True):
                             dpg.add_text("Printer Bed:")

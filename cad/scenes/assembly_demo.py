@@ -290,15 +290,30 @@ class AssemblyDemoScene(BaseScene):
             return self._print_report.summary_text()
         return "No base part loaded."
 
-    def construct_ui(self, parent_tag: Union[int, str], request_render: Optional[Callable[[], None]] = None) -> None:
-        """Construct interactive DearPyGui controls."""
+    def setup_ui(self, parent_tag: Union[int, str], on_change_callback: Optional[Callable[[], None]] = None) -> None:
+        """Construct interactive DearPyGui controls for the assembly demo scene."""
         if dpg is None:
             return
 
+        for tag in (
+            "header_assembly_ui",
+            "slider_exploded_ratio",
+            "asm_len",
+            "asm_width",
+            "asm_height",
+            "asm_wall",
+            "asm_print_status",
+        ):
+            if dpg.does_item_exist(tag):
+                try:
+                    dpg.delete_item(tag)
+                except Exception:
+                    pass
+
         def on_explode_change(sender, val):
             self.set_exploded_ratio(val)
-            if request_render:
-                request_render()
+            if on_change_callback:
+                on_change_callback()
 
         def on_param_change(sender, val):
             self.enclosure_len = dpg.get_value("asm_len")
@@ -306,8 +321,8 @@ class AssemblyDemoScene(BaseScene):
             self.enclosure_height = dpg.get_value("asm_height")
             self.wall_thickness = dpg.get_value("asm_wall")
             self.construct_model()
-            if request_render:
-                request_render()
+            if on_change_callback:
+                on_change_callback()
 
         def on_print_check(sender, val):
             res = self.analyze_print()
@@ -315,29 +330,38 @@ class AssemblyDemoScene(BaseScene):
             if dpg.does_item_exist("asm_print_status"):
                 dpg.set_value("asm_print_status", f"Overhang Area: {self._print_report.overhang_area_mm2:.1f} mm² | Bed Fit: {self._print_report.fits_bed}")
 
-        dpg.add_text("Multi-Part Assembly & Exploded View", parent=parent_tag, color=(90, 180, 255))
-        dpg.add_slider_float(
-            label="Exploded View",
-            tag="asm_exploded_slider",
-            default_value=self.exploded_ratio,
-            min_value=0.0,
-            max_value=1.0,
-            format="%.2f",
-            callback=on_explode_change,
+        with dpg.collapsing_header(
+            label="📦  Multi-Part Assembly & Exploded View",
+            tag="header_assembly_ui",
+            default_open=True,
             parent=parent_tag,
-        )
-        dpg.add_separator(parent=parent_tag)
+        ):
+            dpg.add_text("Exploded View Slider:", color=(180, 210, 255, 255))
+            dpg.add_slider_float(
+                tag="slider_exploded_ratio",
+                default_value=self.exploded_ratio,
+                min_value=0.0,
+                max_value=1.0,
+                format="Explosion: %.2f",
+                width=355,
+                callback=on_explode_change,
+            )
+            dpg.add_separator()
 
-        dpg.add_text("Enclosure Parameters", parent=parent_tag, color=(200, 200, 200))
-        dpg.add_slider_float(label="Length (mm)", tag="asm_len", default_value=self.enclosure_len, min_value=40.0, max_value=150.0, callback=on_param_change, parent=parent_tag)
-        dpg.add_slider_float(label="Width (mm)", tag="asm_width", default_value=self.enclosure_width, min_value=30.0, max_value=120.0, callback=on_param_change, parent=parent_tag)
-        dpg.add_slider_float(label="Height (mm)", tag="asm_height", default_value=self.enclosure_height, min_value=15.0, max_value=60.0, callback=on_param_change, parent=parent_tag)
-        dpg.add_slider_float(label="Wall (mm)", tag="asm_wall", default_value=self.wall_thickness, min_value=1.0, max_value=5.0, callback=on_param_change, parent=parent_tag)
+            dpg.add_text("Enclosure Parameters", color=(200, 200, 200))
+            dpg.add_slider_float(label="Length (mm)", tag="asm_len", default_value=self.enclosure_len, min_value=40.0, max_value=150.0, callback=on_param_change)
+            dpg.add_slider_float(label="Width (mm)", tag="asm_width", default_value=self.enclosure_width, min_value=30.0, max_value=120.0, callback=on_param_change)
+            dpg.add_slider_float(label="Height (mm)", tag="asm_height", default_value=self.enclosure_height, min_value=15.0, max_value=60.0, callback=on_param_change)
+            dpg.add_slider_float(label="Wall (mm)", tag="asm_wall", default_value=self.wall_thickness, min_value=1.0, max_value=5.0, callback=on_param_change)
 
-        dpg.add_separator(parent=parent_tag)
-        dpg.add_text("3D Printability Diagnostics", parent=parent_tag, color=(120, 220, 140))
-        dpg.add_button(label="Run Printability Check", callback=on_print_check, parent=parent_tag)
-        dpg.add_text("Ready", tag="asm_print_status", parent=parent_tag, color=(180, 180, 180))
+            dpg.add_separator()
+            dpg.add_text("3D Printability Diagnostics", color=(120, 220, 140))
+            dpg.add_button(label="Run Printability Check", callback=on_print_check)
+            dpg.add_text("Ready", tag="asm_print_status", color=(180, 180, 180))
+
+    def construct_ui(self, parent_tag: Union[int, str], request_render: Optional[Callable[[], None]] = None) -> None:
+        """Construct interactive DearPyGui controls (alias for setup_ui)."""
+        self.setup_ui(parent_tag, request_render)
 
 
 # Standard export
