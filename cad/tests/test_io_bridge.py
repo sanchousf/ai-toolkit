@@ -209,7 +209,8 @@ class TestPrintability:
         assert "Ender" in PrinterBedSpec.from_name_or_dimensions("ender").name
         assert "Voron" in PrinterBedSpec.from_name_or_dimensions("voron").name
         assert PrinterBedSpec.from_name_or_dimensions("220x220x250").size_y == 220.0
-        assert PrinterBedSpec.from_name_or_dimensions("unknown_printer").size_x == 256.0
+        default_preset = next(iter(PRINTER_PRESETS.values()))
+        assert PrinterBedSpec.from_name_or_dimensions("unknown_printer").size_x == default_preset.size_x
 
     def test_analyze_printability_empty_mesh(self):
         dummy = MeshObject("EmptyMesh")
