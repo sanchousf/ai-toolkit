@@ -638,15 +638,16 @@ def test_polyline_and_text_remaining_edge_cases():
 # ==============================================================================
 
 def test_printability_and_scratchpad_remaining_edge_cases():
-    from core.analysis.printability import PrinterBedSpec, analyze_printability, find_optimal_print_orientation
+    from core.analysis.printability import PrinterBedSpec, PRINTER_PRESETS, analyze_printability, find_optimal_print_orientation
     from core.scratchpad.scratchpad import SceneScratchpad, DrawStroke
     import trimesh
 
-    # 1. PrinterBedSpec invalid from_name_or_dimensions
+    # 1. PrinterBedSpec invalid from_name_or_dimensions falls back to first preset
+    default_preset = next(iter(PRINTER_PRESETS.values()))
     spec = PrinterBedSpec.from_name_or_dimensions("bad_string_format")
-    assert spec.size_x == 256.0
+    assert spec.size_x == default_preset.size_x
     spec2 = PrinterBedSpec.from_name_or_dimensions("badxbadxbad")
-    assert spec2.size_x == 256.0
+    assert spec2.size_x == default_preset.size_x
 
     # 2. analyze_printability non-watertight mesh and thin wall
     open_mesh = trimesh.creation.box(extents=[10, 10, 0.5])
