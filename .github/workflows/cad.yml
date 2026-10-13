@@ -31,6 +31,10 @@ jobs:
   test:
     name: CAD (${{ matrix.os }} - Py ${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
+    if: >-
+      matrix.os == 'ubuntu-latest' ||
+      github.ref == 'refs/heads/main' ||
+      (github.event_name == 'pull_request' && github.base_ref == 'main')
 
     strategy:
       fail-fast: false
