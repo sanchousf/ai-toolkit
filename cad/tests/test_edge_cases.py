@@ -336,15 +336,13 @@ class TestGeometryObjectExhaustive:
 
         # Property setters
         box = BoxModel(10.0, 10.0, 10.0)
-        part.base_mesh = box
-        part.sdf_group = box
-        part.object_group = ObjectGroup("ObjGrp")
-        assert part.base_mesh is box
-        assert part.sdf_group is box
+        part.base_object = box
+        assert part.base_object is box
+        assert part.cast_as(BoxModel) is box
 
         # Engineering features
         base_box = BoxModel(20.0, 20.0, 20.0)
-        p_eng = CADPart("EngPart", base_mesh=base_box)
+        p_eng = CADPart("EngPart", base_object=base_box)
         p_eng.add_hole(size="M4", depth=5.0)
         p_eng.shell(thickness=1.0)
         assert p_eng.set_feature_param("BaseBody", "name", "BaseBodyNew")

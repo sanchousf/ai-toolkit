@@ -430,7 +430,7 @@ def create_shell(
     out_verts = np.asarray(res.vert_properties[:, :3], dtype=np.float32)
     out_faces = np.asarray(res.tri_verts, dtype=np.int32)
     
-    part = CADPart(name=part_name, vertices=out_verts, faces=out_faces, base_mesh=body)
+    part = CADPart(name=part_name, vertices=out_verts, faces=out_faces, base_object=body)
     part.user_data = {
         "type": "ShelledBody",
         "thickness": thickness,

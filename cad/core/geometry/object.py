@@ -1329,34 +1329,26 @@ class CADPart(MeshObject):
         material: str = "Generic",
         vertices: Optional[np.ndarray] = None,
         faces: Optional[np.ndarray] = None,
-        base_mesh: Optional[MeshObject] = None,
-        sdf_group: Optional[Any] = None,
-        object_group: Optional[Any] = None,
+        base_object: Optional[MeshObject] = None,
         color: Tuple[int, int, int, int] = (64, 150, 240, 255),
         mesh_resolution: Union[int, Tuple[int, int, int]] = (32, 32, 32),
         user_data: Any = None,
         fixed: bool = False,
-        **kwargs: Any,
+        visible: bool = True,
     ):
-        self.material: str = "Generic" if isinstance(material, MeshObject) else material
-        if isinstance(material, MeshObject) and base_mesh is None:
-            base_mesh = material
+        self.material: str = material
         self.fixed: bool = fixed
         self._feature_tree = None
-        self._base_mesh: Optional[MeshObject] = base_mesh
-        self._sdf_group: Optional[Any] = sdf_group
-        self._object_group: Optional[Any] = object_group
+        self._base_object: Optional[MeshObject] = base_object
 
-        if vertices is None:
-            if base_mesh is not None and base_mesh.vertices is not None and len(base_mesh.vertices) > 0:
-                vertices = base_mesh.vertices.copy()
-                faces = base_mesh.faces.copy() if faces is None and base_mesh.faces is not None else faces
-            elif sdf_group is not None and getattr(sdf_group, "vertices", None) is not None and len(sdf_group.vertices) > 0:
-                vertices = sdf_group.vertices.copy()
-                faces = sdf_group.faces.copy() if faces is None and getattr(sdf_group, "faces", None) is not None else faces
-            elif object_group is not None and getattr(object_group, "vertices", None) is not None and len(object_group.vertices) > 0:
-                vertices = object_group.vertices.copy()
-                faces = object_group.faces.copy() if faces is None and getattr(object_group, "faces", None) is not None else faces
+        if vertices is None and self._base_object is not None:
+            if getattr(self._base_object, "vertices", None) is not None and len(self._base_object.vertices) > 0:
+                vertices = self._base_object.vertices.copy()
+                faces = (
+                    self._base_object.faces.copy()
+                    if faces is None and getattr(self._base_object, "faces", None) is not None
+                    else faces
+                )
 
         super().__init__(
             name=name,
@@ -1365,56 +1357,40 @@ class CADPart(MeshObject):
             color=color,
             mesh_resolution=mesh_resolution,
             user_data=user_data,
+            visible=visible,
         )
-        if base_mesh is not None:
+        if self._base_object is not None:
             from ..modeling.features import BaseBodyFeature
-            self.feature_tree.add(BaseBodyFeature(name="BaseBody", body=base_mesh))
+            self.feature_tree.add(BaseBodyFeature(name="BaseBody", body=self._base_object))
         elif vertices is not None and len(vertices) > 0 and faces is not None and len(faces) > 0:
             from ..modeling.features import BaseBodyFeature
             base = MeshObject(name=f"{name}_Base", vertices=vertices, faces=faces, color=color)
-            self._base_mesh = base
+            self._base_object = base
             self.feature_tree.add(BaseBodyFeature(name="BaseBody", body=base))
 
     @property
-    def base_mesh(self) -> Optional[MeshObject]:
-        """Base solid body underlying this CADPart, if any."""
-        return self._base_mesh
+    def base_object(self) -> Optional[MeshObject]:
+        """Base solid body, procedural SDF, or composite group underlying this CADPart."""
+        return self._base_object
 
-    @base_mesh.setter
-    def base_mesh(self, val: Optional[MeshObject]) -> None:
-        self._base_mesh = val
+    @base_object.setter
+    def base_object(self, val: Optional[MeshObject]) -> None:
+        self._base_object = val
 
-    @property
-    def sdf_group(self) -> Optional[Any]:
-        """Attached composite SDFGroup representation for procedural SDF queries."""
-        return self._sdf_group
-
-    @sdf_group.setter
-    def sdf_group(self, val: Any) -> None:
-        self._sdf_group = val
-
-    @property
-    def object_group(self) -> Optional[Any]:
-        """Attached ObjectGroup representation, if any."""
-        return self._object_group
-
-    @object_group.setter
-    def object_group(self, val: Any) -> None:
-        self._object_group = val
+    def cast_as(self, target_type: type) -> Optional[Any]:
+        """Return base_object if compatible with target_type, else self if compatible, else None."""
+        if isinstance(self._base_object, target_type):
+            return self._base_object
+        return self if isinstance(self, target_type) else None
 
     # ---------------- Signed Distance Function (SDF) ----------------
 
     def signed_distance_local(self, point: np.ndarray) -> Union[float, np.ndarray]:
         """
-        Evaluate local signed distance by querying the attached sdf_group,
-        object_group, or base_mesh.
+        Evaluate local signed distance by querying the attached base_object.
         """
-        if self._sdf_group is not None:
-            return self._sdf_group.signed_distance(point)
-        if self._object_group is not None:
-            return self._object_group.signed_distance(point)
-        if self._base_mesh is not None:
-            return self._base_mesh.signed_distance(point)
+        if self._base_object is not None:
+            return self._base_object.signed_distance(point)
         pts = np.asarray(point, dtype=np.float32)
         if pts.ndim > 1:
             return np.zeros(pts.shape[0], dtype=np.float32)
@@ -1422,14 +1398,10 @@ class CADPart(MeshObject):
 
     def signed_distance_gradient_local(self, point: np.ndarray, eps: float = DEFAULT_GRADIENT_EPS) -> np.ndarray:
         """
-        Evaluate local signed distance gradient.
+        Evaluate local signed distance gradient by querying the attached base_object.
         """
-        if self._sdf_group is not None and hasattr(self._sdf_group, "signed_distance_gradient_local"):
-            return self._sdf_group.signed_distance_gradient_local(point, eps=eps)
-        if self._object_group is not None and hasattr(self._object_group, "signed_distance_gradient_local"):
-            return self._object_group.signed_distance_gradient_local(point, eps=eps)
-        if self._base_mesh is not None and hasattr(self._base_mesh, "signed_distance_gradient_local"):
-            return self._base_mesh.signed_distance_gradient_local(point, eps=eps)
+        if self._base_object is not None and hasattr(self._base_object, "signed_distance_gradient_local"):
+            return self._base_object.signed_distance_gradient_local(point, eps=eps)
         return super().signed_distance_gradient_local(point, eps=eps)
 
     @property
@@ -1489,18 +1461,16 @@ class CADPart(MeshObject):
         return self.feature_tree.set_param(feature_name, param_name, value, rebuild=rebuild)
 
     def rebuild(self) -> None:
-        """Re-evaluate feature tree to update part geometry and attached SDF representation."""
+        """Re-evaluate feature tree to update part geometry and attached base_object."""
         if self._feature_tree and len(self._feature_tree) > 0:
             result_body = self._feature_tree.evaluate()
             if result_body is not None:
                 self._vertices = np.asarray(result_body.vertices, dtype=np.float32)
                 self._faces = np.asarray(result_body.faces, dtype=np.int32)
-                if hasattr(result_body, "sdf_group") and result_body.sdf_group is not None:
-                    self._sdf_group = result_body.sdf_group
-                elif hasattr(result_body, "object_group") and result_body.object_group is not None:
-                    self._object_group = result_body.object_group
-                elif isinstance(result_body, CADPart) and result_body.base_mesh is not None:
-                    self._base_mesh = result_body.base_mesh
+                if hasattr(result_body, "base_object") and result_body.base_object is not None:
+                    self._base_object = result_body.base_object
+                else:
+                    self._base_object = result_body
                 self._mesh_cached = True
                 self.recompute_normals()
                 self.invalidate_transform_cache()

@@ -194,19 +194,19 @@ def test_geometry_object_edge_cases():
     _ = grp.get_vertex_normals()
     assert grp.get_vertex_normals() is not None  # Cached path
 
-    # 8. CADPart.rebuild with various body attachments
+    # 8. CADPart.rebuild with body attachments
     part = CADPart(name="RebuildPart")
     res_mock = MagicMock()
     res_mock.vertices = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype=np.float32)
     res_mock.faces = np.array([[0, 1, 2]], dtype=np.int32)
-    res_mock.sdf_group = MagicMock()
-    res_mock.object_group = None
+    mock_base = MagicMock()
+    res_mock.base_object = mock_base
 
     part._feature_tree = MagicMock()
     part._feature_tree.__len__.return_value = 1
     part._feature_tree.evaluate.return_value = res_mock
     part.rebuild()
-    assert part._sdf_group is res_mock.sdf_group
+    assert part.base_object is mock_base
 
 
 # ==============================================================================

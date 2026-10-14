@@ -193,7 +193,7 @@ class DrawStroke:
             vertices=sweep.vertices,
             faces=sweep.faces,
             color=self.color,
-            base_mesh=sweep,
+            base_object=sweep,
         )
 
 

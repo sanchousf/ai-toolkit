@@ -199,7 +199,7 @@ def test_gizmo_drag_rotation_and_snapping():
     assert gizmo.active_handle is None
 
     # Test CADPart entity rotation
-    part = CADPart(name="TestScrew", base_mesh=box)
+    part = CADPart(name="TestScrew", base_object=box)
     gizmo.active_handle = "rot_z"
     gizmo.snap_enabled = False
     res2 = gizmo.on_mouse_down((sx, sy), part, cam, 800, 600)

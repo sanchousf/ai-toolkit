@@ -34,7 +34,7 @@ def build_pin_in_hole_assembly():
     base_mesh = plate_body.difference(plate_hole)
     base_mesh.name = "BasePlate"
 
-    base_part = CADPart(name="BasePlate", base_mesh=base_mesh)
+    base_part = CADPart(name="BasePlate", base_object=base_mesh)
 
     # 2. Pin: Stepped pin with collar
     pin_shaft = CylinderModel(radius=5.8, height=20.0, origin_mode=OriginMode.GROUND)
@@ -43,7 +43,7 @@ def build_pin_in_hole_assembly():
     pin_mesh = pin_shaft.union(pin_head)
     pin_mesh.name = "AlignmentPin"
 
-    pin_part = CADPart(name="AlignmentPin", base_mesh=pin_mesh)
+    pin_part = CADPart(name="AlignmentPin", base_object=pin_mesh)
 
     # 3. Create Assembly and define kinematic mates
     assembly = Assembly(name="PinPlateAssembly")

@@ -937,9 +937,9 @@ class TestCADPartAndAssembly:
             vertices=np.array([[0,0,0],[10,0,0],[10,10,0],[0,10,0],[0,0,10],[10,0,10],[10,10,10],[0,10,10]], dtype=np.float32),
             faces=np.array([[0,1,2],[0,2,3],[4,6,5],[4,7,6],[0,5,1],[0,4,5],[2,6,7],[2,7,3],[0,7,4],[0,3,7],[1,5,6],[1,6,2]], dtype=np.int32)
         )
-        part = CADPart(name="MechanicalPart", base_mesh=base, material="Aluminum")
+        part = CADPart(name="MechanicalPart", base_object=base, material="Aluminum")
         assert part.material == "Aluminum"
-        assert part.base_mesh is not None
+        assert part.base_object is not None
         assert len(part.feature_tree) >= 1
 
         # Parametric Hole
@@ -1052,12 +1052,12 @@ class TestCADPartAndAssembly:
 
         # 3. CADPart gradients with object group and base mesh
         part = CADPart("PartWithGroup")
-        part.object_group = grp
+        part.base_object = grp
         p_grad1 = part.signed_distance_gradient_local(np.array([10.0, 0.0, 0.0]))
         assert p_grad1.shape == (3,)
 
         part_base = CADPart("PartWithBase")
-        part_base.base_mesh = box
+        part_base.base_object = box
         p_grad2 = part_base.signed_distance_gradient_local(np.array([10.0, 0.0, 0.0]))
         assert p_grad2.shape == (3,)
 

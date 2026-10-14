@@ -205,7 +205,7 @@ def mesh_boolean(
             name=merged.name,
             vertices=merged.vertices,
             faces=merged.faces,
-            sdf_group=merged,
+            base_object=merged,
             color=a.color,
             material=getattr(a, "material", "Generic"),
         )
@@ -231,7 +231,7 @@ def mesh_boolean(
         name=part_name,
         vertices=res_verts,
         faces=res_faces,
-        sdf_group=sdf_group,
+        base_object=sdf_group,
         color=a.color,
         material=getattr(a, "material", "Generic"),
     )

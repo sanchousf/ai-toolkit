@@ -577,12 +577,12 @@ class AssemblyScene(BaseScene):
 
         # Base Mounting Frame
         frame_mesh = BoxModel(length=70.0, width=50.0, height=12.0, origin_mode=OriginMode.GROUND, color=(100, 110, 120, 255))
-        self.part_frame = CADPart(name="Frame", base_mesh=frame_mesh, fixed=True)
+        self.part_frame = CADPart(name="Frame", base_object=frame_mesh, fixed=True)
         self.assembly.add_part(self.part_frame, grounded=True)
 
         # Shaft Pin
         pin_mesh = CylinderModel(radius=6.0, height=35.0, origin_mode=OriginMode.GROUND, color=(240, 180, 40, 255))
-        self.part_pin = CADPart(name="Pin", base_mesh=pin_mesh, fixed=False)
+        self.part_pin = CADPart(name="Pin", base_object=pin_mesh, fixed=False)
         self.assembly.add_part(self.part_pin)
 
         # Solve mates
