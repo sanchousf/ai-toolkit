@@ -271,6 +271,24 @@ class MeshObject(ABC):
         self._rotation = R_scaled / safe_s[np.newaxis, :]
         self.invalidate_transform_cache()
 
+    @property
+    def world_transform_matrix(self) -> np.ndarray:
+        """4x4 Cumulative world transformation matrix combining all ancestor transforms."""
+        chain = []
+        curr = self
+        while curr is not None:
+            chain.append(curr.transform_matrix)
+            curr = getattr(curr, "_parent", None)
+        res = np.eye(4, dtype=np.float32)
+        for mat in reversed(chain):
+            res = combine_transforms(res, mat)
+        return res
+
+    @property
+    def world_position(self) -> np.ndarray:
+        """3D Position in world coordinates."""
+        return self.world_transform_matrix[:3, 3]
+
     # ---------------- Transformation Methods ----------------
 
     def translate(self, dx: float = 0.0, dy: float = 0.0, dz: float = 0.0, **kwargs) -> MeshObject:

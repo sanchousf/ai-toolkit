@@ -26,6 +26,17 @@ from .object import (
     CADPart,
     CADAssembly,
 )
+from .bone import (
+    Bone,
+    DEFAULT_BONE_COLOR,
+    DEFAULT_SELECTED_BONE_COLOR,
+    DEFAULT_JOINT_COLOR,
+)
+from .skinning import (
+    SkinBinding,
+    SkinnedMesh,
+    create_skinned_cylinder,
+)
 from .file_model import (
     FileModel,
     MeshFileModel,
@@ -61,6 +72,10 @@ __all__ = [
     "ObjectsGroup",
     "CADPart",
     "CADAssembly",
+    "Bone",
+    "SkinBinding",
+    "SkinnedMesh",
+    "create_skinned_cylinder",
     "FileModel",
     "MeshFileModel",
     "SceneFileModel",

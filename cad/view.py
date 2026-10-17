@@ -36,36 +36,38 @@ import dearpygui.dearpygui as dpg
 import dearpygui._dearpygui as _internal_dpg
 
 # Guard against DearPyGui C-level segfaults when does_item_exist is called before create_context()
-_dpg_orig_create_context = _internal_dpg.create_context
-_dpg_orig_destroy_context = _internal_dpg.destroy_context
-_dpg_orig_does_item_exist = _internal_dpg.does_item_exist
-_dpg_context_active = False
-
-def _safe_create_context(*args, **kwargs):
-    global _dpg_context_active
-    res = _dpg_orig_create_context(*args, **kwargs)
-    _dpg_context_active = True
-    return res
-
-def _safe_destroy_context(*args, **kwargs):
-    global _dpg_context_active
+if not getattr(_internal_dpg, "_context_guard_installed", False):
+    _dpg_orig_create_context = _internal_dpg.create_context
+    _dpg_orig_destroy_context = _internal_dpg.destroy_context
+    _dpg_orig_does_item_exist = _internal_dpg.does_item_exist
     _dpg_context_active = False
-    return _dpg_orig_destroy_context(*args, **kwargs)
 
-def _safe_does_item_exist(item, **kwargs):
-    if not _dpg_context_active:
-        return False
-    try:
-        return _dpg_orig_does_item_exist(item, **kwargs)
-    except Exception:
-        return False
+    def _safe_create_context(*args, **kwargs):
+        global _dpg_context_active
+        res = _dpg_orig_create_context(*args, **kwargs)
+        _dpg_context_active = True
+        return res
 
-_internal_dpg.create_context = _safe_create_context
-_internal_dpg.destroy_context = _safe_destroy_context
-_internal_dpg.does_item_exist = _safe_does_item_exist
-dpg.create_context = _safe_create_context
-dpg.destroy_context = _safe_destroy_context
-dpg.does_item_exist = _safe_does_item_exist
+    def _safe_destroy_context(*args, **kwargs):
+        global _dpg_context_active
+        _dpg_context_active = False
+        return _dpg_orig_destroy_context(*args, **kwargs)
+
+    def _safe_does_item_exist(item, **kwargs):
+        if not _dpg_context_active:
+            return False
+        try:
+            return _dpg_orig_does_item_exist(item, **kwargs)
+        except Exception:
+            return False
+
+    _internal_dpg.create_context = _safe_create_context
+    _internal_dpg.destroy_context = _safe_destroy_context
+    _internal_dpg.does_item_exist = _safe_does_item_exist
+    dpg.create_context = _safe_create_context
+    dpg.destroy_context = _safe_destroy_context
+    dpg.does_item_exist = _safe_does_item_exist
+    _internal_dpg._context_guard_installed = True
 try:
     from .scene import (
         BaseScene,

@@ -1280,6 +1280,60 @@ class PreviewRenderer:
                 parent=self.drawlist_tag
             )
 
+    def render_skeleton_overlay(self, model: Optional[MeshObject] = None, origin_x: float = 0.0, origin_y: float = 0.0) -> None:
+        """
+        Render skeleton bone overlays on top of 3D geometry like scratchpad strokes.
+        If a bone's gizmo is on, renders the whole skeleton if any object belonging
+        to the skeleton is selected.
+        """
+        try:
+            from ..geometry.bone import Bone
+        except ImportError:
+            try:
+                from core.geometry.bone import Bone
+            except ImportError:
+                return
+
+        if dpg is None or not dpg.does_item_exist(self.drawlist_tag):
+            return
+
+        roots: List[Bone] = []
+
+        def check_and_add(obj: Any):
+            if isinstance(obj, Bone):
+                roots.append(obj.root_bone)
+            elif hasattr(obj, "_parent") and obj._parent is not None:
+                curr = obj._parent
+                while curr is not None:
+                    if isinstance(curr, Bone):
+                        roots.append(curr.root_bone)
+                        break
+                    curr = getattr(curr, "_parent", None)
+
+        if self.selected_object is not None:
+            check_and_add(self.selected_object)
+
+        if not roots and model is not None:
+            check_and_add(model)
+            if hasattr(model, "children"):
+                for child in getattr(model, "children", []):
+                    check_and_add(child)
+
+        visited = set()
+        for root in roots:
+            if id(root) not in visited:
+                visited.add(id(root))
+                if root.show_gizmo:
+                    root.render_skeleton_overlay(
+                        camera=self.camera,
+                        view_width=self.width,
+                        view_height=self.height,
+                        drawlist_tag=self.drawlist_tag,
+                        selected_object=self.selected_object,
+                        origin_x=origin_x,
+                        origin_y=origin_y,
+                    )
+
     def draw_hud(self, origin_x: float, origin_y: float, model: Optional[MeshObject] = None) -> None:
         """
         Draw on-screen heads up display with navigation instructions, FPS, camera stats, and selection.
@@ -1497,6 +1551,9 @@ class PreviewRenderer:
                 origin_y=origin_y,
                 drawlist_tag=self.drawlist_tag
             )
+
+        # 5b. Skeleton Bone Overlay (drawn on top like scratchpad strokes)
+        self.render_skeleton_overlay(model, origin_x, origin_y)
 
         # 6. Multi-Plane Viewport Grid (when plane is not default XY or during CPU fallback)
         if self.show_grid and hasattr(self, "grid") and self.grid.visible:
