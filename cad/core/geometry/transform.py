@@ -6,8 +6,11 @@ Euler Angles, and Axis-Angle conversion routines for 3D CAD modeling and renderi
 
 from __future__ import annotations
 import math
-from typing import Tuple, Sequence, Union, Optional
+from typing import Tuple, Sequence, Union, Optional, Any
 import numpy as np
+
+from .enums import EulerOrder, DEFAULT_EULER_ORDER
+from scipy.spatial.transform import Rotation
 
 
 def normalize_vector(v: np.ndarray, eps: float = 1e-8) -> np.ndarray:
@@ -86,49 +89,124 @@ def matrix_to_quat(R: np.ndarray) -> np.ndarray:
     return q / norm if norm > 1e-8 else np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
 
 
-def euler_to_matrix(rx: float, ry: float, rz: float, degrees: bool = True) -> np.ndarray:
+def quat_multiply(q1: Sequence[float], q2: Sequence[float]) -> np.ndarray:
     """
-    Convert Euler angles (Roll X, Pitch Y, Yaw Z) to a 3x3 rotation matrix: R = Rz * Ry * Rx.
-    
-    Args:
-        rx, ry, rz: Rotation angles around X, Y, Z axes.
-        degrees: If True, angles are in degrees; otherwise radians.
+    Multiply two quaternions: q = q1 * q2, representing rotation q2 followed by q1.
+    Quaternions format: [w, x, y, z].
     """
-    if degrees:
-        rx, ry, rz = math.radians(rx), math.radians(ry), math.radians(rz)
+    q1_arr = np.asarray(q1, dtype=np.float32).flatten()
+    q2_arr = np.asarray(q2, dtype=np.float32).flatten()
+    w1, x1, y1, z1 = q1_arr[0], q1_arr[1], q1_arr[2], q1_arr[3]
+    w2, x2, y2, z2 = q2_arr[0], q2_arr[1], q2_arr[2], q2_arr[3]
+    res = np.array([
+        w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2,
+        w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
+        w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2,
+        w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2,
+    ], dtype=np.float32)
+    norm = float(np.linalg.norm(res))
+    return res / norm if norm > 1e-8 else np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
 
-    cx, sx = math.cos(rx), math.sin(rx)
-    cy, sy = math.cos(ry), math.sin(ry)
-    cz, sz = math.cos(rz), math.sin(rz)
 
-    Rx = np.array([[1.0, 0.0, 0.0], [0.0, cx, -sx], [0.0, sx, cx]], dtype=np.float32)
-    Ry = np.array([[cy, 0.0, sy], [0.0, 1.0, 0.0], [-sy, 0.0, cy]], dtype=np.float32)
-    Rz = np.array([[cz, -sz, 0.0], [sz, cz, 0.0], [0.0, 0.0, 1.0]], dtype=np.float32)
-
-    return (Rz @ Ry @ Rx).astype(np.float32)
+def quat_conjugate(q: Sequence[float]) -> np.ndarray:
+    """Return conjugate of quaternion [w, -x, -y, -z]."""
+    arr = np.asarray(q, dtype=np.float32).flatten()
+    return np.array([arr[0], -arr[1], -arr[2], -arr[3]], dtype=np.float32)
 
 
-def matrix_to_euler(R: np.ndarray, degrees: bool = True) -> np.ndarray:
+def quat_inverse(q: Sequence[float]) -> np.ndarray:
+    """Return inverse of quaternion."""
+    arr = np.asarray(q, dtype=np.float32).flatten()
+    norm_sq = float(np.sum(arr * arr))
+    if norm_sq < 1e-12:
+        return np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+    return np.array([arr[0], -arr[1], -arr[2], -arr[3]], dtype=np.float32) / norm_sq
+
+
+def euler_to_matrix(
+    rx: Union[float, Sequence[float]],
+    ry: Optional[float] = None,
+    rz: Optional[float] = None,
+    order: Union[str, EulerOrder] = EulerOrder.XYZ,
+    degrees: bool = True,
+) -> np.ndarray:
     """
-    Extract Euler angles (Roll X, Pitch Y, Yaw Z) in R = Rz * Ry * Rx order from 3x3 rotation matrix.
+    Convert Euler angles to a 3x3 rotation matrix using the specified rotation order.
+    Supports all 12 Tait-Bryan and Proper Euler sequences via EulerOrder enum.
+    Default order is EulerOrder.XYZ (intrinsic R = Rz * Ry * Rx).
     """
-    r = np.asarray(R, dtype=np.float32)
-    
-    # sy = -r[2, 0]
-    sy = math.sqrt(r[0, 0] * r[0, 0] + r[1, 0] * r[1, 0])
-    singular = sy < 1e-6
-
-    if not singular:
-        x = math.atan2(r[2, 1], r[2, 2])
-        y = math.atan2(-r[2, 0], sy)
-        z = math.atan2(r[1, 0], r[0, 0])
+    if isinstance(rx, (list, tuple, np.ndarray)):
+        arr = np.asarray(rx, dtype=np.float32).flatten()
+        rx, ry, rz = float(arr[0]), float(arr[1]), float(arr[2])
     else:
-        x = math.atan2(-r[1, 2], r[1, 1])
-        y = math.atan2(-r[2, 0], sy)
-        z = 0.0
+        ry = 0.0 if ry is None else float(ry)
+        rz = 0.0 if rz is None else float(rz)
 
-    res = np.array([x, y, z], dtype=np.float32)
-    return np.degrees(res) if degrees else res
+    seq = EulerOrder.from_value(order).value.lower()
+    return Rotation.from_euler(seq, [rx, ry, rz], degrees=degrees).as_matrix().astype(np.float32)
+
+
+def matrix_to_euler(
+    R: np.ndarray,
+    order: Union[str, EulerOrder] = EulerOrder.XYZ,
+    degrees: bool = True,
+) -> np.ndarray:
+    """
+    Extract Euler angles in the specified rotation order from a 3x3 rotation matrix.
+    Supports all 12 Tait-Bryan and Proper Euler sequences via EulerOrder enum.
+    Default order is EulerOrder.XYZ (intrinsic R = Rz * Ry * Rx).
+    """
+    seq = EulerOrder.from_value(order).value.lower()
+    res = Rotation.from_matrix(R).as_euler(seq, degrees=degrees)
+    return np.asarray(res, dtype=np.float32)
+
+
+def quat_to_euler(
+    q: Sequence[float],
+    order: Union[str, EulerOrder] = EulerOrder.XYZ,
+    degrees: bool = True,
+) -> np.ndarray:
+    """
+    Directly convert unit quaternion [w, x, y, z] to Euler angles in the specified rotation order.
+    Supports all 12 Tait-Bryan and Proper Euler sequences via EulerOrder enum.
+    Default order is EulerOrder.XYZ.
+    """
+    q_arr = np.asarray(q, dtype=np.float32).flatten()
+    norm = float(np.linalg.norm(q_arr))
+    if norm < 1e-8:
+        return np.array([0.0, 0.0, 0.0], dtype=np.float32)
+    w, x, y, z = q_arr / norm
+
+    # scipy expects [x, y, z, w]
+    rot = Rotation.from_quat([x, y, z, w])
+    seq = EulerOrder.from_value(order).value.lower()
+    res = rot.as_euler(seq, degrees=degrees)
+    return np.asarray(res, dtype=np.float32)
+
+
+def euler_to_quat(
+    rx: Union[float, Sequence[float]],
+    ry: Optional[float] = None,
+    rz: Optional[float] = None,
+    order: Union[str, EulerOrder] = EulerOrder.XYZ,
+    degrees: bool = True,
+) -> np.ndarray:
+    """
+    Directly convert Euler angles to a unit quaternion [w, x, y, z] in the specified rotation order.
+    Supports all 12 Tait-Bryan and Proper Euler sequences via EulerOrder enum.
+    Default order is EulerOrder.XYZ.
+    """
+    if isinstance(rx, (list, tuple, np.ndarray)):
+        arr = np.asarray(rx, dtype=np.float32).flatten()
+        rx, ry, rz = float(arr[0]), float(arr[1]), float(arr[2])
+    else:
+        ry = 0.0 if ry is None else float(ry)
+        rz = 0.0 if rz is None else float(rz)
+
+    seq = EulerOrder.from_value(order).value.lower()
+    rot = Rotation.from_euler(seq, [rx, ry, rz], degrees=degrees)
+    qx, qy, qz, qw = rot.as_quat()
+    return np.array([qw, qx, qy, qz], dtype=np.float32)
 
 
 def axis_angle_to_matrix(axis: Sequence[float], angle_degrees: float) -> np.ndarray:
@@ -155,13 +233,18 @@ def axis_angle_to_matrix(axis: Sequence[float], angle_degrees: float) -> np.ndar
 
 
 def compose_transform_matrix(
-    position: Sequence[float] = (0.0, 0.0, 0.0),
+    position: Union[Sequence[float], Any] = (0.0, 0.0, 0.0),
     rotation: Optional[Union[Sequence[float], np.ndarray]] = None,
-    scale: Union[float, Sequence[float]] = 1.0
+    scale: Union[float, Sequence[float]] = 1.0,
+    *,
+    euler_order: Union[str, EulerOrder] = EulerOrder.XYZ,
 ) -> np.ndarray:
     """
     Create a 4x4 affine transformation matrix: M = T * R * S.
     """
+    if hasattr(position, "to_matrix"):
+        return position.to_matrix()
+
     pos = np.asarray(position, dtype=np.float32).reshape(3)
     
     if rotation is None:
@@ -173,7 +256,7 @@ def compose_transform_matrix(
         elif r_arr.size == 4:
             R = quat_to_matrix(r_arr)
         elif r_arr.size == 3:
-            R = euler_to_matrix(r_arr[0], r_arr[1], r_arr[2], degrees=True)
+            R = euler_to_matrix(r_arr, order=euler_order, degrees=True)
         else:
             R = np.eye(3, dtype=np.float32)
 
@@ -189,71 +272,75 @@ def compose_transform_matrix(
 
 
 def combine_transforms(
-    parent_transform: Optional[np.ndarray],
-    local_transform: np.ndarray
+    parent_transform: Optional[Union[np.ndarray, Any]],
+    local_transform: Union[np.ndarray, Any]
 ) -> np.ndarray:
     """
     Combine parent and local 4x4 transformation matrices.
     If parent_transform is None or identity, returns local_transform.
     """
-    if parent_transform is None or np.allclose(parent_transform, np.eye(4)):
-        return local_transform
-    return (parent_transform @ local_transform).astype(np.float32)
+    p_mat = parent_transform.to_matrix() if hasattr(parent_transform, "to_matrix") else parent_transform
+    l_mat = local_transform.to_matrix() if hasattr(local_transform, "to_matrix") else local_transform
+    if p_mat is None or np.allclose(p_mat, np.eye(4)):
+        return l_mat
+    return (p_mat @ l_mat).astype(np.float32)
 
 
 def local_to_world(
-    points: Union[Sequence[float], np.ndarray],
-    transform_matrix: np.ndarray
+    points: Union[Sequence[float], np.ndarray, Any],
+    transform_matrix: Union[np.ndarray, Any]
 ) -> np.ndarray:
     """
     Transform 3D point(s) from local coordinate space to world coordinate space.
     
     Args:
         points: Array of shape (N, 3) or (3,).
-        transform_matrix: 4x4 affine transformation matrix.
+        transform_matrix: 4x4 affine transformation matrix or Transform.
         
     Returns:
         Transformed 3D point(s) with matching shape.
     """
+    mat = transform_matrix.to_matrix() if hasattr(transform_matrix, "to_matrix") else transform_matrix
     p = np.asarray(points, dtype=np.float32)
     if len(p) == 0:
         return np.empty((0, 3), dtype=np.float32)
-    if np.allclose(transform_matrix, np.eye(4)):
+    if np.allclose(mat, np.eye(4)):
         return p.copy()
     
     is_single = (p.ndim == 1)
     pts = p.reshape(-1, 3)
     
     # Linear + Translation
-    res = pts @ transform_matrix[:3, :3].T + transform_matrix[:3, 3]
+    res = pts @ mat[:3, :3].T + mat[:3, 3]
     return res[0] if is_single else res
 
 
 def world_to_local(
-    points: Union[Sequence[float], np.ndarray],
-    transform_matrix: np.ndarray
+    points: Union[Sequence[float], np.ndarray, Any],
+    transform_matrix: Union[np.ndarray, Any]
 ) -> np.ndarray:
     """
     Transform 3D point(s) from world coordinate space to local coordinate space (inverse transform).
     
     Args:
         points: Array of shape (N, 3) or (3,).
-        transform_matrix: 4x4 affine transformation matrix.
+        transform_matrix: 4x4 affine transformation matrix or Transform.
         
     Returns:
         Local 3D point(s) with matching shape.
     """
+    mat = transform_matrix.to_matrix() if hasattr(transform_matrix, "to_matrix") else transform_matrix
     p = np.asarray(points, dtype=np.float32)
     if len(p) == 0:
         return np.empty((0, 3), dtype=np.float32)
-    if np.allclose(transform_matrix, np.eye(4)):
+    if np.allclose(mat, np.eye(4)):
         return p.copy()
     
     is_single = (p.ndim == 1)
     pts = p.reshape(-1, 3)
 
     try:
-        M_inv = np.linalg.inv(transform_matrix)
+        M_inv = np.linalg.inv(mat)
     except np.linalg.LinAlgError:
         M_inv = np.eye(4, dtype=np.float32)
 
@@ -263,29 +350,30 @@ def world_to_local(
 
 
 def transform_normals(
-    normals: Union[Sequence[float], np.ndarray],
-    transform_matrix: np.ndarray
+    normals: Union[Sequence[float], np.ndarray, Any],
+    transform_matrix: Union[np.ndarray, Any]
 ) -> np.ndarray:
     """
     Transform 3D normal vector(s) using the inverse-transpose of the linear submatrix.
     
     Args:
         normals: Array of shape (N, 3) or (3,).
-        transform_matrix: 4x4 affine transformation matrix.
+        transform_matrix: 4x4 affine transformation matrix or Transform.
         
     Returns:
         Normalized transformed normal vectors.
     """
+    mat = transform_matrix.to_matrix() if hasattr(transform_matrix, "to_matrix") else transform_matrix
     n = np.asarray(normals, dtype=np.float32)
     if len(n) == 0:
         return np.empty((0, 3), dtype=np.float32)
-    if np.allclose(transform_matrix, np.eye(4)):
+    if np.allclose(mat, np.eye(4)):
         return n.copy()
 
     is_single = (n.ndim == 1)
     norms_arr = n.reshape(-1, 3)
 
-    lin = transform_matrix[:3, :3]
+    lin = mat[:3, :3]
     try:
         lin_inv_t = np.linalg.inv(lin).T
     except np.linalg.LinAlgError:
@@ -298,11 +386,619 @@ def transform_normals(
     return unit_normals[0] if is_single else unit_normals
 
 
+class Transform:
+    """
+    Affine 3D spatial transformation entity.
+    Encapsulates translation (position), rotation (stored as unit quaternion [w, x, y, z]),
+    and 3D scale factors.
+    
+    Supports intuitive algebra operators:
+      - Multiplication / Composition: `T1 @ T2` or `T1 * T2`
+      - Point transformation: `T @ point` or `T.transform_point(point)`
+      - Vector transformation: `T.transform_vector(vector)`
+      - Direction transformation: `T.transform_direction(dir)`
+      - Normal transformation: `T.transform_normal(normal)`
+      - Inversion: `~T` or `T.inverse()`
+    """
+
+    def __init__(
+        self,
+        position: Optional[Union[Sequence[float], np.ndarray]] = None,
+        rotation: Optional[Union[Sequence[float], np.ndarray]] = None,
+        scale: Optional[Union[float, Sequence[float], np.ndarray]] = None,
+        *,
+        quaternion: Optional[Union[Sequence[float], np.ndarray]] = None,
+        euler_order: Union[str, EulerOrder] = EulerOrder.XYZ,
+    ) -> None:
+        self._euler_order: EulerOrder = EulerOrder.from_value(euler_order)
+
+        # Position [x, y, z]
+        if position is None:
+            self._position: np.ndarray = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+        elif isinstance(position, (int, float, np.number)):
+            self._position = np.array([position, position, position], dtype=np.float32)
+        else:
+            arr = np.asarray(position, dtype=np.float32).flatten()
+            self._position = arr[:3].copy() if len(arr) >= 3 else np.pad(arr, (0, 3 - len(arr)))
+
+        # Rotation quaternion [w, x, y, z]
+        rot_input = quaternion if quaternion is not None else rotation
+        if rot_input is None:
+            self._quaternion: np.ndarray = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+        else:
+            arr = np.asarray(rot_input, dtype=np.float32)
+            if arr.shape == (3, 3):
+                self._quaternion = matrix_to_quat(arr)
+            elif arr.size == 4:
+                q = arr.flatten()
+                norm = float(np.linalg.norm(q))
+                self._quaternion = (q / norm).astype(np.float32) if norm > 1e-8 else np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+            elif arr.size >= 3:
+                flat = arr.flatten()
+                self._quaternion = euler_to_quat(flat, order=self._euler_order, degrees=True)
+            else:
+                self._quaternion = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+
+        # Scale [sx, sy, sz]
+        if scale is None:
+            self._scale: np.ndarray = np.array([1.0, 1.0, 1.0], dtype=np.float32)
+        elif isinstance(scale, (int, float, np.number)):
+            self._scale = np.array([scale, scale, scale], dtype=np.float32)
+        else:
+            arr = np.asarray(scale, dtype=np.float32).flatten()
+            self._scale = arr[:3].copy() if len(arr) >= 3 else np.pad(arr, (0, 3 - len(arr)))
+
+    # ---------------- Properties ----------------
+
+    @property
+    def position(self) -> np.ndarray:
+        """3D Position vector [X, Y, Z] in millimeters."""
+        return self._position
+
+    @position.setter
+    def position(self, val: Union[float, Sequence[float], np.ndarray]) -> None:
+        if isinstance(val, (int, float, np.number)):
+            self._position = np.array([val, val, val], dtype=np.float32)
+        else:
+            arr = np.asarray(val, dtype=np.float32).flatten()
+            self._position = arr[:3].copy() if len(arr) >= 3 else np.pad(arr, (0, 3 - len(arr)))
+
+    @property
+    def x(self) -> float:
+        return float(self._position[0])
+
+    @x.setter
+    def x(self, val: float) -> None:
+        self._position[0] = float(val)
+
+    @property
+    def y(self) -> float:
+        return float(self._position[1])
+
+    @y.setter
+    def y(self, val: float) -> None:
+        self._position[1] = float(val)
+
+    @property
+    def z(self) -> float:
+        return float(self._position[2])
+
+    @z.setter
+    def z(self, val: float) -> None:
+        self._position[2] = float(val)
+
+    @property
+    def quaternion(self) -> np.ndarray:
+        """Rotation as unit quaternion [w, x, y, z]."""
+        return self._quaternion
+
+    @quaternion.setter
+    def quaternion(self, val: Sequence[float]) -> None:
+        arr = np.asarray(val, dtype=np.float32).flatten()
+        norm = float(np.linalg.norm(arr))
+        self._quaternion = (arr / norm).astype(np.float32) if norm > 1e-8 else np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+
+    @property
+    def rotation_quaternion(self) -> np.ndarray:
+        """Alias for quaternion."""
+        return self._quaternion
+
+    @rotation_quaternion.setter
+    def rotation_quaternion(self, val: Sequence[float]) -> None:
+        self.quaternion = val
+
+    @property
+    def rotation(self) -> np.ndarray:
+        """Rotation stored as quaternion [w, x, y, z]."""
+        return self._quaternion
+
+    @rotation.setter
+    def rotation(self, val: Union[Sequence[float], np.ndarray]) -> None:
+        arr = np.asarray(val, dtype=np.float32)
+        if arr.shape == (3, 3):
+            self._quaternion = matrix_to_quat(arr)
+        elif arr.size == 4:
+            q = arr.flatten()
+            norm = float(np.linalg.norm(q))
+            self._quaternion = (q / norm).astype(np.float32) if norm > 1e-8 else np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+        elif arr.size >= 3:
+            flat = arr.flatten()
+            self._quaternion = euler_to_quat(flat, order=self._euler_order, degrees=True)
+        else:
+            raise ValueError(f"Invalid rotation input of shape {arr.shape}.")
+
+    @property
+    def rotation_matrix(self) -> np.ndarray:
+        """3x3 Rotation matrix corresponding to current quaternion."""
+        return quat_to_matrix(self._quaternion)
+
+    @rotation_matrix.setter
+    def rotation_matrix(self, val: np.ndarray) -> None:
+        self.rotation = val
+
+    @property
+    def euler_order(self) -> EulerOrder:
+        """Active Euler angle rotation order for this transform (default: EulerOrder.XYZ)."""
+        return self._euler_order
+
+    @euler_order.setter
+    def euler_order(self, val: Union[str, EulerOrder]) -> None:
+        self._euler_order = EulerOrder.from_value(val)
+
+    def get_euler_angles(self, order: Optional[Union[str, EulerOrder]] = None, degrees: bool = True) -> np.ndarray:
+        """
+        Get Euler angles in specified or active rotation order.
+
+        Args:
+            order: EulerOrder enum or string name (e.g. EulerOrder.XYZ, 'ZYX', etc.).
+                   If None, uses self.euler_order.
+            degrees: Whether angles are in degrees (default True) or radians.
+        """
+        ord_val = self._euler_order if order is None else EulerOrder.from_value(order)
+        return quat_to_euler(self._quaternion, order=ord_val, degrees=degrees)
+
+    @property
+    def euler_angles(self) -> np.ndarray:
+        """Rotation as Euler angles [Roll X, Pitch Y, Yaw Z] in degrees using active euler_order."""
+        return self.get_euler_angles(order=self._euler_order, degrees=True)
+
+    @euler_angles.setter
+    def euler_angles(self, val: Sequence[float]) -> None:
+        self._quaternion = euler_to_quat(val, order=self._euler_order, degrees=True)
+
+    @property
+    def rotation_euler(self) -> np.ndarray:
+        """Alias for euler_angles."""
+        return self.euler_angles
+
+    @rotation_euler.setter
+    def rotation_euler(self, val: Sequence[float]) -> None:
+        self.euler_angles = val
+
+    @property
+    def scale(self) -> np.ndarray:
+        """3D Scale vector [Scale X, Scale Y, Scale Z]."""
+        return self._scale
+
+    @scale.setter
+    def scale(self, val: Union[float, Sequence[float], np.ndarray]) -> None:
+        if isinstance(val, (int, float, np.number)):
+            self._scale = np.array([val, val, val], dtype=np.float32)
+        else:
+            arr = np.asarray(val, dtype=np.float32).flatten()
+            self._scale = arr[:3].copy() if len(arr) >= 3 else np.pad(arr, (0, 3 - len(arr)))
+
+    @property
+    def matrix(self) -> np.ndarray:
+        """4x4 Homogeneous transformation matrix."""
+        return self.to_matrix()
+
+    def to_matrix(self) -> np.ndarray:
+        """Generate 4x4 affine transformation matrix: M = T * R * S."""
+        return compose_transform_matrix(self._position, self._quaternion, self._scale)
+
+    # ---------------- Factory Constructors ----------------
+
+    @classmethod
+    def identity(cls) -> Transform:
+        """Create identity transform."""
+        return cls()
+
+    @classmethod
+    def from_matrix(cls, mat: np.ndarray) -> Transform:
+        """Decompose a 4x4 transformation matrix into position, quaternion, and scale."""
+        M = np.asarray(mat, dtype=np.float32)
+        if M.shape != (4, 4):
+            raise ValueError(f"Expected (4, 4) transformation matrix, got {M.shape}")
+        pos = M[:3, 3].copy()
+        R_scaled = M[:3, :3]
+        sx = float(np.linalg.norm(R_scaled[:, 0]))
+        sy = float(np.linalg.norm(R_scaled[:, 1]))
+        sz = float(np.linalg.norm(R_scaled[:, 2]))
+        scale = np.array([sx, sy, sz], dtype=np.float32)
+        safe_s = np.where(scale < 1e-8, 1.0, scale)
+        R = R_scaled / safe_s[np.newaxis, :]
+        det = float(np.linalg.det(R))
+        if det < 0.0:
+            R = -R
+            scale = -scale
+        quat = matrix_to_quat(R)
+        return cls(position=pos, rotation=quat, scale=scale)
+
+    @classmethod
+    def from_position(cls, x: float, y: float = 0.0, z: float = 0.0) -> Transform:
+        """Create translation-only transform."""
+        if isinstance(x, (list, tuple, np.ndarray)):
+            pos = x
+        else:
+            pos = (x, y, z)
+        return cls(position=pos)
+
+    @classmethod
+    def from_rotation(cls, rotation: Union[Sequence[float], np.ndarray]) -> Transform:
+        """Create rotation-only transform."""
+        return cls(rotation=rotation)
+
+    @classmethod
+    def from_quaternion(cls, w: float, x: float = 0.0, y: float = 0.0, z: float = 0.0) -> Transform:
+        """Create rotation-only transform from quaternion."""
+        if isinstance(w, (list, tuple, np.ndarray)):
+            q = w
+        else:
+            q = (w, x, y, z)
+        return cls(quaternion=q)
+
+    @classmethod
+    def from_euler(
+        cls,
+        rx: Union[float, Sequence[float]],
+        ry: Optional[float] = None,
+        rz: Optional[float] = None,
+        order: Union[str, EulerOrder] = EulerOrder.XYZ,
+        degrees: bool = True,
+    ) -> Transform:
+        """
+        Create rotation-only transform directly from Euler angles and order.
+
+        Args:
+            rx: Angle 1 or sequence of 3 angles [a, b, c].
+            ry: Angle 2 (if rx is float).
+            rz: Angle 3 (if rx is float).
+            order: EulerOrder enum or string name (e.g. EulerOrder.XYZ, 'ZYX', 'YXZ').
+            degrees: True if angles are in degrees, False if radians.
+        """
+        order_enum = EulerOrder.from_value(order)
+        q = euler_to_quat(rx, ry, rz, order=order_enum, degrees=degrees)
+        return cls(quaternion=q, euler_order=order_enum)
+
+    @classmethod
+    def from_axis_angle(cls, axis: Sequence[float], angle_degrees: float) -> Transform:
+        """Create rotation-only transform from axis-angle."""
+        R = axis_angle_to_matrix(axis, angle_degrees)
+        return cls(rotation=R)
+
+    @classmethod
+    def from_scale(cls, sx: float, sy: Optional[float] = None, sz: Optional[float] = None) -> Transform:
+        """Create scale-only transform."""
+        if isinstance(sx, (list, tuple, np.ndarray)):
+            s = sx
+        elif sy is None and sz is None:
+            s = (sx, sx, sx)
+        else:
+            s = (sx, sy if sy is not None else sx, sz if sz is not None else sx)
+        return cls(scale=s)
+
+    # ---------------- Mutation Methods ----------------
+
+    def translate(self, dx: float = 0.0, dy: float = 0.0, dz: float = 0.0, **kwargs: Any) -> Transform:
+        """Translate by (dx, dy, dz), vector, or x, y, z keyword arguments."""
+        if "x" in kwargs:
+            dx = kwargs["x"]
+        if "y" in kwargs:
+            dy = kwargs["y"]
+        if "z" in kwargs:
+            dz = kwargs["z"]
+        if isinstance(dx, (list, tuple, np.ndarray)):
+            d_pos = np.asarray(dx, dtype=np.float32).flatten()[:3]
+        else:
+            d_pos = np.array([dx, dy, dz], dtype=np.float32)
+        self._position = self._position + d_pos
+        return self
+
+    def set_position(self, x: float, y: float = 0.0, z: float = 0.0) -> Transform:
+        """Set absolute position [X, Y, Z]."""
+        if isinstance(x, (list, tuple, np.ndarray)):
+            self.position = x
+        else:
+            self.position = (x, y, z)
+        return self
+
+    def rotate_x(self, angle_degrees: float) -> Transform:
+        """Rotate around X axis by angle in degrees."""
+        rad = math.radians(angle_degrees) * 0.5
+        q_rot = np.array([math.cos(rad), math.sin(rad), 0.0, 0.0], dtype=np.float32)
+        self._quaternion = quat_multiply(q_rot, self._quaternion)
+        return self
+
+    def rotate_y(self, angle_degrees: float) -> Transform:
+        """Rotate around Y axis by angle in degrees."""
+        rad = math.radians(angle_degrees) * 0.5
+        q_rot = np.array([math.cos(rad), 0.0, math.sin(rad), 0.0], dtype=np.float32)
+        self._quaternion = quat_multiply(q_rot, self._quaternion)
+        return self
+
+    def rotate_z(self, angle_degrees: float) -> Transform:
+        """Rotate around Z axis by angle in degrees."""
+        rad = math.radians(angle_degrees) * 0.5
+        q_rot = np.array([math.cos(rad), 0.0, 0.0, math.sin(rad)], dtype=np.float32)
+        self._quaternion = quat_multiply(q_rot, self._quaternion)
+        return self
+
+    def rotate_axis_angle(self, axis: Sequence[float], angle_degrees: float) -> Transform:
+        """Rotate around arbitrary 3D axis vector by angle in degrees."""
+        ax = np.asarray(axis, dtype=np.float32)
+        norm = float(np.linalg.norm(ax))
+        if norm < 1e-8 or abs(angle_degrees) < 1e-8:
+            return self
+        ax = ax / norm
+        rad = math.radians(angle_degrees) * 0.5
+        s = math.sin(rad)
+        q_rot = np.array([math.cos(rad), ax[0] * s, ax[1] * s, ax[2] * s], dtype=np.float32)
+        self._quaternion = quat_multiply(q_rot, self._quaternion)
+        return self
+
+    def rotate_quaternion(self, w: float, x: float = 0.0, y: float = 0.0, z: float = 0.0) -> Transform:
+        """Rotate by quaternion (w, x, y, z) or sequence [w, x, y, z]."""
+        if isinstance(w, (list, tuple, np.ndarray)):
+            q = np.asarray(w, dtype=np.float32).flatten()
+        else:
+            q = np.array([w, x, y, z], dtype=np.float32)
+        norm = float(np.linalg.norm(q))
+        if norm > 1e-8:
+            q = q / norm
+        else:
+            q = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+        self._quaternion = quat_multiply(q, self._quaternion)
+        return self
+
+    def set_rotation(self, rotation: Union[Sequence[float], np.ndarray]) -> Transform:
+        """Set rotation using matrix, quaternion, or Euler angles."""
+        self.rotation = rotation
+        return self
+
+    def set_quaternion(self, w: float, x: float = 0.0, y: float = 0.0, z: float = 0.0) -> Transform:
+        """Set absolute rotation as quaternion (w, x, y, z)."""
+        if isinstance(w, (list, tuple, np.ndarray)):
+            self.quaternion = w
+        else:
+            self.quaternion = (w, x, y, z)
+        return self
+
+    def set_euler(
+        self,
+        rx: Union[float, Sequence[float]],
+        ry: Optional[float] = None,
+        rz: Optional[float] = None,
+        order: Optional[Union[str, EulerOrder]] = None,
+        degrees: bool = True,
+    ) -> Transform:
+        """
+        Set absolute rotation from Euler angles and optional order directly into quaternion.
+
+        Args:
+            rx: Angle 1 or sequence of 3 angles [a, b, c].
+            ry: Angle 2 (if rx is float).
+            rz: Angle 3 (if rx is float).
+            order: Optional new EulerOrder to configure and apply.
+            degrees: True if degrees, False if radians.
+        """
+        if order is not None:
+            self._euler_order = EulerOrder.from_value(order)
+        self._quaternion = euler_to_quat(rx, ry, rz, order=self._euler_order, degrees=degrees)
+        return self
+
+    def scale_by(self, sx: float, sy: Optional[float] = None, sz: Optional[float] = None) -> Transform:
+        """Multiply scale factors."""
+        if isinstance(sx, (list, tuple, np.ndarray)):
+            s = np.asarray(sx, dtype=np.float32).flatten()[:3]
+        elif sy is None and sz is None:
+            s = np.array([sx, sx, sx], dtype=np.float32)
+        else:
+            s = np.array([sx, sy if sy is not None else 1.0, sz if sz is not None else 1.0], dtype=np.float32)
+        self._scale = self._scale * s
+        return self
+
+    def set_scale(self, sx: float, sy: Optional[float] = None, sz: Optional[float] = None) -> Transform:
+        """Set absolute scale vector [Scale X, Scale Y, Scale Z]."""
+        if isinstance(sx, (list, tuple, np.ndarray)):
+            self.scale = sx
+        elif sy is None and sz is None:
+            self.scale = (sx, sx, sx)
+        else:
+            self.scale = (sx, sy if sy is not None else sx, sz if sz is not None else sx)
+        return self
+
+    def reset(self) -> Transform:
+        """Reset translation to [0,0,0], rotation to identity, and scale to [1,1,1]."""
+        self._position = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+        self._quaternion = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+        self._scale = np.array([1.0, 1.0, 1.0], dtype=np.float32)
+        return self
+
+    # ---------------- Point, Vector, Normal Transformations ----------------
+
+    def transform_point(self, point: Union[Sequence[float], np.ndarray, Any]) -> Any:
+        """
+        Transform 3D point(s) from local coordinate space to transformed coordinate space.
+        Applies Scale, Rotation, and Translation: p' = R * (scale * p) + position.
+        """
+        if hasattr(point, "x") and hasattr(point, "y") and hasattr(point, "z") and not isinstance(point, np.ndarray):
+            pts = np.array([point.x, point.y, point.z], dtype=np.float32)
+            res = local_to_world(pts, self.to_matrix())
+            return type(point)(res[0], res[1], res[2])
+        return local_to_world(point, self.to_matrix())
+
+    def transform_position(self, point: Union[Sequence[float], np.ndarray, Any]) -> Any:
+        """Alias for transform_point."""
+        return self.transform_point(point)
+
+    def transform_vector(self, vector: Union[Sequence[float], np.ndarray, Any]) -> Any:
+        """
+        Transform 3D direction vector(s) ignoring translation: v' = R * (scale * v).
+        """
+        if hasattr(vector, "x") and hasattr(vector, "y") and hasattr(vector, "z") and not isinstance(vector, np.ndarray):
+            v_arr = np.array([vector.x, vector.y, vector.z], dtype=np.float32)
+            res = self.transform_vector(v_arr)
+            return type(vector)(res[0], res[1], res[2])
+        v = np.asarray(vector, dtype=np.float32)
+        if len(v) == 0:
+            return np.empty((0, 3), dtype=np.float32)
+        is_single = (v.ndim == 1)
+        arr = v.reshape(-1, 3)
+        R = self.rotation_matrix
+        scaled = arr * self._scale[np.newaxis, :]
+        res = (scaled @ R.T).astype(np.float32)
+        return res[0] if is_single else res
+
+    def transform_direction(self, direction: Union[Sequence[float], np.ndarray, Any]) -> Any:
+        """
+        Transform 3D unit direction vector(s) applying rotation only (ignoring scale and translation).
+        """
+        if hasattr(direction, "x") and hasattr(direction, "y") and hasattr(direction, "z") and not isinstance(direction, np.ndarray):
+            d_arr = np.array([direction.x, direction.y, direction.z], dtype=np.float32)
+            res = self.transform_direction(d_arr)
+            return type(direction)(res[0], res[1], res[2])
+        d = np.asarray(direction, dtype=np.float32)
+        if len(d) == 0:
+            return np.empty((0, 3), dtype=np.float32)
+        is_single = (d.ndim == 1)
+        arr = d.reshape(-1, 3)
+        R = self.rotation_matrix
+        res = (arr @ R.T).astype(np.float32)
+        norms = np.linalg.norm(res, axis=-1, keepdims=True)
+        safe_norms = np.where(norms < 1e-8, 1.0, norms)
+        res = res / safe_norms
+        return res[0] if is_single else res
+
+    def transform_normal(self, normal: Union[Sequence[float], np.ndarray, Any]) -> Any:
+        """
+        Transform 3D surface normal vector(s) using the inverse-transpose of the linear matrix.
+        """
+        if hasattr(normal, "x") and hasattr(normal, "y") and hasattr(normal, "z") and not isinstance(normal, np.ndarray):
+            n_arr = np.array([normal.x, normal.y, normal.z], dtype=np.float32)
+            res = self.transform_normal(n_arr)
+            return type(normal)(res[0], res[1], res[2])
+        return transform_normals(normal, self.to_matrix())
+
+    def inverse_transform_point(self, point: Union[Sequence[float], np.ndarray, Any]) -> Any:
+        """
+        Transform 3D point(s) from transformed coordinate space back to local space (inverse transform).
+        """
+        if hasattr(point, "x") and hasattr(point, "y") and hasattr(point, "z") and not isinstance(point, np.ndarray):
+            p_arr = np.array([point.x, point.y, point.z], dtype=np.float32)
+            res = world_to_local(p_arr, self.to_matrix())
+            return type(point)(res[0], res[1], res[2])
+        return world_to_local(point, self.to_matrix())
+
+    def inverse(self) -> Transform:
+        """Return the inverse Transform."""
+        M = self.to_matrix()
+        try:
+            M_inv = np.linalg.inv(M)
+        except np.linalg.LinAlgError:
+            M_inv = np.eye(4, dtype=np.float32)
+        return Transform.from_matrix(M_inv)
+
+    # ---------------- Operators ----------------
+
+    def __matmul__(self, other: Any) -> Any:
+        """
+        Transform composition or point/vector transformation:
+          - `T1 @ T2`: Compose two transforms (T1 applied after T2).
+          - `T @ point`: Transform 3D point or Vector3.
+        """
+        if isinstance(other, Transform):
+            return Transform.from_matrix(self.to_matrix() @ other.to_matrix())
+        if hasattr(other, "x") and hasattr(other, "y") and hasattr(other, "z") and not isinstance(other, np.ndarray):
+            return self.transform_point(other)
+        if isinstance(other, (np.ndarray, list, tuple)):
+            return self.transform_point(other)
+        return NotImplemented
+
+    def __mul__(self, other: Any) -> Any:
+        """
+        Multiplication operator:
+          - `T1 * T2`: Compose two transforms.
+          - `T * scalar`: Scale translation and scale.
+          - `T * point`: Transform point.
+        """
+        if isinstance(other, Transform):
+            return self @ other
+        if isinstance(other, (int, float, np.number)):
+            return Transform(
+                position=self._position * float(other),
+                rotation=self._quaternion.copy(),
+                scale=self._scale * float(other),
+            )
+        if hasattr(other, "x") and hasattr(other, "y") and hasattr(other, "z") and not isinstance(other, np.ndarray):
+            return self.transform_point(other)
+        if isinstance(other, (np.ndarray, list, tuple)):
+            return self.transform_point(other)
+        return NotImplemented
+
+    def __rmul__(self, other: Any) -> Any:
+        if isinstance(other, (int, float, np.number)):
+            return self * other
+        return NotImplemented
+
+    def __invert__(self) -> Transform:
+        """`~T`: Invert transform."""
+        return self.inverse()
+
+    def __eq__(self, other: Any) -> bool:
+        if not isinstance(other, Transform):
+            return False
+        return bool(np.allclose(self.to_matrix(), other.to_matrix(), atol=1e-5))
+
+    def copy(self) -> Transform:
+        """Return deep independent copy of this Transform."""
+        return Transform(
+            position=self._position.copy(),
+            rotation=self._quaternion.copy(),
+            scale=self._scale.copy(),
+            euler_order=self._euler_order,
+        )
+
+    def clone(self) -> Transform:
+        """Alias for copy()."""
+        return self.copy()
+
+    def __copy__(self) -> Transform:
+        return self.copy()
+
+    def __deepcopy__(self, memo: Any) -> Transform:
+        return self.copy()
+
+    def __repr__(self) -> str:
+        pos = np.round(self._position, 4).tolist()
+        euler = np.round(self.euler_angles, 4).tolist()
+        scl = np.round(self._scale, 4).tolist()
+        return f"Transform(position={pos}, euler_deg={euler}, order={self._euler_order.value}, scale={scl})"
+
+
 __all__ = [
+    "Transform",
+    "EulerOrder",
+    "DEFAULT_EULER_ORDER",
     "quat_to_matrix",
     "matrix_to_quat",
+    "quat_multiply",
+    "quat_conjugate",
+    "quat_inverse",
     "euler_to_matrix",
     "matrix_to_euler",
+    "quat_to_euler",
+    "euler_to_quat",
     "axis_angle_to_matrix",
     "compose_transform_matrix",
     "combine_transforms",
@@ -311,4 +1007,5 @@ __all__ = [
     "transform_normals",
     "normalize_vector",
 ]
+
 

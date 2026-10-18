@@ -1135,7 +1135,7 @@ class SDFGroup(ObjectGroup):
         """
         p_loc = self.world_to_local(point)
         dist = self.signed_distance_local(p_loc)
-        min_scale = float(np.min(np.abs(self._scale)))
+        min_scale = float(np.min(np.abs(self._transform.scale)))
         if isinstance(dist, np.ndarray):
             return dist * min_scale
         return float(dist) * min_scale

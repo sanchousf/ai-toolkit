@@ -6,10 +6,18 @@ from .enums import (
     CSGOperation as CSGOperation,
     DecimateMethod as DecimateMethod,
     SimplifierBackend as SimplifierBackend,
+    EulerOrder as EulerOrder,
+    DEFAULT_EULER_ORDER as DEFAULT_EULER_ORDER,
 )
 from .transform import (
+    Transform as Transform,
     quat_to_matrix as quat_to_matrix,
     matrix_to_quat as matrix_to_quat,
+    quat_multiply as quat_multiply,
+    quat_conjugate as quat_conjugate,
+    quat_inverse as quat_inverse,
+    quat_to_euler as quat_to_euler,
+    euler_to_quat as euler_to_quat,
     euler_to_matrix as euler_to_matrix,
     matrix_to_euler as matrix_to_euler,
     axis_angle_to_matrix as axis_angle_to_matrix,
@@ -22,6 +30,12 @@ from .transform import (
 )
 from .stl_helper import STLHelper as STLHelper
 from .part import CADPart as CADPart, CADAssembly as CADAssembly
+from .bone import Bone as Bone
+from .skinning import (
+    SkinBinding as SkinBinding,
+    SkinnedMesh as SkinnedMesh,
+    create_skinned_cylinder as create_skinned_cylinder,
+)
 from .object import (
     MeshObject as MeshObject,
     ObjectGroup as ObjectGroup,

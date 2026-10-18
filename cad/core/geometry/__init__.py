@@ -3,10 +3,24 @@ Core Geometry Subpackage.
 Provides 3D spatial entities, scene graph hierarchy, transforms, enums, and STL I/O.
 """
 
-from .enums import OriginMode, CSGOperation, DecimateMethod, SimplifierBackend, CavityAlgorithm
+from .enums import (
+    OriginMode,
+    CSGOperation,
+    DecimateMethod,
+    SimplifierBackend,
+    CavityAlgorithm,
+    EulerOrder,
+    DEFAULT_EULER_ORDER,
+)
 from .transform import (
+    Transform,
     quat_to_matrix,
     matrix_to_quat,
+    quat_multiply,
+    quat_conjugate,
+    quat_inverse,
+    quat_to_euler,
+    euler_to_quat,
     euler_to_matrix,
     matrix_to_euler,
     axis_angle_to_matrix,
@@ -54,8 +68,16 @@ __all__ = [
     "CavityAlgorithm",
     "DecimateMethod",
     "SimplifierBackend",
+    "EulerOrder",
+    "DEFAULT_EULER_ORDER",
+    "Transform",
     "quat_to_matrix",
     "matrix_to_quat",
+    "quat_multiply",
+    "quat_conjugate",
+    "quat_inverse",
+    "quat_to_euler",
+    "euler_to_quat",
     "euler_to_matrix",
     "matrix_to_euler",
     "axis_angle_to_matrix",

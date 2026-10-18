@@ -217,11 +217,54 @@ class CavityAlgorithm(str, Enum):
         return self.value
 
 
+class EulerOrder(str, Enum):
+    """
+    Euler angle rotation sequence/order.
+
+    Supports all 12 standard Tait-Bryan and Proper Euler sequences:
+      - Tait-Bryan (Cardan): XYZ, XZY, YXZ, YZX, ZXY, ZYX
+      - Proper Euler: XYX, XZX, YXY, YZY, ZXZ, ZYZ
+
+    DEFAULT is XYZ (intrinsic roll X, pitch Y, yaw Z; matrix R = Rz * Ry * Rx).
+    """
+    XYZ = "XYZ"
+    XZY = "XZY"
+    YXZ = "YXZ"
+    YZX = "YZX"
+    ZXY = "ZXY"
+    ZYX = "ZYX"
+    XYX = "XYX"
+    XZX = "XZX"
+    YXY = "YXY"
+    YZY = "YZY"
+    ZXZ = "ZXZ"
+    ZYZ = "ZYZ"
+
+    @classmethod
+    def from_value(cls, val: Union[str, EulerOrder], default: Optional[EulerOrder] = None) -> EulerOrder:
+        """Coerce string, UI label, or enum instance to EulerOrder."""
+        if isinstance(val, cls):
+            return val
+        s = str(val).upper().strip()
+        try:
+            return cls(s)
+        except ValueError:
+            return default if default is not None else cls.XYZ
+
+    def __str__(self) -> str:
+        return self.value
+
+
+DEFAULT_EULER_ORDER = EulerOrder.XYZ
+
+
 __all__ = [
     "OriginMode",
     "SimplifierBackend",
     "DecimateMethod",
     "CSGOperation",
     "CavityAlgorithm",
+    "EulerOrder",
+    "DEFAULT_EULER_ORDER",
 ]
 

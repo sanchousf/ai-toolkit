@@ -41,5 +41,23 @@ class CSGOperation(str, Enum):
     @classmethod
     def from_value(cls, val: Union[str, CSGOperation], default: Optional[CSGOperation] = ...) -> CSGOperation: ...
 
+class EulerOrder(str, Enum):
+    XYZ: str
+    XZY: str
+    YXZ: str
+    YZX: str
+    ZXY: str
+    ZYX: str
+    XYX: str
+    XZX: str
+    YXY: str
+    YZY: str
+    ZXZ: str
+    ZYZ: str
+    @classmethod
+    def from_value(cls, val: Union[str, EulerOrder], default: Optional[EulerOrder] = ...) -> EulerOrder: ...
+
+DEFAULT_EULER_ORDER: EulerOrder
+
 __all__: Sequence[str]
 

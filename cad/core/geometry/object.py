@@ -16,7 +16,9 @@ except ImportError:
     from core.common.constants import DEFAULT_GRADIENT_EPS, DEFAULT_CAD_COLOR
 
 
+from .enums import EulerOrder
 from .transform import (
+    Transform,
     quat_to_matrix,
     matrix_to_quat,
     euler_to_matrix,
@@ -55,9 +57,7 @@ class MeshObject(ABC):
         self.name: str = name
         self._color: Any = color if color is not None else DEFAULT_CAD_COLOR
         self._visible: bool = bool(visible)
-        self._position: np.ndarray = np.array([0.0, 0.0, 0.0], dtype=np.float32)
-        self._rotation: np.ndarray = np.eye(3, dtype=np.float32)
-        self._scale: np.ndarray = np.array([1.0, 1.0, 1.0], dtype=np.float32)
+        self._transform: Transform = Transform()
         self.mesh_resolution: Union[int, Tuple[int, int, int]] = mesh_resolution
         self._user_data: Any = user_data
         self._parent: Optional[ObjectGroup] = None
@@ -165,47 +165,71 @@ class MeshObject(ABC):
 
     # ---------------- 3D Spatial Transformation Properties ----------------
 
+    # ---------------- 3D Spatial Transformation Properties ----------------
+
+    @property
+    def transform(self) -> Transform:
+        """Spatial Transform entity (position, rotation quaternion, scale)."""
+        return self._transform
+
+    @transform.setter
+    def transform(self, val: Union[Transform, np.ndarray]) -> None:
+        if isinstance(val, Transform):
+            self._transform = val.copy()
+        elif isinstance(val, np.ndarray) and val.shape == (4, 4):
+            self._transform = Transform.from_matrix(val)
+        else:
+            raise TypeError(f"Expected Transform or 4x4 matrix, got {type(val)}")
+        self.invalidate_transform_cache()
+
+    def get_transform(self) -> Transform:
+        """Get this entity's spatial Transform."""
+        return self._transform
+
+    def set_transform(self, transform: Union[Transform, np.ndarray]) -> MeshObject:
+        """Set this entity's spatial Transform and invalidate transform cache."""
+        self.transform = transform
+        return self
+
+    def apply_transform(self, transform: Union[Transform, np.ndarray]) -> MeshObject:
+        """Apply a Transform or 4x4 matrix to this object (composing with current transform)."""
+        if isinstance(transform, Transform):
+            self._transform = transform @ self._transform
+        elif isinstance(transform, np.ndarray):
+            self._transform = Transform.from_matrix(transform @ self.transform_matrix)
+        else:
+            raise TypeError(f"Expected Transform or 4x4 matrix, got {type(transform)}")
+        self.invalidate_transform_cache()
+        return self
+
     @property
     def position(self) -> np.ndarray:
         """3D Position offset vector [X, Y, Z] in millimeters."""
-        return self._position
+        return self._transform.position
 
     @position.setter
     def position(self, val: Union[float, Sequence[float], np.ndarray]) -> None:
-        if isinstance(val, (int, float, np.number)):
-            self._position = np.array([val, val, val], dtype=np.float32)
-        else:
-            arr = np.asarray(val, dtype=np.float32).flatten()
-            self._position = arr[:3] if len(arr) >= 3 else np.pad(arr, (0, 3 - len(arr)))
+        self._transform.position = val
         self.invalidate_transform_cache()
 
     @property
     def rotation(self) -> np.ndarray:
         """3x3 Rotation matrix."""
-        return self._rotation
+        return self._transform.rotation_matrix
 
     @rotation.setter
     def rotation(self, val: Union[Sequence[float], np.ndarray]) -> None:
-        arr = np.asarray(val, dtype=np.float32)
-        if arr.shape == (3, 3):
-            self._rotation = arr
-        elif arr.size == 4:
-            self._rotation = quat_to_matrix(arr)
-        elif arr.size >= 3:
-            flat = arr.flatten()
-            self._rotation = euler_to_matrix(flat[0], flat[1], flat[2], degrees=True)
-        else:
-            raise ValueError(f"Invalid rotation input of shape {arr.shape}. Expected (3,3) matrix, (4,) quaternion, or (3,) Euler angles.")
+        self._transform.rotation = val
         self.invalidate_transform_cache()
 
     @property
     def quaternion(self) -> np.ndarray:
         """Rotation as unit quaternion [w, x, y, z]."""
-        return matrix_to_quat(self._rotation)
+        return self._transform.quaternion
 
     @quaternion.setter
     def quaternion(self, val: Sequence[float]) -> None:
-        self._rotation = quat_to_matrix(val)
+        self._transform.quaternion = val
         self.invalidate_transform_cache()
 
     @property
@@ -218,14 +242,27 @@ class MeshObject(ABC):
         self.quaternion = val
 
     @property
+    def euler_order(self) -> EulerOrder:
+        """Active Euler angle rotation order for this object's transform."""
+        return self._transform.euler_order
+
+    @euler_order.setter
+    def euler_order(self, val: Union[str, EulerOrder]) -> None:
+        self._transform.euler_order = val
+        self.invalidate_transform_cache()
+
+    def get_euler_angles(self, order: Optional[Union[str, EulerOrder]] = None, degrees: bool = True) -> np.ndarray:
+        """Get Euler angles in specified or active rotation order."""
+        return self._transform.get_euler_angles(order=order, degrees=degrees)
+
+    @property
     def euler_angles(self) -> np.ndarray:
-        """Rotation as Euler angles [Roll X, Pitch Y, Yaw Z] in degrees."""
-        return matrix_to_euler(self._rotation, degrees=True)
+        """Rotation as Euler angles [Roll X, Pitch Y, Yaw Z] in degrees using active euler_order."""
+        return self._transform.euler_angles
 
     @euler_angles.setter
     def euler_angles(self, val: Sequence[float]) -> None:
-        arr = np.asarray(val, dtype=np.float32).flatten()
-        self._rotation = euler_to_matrix(arr[0], arr[1], arr[2], degrees=True)
+        self._transform.euler_angles = val
         self.invalidate_transform_cache()
 
     @property
@@ -240,36 +277,31 @@ class MeshObject(ABC):
     @property
     def scale(self) -> np.ndarray:
         """3D Scale vector [Scale X, Scale Y, Scale Z]."""
-        return self._scale
+        return self._transform.scale
 
     @scale.setter
     def scale(self, val: Union[float, Sequence[float], np.ndarray]) -> None:
-        if isinstance(val, (int, float, np.number)):
-            self._scale = np.array([val, val, val], dtype=np.float32)
-        else:
-            arr = np.asarray(val, dtype=np.float32).flatten()
-            self._scale = arr[:3] if len(arr) >= 3 else np.pad(arr, (0, 3 - len(arr)))
+        self._transform.scale = val
         self.invalidate_transform_cache()
 
     @property
     def transform_matrix(self) -> np.ndarray:
         """4x4 Homogeneous transformation matrix combining Position, Rotation, and Scale."""
-        return compose_transform_matrix(self._position, self._rotation, self._scale)
+        return self._transform.to_matrix()
 
     @transform_matrix.setter
     def transform_matrix(self, mat: np.ndarray) -> None:
-        M = np.asarray(mat, dtype=np.float32)
-        if M.shape != (4, 4):
-            raise ValueError("Expected 4x4 transformation matrix")
-        self._position = M[:3, 3].copy()
-        R_scaled = M[:3, :3]
-        sx = float(np.linalg.norm(R_scaled[:, 0]))
-        sy = float(np.linalg.norm(R_scaled[:, 1]))
-        sz = float(np.linalg.norm(R_scaled[:, 2]))
-        self._scale = np.array([sx, sy, sz], dtype=np.float32)
-        safe_s = np.where(self._scale < 1e-8, 1.0, self._scale)
-        self._rotation = R_scaled / safe_s[np.newaxis, :]
+        self._transform = Transform.from_matrix(mat)
         self.invalidate_transform_cache()
+
+    @property
+    def world_transform(self) -> Transform:
+        """Cumulative world Transform combining all ancestor transforms."""
+        return Transform.from_matrix(self.world_transform_matrix)
+
+    def get_world_transform(self) -> Transform:
+        """Get cumulative world Transform."""
+        return self.world_transform
 
     @property
     def world_transform_matrix(self) -> np.ndarray:
@@ -289,21 +321,36 @@ class MeshObject(ABC):
         """3D Position in world coordinates."""
         return self.world_transform_matrix[:3, 3]
 
+    # Backward compatibility internal aliases
+    @property
+    def _position(self) -> np.ndarray:
+        return self._transform.position
+
+    @_position.setter
+    def _position(self, val: Any) -> None:
+        self._transform.position = val
+
+    @property
+    def _rotation(self) -> np.ndarray:
+        return self._transform.rotation_matrix
+
+    @_rotation.setter
+    def _rotation(self, val: Any) -> None:
+        self._transform.rotation = val
+
+    @property
+    def _scale(self) -> np.ndarray:
+        return self._transform.scale
+
+    @_scale.setter
+    def _scale(self, val: Any) -> None:
+        self._transform.scale = val
+
     # ---------------- Transformation Methods ----------------
 
-    def translate(self, dx: float = 0.0, dy: float = 0.0, dz: float = 0.0, **kwargs) -> MeshObject:
+    def translate(self, dx: float = 0.0, dy: float = 0.0, dz: float = 0.0, **kwargs: Any) -> MeshObject:
         """Translate object by (dx, dy, dz), vector, or x, y, z keyword arguments."""
-        if "x" in kwargs:
-            dx = kwargs["x"]
-        if "y" in kwargs:
-            dy = kwargs["y"]
-        if "z" in kwargs:
-            dz = kwargs["z"]
-        if isinstance(dx, (list, tuple, np.ndarray)):
-            d_pos = np.asarray(dx, dtype=np.float32).reshape(3)
-        else:
-            d_pos = np.array([dx, dy, dz], dtype=np.float32)
-        self._position += d_pos
+        self._transform.translate(dx=dx, dy=dy, dz=dz, **kwargs)
         self.invalidate_transform_cache()
         return self
 
@@ -318,104 +365,80 @@ class MeshObject(ABC):
 
     def set_position(self, x: float, y: float = 0.0, z: float = 0.0) -> MeshObject:
         """Set absolute position [X, Y, Z]."""
-        if isinstance(x, (list, tuple, np.ndarray)):
-            self._position = np.asarray(x, dtype=np.float32).reshape(3)
-        else:
-            self._position = np.array([x, y, z], dtype=np.float32)
+        self._transform.set_position(x, y, z)
         self.invalidate_transform_cache()
         return self
 
     def rotate_x(self, angle_degrees: float) -> MeshObject:
         """Rotate around X axis by angle in degrees."""
-        rot = euler_to_matrix(angle_degrees, 0.0, 0.0, degrees=True)
-        self._rotation = (rot @ self._rotation).astype(np.float32)
+        self._transform.rotate_x(angle_degrees)
         self.invalidate_transform_cache()
         return self
 
     def rotate_y(self, angle_degrees: float) -> MeshObject:
         """Rotate around Y axis by angle in degrees."""
-        rot = euler_to_matrix(0.0, angle_degrees, 0.0, degrees=True)
-        self._rotation = (rot @ self._rotation).astype(np.float32)
+        self._transform.rotate_y(angle_degrees)
         self.invalidate_transform_cache()
         return self
 
     def rotate_z(self, angle_degrees: float) -> MeshObject:
         """Rotate around Z axis by angle in degrees."""
-        rot = euler_to_matrix(0.0, 0.0, angle_degrees, degrees=True)
-        self._rotation = (rot @ self._rotation).astype(np.float32)
+        self._transform.rotate_z(angle_degrees)
         self.invalidate_transform_cache()
         return self
 
     def rotate_axis_angle(self, axis: Sequence[float], angle_degrees: float) -> MeshObject:
         """Rotate around an arbitrary 3D axis vector by angle in degrees."""
-        rot = axis_angle_to_matrix(axis, angle_degrees)
-        self._rotation = (rot @ self._rotation).astype(np.float32)
+        self._transform.rotate_axis_angle(axis, angle_degrees)
         self.invalidate_transform_cache()
         return self
 
     def rotate_quaternion(self, w: float, x: float = 0.0, y: float = 0.0, z: float = 0.0) -> MeshObject:
         """Rotate by unit quaternion (w, x, y, z) or sequence [w, x, y, z]."""
-        if isinstance(w, (list, tuple, np.ndarray)):
-            q = w
-        else:
-            q = [w, x, y, z]
-        rot = quat_to_matrix(q)
-        self._rotation = (rot @ self._rotation).astype(np.float32)
+        self._transform.rotate_quaternion(w, x, y, z)
         self.invalidate_transform_cache()
         return self
 
     def set_rotation(self, rotation: Union[Sequence[float], np.ndarray]) -> MeshObject:
         """Set rotation using matrix, quaternion, or Euler angles."""
-        self.rotation = rotation
+        self._transform.set_rotation(rotation)
+        self.invalidate_transform_cache()
         return self
 
     def set_quaternion(self, w: float, x: float = 0.0, y: float = 0.0, z: float = 0.0) -> MeshObject:
         """Set absolute rotation as quaternion (w, x, y, z)."""
-        if isinstance(w, (list, tuple, np.ndarray)):
-            self.quaternion = w
-        else:
-            self.quaternion = [w, x, y, z]
+        self._transform.set_quaternion(w, x, y, z)
+        self.invalidate_transform_cache()
         return self
 
-    def set_euler(self, rx: float, ry: float = 0.0, rz: float = 0.0, degrees: bool = True) -> MeshObject:
-        """Set absolute rotation as Euler angles."""
-        if isinstance(rx, (list, tuple, np.ndarray)):
-            angles = rx
-        else:
-            angles = [rx, ry, rz]
-        if not degrees:
-            angles = [math.degrees(a) for a in angles]
-        self.euler_angles = angles
+    def set_euler(
+        self,
+        rx: Union[float, Sequence[float]],
+        ry: Optional[float] = None,
+        rz: Optional[float] = None,
+        order: Optional[Union[str, EulerOrder]] = None,
+        degrees: bool = True,
+    ) -> MeshObject:
+        """Set absolute rotation as Euler angles and optional order."""
+        self._transform.set_euler(rx, ry, rz, order=order, degrees=degrees)
+        self.invalidate_transform_cache()
         return self
 
     def scale_by(self, sx: float, sy: Optional[float] = None, sz: Optional[float] = None) -> MeshObject:
         """Multiply scale by factors (sx, sy, sz)."""
-        if isinstance(sx, (list, tuple, np.ndarray)):
-            s = np.asarray(sx, dtype=np.float32).reshape(3)
-        elif sy is None and sz is None:
-            s = np.array([sx, sx, sx], dtype=np.float32)
-        else:
-            s = np.array([sx, sy if sy is not None else 1.0, sz if sz is not None else 1.0], dtype=np.float32)
-        self._scale *= s
+        self._transform.scale_by(sx, sy, sz)
         self.invalidate_transform_cache()
         return self
 
     def set_scale(self, sx: float, sy: Optional[float] = None, sz: Optional[float] = None) -> MeshObject:
         """Set absolute scale vector [Scale X, Scale Y, Scale Z]."""
-        if isinstance(sx, (list, tuple, np.ndarray)):
-            self._scale = np.asarray(sx, dtype=np.float32).reshape(3)
-        elif sy is None and sz is None:
-            self._scale = np.array([sx, sx, sx], dtype=np.float32)
-        else:
-            self._scale = np.array([sx, sy if sy is not None else sx, sz if sz is not None else sx], dtype=np.float32)
+        self._transform.set_scale(sx, sy, sz)
         self.invalidate_transform_cache()
         return self
 
     def reset_transform(self) -> MeshObject:
         """Reset translation to [0,0,0], rotation to Identity, and scale to [1,1,1]."""
-        self._position = np.array([0.0, 0.0, 0.0], dtype=np.float32)
-        self._rotation = np.eye(3, dtype=np.float32)
-        self._scale = np.array([1.0, 1.0, 1.0], dtype=np.float32)
+        self._transform.reset()
         self.invalidate_transform_cache()
         return self
 
@@ -745,7 +768,7 @@ class MeshObject(ABC):
         and scales by the minimum absolute scale factor.
         """
         p_loc = self.world_to_local(point)
-        min_scale = float(np.min(np.abs(self._scale)))
+        min_scale = float(np.min(np.abs(self._transform.scale)))
         d = self.signed_distance_local(p_loc)
         if isinstance(d, np.ndarray):
             return d * min_scale
@@ -1288,7 +1311,7 @@ class ObjectGroup(MeshObject):
         computes minimum distance, and scales by group's scale factor.
         """
         p_loc = self.world_to_local(point)
-        min_scale = float(np.min(np.abs(self._scale)))
+        min_scale = float(np.min(np.abs(self._transform.scale)))
         d = self.signed_distance_local(p_loc)
         if isinstance(d, np.ndarray):
             return d * min_scale
