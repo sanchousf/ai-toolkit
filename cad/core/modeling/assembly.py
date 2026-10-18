@@ -12,11 +12,13 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 try:
-    from ..geometry.object import MeshObject, ObjectGroup, CADPart
+    from ..geometry.object import MeshObject, ObjectGroup
+    from ..geometry.part import CADPart
     from ..geometry.transform import euler_to_matrix, matrix_to_euler
     from ..common.constants import GEOMETRIC_TOLERANCE
 except ImportError:
-    from core.geometry.object import MeshObject, ObjectGroup, CADPart
+    from core.geometry.object import MeshObject, ObjectGroup
+    from core.geometry.part import CADPart
     from core.geometry.transform import euler_to_matrix, matrix_to_euler
     from core.common.constants import GEOMETRIC_TOLERANCE
 

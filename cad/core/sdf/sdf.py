@@ -11,7 +11,8 @@ from typing import Tuple, Optional, List, Union, Callable, Iterator, Dict, Any, 
 import numpy as np
 
 try:
-    from ..geometry.object import MeshObject, ObjectGroup, CADPart
+    from ..geometry.object import MeshObject, ObjectGroup
+    from ..geometry.part import CADPart
     from ..geometry.enums import OriginMode, CSGOperation, CavityAlgorithm
     from ..geometry.vector import Vector3, Axis
     from ..geometry.transform import combine_transforms, compose_transform_matrix
@@ -20,7 +21,8 @@ try:
     from ..common.constants import MIN_FEATURE_SIZE
     from .sdf_mesher import SDFMesher
 except ImportError:
-    from core.geometry.object import MeshObject, ObjectGroup, CADPart
+    from core.geometry.object import MeshObject, ObjectGroup
+    from core.geometry.part import CADPart
     from core.geometry.enums import OriginMode, CSGOperation, CavityAlgorithm
     from core.geometry.vector import Vector3, Axis
     from core.geometry.transform import combine_transforms, compose_transform_matrix

@@ -15,13 +15,15 @@ from typing import Union, Optional, List, Dict, Any, Tuple
 import numpy as np
 
 try:
-    from ..geometry.object import MeshObject, ObjectGroup, CADPart
+    from ..geometry.object import MeshObject, ObjectGroup
+    from ..geometry.part import CADPart
     from ..geometry.transform import combine_transforms, local_to_world as local_to_world_fn
     from ..common.errors import CADExportError, CADDomainError
     from ..common.constants import DEFAULT_CAD_COLOR
     from ..common.color import normalize_color
 except ImportError:
-    from core.geometry.object import MeshObject, ObjectGroup, CADPart
+    from core.geometry.object import MeshObject, ObjectGroup
+    from core.geometry.part import CADPart
     from core.geometry.transform import combine_transforms, local_to_world as local_to_world_fn
     from core.common.errors import CADDomainError, CADDomainError as CADExportError
     from core.common.constants import DEFAULT_CAD_COLOR

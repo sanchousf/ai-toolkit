@@ -7,7 +7,7 @@ Covers:
   - core.geometry.transform (quat_to_matrix, matrix_to_quat, euler_to_matrix, matrix_to_euler, axis_angle_to_matrix, compose_transform_matrix, combine_transforms, local_to_world, world_to_local, transform_normals, normalize_vector)
   - core.geometry.stl_helper (compute_normals, save_stl binary/ascii, save_model, load_stl binary/ascii, error handling)
   - core.geometry.enums (OriginMode, SimplifierBackend, DecimateMethod, CSGOperation)
-  - core.geometry.object (Transform properties, CADPart, CADAssembly, ObjectGroup SDF gradients)
+  - core.geometry.object & core.geometry.part (Transform properties, CADPart, CADAssembly, ObjectGroup SDF gradients)
 """
 
 from __future__ import annotations
@@ -39,7 +39,8 @@ from core.geometry.transform import (
     transform_normals,
 )
 from core.geometry.stl_helper import STLHelper
-from core.geometry.object import MeshObject, ObjectGroup, CADPart, CADAssembly
+from core.geometry.object import MeshObject, ObjectGroup
+from core.geometry.part import CADPart, CADAssembly
 from core.spatial.raycast import (
     ray_triangles_intersection,
     ray_aabb_intersection,
@@ -1029,7 +1030,8 @@ class TestCADPartAndAssembly:
     def test_object_group_and_cad_part_gradients_and_features(self):
         """Test ObjectGroup vertex normals, numerical gradients, and CADPart feature integration."""
         from core.primitives.primitives import BoxModel, SphereModel
-        from core.geometry.object import ObjectGroup, CADPart
+        from core.geometry.object import ObjectGroup
+        from core.geometry.part import CADPart
 
         box = BoxModel(10.0, 10.0, 10.0)
         sph = SphereModel(radius=5.0, rings=8, sectors=8)

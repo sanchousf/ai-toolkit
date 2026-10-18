@@ -1,7 +1,8 @@
 from pathlib import Path
 from typing import Callable, Any, Optional, Union, Dict, Tuple
 import numpy as np
-from ..core.geometry.object import MeshObject, CADPart
+from ..core.geometry.object import MeshObject
+from ..core.geometry.part import CADPart
 
 class GeometryCache:
     cache_dir: Path

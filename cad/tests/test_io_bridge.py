@@ -27,7 +27,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from core.geometry.object import MeshObject, ObjectGroup, CADPart
+from core.geometry.object import MeshObject, ObjectGroup
+from core.geometry.part import CADPart
 from core.primitives.primitives import BoxModel, SphereModel
 from core.modeling.sketch import Sketch2D
 from core.io.exporter import CADExporter

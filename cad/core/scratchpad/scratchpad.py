@@ -179,11 +179,11 @@ class DrawStroke:
         try:
             from ..modeling.sketch import Sketch2D
             from ..modeling.operations import SweepModel
-            from ..geometry.object import CADPart
+            from ..geometry.part import CADPart
         except ImportError:
             from core.modeling.sketch import Sketch2D
             from core.modeling.operations import SweepModel
-            from core.geometry.object import CADPart
+            from core.geometry.part import CADPart
 
         stroke_name = name or f"SweptSolid_Stroke_{self.stroke_id}"
         profile = Sketch2D.circle(radius=float(radius), segments=int(segments))

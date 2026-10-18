@@ -21,12 +21,11 @@ from .transform import (
     transform_normals as transform_normals,
 )
 from .stl_helper import STLHelper as STLHelper
+from .part import CADPart as CADPart, CADAssembly as CADAssembly
 from .object import (
     MeshObject as MeshObject,
     ObjectGroup as ObjectGroup,
     ObjectsGroup as ObjectsGroup,
-    CADPart as CADPart,
-    CADAssembly as CADAssembly,
 )
 from .file_model import (
     FileModel as FileModel,

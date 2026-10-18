@@ -33,7 +33,8 @@ except ImportError:
 import trimesh
 from shapely.geometry import Polygon
 
-from core.geometry.object import CADPart, ObjectGroup
+from core.geometry.object import ObjectGroup
+from core.geometry.part import CADPart
 from core.geometry.enums import CSGOperation
 from core.analysis.topology import (
     CavityInfo,

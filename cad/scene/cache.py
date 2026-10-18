@@ -15,9 +15,11 @@ from typing import Callable, Any, Optional, Union, Dict, Tuple
 import numpy as np
 
 try:
-    from ..core.geometry.object import MeshObject, CADPart
+    from ..core.geometry.object import MeshObject
+    from ..core.geometry.part import CADPart
 except ImportError:
-    from core.geometry.object import MeshObject, CADPart
+    from core.geometry.object import MeshObject
+    from core.geometry.part import CADPart
 
 
 def _hash_argument(val: Any) -> str:

@@ -17,7 +17,8 @@ CAD_DIR = Path(__file__).resolve().parent.parent
 if str(CAD_DIR) not in sys.path:
     sys.path.insert(0, str(CAD_DIR))
 
-from core.geometry.object import MeshObject, CADPart, ObjectGroup
+from core.geometry.object import MeshObject, ObjectGroup
+from core.geometry.part import CADPart
 from core.primitives.primitives import BoxModel
 from core.rendering.camera import FlyingCamera
 from core.rendering.gizmo import TransformGizmo, GizmoMode

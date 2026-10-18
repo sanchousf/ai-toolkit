@@ -17,7 +17,8 @@ import numpy as np
 import pytest
 import shapely.geometry as sg
 
-from core.geometry.object import MeshObject, CADPart, ObjectGroup, CADAssembly
+from core.geometry.object import MeshObject, ObjectGroup
+from core.geometry.part import CADPart, CADAssembly
 from core.geometry.vector import Axis
 from core.geometry.enums import OriginMode, CSGOperation, SimplifierBackend, DecimateMethod
 from core.sdf.sdf import SDFGroup, UnionOp, SmoothUnionOp

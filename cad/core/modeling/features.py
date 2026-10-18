@@ -12,14 +12,16 @@ import numpy as np
 import manifold3d
 
 try:
-    from ..geometry.object import MeshObject, CADPart, ObjectGroup
+    from ..geometry.object import MeshObject, ObjectGroup
+    from ..geometry.part import CADPart
     from ..geometry.enums import OriginMode, CSGOperation
     from ..geometry.vector import Vector3, Axis
     from ..common.constants import BLEND_EPSILON
     from .sketch import Sketch2D
     from .operations import ExtrusionModel, RevolveModel, SweepModel
 except ImportError:
-    from core.geometry.object import MeshObject, CADPart, ObjectGroup
+    from core.geometry.object import MeshObject, ObjectGroup
+    from core.geometry.part import CADPart
     from core.geometry.enums import OriginMode, CSGOperation
     from core.geometry.vector import Vector3, Axis
     from core.common.constants import BLEND_EPSILON

@@ -13,10 +13,12 @@ import numpy as np
 import trimesh
 
 try:
-    from ..geometry.object import MeshObject, ObjectGroup, CADPart
+    from ..geometry.object import MeshObject, ObjectGroup
+    from ..geometry.part import CADPart
     from ..modeling.sketch import Sketch2D
 except ImportError:
-    from core.geometry.object import MeshObject, ObjectGroup, CADPart
+    from core.geometry.object import MeshObject, ObjectGroup
+    from core.geometry.part import CADPart
     from core.modeling.sketch import Sketch2D
 
 

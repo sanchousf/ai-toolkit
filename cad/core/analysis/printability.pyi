@@ -3,7 +3,8 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 import numpy as np
 import trimesh
-from ..geometry.object import MeshObject, CADPart
+from ..geometry.object import MeshObject
+from ..geometry.part import CADPart
 
 @dataclass
 class PrinterBedSpec:

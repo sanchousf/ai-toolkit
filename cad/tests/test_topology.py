@@ -19,7 +19,8 @@ if str(REPO_ROOT) not in sys.path:
 
 from core.geometry.vector import Axis
 from core.geometry.enums import CSGOperation
-from core.geometry.object import MeshObject, CADPart, ObjectGroup
+from core.geometry.object import MeshObject, ObjectGroup
+from core.geometry.part import CADPart
 from core.primitives.primitives import BoxModel, CylinderModel, TorusModel
 from core.modeling.features import exact_mesh_merge
 from core.analysis import safe_trimesh_volume

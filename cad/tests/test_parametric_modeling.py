@@ -20,7 +20,8 @@ CAD_DIR = TESTS_DIR.parent
 if str(CAD_DIR) not in sys.path:
     sys.path.insert(0, str(CAD_DIR))
 
-from core.geometry.object import MeshObject, CADPart
+from core.geometry.object import MeshObject
+from core.geometry.part import CADPart
 from core.primitives.primitives import BoxModel, CylinderModel, WedgeModel, RegularPrismModel
 from core.modeling.sketch import WorkPlane, Sketch2D
 from core.modeling.operations import ExtrusionModel, RevolveModel, SweepModel, LoftModel

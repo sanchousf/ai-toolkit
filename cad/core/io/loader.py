@@ -14,11 +14,13 @@ import numpy as np
 import trimesh
 
 try:
-    from ..geometry.object import MeshObject, ObjectGroup, CADPart
+    from ..geometry.object import MeshObject, ObjectGroup
+    from ..geometry.part import CADPart
     from ..common.errors import CADDomainError
     from ..common.color import normalize_color
 except ImportError:
-    from core.geometry.object import MeshObject, ObjectGroup, CADPart
+    from core.geometry.object import MeshObject, ObjectGroup
+    from core.geometry.part import CADPart
     from core.common.errors import CADDomainError
     from core.common.color import normalize_color
 

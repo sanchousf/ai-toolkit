@@ -28,7 +28,8 @@ from core.geometry.enums import (
 )
 from core.rendering.gizmo import GizmoMode
 from core.rendering.grid import GridPlane
-from core.geometry.object import CADPart, MeshObject, ObjectGroup
+from core.geometry.object import MeshObject, ObjectGroup
+from core.geometry.part import CADPart
 from core.geometry.transform import combine_transforms
 from core.io.exporter import CADExporter
 from core.modeling.operations import ExtrusionModel, LoftModel, RevolveModel, SweepModel
