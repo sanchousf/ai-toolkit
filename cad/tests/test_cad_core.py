@@ -243,7 +243,7 @@ class CustomHomeScene(BaseScene):
 
 def test_empty_scene_fallback_in_empty_dir(tmp_path):
     """Verify viewer handles directory with no scenes without crashing."""
-    from view import SceneViewerApp, EmptyScene
+    from cad.view import SceneViewerApp, EmptyScene
 
     empty_dir = tmp_path / "empty_scenes_dir"
     empty_dir.mkdir()
@@ -262,12 +262,12 @@ def test_empty_scene_fallback_in_empty_dir(tmp_path):
 
 def test_view_cli_argument_resolution(tmp_path):
     """Verify view.py CLI target resolution for directories, files, scene names, and cwd."""
-    from view import main
+    from cad.view import main
     from unittest.mock import patch
 
     # 1. No arguments: defaults scenes_dir to Path.cwd()
     with patch("sys.argv", ["view.py"]), \
-         patch("view.SceneViewerApp") as mock_app:
+         patch("cad.view.SceneViewerApp") as mock_app:
         main()
         mock_app.assert_called_once()
         _, kwargs = mock_app.call_args
@@ -278,7 +278,7 @@ def test_view_cli_argument_resolution(tmp_path):
     test_dir = tmp_path / "custom_dir"
     test_dir.mkdir()
     with patch("sys.argv", ["view.py", str(test_dir)]), \
-         patch("view.SceneViewerApp") as mock_app:
+         patch("cad.view.SceneViewerApp") as mock_app:
         main()
         _, kwargs = mock_app.call_args
         assert kwargs["scenes_dir"] == str(test_dir.resolve())
@@ -287,14 +287,14 @@ def test_view_cli_argument_resolution(tmp_path):
     test_file = tmp_path / "custom_scene.py"
     test_file.touch()
     with patch("sys.argv", ["view.py", str(test_file)]), \
-         patch("view.SceneViewerApp") as mock_app:
+         patch("cad.view.SceneViewerApp") as mock_app:
         main()
         _, kwargs = mock_app.call_args
         assert kwargs["scene_file"] == str(test_file.resolve())
 
     # 4. Scene name target
     with patch("sys.argv", ["view.py", "MySceneName"]), \
-         patch("view.SceneViewerApp") as mock_app:
+         patch("cad.view.SceneViewerApp") as mock_app:
         main()
         _, kwargs = mock_app.call_args
         assert kwargs["initial_scene"] == "MySceneName"

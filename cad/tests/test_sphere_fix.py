@@ -15,7 +15,7 @@ if str(SCRIPTS_ROOT) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_ROOT))
 
 import dearpygui.dearpygui as dpg
-from view import SceneViewerApp
+from cad.view import SceneViewerApp
 from cad.scenes.test import TestScene
 from cad.core.primitives import SphereModel, CapsuleModel
 

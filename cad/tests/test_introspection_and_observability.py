@@ -50,7 +50,7 @@ except (ImportError, ModuleNotFoundError):
         extract_location_from_exc,
     )
     from cad.core.bridge import CollabBridge
-    from check import validate_scene, main as check_main
+    from cad.check import validate_scene, main as check_main
     from cad.scene import BaseScene, BoxModel, ObjectGroup
 
 
@@ -368,7 +368,7 @@ def test_version_module():
         from cad.version import __version__, VERSION
         import cad
     except (ImportError, ModuleNotFoundError):
-        from version import __version__, VERSION
+        from cad.version import __version__, VERSION
         import __init__ as cad
 
     assert isinstance(__version__, str)
@@ -397,9 +397,9 @@ def test_cli_commands_version_flags(capsys):
         from cad.core.bridge.bridge import main as bridge_main
         from cad import __version__
     except (ImportError, ModuleNotFoundError):
-        from view import main as view_main
-        from save import main as save_main
-        from check import main as check_main
+        from cad.view import main as view_main
+        from cad.save import main as save_main
+        from cad.check import main as check_main
         from cad.core.bridge.bridge import main as bridge_main
         from __init__ import __version__
 
@@ -448,7 +448,7 @@ class TestSkillInstaller:
         try:
             from cad.skills.install import install_skill, get_skill_dir, list_agents, _AGENT_PATHS
         except (ImportError, ModuleNotFoundError):
-            from skills.install import install_skill, get_skill_dir, list_agents, _AGENT_PATHS
+            from cad.skills.install import install_skill, get_skill_dir, list_agents, _AGENT_PATHS
         return install_skill, get_skill_dir, list_agents, _AGENT_PATHS
 
     # ------------------------------------------------------------------
@@ -502,7 +502,7 @@ class TestSkillInstaller:
         try:
             from cad.skills import install as install_mod
         except (ImportError, ModuleNotFoundError):
-            from skills import install as install_mod
+            from cad.skills import install as install_mod
         monkeypatch.setattr(install_mod, "find_workspace_root", lambda *a, **kw: tmp_path)
 
         result = fn(destination="workspace", agent=agent, folder_name="cad-tool")
@@ -524,7 +524,7 @@ class TestSkillInstaller:
         try:
             from cad.skills import install as install_mod
         except (ImportError, ModuleNotFoundError):
-            from skills import install as install_mod
+            from cad.skills import install as install_mod
         monkeypatch.setattr(install_mod, "find_workspace_root", lambda *a, **kw: tmp_path)
 
         result = fn(destination="workspace", agent="antigravity", folder_name="my-company-cad")
@@ -626,7 +626,7 @@ class TestSkillInstaller:
         try:
             from cad.view import main as view_main
         except (ImportError, ModuleNotFoundError):
-            from view import main as view_main
+            from cad.view import main as view_main
 
         view_main(["--install-skill", "print"])
         out = capsys.readouterr().out
@@ -638,8 +638,8 @@ class TestSkillInstaller:
             from cad.view import main as view_main
             from cad.skills import install as install_mod
         except (ImportError, ModuleNotFoundError):
-            from view import main as view_main
-            from skills import install as install_mod
+            from cad.view import main as view_main
+            from cad.skills import install as install_mod
         monkeypatch.setattr(install_mod, "find_workspace_root", lambda *a, **kw: tmp_path)
 
         view_main(["--install-skill", "workspace", "--agent", "claude", "--folder-name", "test-cad"])
@@ -654,7 +654,7 @@ class TestSkillInstaller:
             from cad.skills.install import main as install_main
             from cad import __version__
         except (ImportError, ModuleNotFoundError):
-            from skills.install import main as install_main
+            from cad.skills.install import main as install_main
             from __init__ import __version__
 
         with pytest.raises(SystemExit) as exc_info:
@@ -668,7 +668,7 @@ class TestSkillInstaller:
         try:
             from cad.skills.install import main as install_main
         except (ImportError, ModuleNotFoundError):
-            from skills.install import main as install_main
+            from cad.skills.install import main as install_main
 
         install_main(["--list-agents"])
         out = capsys.readouterr().out

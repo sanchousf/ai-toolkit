@@ -24,7 +24,7 @@ from cad.core.common.capabilities import (
 from cad.core.geometry.object import MeshObject
 from cad.core.primitives.primitives import BoxModel
 from cad.core.introspection import run_introspection_cli, get_operations_schema
-from check import main as check_main
+from cad.check import main as check_main
 from cad.scenes.test import TestScene
 
 
@@ -176,7 +176,7 @@ def test_cad_check_cli_capabilities(capsys):
 
 def test_view_decimate_selected_mesh():
     """Verify view decimate selected mesh callback executes cleanly when remesh is installed."""
-    from view import SceneViewerApp
+    from cad.view import SceneViewerApp
 
     app = SceneViewerApp()
     box = BoxModel(length=10, width=10, height=10)

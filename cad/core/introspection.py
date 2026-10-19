@@ -342,15 +342,8 @@ def get_primitives_schema() -> Dict[str, Dict[str, Any]]:
 
 def get_operations_schema() -> Dict[str, Dict[str, Any]]:
     """Return the complete dictionary of CAD modeling operations and CSG specifications."""
-    try:
-        from .common.capabilities import is_remesh_installed
-        remesh_ok = is_remesh_installed()
-    except (ImportError, ValueError):
-        try:
-            from core.common.capabilities import is_remesh_installed
-            remesh_ok = is_remesh_installed()
-        except Exception:
-            remesh_ok = True
+    from .common.capabilities import is_remesh_installed
+    remesh_ok = is_remesh_installed()
 
     if remesh_ok:
         return OPERATIONS_SCHEMA
@@ -718,15 +711,8 @@ def run_introspection_cli(argv: Optional[List[str]] = None) -> int:
         if dump_all or parsed.operations:
             data["operations"] = get_operations_schema()
         if dump_all or parsed.capabilities:
-            try:
-                from .common import get_installed_capabilities
-                caps = get_installed_capabilities()
-            except (ImportError, ValueError):
-                try:
-                    from core.common import get_installed_capabilities
-                    caps = get_installed_capabilities()
-                except Exception:
-                    caps = {}
+            from .common import get_installed_capabilities
+            caps = get_installed_capabilities()
             if caps or parsed.capabilities:
                 data["capabilities"] = caps
 

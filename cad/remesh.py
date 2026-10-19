@@ -11,7 +11,7 @@ WORKSPACE_ROOT = Path(__file__).resolve().parent
 if str(WORKSPACE_ROOT) not in sys.path:
     sys.path.insert(0, str(WORKSPACE_ROOT))
 
-from core.modeling.remesh import (
+from cad.core.modeling.remesh import (
     MeshSimplifier,
     CustomMeshSimplifier,
     MeshRemesher,
@@ -19,7 +19,7 @@ from core.modeling.remesh import (
     PlanarPolygon,
     simplify_mesh,
 )
-from core.geometry.enums import (
+from cad.core.geometry.enums import (
     SimplifierBackend,
     DecimateMethod,
 )

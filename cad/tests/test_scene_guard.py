@@ -22,7 +22,7 @@ from cad.scene import (
     resolve_scene,
 )
 from cad.core.geometry import MeshObject
-from view import SceneViewerApp
+from cad.view import SceneViewerApp
 
 
 class CrashingInitScene(BaseScene):
@@ -182,8 +182,8 @@ def test_cad_skills_installer(tmp_path):
         from cad.skills import install_skill, get_skill_dir
         from cad.skills.install import find_workspace_root
     except (ImportError, ModuleNotFoundError):
-        from skills import install_skill, get_skill_dir
-        from skills.install import find_workspace_root
+        from cad.skills import install_skill, get_skill_dir
+        from cad.skills.install import find_workspace_root
 
     skill_dir = get_skill_dir()
     assert skill_dir.exists()
@@ -207,6 +207,6 @@ def test_cad_skills_installer(tmp_path):
     assert ws.exists()
 
     # Test view.py main with --install-skill print
-    from view import main as view_main
+    from cad.view import main as view_main
     with patch("sys.argv", ["view.py", "--install-skill", "print"]):
         view_main()

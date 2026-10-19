@@ -639,12 +639,8 @@ examples:
     args = parser.parse_args(argv)
 
     if getattr(args, "capabilities", False):
-        try:
-            from cad.core.common import get_installed_capabilities
-            caps = get_installed_capabilities()
-        except (ImportError, ValueError):
-            from core.common import get_installed_capabilities
-            caps = get_installed_capabilities()
+        from cad.core.common import get_installed_capabilities
+        caps = get_installed_capabilities()
 
         if args.json:
             print(json.dumps(caps, indent=2))

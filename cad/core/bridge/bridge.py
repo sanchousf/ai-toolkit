@@ -127,7 +127,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             })
         elif path in ("/analysis/print_check", "/print_check", "/printability"):
             model = bridge.get_active_model()
-            from core.analysis import analyze_printability
+            from ..analysis import analyze_printability
             bed = query.get("bed", ["bambu"])[0]
             if model is not None:
                 report = analyze_printability(model, bed_spec=bed)
@@ -449,7 +449,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             if in_mem and bridge.app and getattr(bridge.app, "active_scene", None):
                 try:
                     model = bridge.app.active_scene.get_model()
-                    from core.io import CADExporter
+                    from ..io import CADExporter
                     data_b = CADExporter.export_to_bytes(model, file_format=fmt, ascii=is_ascii)
                     import base64
                     self._send_json_response(200, {
@@ -1330,7 +1330,7 @@ class CollabBridge:
                     bed = action.get("bed_spec", "bambu")
                     model = self.app.active_scene.get_model() if self.app and self.app.active_scene else None
                     if model is not None:
-                        from core.analysis import find_optimal_print_orientation
+                        from ..analysis import find_optimal_print_orientation
                         _, new_model, report = find_optimal_print_orientation(model, bed_spec=bed)
                         if self.app and self.app.active_scene:
                             self.app.active_scene.model = new_model
@@ -1817,7 +1817,7 @@ examples:
             if getattr(args, "json", False):
                 print(json.dumps(res, indent=2))
             else:
-                from core.analysis import PrintabilityReport, PrinterBedSpec
+                from ..analysis import PrintabilityReport, PrinterBedSpec
                 spec = PrinterBedSpec(name=res["bed_spec"]["name"], size_x=res["bed_spec"]["dimensions"][0], size_y=res["bed_spec"]["dimensions"][1], size_z=res["bed_spec"]["dimensions"][2])
                 rep = PrintabilityReport(
                     part_name=res["part_name"],

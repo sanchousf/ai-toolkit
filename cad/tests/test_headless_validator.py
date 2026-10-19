@@ -40,7 +40,7 @@ except (ImportError, ModuleNotFoundError):
         MockDearPyGui,
         discover_scenes,
     )
-    from check import (
+    from cad.check import (
         validate_scene,
         validate_all_scenes,
         SceneValidationResult,
@@ -55,7 +55,7 @@ except (ImportError, ModuleNotFoundError):
         get_bridge_port,
     )
     from cad.core.bridge import CollabBridge
-    from view import SceneViewerApp
+    from cad.view import SceneViewerApp
 
 
 def test_validate_parametric_scene():

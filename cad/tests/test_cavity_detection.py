@@ -41,8 +41,8 @@ from cad.core.analysis.topology import (
     resolve_planar_solid_polygons,
     detect_hollow_spaces,
 )
-from check import validate_scene
-from save import save_to_memory
+from cad.check import validate_scene
+from cad.save import save_to_memory
 
 
 def test_resolve_planar_solid_polygons_nested_holes():
