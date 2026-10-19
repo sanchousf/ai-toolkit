@@ -142,10 +142,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             if model is None:
                 model = bridge.get_active_model()
             if model is not None:
-                try:
-                    from ..analysis.topology import analyze_topology
-                except (ImportError, ValueError):
-                    from core.analysis.topology import analyze_topology
+                from ..analysis.topology import analyze_topology
                 min_deb = float(query.get("min_debris", [1.0])[0])
                 report = analyze_topology(model, min_debris_volume=min_deb)
                 self._send_json_response(200, report.to_dict())
@@ -166,15 +163,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 self._send_json_response(404, {"error": f"Object '{target_name}' not found"})
         elif path in ("/schema", "/schemas"):
             type_query = query.get("type", [None])[0]
-            try:
-                from ..introspection import get_primitives_schema, get_operations_schema, get_schema_for_type
-            except (ImportError, ValueError):
-                try:
-                    from core.introspection import get_primitives_schema, get_operations_schema, get_schema_for_type
-                except ImportError:
-                    get_primitives_schema = lambda: {}
-                    get_operations_schema = lambda: {}
-                    get_schema_for_type = lambda n: None
+            from ..introspection import get_primitives_schema, get_operations_schema, get_schema_for_type
 
             if type_query:
                 s = get_schema_for_type(type_query)
@@ -531,13 +520,7 @@ class InMemScene(CadScene):
             val_type = post_data.get("type") or post_data.get("action")
             if val_type in ("scene", "check") or post_data.get("scene") or post_data.get("scene_file"):
                 target = post_data.get("scene_file") or post_data.get("scene")
-                try:
-                    from ...check import validate_scene
-                except (ImportError, ValueError):
-                    try:
-                        from check import validate_scene
-                    except ImportError:
-                        validate_scene = None
+                from cad.check import validate_scene
                 if validate_scene and target:
                     res = validate_scene(target, params_override=post_data.get("params"))
                     self._send_json_response(200, {
@@ -579,13 +562,7 @@ class CollabBridge:
         self.app: Optional[Any] = app
         self.host: str = host
         if port is None:
-            try:
-                from ..config import get_bridge_port
-            except (ImportError, ValueError):
-                try:
-                    from core.config import get_bridge_port
-                except ImportError:
-                    get_bridge_port = lambda p, **kw: DEFAULT_PORT
+            from ..config import get_bridge_port
             self.port: int = get_bridge_port(None, config_dir=config_dir, config_file=config_file)
         else:
             self.port: int = int(port)
@@ -928,11 +905,7 @@ class CollabBridge:
             from ..rendering.preview import find_object_parent_transform
             parent_transform = find_object_parent_transform(model, found_obj)
         except Exception:
-            try:
-                from core.rendering.preview import find_object_parent_transform
-                parent_transform = find_object_parent_transform(model, found_obj)
-            except Exception:
-                parent_transform = None
+            parent_transform = None
 
         verts = []
         if hasattr(found_obj, "get_vertices"):
@@ -1129,10 +1102,7 @@ class CollabBridge:
                                     importlib.reload(sys.modules[mod_name])
                                 except Exception:
                                     pass
-                        try:
-                            from ..scene.loader import load_scene_from_code
-                        except (ImportError, ValueError):
-                            from scene.loader import load_scene_from_code
+                        from cad.scene.loader import load_scene_from_code
                         entry = load_scene_from_code(code_str, name=scene_name)
                         if hasattr(self.app, "register_in_memory_scene"):
                             self.app.register_in_memory_scene(entry)
@@ -1393,12 +1363,8 @@ class CollabBridge:
                     target_obj = self._find_object_by_name(model, target) if target else model
                     if target_obj is not None:
                         if algo:
-                            try:
-                                from ..analysis.topology import detect_hollow_spaces
-                                from ...scene import SDFGroup, CSGOperation
-                            except (ImportError, ValueError):
-                                from core.analysis.topology import detect_hollow_spaces
-                                from cad.scene import SDFGroup, CSGOperation
+                            from ..analysis.topology import detect_hollow_spaces
+                            from cad.scene import SDFGroup, CSGOperation
                             cav_infos = detect_hollow_spaces(
                                 target_obj,
                                 axis=str(action.get("axis", "Z")),
@@ -1419,10 +1385,7 @@ class CollabBridge:
                                 print(f"[CollabBridge] No cavities detected with algorithm '{algo}'. Model unchanged.")
                                 result_part = target_obj
                         else:
-                            try:
-                                from ..modeling.features import extract_cavity, fill_cavity
-                            except (ImportError, ValueError):
-                                from core.modeling.features import extract_cavity, fill_cavity
+                            from ..modeling.features import extract_cavity, fill_cavity
                             if plug_only:
                                 result_part = extract_cavity(target_obj, close_internal_holes=close_holes, buffer_overlap=overlap)
                             else:
@@ -1440,7 +1403,7 @@ class CollabBridge:
                     fmt = action.get("format")
                     model = self.app.active_scene.get_model() if self.app and self.app.active_scene else None
                     if model is not None:
-                        from core.io import CADExporter
+                        from ..io import CADExporter
                         out_path = CADExporter.export(model, fpath, file_format=fmt, ascii=action.get("ascii", False))
                         print(f"[CollabBridge] Exported CAD file: {out_path}")
 
@@ -1533,16 +1496,8 @@ def query_object(name: str, port: int = DEFAULT_PORT) -> Dict[str, Any]:
             return {"error": f"HTTP {e.code}: {e.reason}"}
 
 
-try:
-    from ...version import __version__
-except (ImportError, ValueError):
-    try:
-        from cad.version import __version__
-    except (ImportError, ModuleNotFoundError):
-        try:
-            from version import __version__
-        except (ImportError, ModuleNotFoundError):
-            __version__ = "invalid"
+from cad.version import __version__
+
 
 
 def main(argv: Optional[List[str]] = None):
@@ -1661,13 +1616,7 @@ examples:
     parser.add_argument("--config", type=str, default=None, help="Path to CAD configuration file (.cadrc, .json, .toml)")
     args = parser.parse_args(argv)
 
-    try:
-        from ..config import get_bridge_port
-    except (ImportError, ValueError):
-        try:
-            from core.config import get_bridge_port
-        except ImportError:
-            get_bridge_port = lambda p, **kw: DEFAULT_PORT
+    from ..config import get_bridge_port
     args.port = get_bridge_port(args.port, config_dir=args.config_dir, config_file=args.config)
 
     try:
@@ -1907,10 +1856,7 @@ examples:
                 if summary_str:
                     print("\n" + summary_str + "\n")
                 else:
-                    try:
-                        from ..analysis.topology import TopologyReport
-                    except (ImportError, ValueError):
-                        from core.analysis.topology import TopologyReport
+                    from ..analysis.topology import TopologyReport
                     rep_fields = {k: v for k, v in res.items() if k in getattr(TopologyReport, "__dataclass_fields__", {})}
                     rep = TopologyReport(**rep_fields)
                     print("\n" + rep.summary_text() + "\n")

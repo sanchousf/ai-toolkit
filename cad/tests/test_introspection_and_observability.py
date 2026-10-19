@@ -33,14 +33,14 @@ try:
     from cad.check import validate_scene, main as check_main
     from cad.scene import BaseScene, BoxModel, ObjectGroup
 except (ImportError, ModuleNotFoundError):
-    from core.introspection import (
+    from cad.core.introspection import (
         get_primitives_schema,
         get_operations_schema,
         get_schema_for_type,
         generate_scene_template,
         run_introspection_cli,
     )
-    from core.common.errors import (
+    from cad.core.common.errors import (
         CADDomainError,
         CADSceneError,
         CADGeometryError,
@@ -49,9 +49,9 @@ except (ImportError, ModuleNotFoundError):
         CADExportError,
         extract_location_from_exc,
     )
-    from core.bridge import CollabBridge
+    from cad.core.bridge import CollabBridge
     from check import validate_scene, main as check_main
-    from scene import BaseScene, BoxModel, ObjectGroup
+    from cad.scene import BaseScene, BoxModel, ObjectGroup
 
 
 def test_get_primitives_schema():
@@ -400,7 +400,7 @@ def test_cli_commands_version_flags(capsys):
         from view import main as view_main
         from save import main as save_main
         from check import main as check_main
-        from core.bridge.bridge import main as bridge_main
+        from cad.core.bridge.bridge import main as bridge_main
         from __init__ import __version__
 
     # 1. view.py / cad

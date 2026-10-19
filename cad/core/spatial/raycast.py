@@ -8,12 +8,8 @@ from __future__ import annotations
 from typing import Optional, Tuple, List, Any
 import numpy as np
 
-try:
-    from ..geometry.object import MeshObject, ObjectGroup
-    from ..common.constants import GEOMETRIC_TOLERANCE
-except ImportError:
-    from core.geometry.object import MeshObject, ObjectGroup
-    from core.common.constants import GEOMETRIC_TOLERANCE
+from ..geometry.object import MeshObject, ObjectGroup
+from ..common.constants import GEOMETRIC_TOLERANCE
 
 
 
@@ -150,10 +146,7 @@ def collect_leaf_mesh_objects(
     Recursively collect all selectable MeshObjects with their cumulative parent transform matrix.
     Returns: list of (mesh_object, parent_transform_matrix, immediate_parent).
     """
-    try:
-        from ..geometry.transform import combine_transforms
-    except ImportError:
-        from core.geometry.transform import combine_transforms
+    from ..geometry.transform import combine_transforms
     results = []
 
     if node is None or not getattr(node, "visible", True):
@@ -636,12 +629,8 @@ def compute_section_cap_geometry(
         if cache_key in _CAP_GEOMETRY_CACHE:
             return _CAP_GEOMETRY_CACHE[cache_key]
 
-        try:
-            from ..io.exporter import CADExporter
-            from ..analysis.topology import resolve_planar_solid_polygons
-        except (ImportError, ValueError):
-            from core.io.exporter import CADExporter
-            from core.analysis.topology import resolve_planar_solid_polygons
+        from ..io.exporter import CADExporter
+        from ..analysis.topology import resolve_planar_solid_polygons
         import trimesh
 
         origin = n_vec * d_val

@@ -21,9 +21,9 @@ WORKSPACE_ROOT = Path(__file__).resolve().parent.parent
 if str(WORKSPACE_ROOT) not in sys.path:
     sys.path.insert(0, str(WORKSPACE_ROOT))
 
-from core.primitives import BoxModel
-from core.geometry import CADPart, MeshObject, ObjectGroup
-from core.rendering import (
+from cad.core.primitives import BoxModel
+from cad.core.geometry import CADPart, MeshObject, ObjectGroup
+from cad.core.rendering import (
     FlyingCamera,
     ViewportGrid,
     GridPlane,
@@ -33,16 +33,16 @@ from core.rendering import (
     GizmoMode,
     GizmoSpace,
 )
-from core.rendering.gl_preview import OpenGLOffscreenRenderer
-from core.rendering.preview import PreviewRenderer
-from core.rendering.image_renderer import (
+from cad.core.rendering.gl_preview import OpenGLOffscreenRenderer
+from cad.core.rendering.preview import PreviewRenderer
+from cad.core.rendering.image_renderer import (
     compute_camera_fit,
     parse_orientation,
     setup_camera_for_scene,
     render_scene_to_image,
     render_scene_to_file,
 )
-from core.scratchpad.scratchpad import DrawStroke, SceneScratchpad
+from cad.core.scratchpad.scratchpad import DrawStroke, SceneScratchpad
 
 
 # ==============================================================================
@@ -551,7 +551,7 @@ def test_setup_camera_for_scene_and_render_image():
 
 def test_preview_renderer_features():
     """Verify PreviewRenderer selection, bounding box, axes, grid, and camera controls."""
-    from core.rendering.preview import PreviewRenderer
+    from cad.core.rendering.preview import PreviewRenderer
 
     cam = FlyingCamera(eye=np.array([0.0, -100.0, 0.0]), target=np.array([0.0, 0.0, 0.0]))
     renderer = PreviewRenderer(camera=cam, width=800, height=600)
@@ -630,14 +630,14 @@ def test_preview_renderer_features():
 # ==============================================================================
 # Preview Renderer and OpenGL Fallback Coverage
 # ==============================================================================
-from core.rendering.preview import PreviewRenderer
-from core.rendering.camera import FlyingCamera
+from cad.core.rendering.preview import PreviewRenderer
+from cad.core.rendering.camera import FlyingCamera
 
 
 
 
 def test_preview_renderer_full_coverage():
-    with patch("core.rendering.preview.dpg") as mock_dpg:
+    with patch("cad.core.rendering.preview.dpg") as mock_dpg:
         mock_dpg.does_item_exist.return_value = True
         mock_dpg.get_item_rect_size.return_value = (400, 300)
         mock_dpg.get_item_pos.return_value = (0, 0)
@@ -695,7 +695,7 @@ def test_preview_renderer_full_coverage():
 
 def test_preview_renderer_clip_plane():
     """Verify dynamic cross-section clipping plane on PreviewRenderer."""
-    from core.rendering.preview import PreviewRenderer
+    from cad.core.rendering.preview import PreviewRenderer
     renderer = PreviewRenderer(width=100, height=100)
     assert renderer.clip_plane is None
     assert renderer.clip_plane_enabled is False
@@ -717,8 +717,8 @@ def test_preview_renderer_clip_plane():
 
 def test_slicing_per_part_and_mesh_plane():
     """Verify per-part assembly slicing and segment lines without cross-cavity jumps."""
-    from scenes.assembly_demo import AssemblyDemoScene
-    from core.io.exporter import CADExporter
+    from cad.scenes.assembly_demo import AssemblyDemoScene
+    from cad.core.io.exporter import CADExporter
     import trimesh
 
     scene = AssemblyDemoScene()
@@ -787,15 +787,15 @@ def test_gl_preview_clipping_planes():
     assert gl._should_clip_leaf(b1, selected_object=grp, model=None) is True
 
     # draw_section_cap with mocks
-    with patch("core.rendering.gl_preview.glDisable"), \
-         patch("core.rendering.gl_preview.glEnable"), \
-         patch("core.rendering.gl_preview.glColor4f"), \
-         patch("core.rendering.gl_preview.glEnableClientState"), \
-         patch("core.rendering.gl_preview.glDisableClientState"), \
-         patch("core.rendering.gl_preview.glVertexPointer"), \
-         patch("core.rendering.gl_preview.glPolygonMode"), \
-         patch("core.rendering.gl_preview.glDrawArrays"), \
-         patch("core.rendering.gl_preview.glLineWidth"):
+    with patch("cad.core.rendering.gl_preview.glDisable"), \
+         patch("cad.core.rendering.gl_preview.glEnable"), \
+         patch("cad.core.rendering.gl_preview.glColor4f"), \
+         patch("cad.core.rendering.gl_preview.glEnableClientState"), \
+         patch("cad.core.rendering.gl_preview.glDisableClientState"), \
+         patch("cad.core.rendering.gl_preview.glVertexPointer"), \
+         patch("cad.core.rendering.gl_preview.glPolygonMode"), \
+         patch("cad.core.rendering.gl_preview.glDrawArrays"), \
+         patch("cad.core.rendering.gl_preview.glLineWidth"):
         gl.draw_section_cap(b1, selected_object=None)
         gl.cap_enabled = False
         gl.draw_section_cap(b1, selected_object=None)
@@ -904,13 +904,13 @@ def test_gl_preview_render_batches_and_leaf_clipping():
     assert len(gl._leaf_batches) == 2
 
     # Mock render call with clipping
-    with patch("core.rendering.gl_preview.glEnable"), \
-         patch("core.rendering.gl_preview.glDisable"), \
-         patch("core.rendering.gl_preview.glClipPlane"), \
-         patch("core.rendering.gl_preview.glDrawArrays"), \
-         patch("core.rendering.gl_preview.glEnableClientState"), \
-         patch("core.rendering.gl_preview.glDisableClientState"), \
-         patch("core.rendering.gl_preview.glVertexPointer"):
+    with patch("cad.core.rendering.gl_preview.glEnable"), \
+         patch("cad.core.rendering.gl_preview.glDisable"), \
+         patch("cad.core.rendering.gl_preview.glClipPlane"), \
+         patch("cad.core.rendering.gl_preview.glDrawArrays"), \
+         patch("cad.core.rendering.gl_preview.glEnableClientState"), \
+         patch("cad.core.rendering.gl_preview.glDisableClientState"), \
+         patch("cad.core.rendering.gl_preview.glVertexPointer"):
         cam = FlyingCamera()
         if hasattr(gl, "_leaf_batches") and gl._leaf_batches:
             for leaf_obj, s_idx, count in gl._leaf_batches:
@@ -970,7 +970,7 @@ def test_preview_draw_contours_and_raycast_cycling():
         pr.render_mesh(b1, origin_x=0.0, origin_y=0.0)
 
     # 3. pick_at_screen cycling
-    with patch("core.rendering.preview.get_or_create_spatial_index") as mock_idx:
+    with patch("cad.core.rendering.preview.get_or_create_spatial_index") as mock_idx:
         mock_index_inst = MagicMock()
         mock_index_inst.pick_all.return_value = [
             (5.0, b1, np.eye(4), None),
@@ -1010,21 +1010,21 @@ def test_gl_preview_colors_and_bounding_box():
     gl_preview_inst.update_geometry(b_no_color, light_dir)
     gl_preview_inst.update_geometry(b_rgb, light_dir)
 
-    with patch("core.rendering.gl_preview.glBegin"), \
-         patch("core.rendering.gl_preview.glEnd"), \
-         patch("core.rendering.gl_preview.glVertex3f"), \
-         patch("core.rendering.gl_preview.glVertex3fv"), \
-         patch("core.rendering.gl_preview.glColor4f"), \
-         patch("core.rendering.gl_preview.glColor3f"), \
-         patch("core.rendering.gl_preview.glLineWidth"), \
-         patch("core.rendering.gl_preview.glDepthMask"), \
-         patch("core.rendering.gl_preview.glEnable"), \
-         patch("core.rendering.gl_preview.glDisable"), \
-         patch("core.rendering.gl_preview.glPolygonMode"), \
-         patch("core.rendering.gl_preview.glDrawArrays"), \
-         patch("core.rendering.gl_preview.glEnableClientState"), \
-         patch("core.rendering.gl_preview.glDisableClientState"), \
-         patch("core.rendering.gl_preview.glVertexPointer"):
+    with patch("cad.core.rendering.gl_preview.glBegin"), \
+         patch("cad.core.rendering.gl_preview.glEnd"), \
+         patch("cad.core.rendering.gl_preview.glVertex3f"), \
+         patch("cad.core.rendering.gl_preview.glVertex3fv"), \
+         patch("cad.core.rendering.gl_preview.glColor4f"), \
+         patch("cad.core.rendering.gl_preview.glColor3f"), \
+         patch("cad.core.rendering.gl_preview.glLineWidth"), \
+         patch("cad.core.rendering.gl_preview.glDepthMask"), \
+         patch("cad.core.rendering.gl_preview.glEnable"), \
+         patch("cad.core.rendering.gl_preview.glDisable"), \
+         patch("cad.core.rendering.gl_preview.glPolygonMode"), \
+         patch("cad.core.rendering.gl_preview.glDrawArrays"), \
+         patch("cad.core.rendering.gl_preview.glEnableClientState"), \
+         patch("cad.core.rendering.gl_preview.glDisableClientState"), \
+         patch("cad.core.rendering.gl_preview.glVertexPointer"):
         gl_preview_inst.draw_bounding_box(b_rgb)
         gl_preview_inst.draw_grid(size=100.0, step=10.0)
         gl_preview_inst.draw_axes(length=20.0)
@@ -1041,7 +1041,7 @@ def test_gl_preview_colors_and_bounding_box():
 
 def test_preview_gizmo_interaction_and_empty_selection():
     """Verify PreviewRenderer gizmo drag interactions and empty object selections."""
-    from core.rendering.gizmo import GizmoMode
+    from cad.core.rendering.gizmo import GizmoMode
     pr = PreviewRenderer.__new__(PreviewRenderer)
     pr.width = 400
     pr.height = 300
@@ -1211,7 +1211,7 @@ def test_gl_and_canvas_preview_edge_branches():
     assert gl_rend._should_clip_leaf(b1, b1, None) is True
     parent_mock = MagicMock()
     parent_mock.children = [b1]
-    with patch("core.spatial.raycast.collect_leaf_mesh_objects", side_effect=Exception("fail")):
+    with patch("cad.core.spatial.raycast.collect_leaf_mesh_objects", side_effect=Exception("fail")):
         assert gl_rend._should_clip_leaf(b1, parent_mock, None) is False
 
     # preview.py render_mesh with clip plane active and section contour lines

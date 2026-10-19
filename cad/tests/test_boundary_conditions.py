@@ -19,15 +19,15 @@ CAD_DIR = Path(__file__).resolve().parent.parent
 if str(CAD_DIR) not in sys.path:
     sys.path.insert(0, str(CAD_DIR))
 
-from core.geometry.object import MeshObject, ObjectGroup
-from core.geometry.part import CADPart
-from core.geometry.enums import OriginMode
-from core.primitives.primitives import BoxModel
-from core.modeling.sketch import Sketch2D
-from core.modeling.operations import ExtrusionModel, RevolveModel, SweepModel, LoftModel
-from core.modeling.features import Feature, CutFeature, AddFeature
-from core.rendering.gl_preview import OpenGLOffscreenRenderer
-from core.modeling.remesh import MeshSimplifier, HAS_PYVISTA
+from cad.core.geometry.object import MeshObject, ObjectGroup
+from cad.core.geometry.part import CADPart
+from cad.core.geometry.enums import OriginMode
+from cad.core.primitives.primitives import BoxModel
+from cad.core.modeling.sketch import Sketch2D
+from cad.core.modeling.operations import ExtrusionModel, RevolveModel, SweepModel, LoftModel
+from cad.core.modeling.features import Feature, CutFeature, AddFeature
+from cad.core.rendering.gl_preview import OpenGLOffscreenRenderer
+from cad.core.modeling.remesh import MeshSimplifier, HAS_PYVISTA
 from shapely.geometry import Polygon
 
 
@@ -281,11 +281,11 @@ def test_gl_preview_edge_cases():
     gl.fbo = 1
     gl.color_tex = 2
     gl.depth_rbo = 3
-    with patch("core.rendering.gl_preview.glfw.make_context_current", side_effect=RuntimeError("GLFW err")):
-        with patch("core.rendering.gl_preview.glDeleteFramebuffers") as mock_fbo, \
-             patch("core.rendering.gl_preview.glDeleteTextures") as mock_tex, \
-             patch("core.rendering.gl_preview.glDeleteRenderbuffers") as mock_rbo, \
-             patch("core.rendering.gl_preview.glDeleteBuffers") as mock_vbo:
+    with patch("cad.core.rendering.gl_preview.glfw.make_context_current", side_effect=RuntimeError("GLFW err")):
+        with patch("cad.core.rendering.gl_preview.glDeleteFramebuffers") as mock_fbo, \
+             patch("cad.core.rendering.gl_preview.glDeleteTextures") as mock_tex, \
+             patch("cad.core.rendering.gl_preview.glDeleteRenderbuffers") as mock_rbo, \
+             patch("cad.core.rendering.gl_preview.glDeleteBuffers") as mock_vbo:
             gl.cleanup()
             assert not mock_fbo.called
             assert not mock_tex.called
@@ -299,7 +299,7 @@ def test_gl_preview_edge_cases():
 # ==============================================================================
 
 def test_remesh_remaining_edge_cases():
-    import core.modeling.remesh as remesh_mod
+    import cad.core.modeling.remesh as remesh_mod
 
     # 1. _VTKProgressMonitor
     if hasattr(remesh_mod, "_VTKProgressMonitor"):
@@ -374,7 +374,7 @@ def test_remesh_remaining_edge_cases():
 # ==============================================================================
 
 def test_primitives_remaining_edge_cases():
-    from core.primitives.primitives import ConeModel, WedgeModel, RegularPrismModel
+    from cad.core.primitives.primitives import ConeModel, WedgeModel, RegularPrismModel
 
     # 1. BoxModel subdivide with 3-tuple resolution and 0 resolution
     b = BoxModel(length=10, width=10, height=10, subdivide=True, mesh_resolution=(2, 3, 4))
@@ -403,8 +403,8 @@ def test_primitives_remaining_edge_cases():
 # ==============================================================================
 
 def test_grid_and_camera_remaining_edge_cases():
-    from core.rendering.grid import ViewportGrid
-    from core.rendering.camera import FlyingCamera
+    from cad.core.rendering.grid import ViewportGrid
+    from cad.core.rendering.camera import FlyingCamera
 
     # 1. Grid with invalid plane
     grid = ViewportGrid()
@@ -437,10 +437,10 @@ def test_grid_and_camera_remaining_edge_cases():
 
 def test_measure_and_exporter_remaining_edge_cases(tmp_path):
     import io
-    from core.rendering.measure import Measurement, MeasurementTool
-    from core.rendering.camera import FlyingCamera
-    from core.io.exporter import CADExporter
-    from core.geometry.object import MeshObject
+    from cad.core.rendering.measure import Measurement, MeasurementTool
+    from cad.core.rendering.camera import FlyingCamera
+    from cad.core.io.exporter import CADExporter
+    from cad.core.geometry.object import MeshObject
 
     # 1. Measurement point2 and full_label
     p1 = np.array([0, 0, 0], dtype=np.float32)
@@ -495,8 +495,8 @@ def test_measure_and_exporter_remaining_edge_cases(tmp_path):
 # ==============================================================================
 
 def test_engineering_and_modifiers_remaining_edge_cases():
-    from core.modeling.engineering import _align_vector_transform, create_hole_tool, create_shell
-    from core.modeling.modifiers import circular_pattern, align_objects
+    from cad.core.modeling.engineering import _align_vector_transform, create_hole_tool, create_shell
+    from cad.core.modeling.modifiers import circular_pattern, align_objects
 
     # 1. _align_vector_transform with zero source or target vector
     T1 = _align_vector_transform([0, 0, 0], [1, 0, 0], [0, 0, 0])
@@ -529,7 +529,7 @@ def test_engineering_and_modifiers_remaining_edge_cases():
 # ==============================================================================
 
 def test_assembly_remaining_edge_cases():
-    from core.modeling.assembly import Assembly, ParallelMate
+    from cad.core.modeling.assembly import Assembly, ParallelMate
 
     # 1. ParallelMate non-collinear angle (dot between -1 and 1)
     b1 = BoxModel(length=10, width=10, height=10)
@@ -575,8 +575,8 @@ def test_assembly_remaining_edge_cases():
 # ==============================================================================
 
 def test_polyline_and_text_remaining_edge_cases():
-    from core.primitives.polyline import PolylineModel
-    from core.primitives.text import TextModel, get_system_fonts_map, resolve_font_path
+    from cad.core.primitives.polyline import PolylineModel
+    from cad.core.primitives.text import TextModel, get_system_fonts_map, resolve_font_path
 
     # 1. PolylineModel 1D points and 2D Nx2 points setter
     poly_1d = PolylineModel(points=np.array([0, 0, 0, 10, 0, 0], dtype=np.float32))
@@ -629,7 +629,7 @@ def test_polyline_and_text_remaining_edge_cases():
 
     # 8. TextModel construct_mesh with simplifier failure
     txt_s = TextModel("A", font_size=10)
-    with patch("core.modeling.remesh.MeshSimplifier.simplify", side_effect=RuntimeError("Simp error")):
+    with patch("cad.core.modeling.remesh.MeshSimplifier.simplify", side_effect=RuntimeError("Simp error")):
         txt_s.construct_mesh(simplify=True)
     assert len(txt_s.vertices) > 0
 
@@ -639,8 +639,8 @@ def test_polyline_and_text_remaining_edge_cases():
 # ==============================================================================
 
 def test_printability_and_scratchpad_remaining_edge_cases():
-    from core.analysis.printability import PrinterBedSpec, PRINTER_PRESETS, analyze_printability, find_optimal_print_orientation
-    from core.scratchpad.scratchpad import SceneScratchpad, DrawStroke
+    from cad.core.analysis.printability import PrinterBedSpec, PRINTER_PRESETS, analyze_printability, find_optimal_print_orientation
+    from cad.core.scratchpad.scratchpad import SceneScratchpad, DrawStroke
     import trimesh
 
     # 1. PrinterBedSpec invalid from_name_or_dimensions falls back to first preset
@@ -659,7 +659,7 @@ def test_printability_and_scratchpad_remaining_edge_cases():
 
     # 3. find_optimal_print_orientation exception in candidate rotations
     b = BoxModel(length=10, width=10, height=10)
-    with patch("core.analysis.printability.Rotation.from_rotvec", side_effect=RuntimeError("Rot error")):
+    with patch("cad.core.analysis.printability.Rotation.from_rotvec", side_effect=RuntimeError("Rot error")):
         _, opt_part, _ = find_optimal_print_orientation(b)
         assert opt_part is not None
 
@@ -691,7 +691,7 @@ def test_printability_and_scratchpad_remaining_edge_cases():
     pad.on_mouse_up()  # No-op
 
     # render when dpg item does not exist
-    with patch("core.scratchpad.scratchpad.dpg.does_item_exist", return_value=False):
+    with patch("cad.core.scratchpad.scratchpad.dpg.does_item_exist", return_value=False):
         pad.render(camera=MagicMock(), view_width=800, view_height=600, drawlist_tag="non_existent")
 
 
@@ -700,10 +700,10 @@ def test_printability_and_scratchpad_remaining_edge_cases():
 # ==============================================================================
 
 def test_sdf_and_raycast_remaining_edge_cases():
-    from core.spatial.raycast import collect_leaf_mesh_objects, raycast_camera_plane
-    from core.sdf.sdf import SDFGroup, merge_to_sdf_group
-    from core.primitives.primitives import SphereModel
-    from core.rendering.camera import FlyingCamera
+    from cad.core.spatial.raycast import collect_leaf_mesh_objects, raycast_camera_plane
+    from cad.core.sdf.sdf import SDFGroup, merge_to_sdf_group
+    from cad.core.primitives.primitives import SphereModel
+    from cad.core.rendering.camera import FlyingCamera
 
     # 1. raycast collect_leaf_mesh_objects with construct_mesh failure & child without get_child_transform
     class BadConstructNode(MeshObject):
@@ -772,8 +772,8 @@ def test_sdf_and_raycast_remaining_edge_cases():
 # ==============================================================================
 
 def test_gl_preview_full_edge_cases():
-    import core.rendering.gl_preview as gl_mod
-    from core.rendering.camera import FlyingCamera
+    import cad.core.rendering.gl_preview as gl_mod
+    from cad.core.rendering.camera import FlyingCamera
 
     # 1. HAS_OPENGL=False
     with patch.object(gl_mod, "HAS_OPENGL", False):
@@ -781,14 +781,14 @@ def test_gl_preview_full_edge_cases():
             gl_mod.OpenGLOffscreenRenderer()
 
     # 2. _init_gl failures
-    with patch("core.rendering.gl_preview.glfw.init", return_value=False):
+    with patch("cad.core.rendering.gl_preview.glfw.init", return_value=False):
         with pytest.raises(RuntimeError, match="Failed to initialize GLFW"):
             r = gl_mod.OpenGLOffscreenRenderer.__new__(gl_mod.OpenGLOffscreenRenderer)
             r._init_gl()
 
-    with patch("core.rendering.gl_preview.glfw.init", return_value=True):
-        with patch("core.rendering.gl_preview.glfw.window_hint"):
-            with patch("core.rendering.gl_preview.glfw.create_window", return_value=None):
+    with patch("cad.core.rendering.gl_preview.glfw.init", return_value=True):
+        with patch("cad.core.rendering.gl_preview.glfw.window_hint"):
+            with patch("cad.core.rendering.gl_preview.glfw.create_window", return_value=None):
                 with pytest.raises(RuntimeError, match="Failed to create offscreen GLFW"):
                     r = gl_mod.OpenGLOffscreenRenderer.__new__(gl_mod.OpenGLOffscreenRenderer)
                     r._init_gl()
@@ -802,7 +802,7 @@ def test_gl_preview_full_edge_cases():
 
     gl.window = MagicMock()
     gl.fbo = 1
-    with patch("core.rendering.gl_preview.glfw.make_context_current", side_effect=RuntimeError("Resize boom")):
+    with patch("cad.core.rendering.gl_preview.glfw.make_context_current", side_effect=RuntimeError("Resize boom")):
         gl.resize(300, 300)
 
     # 4. render when window is None
@@ -813,8 +813,8 @@ def test_gl_preview_full_edge_cases():
     # 5. render with exception
     gl.window = MagicMock()
     gl.fbo = 1
-    with patch("core.rendering.gl_preview.glfw.make_context_current", side_effect=RuntimeError("Render boom")):
-        with patch("core.rendering.gl_preview.glBindFramebuffer"):
+    with patch("cad.core.rendering.gl_preview.glfw.make_context_current", side_effect=RuntimeError("Render boom")):
+        with patch("cad.core.rendering.gl_preview.glBindFramebuffer"):
             assert gl.render(camera=cam, model=None) is None
 
     # 6. cleanup with valid GL handles
@@ -822,11 +822,11 @@ def test_gl_preview_full_edge_cases():
     gl.fbo = 10
     gl.color_tex = 20
     gl.depth_rbo = 30
-    with patch("core.rendering.gl_preview.glfw.make_context_current"):
-        with patch("core.rendering.gl_preview.glDeleteFramebuffers"):
-            with patch("core.rendering.gl_preview.glDeleteTextures"):
-                with patch("core.rendering.gl_preview.glDeleteRenderbuffers"):
-                    with patch("core.rendering.gl_preview.glfw.destroy_window"):
+    with patch("cad.core.rendering.gl_preview.glfw.make_context_current"):
+        with patch("cad.core.rendering.gl_preview.glDeleteFramebuffers"):
+            with patch("cad.core.rendering.gl_preview.glDeleteTextures"):
+                with patch("cad.core.rendering.gl_preview.glDeleteRenderbuffers"):
+                    with patch("cad.core.rendering.gl_preview.glfw.destroy_window"):
                         gl.cleanup()
     assert gl.window is None
     assert gl.fbo is None
@@ -837,8 +837,8 @@ def test_gl_preview_full_edge_cases():
 # ==============================================================================
 
 def test_stl_helper_and_progress_remaining_edge_cases(tmp_path):
-    from core.geometry.stl_helper import STLHelper
-    from core.common.progress import ProgressManager
+    from cad.core.geometry.stl_helper import STLHelper
+    from cad.core.common.progress import ProgressManager
 
     # 1. STLHelper binary export with os.fsync OSError
     box = BoxModel(length=10, width=10, height=10)
@@ -848,7 +848,7 @@ def test_stl_helper_and_progress_remaining_edge_cases(tmp_path):
     assert stl_file.exists()
 
     # 2. ProgressManager with rich progress start error
-    with patch("core.common.progress.Progress.start", side_effect=RuntimeError("Rich start err")):
+    with patch("cad.core.common.progress.Progress.start", side_effect=RuntimeError("Rich start err")):
         pm = ProgressManager(enabled=True, use_rich=True)
         assert pm.use_rich is False
 
@@ -871,9 +871,9 @@ def test_stl_helper_and_progress_remaining_edge_cases(tmp_path):
 def test_gl_preview_vbo_and_context_restoration_edge_cases():
     import sys
     import OpenGL
-    import core.rendering.gl_preview as gl_mod
-    from core.primitives.primitives import BoxModel
-    from core.rendering.camera import FlyingCamera
+    import cad.core.rendering.gl_preview as gl_mod
+    from cad.core.primitives.primitives import BoxModel
+    from cad.core.rendering.camera import FlyingCamera
 
     # 1. _get_current_native_context
     mock_glx = MagicMock()
@@ -910,7 +910,7 @@ def test_gl_preview_vbo_and_context_restoration_edge_cases():
             assert gl_mod._get_current_native_context() is None
 
     # 2. _restore_native_context
-    with patch("core.rendering.gl_preview.glfw.make_context_current") as mock_glfw_current:
+    with patch("cad.core.rendering.gl_preview.glfw.make_context_current") as mock_glfw_current:
         # GLX
         with patch.dict(sys.modules, {"OpenGL.GLX": mock_glx}), patch.object(OpenGL, "GLX", mock_glx, create=True):
             mock_glx.glXGetCurrentContext.side_effect = None
@@ -954,13 +954,13 @@ def test_gl_preview_vbo_and_context_restoration_edge_cases():
     gl._vbo_pure_wire_colors = 13
     gl._vbos_dirty = False
 
-    with patch("core.rendering.gl_preview.glDeleteBuffers") as mock_del:
+    with patch("cad.core.rendering.gl_preview.glDeleteBuffers") as mock_del:
         gl._delete_vbos()
         assert mock_del.call_count == 4
         assert gl._vbo_verts is None
 
     gl._vbo_verts = 10
-    with patch("core.rendering.gl_preview.glDeleteBuffers", side_effect=Exception("Del err")):
+    with patch("cad.core.rendering.gl_preview.glDeleteBuffers", side_effect=Exception("Del err")):
         gl._delete_vbos()
         assert gl._vbo_verts is None
 
@@ -971,20 +971,20 @@ def test_gl_preview_vbo_and_context_restoration_edge_cases():
     # 4. update_geometry with VBO creation and upload
     box = BoxModel(length=10, width=10, height=10)
     gl._vbo_supported = True
-    with patch("core.rendering.gl_preview.glGenBuffers", side_effect=[1, 2, 3, 4]):
-        with patch("core.rendering.gl_preview.glBindBuffer"):
-            with patch("core.rendering.gl_preview.glBufferData"):
-                with patch("core.rendering.gl_preview.glDeleteBuffers"):
+    with patch("cad.core.rendering.gl_preview.glGenBuffers", side_effect=[1, 2, 3, 4]):
+        with patch("cad.core.rendering.gl_preview.glBindBuffer"):
+            with patch("cad.core.rendering.gl_preview.glBufferData"):
+                with patch("cad.core.rendering.gl_preview.glDeleteBuffers"):
                     gl.update_geometry(box, np.array([0, 0, 1], dtype=np.float32))
                     assert gl._vbo_verts == 1
                     assert gl._vbo_fill_colors == 2
 
     # VBO upload exception fallback (mock glDeleteBuffers to prevent macOS segfault when context is absent)
     gl._vbo_verts = None
-    with patch("core.rendering.gl_preview.glGenBuffers", return_value=1):
-        with patch("core.rendering.gl_preview.glBindBuffer"):
-            with patch("core.rendering.gl_preview.glBufferData", side_effect=Exception("Buffer err")):
-                with patch("core.rendering.gl_preview.glDeleteBuffers") as mock_del_fallback:
+    with patch("cad.core.rendering.gl_preview.glGenBuffers", return_value=1):
+        with patch("cad.core.rendering.gl_preview.glBindBuffer"):
+            with patch("cad.core.rendering.gl_preview.glBufferData", side_effect=Exception("Buffer err")):
+                with patch("cad.core.rendering.gl_preview.glDeleteBuffers") as mock_del_fallback:
                     gl.update_geometry(box, np.array([0, 0, 1], dtype=np.float32))
                     assert gl._vbo_supported is False
                     assert mock_del_fallback.called
@@ -993,37 +993,37 @@ def test_gl_preview_vbo_and_context_restoration_edge_cases():
     cam = FlyingCamera()
     render_patches = {
         "glfw.make_context_current": MagicMock(),
-        "core.rendering.gl_preview.glBindFramebuffer": MagicMock(),
-        "core.rendering.gl_preview.glViewport": MagicMock(),
-        "core.rendering.gl_preview.glClearColor": MagicMock(),
-        "core.rendering.gl_preview.glClear": MagicMock(),
-        "core.rendering.gl_preview.glMatrixMode": MagicMock(),
-        "core.rendering.gl_preview.glLoadIdentity": MagicMock(),
-        "core.rendering.gl_preview.gluPerspective": MagicMock(),
-        "core.rendering.gl_preview.gluLookAt": MagicMock(),
-        "core.rendering.gl_preview.glEnable": MagicMock(),
-        "core.rendering.gl_preview.glDisable": MagicMock(),
-        "core.rendering.gl_preview.glCullFace": MagicMock(),
-        "core.rendering.gl_preview.glFrontFace": MagicMock(),
-        "core.rendering.gl_preview.glEnableClientState": MagicMock(),
-        "core.rendering.gl_preview.glDisableClientState": MagicMock(),
-        "core.rendering.gl_preview.glBindBuffer": MagicMock(),
-        "core.rendering.gl_preview.glVertexPointer": MagicMock(),
-        "core.rendering.gl_preview.glColorPointer": MagicMock(),
-        "core.rendering.gl_preview.glPolygonOffset": MagicMock(),
-        "core.rendering.gl_preview.glPolygonMode": MagicMock(),
-        "core.rendering.gl_preview.glLineWidth": MagicMock(),
-        "core.rendering.gl_preview.glDrawArrays": MagicMock(),
-        "core.rendering.gl_preview.glReadPixels": MagicMock(),
-        "core.rendering.gl_preview.glDeleteBuffers": MagicMock(),
-        "core.rendering.gl_preview.glGenBuffers": MagicMock(side_effect=[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]),
-        "core.rendering.gl_preview.glBufferData": MagicMock(),
-        "core.rendering.gl_preview.glDepthMask": MagicMock(),
-        "core.rendering.gl_preview.glBegin": MagicMock(),
-        "core.rendering.gl_preview.glEnd": MagicMock(),
-        "core.rendering.gl_preview.glColor4f": MagicMock(),
-        "core.rendering.gl_preview.glVertex3f": MagicMock(),
-        "core.rendering.gl_preview.glVertex3fv": MagicMock(),
+        "cad.core.rendering.gl_preview.glBindFramebuffer": MagicMock(),
+        "cad.core.rendering.gl_preview.glViewport": MagicMock(),
+        "cad.core.rendering.gl_preview.glClearColor": MagicMock(),
+        "cad.core.rendering.gl_preview.glClear": MagicMock(),
+        "cad.core.rendering.gl_preview.glMatrixMode": MagicMock(),
+        "cad.core.rendering.gl_preview.glLoadIdentity": MagicMock(),
+        "cad.core.rendering.gl_preview.gluPerspective": MagicMock(),
+        "cad.core.rendering.gl_preview.gluLookAt": MagicMock(),
+        "cad.core.rendering.gl_preview.glEnable": MagicMock(),
+        "cad.core.rendering.gl_preview.glDisable": MagicMock(),
+        "cad.core.rendering.gl_preview.glCullFace": MagicMock(),
+        "cad.core.rendering.gl_preview.glFrontFace": MagicMock(),
+        "cad.core.rendering.gl_preview.glEnableClientState": MagicMock(),
+        "cad.core.rendering.gl_preview.glDisableClientState": MagicMock(),
+        "cad.core.rendering.gl_preview.glBindBuffer": MagicMock(),
+        "cad.core.rendering.gl_preview.glVertexPointer": MagicMock(),
+        "cad.core.rendering.gl_preview.glColorPointer": MagicMock(),
+        "cad.core.rendering.gl_preview.glPolygonOffset": MagicMock(),
+        "cad.core.rendering.gl_preview.glPolygonMode": MagicMock(),
+        "cad.core.rendering.gl_preview.glLineWidth": MagicMock(),
+        "cad.core.rendering.gl_preview.glDrawArrays": MagicMock(),
+        "cad.core.rendering.gl_preview.glReadPixels": MagicMock(),
+        "cad.core.rendering.gl_preview.glDeleteBuffers": MagicMock(),
+        "cad.core.rendering.gl_preview.glGenBuffers": MagicMock(side_effect=[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]),
+        "cad.core.rendering.gl_preview.glBufferData": MagicMock(),
+        "cad.core.rendering.gl_preview.glDepthMask": MagicMock(),
+        "cad.core.rendering.gl_preview.glBegin": MagicMock(),
+        "cad.core.rendering.gl_preview.glEnd": MagicMock(),
+        "cad.core.rendering.gl_preview.glColor4f": MagicMock(),
+        "cad.core.rendering.gl_preview.glVertex3f": MagicMock(),
+        "cad.core.rendering.gl_preview.glVertex3fv": MagicMock(),
     }
 
     render_cms = [patch(target, mock_obj) for target, mock_obj in render_patches.items()]
@@ -1069,37 +1069,37 @@ def test_gl_preview_vbo_and_context_restoration_edge_cases():
 
     # 6. resize() context restoration branches
     gl.width, gl.height = 100, 100
-    with patch("core.rendering.gl_preview._get_current_native_context", return_value=("GLX", 1, 2, 3)):
-        with patch("core.rendering.gl_preview._restore_native_context") as mock_restore:
-            with patch("core.rendering.gl_preview.glfw.make_context_current"):
-                with patch("core.rendering.gl_preview.glBindFramebuffer"):
-                    with patch("core.rendering.gl_preview.glBindTexture"):
-                        with patch("core.rendering.gl_preview.glTexImage2D"):
-                            with patch("core.rendering.gl_preview.glBindRenderbuffer"):
-                                with patch("core.rendering.gl_preview.glRenderbufferStorage"):
+    with patch("cad.core.rendering.gl_preview._get_current_native_context", return_value=("GLX", 1, 2, 3)):
+        with patch("cad.core.rendering.gl_preview._restore_native_context") as mock_restore:
+            with patch("cad.core.rendering.gl_preview.glfw.make_context_current"):
+                with patch("cad.core.rendering.gl_preview.glBindFramebuffer"):
+                    with patch("cad.core.rendering.gl_preview.glBindTexture"):
+                        with patch("cad.core.rendering.gl_preview.glTexImage2D"):
+                            with patch("cad.core.rendering.gl_preview.glBindRenderbuffer"):
+                                with patch("cad.core.rendering.gl_preview.glRenderbufferStorage"):
                                     gl.resize(150, 150)
                                     assert mock_restore.called
 
     # 7. _init_gl() FBO status error and native context restoration
-    with patch("core.rendering.gl_preview.glfw.init", return_value=True):
-        with patch("core.rendering.gl_preview.glfw.window_hint"):
-            with patch("core.rendering.gl_preview.glfw.create_window", return_value=MagicMock()):
-                with patch("core.rendering.gl_preview.glfw.make_context_current"):
-                    with patch("core.rendering.gl_preview.glEnable"):
-                        with patch("core.rendering.gl_preview.glDepthFunc"):
-                            with patch("core.rendering.gl_preview.glBlendFunc"):
-                                with patch("core.rendering.gl_preview.glGenFramebuffers", return_value=1):
-                                    with patch("core.rendering.gl_preview.glBindFramebuffer"):
-                                        with patch("core.rendering.gl_preview.glGenTextures", return_value=2):
-                                            with patch("core.rendering.gl_preview.glBindTexture"):
-                                                with patch("core.rendering.gl_preview.glTexParameteri"):
-                                                    with patch("core.rendering.gl_preview.glTexImage2D"):
-                                                        with patch("core.rendering.gl_preview.glFramebufferTexture2D"):
-                                                            with patch("core.rendering.gl_preview.glGenRenderbuffers", return_value=3):
-                                                                with patch("core.rendering.gl_preview.glBindRenderbuffer"):
-                                                                    with patch("core.rendering.gl_preview.glRenderbufferStorage"):
-                                                                        with patch("core.rendering.gl_preview.glFramebufferRenderbuffer"):
-                                                                            with patch("core.rendering.gl_preview.glCheckFramebufferStatus", return_value=0):
+    with patch("cad.core.rendering.gl_preview.glfw.init", return_value=True):
+        with patch("cad.core.rendering.gl_preview.glfw.window_hint"):
+            with patch("cad.core.rendering.gl_preview.glfw.create_window", return_value=MagicMock()):
+                with patch("cad.core.rendering.gl_preview.glfw.make_context_current"):
+                    with patch("cad.core.rendering.gl_preview.glEnable"):
+                        with patch("cad.core.rendering.gl_preview.glDepthFunc"):
+                            with patch("cad.core.rendering.gl_preview.glBlendFunc"):
+                                with patch("cad.core.rendering.gl_preview.glGenFramebuffers", return_value=1):
+                                    with patch("cad.core.rendering.gl_preview.glBindFramebuffer"):
+                                        with patch("cad.core.rendering.gl_preview.glGenTextures", return_value=2):
+                                            with patch("cad.core.rendering.gl_preview.glBindTexture"):
+                                                with patch("cad.core.rendering.gl_preview.glTexParameteri"):
+                                                    with patch("cad.core.rendering.gl_preview.glTexImage2D"):
+                                                        with patch("cad.core.rendering.gl_preview.glFramebufferTexture2D"):
+                                                            with patch("cad.core.rendering.gl_preview.glGenRenderbuffers", return_value=3):
+                                                                with patch("cad.core.rendering.gl_preview.glBindRenderbuffer"):
+                                                                    with patch("cad.core.rendering.gl_preview.glRenderbufferStorage"):
+                                                                        with patch("cad.core.rendering.gl_preview.glFramebufferRenderbuffer"):
+                                                                            with patch("cad.core.rendering.gl_preview.glCheckFramebufferStatus", return_value=0):
                                                                                 r = gl_mod.OpenGLOffscreenRenderer.__new__(gl_mod.OpenGLOffscreenRenderer)
                                                                                 r.width, r.height = 100, 100
                                                                                 with pytest.raises(RuntimeError, match="FBO initialization failed"):

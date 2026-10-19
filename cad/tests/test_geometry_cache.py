@@ -14,10 +14,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from core.geometry.object import MeshObject
-from core.primitives.primitives import BoxModel, SphereModel
-from scene.cache import GeometryCache, memoize_geometry
-from scene.base import BaseScene
+from cad.core.geometry.object import MeshObject
+from cad.core.primitives.primitives import BoxModel, SphereModel
+from cad.scene.cache import GeometryCache, memoize_geometry
+from cad.scene.base import BaseScene
 
 
 def test_geometry_cache_basic_and_npz_persistence():

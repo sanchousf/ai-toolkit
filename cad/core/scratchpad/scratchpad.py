@@ -20,10 +20,7 @@ try:
 except ImportError:
     dpg = None
 
-try:
-    from ..spatial.raycast import raycast_scene_geometry, raycast_camera_plane
-except ImportError:
-    from core.spatial.raycast import raycast_scene_geometry, raycast_camera_plane
+from ..spatial.raycast import raycast_scene_geometry, raycast_camera_plane
 
 
 DEFAULT_STROKE_PALETTE: Dict[str, Tuple[int, int, int, int]] = {
@@ -151,10 +148,7 @@ class DrawStroke:
         """
         Convert this 3D stroke into a parametric PolylineModel.
         """
-        try:
-            from ..primitives.polyline import PolylineModel
-        except ImportError:
-            from core.primitives.polyline import PolylineModel
+        from ..primitives.polyline import PolylineModel
 
         stroke_name = name or f"Polyline_Stroke_{self.stroke_id}"
         th = float(thickness if thickness is not None else self.thickness)
@@ -180,14 +174,9 @@ class DrawStroke:
         if len(self.points_3d) < 2:
             raise ValueError(f"Stroke {self.stroke_id} has fewer than 2 points, cannot sweep solid.")
 
-        try:
-            from ..modeling.sketch import Sketch2D
-            from ..modeling.operations import SweepModel
-            from ..geometry.part import CADPart
-        except ImportError:
-            from core.modeling.sketch import Sketch2D
-            from core.modeling.operations import SweepModel
-            from core.geometry.part import CADPart
+        from ..modeling.sketch import Sketch2D
+        from ..modeling.operations import SweepModel
+        from ..geometry.part import CADPart
 
         stroke_name = name or f"SweptSolid_Stroke_{self.stroke_id}"
         profile = Sketch2D.circle(radius=float(radius), segments=int(segments))

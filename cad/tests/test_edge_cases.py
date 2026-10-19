@@ -21,33 +21,33 @@ CAD_DIR = Path(__file__).resolve().parent.parent
 if str(CAD_DIR) not in sys.path:
     sys.path.insert(0, str(CAD_DIR))
 
-from core.geometry.enums import (
+from cad.core.geometry.enums import (
     DecimateMethod,
     OriginMode,
     SimplifierBackend,
 )
-from core.rendering.gizmo import GizmoMode
-from core.rendering.grid import GridPlane
-from core.geometry.object import MeshObject, ObjectGroup
-from core.geometry.part import CADPart
-from core.geometry.transform import combine_transforms
-from core.io.exporter import CADExporter
-from core.modeling.operations import ExtrusionModel, LoftModel, RevolveModel, SweepModel
-from core.modeling.remesh import MeshSimplifier
-from core.modeling.remesh_custom import (
+from cad.core.rendering.gizmo import GizmoMode
+from cad.core.rendering.grid import GridPlane
+from cad.core.geometry.object import MeshObject, ObjectGroup
+from cad.core.geometry.part import CADPart
+from cad.core.geometry.transform import combine_transforms
+from cad.core.io.exporter import CADExporter
+from cad.core.modeling.operations import ExtrusionModel, LoftModel, RevolveModel, SweepModel
+from cad.core.modeling.remesh import MeshSimplifier
+from cad.core.modeling.remesh_custom import (
     CustomMeshSimplifier,
     PlanarPolygon,
     point_in_polygon_2d,
 )
-from core.modeling.sketch import Sketch2D
-from core.primitives.primitives import BoxModel
-from core.primitives.text import (
+from cad.core.modeling.sketch import Sketch2D
+from cad.core.primitives.primitives import BoxModel
+from cad.core.primitives.text import (
     TextModel,
     get_available_fonts,
     get_system_fonts_map,
     resolve_font_path,
 )
-from core.rendering.preview import (
+from cad.core.rendering.preview import (
     PreviewRenderer,
     find_object_parent_transform,
 )
@@ -364,7 +364,7 @@ class TestTextExhaustive:
 
         # Force filesystem traversal branch by clearing matplotlib fonts
         with patch("matplotlib.font_manager.fontManager.ttflist", []):
-            with patch("core.primitives.text._FONT_CACHE", None):
+            with patch("cad.core.primitives.text._FONT_CACHE", None):
                 fonts = get_system_fonts_map()
                 assert isinstance(fonts, dict)
 

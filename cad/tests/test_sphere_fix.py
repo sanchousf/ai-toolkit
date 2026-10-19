@@ -16,8 +16,8 @@ if str(SCRIPTS_ROOT) not in sys.path:
 
 import dearpygui.dearpygui as dpg
 from view import SceneViewerApp
-from scenes.test import TestScene
-from core.primitives import SphereModel, CapsuleModel
+from cad.scenes.test import TestScene
+from cad.core.primitives import SphereModel, CapsuleModel
 
 
 def test_sphere_seamless_poles():

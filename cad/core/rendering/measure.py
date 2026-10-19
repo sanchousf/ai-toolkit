@@ -12,14 +12,9 @@ import numpy as np
 import dearpygui.dearpygui as dpg
 
 from .camera import FlyingCamera
-try:
-    from ..geometry.object import MeshObject
-    from ..spatial.raycast import raycast_scene_geometry
-    from ..common.constants import GEOMETRIC_TOLERANCE
-except ImportError:
-    from core.geometry.object import MeshObject
-    from core.spatial.raycast import raycast_scene_geometry
-    from core.common.constants import GEOMETRIC_TOLERANCE
+from ..geometry.object import MeshObject
+from ..spatial.raycast import raycast_scene_geometry
+from ..common.constants import GEOMETRIC_TOLERANCE
 
 
 @dataclass

@@ -20,6 +20,9 @@ import numpy as np
 WORKSPACE_ROOT = Path(__file__).resolve().parent
 if str(WORKSPACE_ROOT) not in sys.path:
     sys.path.insert(0, str(WORKSPACE_ROOT))
+parent_root = WORKSPACE_ROOT.parent
+if str(parent_root) not in sys.path:
+    sys.path.insert(0, str(parent_root))
 
 # On Windows, attach to interactive Default desktop before DPG initializes any window hooks
 if sys.platform == "win32":
@@ -68,90 +71,47 @@ if not getattr(_internal_dpg, "_context_guard_installed", False):
     dpg.destroy_context = _safe_destroy_context
     dpg.does_item_exist = _safe_does_item_exist
     _internal_dpg._context_guard_installed = True
-try:
-    from .scene import (
-        BaseScene,
-        EmptyScene,
-        ErrorScene,
-        ModelWrapperScene,
-        SceneEntry,
-        discover_scenes,
-        resolve_scene,
-        load_scene_from_file,
-        load_scene_from_code,
-    )
-    from .core.geometry import MeshObject, ObjectGroup, STLHelper
-    from .core.geometry.enums import CavityAlgorithm, CSGOperation, OriginMode
-    from .core.geometry.vector import Axis
-    from .core.sdf import (
-        SDFGroup,
-        SDFOperation,
-        CompositeOp,
-        UnionOp,
-        IntersectionOp,
-        DifferenceOp,
-        SolidifyOp,
-        CavitiesOp,
-        PlugOp,
-        SmoothUnionOp,
-        SmoothIntersectionOp,
-        SmoothDifferenceOp,
-        BlendOp,
-    )
-    from .core.rendering import PreviewRenderer, GizmoMode, GizmoSpace, GridPlane, HAS_OPENGL
-    from .core.primitives import get_system_fonts_map, resolve_font_path, get_available_fonts
-    from .core.bridge import CollabBridge
-    from .core.io import CADExporter, CADLoader
-    from .core.modeling import fill_cavity
-    from .core.analysis import analyze_printability, find_optimal_print_orientation, PrinterBedSpec, PRINTER_PRESETS
-    from .core.common import (
-        is_blender_installed,
-        is_remesh_installed,
-        get_available_formats,
-        get_installed_capabilities,
-    )
-except (ImportError, ValueError):
-    from scene import (
-        BaseScene,
-        EmptyScene,
-        ErrorScene,
-        ModelWrapperScene,
-        SceneEntry,
-        discover_scenes,
-        resolve_scene,
-        load_scene_from_file,
-        load_scene_from_code,
-    )
-    from core.geometry import MeshObject, ObjectGroup, STLHelper
-    from core.geometry.enums import CavityAlgorithm, CSGOperation, OriginMode
-    from core.geometry.vector import Axis
-    from core.sdf import (
-        SDFGroup,
-        SDFOperation,
-        CompositeOp,
-        UnionOp,
-        IntersectionOp,
-        DifferenceOp,
-        SolidifyOp,
-        CavitiesOp,
-        PlugOp,
-        SmoothUnionOp,
-        SmoothIntersectionOp,
-        SmoothDifferenceOp,
-        BlendOp,
-    )
-    from core.rendering import PreviewRenderer, GizmoMode, GizmoSpace, GridPlane, HAS_OPENGL
-    from core.primitives import get_system_fonts_map, resolve_font_path, get_available_fonts
-    from core.bridge import CollabBridge
-    from core.io import CADExporter, CADLoader
-    from core.modeling import fill_cavity
-    from core.analysis import analyze_printability, find_optimal_print_orientation, PrinterBedSpec, PRINTER_PRESETS
-    from core.common import (
-        is_blender_installed,
-        is_remesh_installed,
-        get_available_formats,
-        get_installed_capabilities,
-    )
+from cad.scene import (
+    BaseScene,
+    EmptyScene,
+    ErrorScene,
+    ModelWrapperScene,
+    SceneEntry,
+    discover_scenes,
+    resolve_scene,
+    load_scene_from_file,
+    load_scene_from_code,
+)
+from cad.core.geometry import MeshObject, ObjectGroup, STLHelper
+from cad.core.geometry.enums import CavityAlgorithm, CSGOperation, OriginMode
+from cad.core.geometry.vector import Axis
+from cad.core.sdf import (
+    SDFGroup,
+    SDFOperation,
+    CompositeOp,
+    UnionOp,
+    IntersectionOp,
+    DifferenceOp,
+    SolidifyOp,
+    CavitiesOp,
+    PlugOp,
+    SmoothUnionOp,
+    SmoothIntersectionOp,
+    SmoothDifferenceOp,
+    BlendOp,
+)
+from cad.core.rendering import PreviewRenderer, GizmoMode, GizmoSpace, GridPlane, HAS_OPENGL
+from cad.core.primitives import get_system_fonts_map, resolve_font_path, get_available_fonts
+from cad.core.bridge import CollabBridge
+from cad.core.io import CADExporter, CADLoader
+from cad.core.modeling import fill_cavity
+from cad.core.analysis import analyze_printability, find_optimal_print_orientation, PrinterBedSpec, PRINTER_PRESETS
+from cad.core.common import (
+    is_blender_installed,
+    is_remesh_installed,
+    get_available_formats,
+    get_installed_capabilities,
+)
 
 
 
@@ -238,10 +198,7 @@ class SceneViewerApp:
         if scenes_dir and initial_scene:
             self.scenes_dir = Path(scenes_dir).expanduser().resolve()
         else:
-            try:
-                from .core.config import resolve_scene_and_dir
-            except (ImportError, ValueError):
-                from core.config import resolve_scene_and_dir
+            from cad.core.config import resolve_scene_and_dir
             self.scenes_dir, def_sc = resolve_scene_and_dir(
                 scenes_dir=scenes_dir,
                 scene=initial_scene,
@@ -252,10 +209,7 @@ class SceneViewerApp:
             if not initial_scene:
                 initial_scene = def_sc
 
-        try:
-            from .core.config import get_bridge_port
-        except (ImportError, ValueError):
-            from core.config import get_bridge_port
+        from cad.core.config import get_bridge_port
         self._bridge_port: int = get_bridge_port(bridge_port, config_dir=config_dir, config_file=config_file)
         explicit_files = [Path(scene_file).expanduser().resolve()] if scene_file else []
 
@@ -426,10 +380,7 @@ class SceneViewerApp:
                 self._last_valid_model = model
             return model
         except Exception as e:
-            try:
-                from .core.common.errors import CADSceneError, extract_location_from_exc
-            except (ImportError, ValueError):
-                from core.common.errors import CADSceneError, extract_location_from_exc
+            from cad.core.common.errors import CADSceneError, extract_location_from_exc
             loc = extract_location_from_exc(e)
             domain_err = CADSceneError(
                 code=205,
@@ -468,10 +419,7 @@ class SceneViewerApp:
         try:
             scene.setup_ui(parent_tag, self.on_model_modified)
         except Exception as e:
-            try:
-                from .core.common.errors import CADUIError, extract_location_from_exc
-            except (ImportError, ValueError):
-                from core.common.errors import CADUIError, extract_location_from_exc
+            from cad.core.common.errors import CADUIError, extract_location_from_exc
             loc = extract_location_from_exc(e)
             ui_err = CADUIError(
                 code=302,
@@ -636,10 +584,7 @@ class InMemScene(CadScene):
     def get_model(self):
         return self.construct_model()
 '''
-        try:
-            from .scene.loader import load_scene_from_code
-        except (ImportError, ValueError):
-            from scene.loader import load_scene_from_code
+        from .scene.loader import load_scene_from_code
         entry = load_scene_from_code(code, name=f"memory_{idx}")
         self.register_in_memory_scene(entry)
 
@@ -1221,12 +1166,8 @@ class InMemScene(CadScene):
                 dpg.set_value("text_remesh_status", "⚠ Select a mesh to decimate")
             return
 
-        try:
-            from .core.modeling import MeshSimplifier
-            from .core.geometry import SimplifierBackend, DecimateMethod
-        except (ImportError, ValueError):
-            from core.modeling import MeshSimplifier
-            from core.geometry import SimplifierBackend, DecimateMethod
+        from cad.core.modeling import MeshSimplifier
+        from cad.core.geometry import SimplifierBackend, DecimateMethod
 
         reduction = float(dpg.get_value("slider_remesh_reduction") or 0.5) if dpg.does_item_exist("slider_remesh_reduction") else 0.5
         method_str = dpg.get_value("combo_remesh_method") if dpg.does_item_exist("combo_remesh_method") else "Decimate Pro"
@@ -2782,10 +2723,7 @@ class InMemScene(CadScene):
         normal = normal_arr.tolist()
 
         try:
-            try:
-                from .core.io.exporter import CADExporter
-            except (ImportError, ValueError):
-                from core.io.exporter import CADExporter
+            from cad.core.io.exporter import CADExporter
 
             leaf_meshes = CADExporter._to_trimesh_leaves(target) if hasattr(CADExporter, "_to_trimesh_leaves") else [CADExporter._to_trimesh(target)]
             all_polygons = []
@@ -2813,10 +2751,7 @@ class InMemScene(CadScene):
                     dpg.set_value("text_slice_details", "0 contours | 0 mm²")
                 return
 
-            try:
-                from .core.analysis.topology import resolve_planar_solid_polygons
-            except (ImportError, ValueError):
-                from core.analysis.topology import resolve_planar_solid_polygons
+            from cad.core.analysis.topology import resolve_planar_solid_polygons
 
             solid_polys = resolve_planar_solid_polygons(all_polygons)
             num_contours = len(solid_polys)
@@ -2855,10 +2790,7 @@ class InMemScene(CadScene):
         normal = normal_arr.tolist()
 
         try:
-            try:
-                from .core.io.exporter import CADExporter
-            except (ImportError, ValueError):
-                from core.io.exporter import CADExporter
+            from cad.core.io.exporter import CADExporter
 
             import trimesh
             leaf_meshes = CADExporter._to_trimesh_leaves(target) if hasattr(CADExporter, "_to_trimesh_leaves") else [CADExporter._to_trimesh(target)]
@@ -2911,14 +2843,9 @@ class InMemScene(CadScene):
             return
 
         try:
-            try:
-                from .core.analysis.topology import detect_hollow_spaces
-                from .core.sdf import SDFGroup
-                from .core.geometry.enums import CSGOperation
-            except (ImportError, ValueError):
-                from core.analysis.topology import detect_hollow_spaces
-                from core.sdf import SDFGroup
-                from core.geometry.enums import CSGOperation
+            from cad.core.analysis.topology import detect_hollow_spaces
+            from cad.core.sdf import SDFGroup
+            from cad.core.geometry.enums import CSGOperation
 
             selected_obj = getattr(self.renderer, "selected_object", None)
             target = selected_obj if selected_obj is not None else model
@@ -3536,10 +3463,7 @@ class InMemScene(CadScene):
                         printer_items = [spec.name for spec in PRINTER_PRESETS.values()]
                         default_printer = printer_items[0] if printer_items else "[NONE]"
                         try:
-                            try:
-                                from .core.config import get_printer_bed
-                            except (ImportError, ValueError):
-                                from core.config import get_printer_bed
+                            from cad.core.config import get_printer_bed
                             cfg_bed = get_printer_bed(config_dir=self._config_dir, config_file=self._config_file)
                             resolved_bed = PrinterBedSpec.from_name_or_dimensions(cfg_bed)
                             if resolved_bed.name not in printer_items:
@@ -3869,90 +3793,36 @@ class InMemScene(CadScene):
 def main(argv: Optional[Sequence[str]] = None):
     args_list = list(sys.argv[1:] if argv is None else argv)
     if args_list and args_list[0] in ("check", "validate"):
-        try:
-            from .check import main as check_main
-        except (ImportError, ValueError):
-            try:
-                from check import main as check_main
-            except ImportError:
-                from cad.check import main as check_main
+        from cad.check import main as check_main
         sys.exit(check_main(args_list[1:]))
 
     if args_list and args_list[0] in ("save", "export"):
-        try:
-            from .save import main as save_main
-        except (ImportError, ValueError):
-            try:
-                from save import main as save_main
-            except ImportError:
-                from cad.save import main as save_main
+        from cad.save import main as save_main
         res = save_main(args_list[1:])
         sys.exit(0 if not isinstance(res, int) else res)
 
     if args_list and args_list[0] in ("bridge", "collab-bridge"):
-        try:
-            from .core.bridge.bridge import main as bridge_main
-        except (ImportError, ValueError):
-            try:
-                from core.bridge.bridge import main as bridge_main
-            except ImportError:
-                from cad.core.bridge.bridge import main as bridge_main
+        from cad.core.bridge.bridge import main as bridge_main
         sys.exit(bridge_main(args_list[1:]))
 
     if args_list and args_list[0] in ("init", "new-project", "init-project"):
-        try:
-            from .core.init import run_init_cli
-        except (ImportError, ValueError):
-            try:
-                from core.init import run_init_cli
-            except ImportError:
-                from cad.core.init import run_init_cli
+        from cad.core.init import run_init_cli
         sys.exit(run_init_cli(args_list[1:]))
 
     if args_list and args_list[0] in ("config", "configure"):
-        try:
-            from .core.init import run_config_cli
-        except (ImportError, ValueError):
-            try:
-                from core.init import run_config_cli
-            except ImportError:
-                from cad.core.init import run_config_cli
+        from cad.core.init import run_config_cli
         sys.exit(run_config_cli(args_list[1:]))
 
     if args_list and args_list[0] in ("-v", "-V", "--version", "version"):
-        try:
-            from .version import __version__
-        except (ImportError, ValueError):
-            try:
-                from cad.version import __version__
-            except ImportError:
-                try:
-                    from version import __version__
-                except ImportError:
-                    __version__ = "invalid"
+        from cad.version import __version__
         print(f"cad {__version__}")
         sys.exit(0)
 
     if args_list and args_list[0] in ("info", "schema", "new-scene", "init-scene"):
-        try:
-            from .core.introspection import run_introspection_cli
-        except (ImportError, ValueError):
-            try:
-                from core.introspection import run_introspection_cli
-            except ImportError:
-                from cad.core.introspection import run_introspection_cli
+        from cad.core.introspection import run_introspection_cli
         sys.exit(run_introspection_cli(args_list))
 
-    try:
-        from .version import __version__
-    except (ImportError, ValueError):
-        try:
-            from cad.version import __version__
-        except ImportError:
-            try:
-                from version import __version__
-            except ImportError:
-                __version__ = "invalid"
+    from cad.version import __version__
 
     parser = argparse.ArgumentParser(
         prog="cad",
@@ -4151,10 +4021,7 @@ examples:
     args = parser.parse_args(args_list)
 
     if args.install_skill is not None:
-        try:
-            from .skills import install_skill
-        except (ImportError, ValueError):
-            from cad.skills import install_skill
+        from cad.skills import install_skill
         install_skill(
             destination=args.install_skill,
             agent=args.agent,
@@ -4177,10 +4044,7 @@ examples:
             if not args.scene:
                 args.scene = target_str
     elif not args.scenes_dir and not args.scene_file and not args.scene:
-        try:
-            from .core.config import resolve_scene_and_dir
-        except (ImportError, ValueError):
-            from core.config import resolve_scene_and_dir
+        from cad.core.config import resolve_scene_and_dir
         resolved_dir, resolved_scene = resolve_scene_and_dir(
             scenes_dir=args.scenes_dir,
             scene=args.scene,

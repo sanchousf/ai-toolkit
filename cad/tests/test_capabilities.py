@@ -12,7 +12,7 @@ from unittest.mock import patch, MagicMock
 import pytest
 import numpy as np
 
-from core.common.capabilities import (
+from cad.core.common.capabilities import (
     is_blender_installed,
     get_blender_info,
     is_remesh_installed,
@@ -21,11 +21,11 @@ from core.common.capabilities import (
     get_all_capabilities,
     get_available_formats,
 )
-from core.geometry.object import MeshObject
-from core.primitives.primitives import BoxModel
-from core.introspection import run_introspection_cli, get_operations_schema
+from cad.core.geometry.object import MeshObject
+from cad.core.primitives.primitives import BoxModel
+from cad.core.introspection import run_introspection_cli, get_operations_schema
 from check import main as check_main
-from scenes.test import TestScene
+from cad.scenes.test import TestScene
 
 
 def test_blender_capability_detection():
@@ -34,14 +34,14 @@ def test_blender_capability_detection():
     assert "installed" in info
     assert "description" in info
 
-    with patch("core.common.capabilities.is_blender_installed", return_value=False):
+    with patch("cad.core.common.capabilities.is_blender_installed", return_value=False):
         info_false = get_blender_info()
         assert info_false["installed"] is False
         assert info_false["backend"] is None
 
-    with patch("core.common.capabilities.is_blender_installed", return_value=True), \
-         patch("core.io.blender.has_bpy", return_value=True), \
-         patch("core.io.blender.get_blender_version", return_value="5.2.2"):
+    with patch("cad.core.common.capabilities.is_blender_installed", return_value=True), \
+         patch("cad.core.io.blender.has_bpy", return_value=True), \
+         patch("cad.core.io.blender.get_blender_version", return_value="5.2.2"):
         info_true = get_blender_info()
         assert info_true["installed"] is True
         assert info_true["backend"] == "bpy (in-process)"
@@ -54,12 +54,12 @@ def test_remesh_capability_detection():
     assert "installed" in info
     assert "description" in info
 
-    with patch("core.common.capabilities.is_remesh_installed", return_value=False):
+    with patch("cad.core.common.capabilities.is_remesh_installed", return_value=False):
         info_false = get_remesh_info()
         assert info_false["installed"] is False
         assert info_false["backend"] is None
 
-    with patch("core.common.capabilities.is_remesh_installed", return_value=True):
+    with patch("cad.core.common.capabilities.is_remesh_installed", return_value=True):
         info_true = get_remesh_info()
         assert info_true["installed"] is True
         assert "PyVista" in info_true["backend"]
@@ -68,29 +68,29 @@ def test_remesh_capability_detection():
 def test_installed_capabilities_filtering():
     """Verify that get_installed_capabilities ONLY returns capabilities that are installed."""
     # Both active
-    with patch("core.common.capabilities.is_blender_installed", return_value=True), \
-         patch("core.common.capabilities.is_remesh_installed", return_value=True):
+    with patch("cad.core.common.capabilities.is_blender_installed", return_value=True), \
+         patch("cad.core.common.capabilities.is_remesh_installed", return_value=True):
         caps = get_installed_capabilities()
         assert "blender" in caps
         assert "remesh" in caps
 
     # Only remesh
-    with patch("core.common.capabilities.is_blender_installed", return_value=False), \
-         patch("core.common.capabilities.is_remesh_installed", return_value=True):
+    with patch("cad.core.common.capabilities.is_blender_installed", return_value=False), \
+         patch("cad.core.common.capabilities.is_remesh_installed", return_value=True):
         caps = get_installed_capabilities()
         assert "blender" not in caps
         assert "remesh" in caps
 
     # Only blender
-    with patch("core.common.capabilities.is_blender_installed", return_value=True), \
-         patch("core.common.capabilities.is_remesh_installed", return_value=False):
+    with patch("cad.core.common.capabilities.is_blender_installed", return_value=True), \
+         patch("cad.core.common.capabilities.is_remesh_installed", return_value=False):
         caps = get_installed_capabilities()
         assert "blender" in caps
         assert "remesh" not in caps
 
     # Neither installed
-    with patch("core.common.capabilities.is_blender_installed", return_value=False), \
-         patch("core.common.capabilities.is_remesh_installed", return_value=False):
+    with patch("cad.core.common.capabilities.is_blender_installed", return_value=False), \
+         patch("cad.core.common.capabilities.is_remesh_installed", return_value=False):
         caps = get_installed_capabilities()
         assert len(caps) == 0
 
@@ -102,14 +102,14 @@ def test_installed_capabilities_filtering():
 
 def test_available_formats_filtering():
     """Verify that get_available_formats only displays 'BLEND' if Blender is installed."""
-    with patch("core.common.capabilities.is_blender_installed", return_value=True):
+    with patch("cad.core.common.capabilities.is_blender_installed", return_value=True):
         fmts = get_available_formats(include_auto=True)
         assert "AUTO" in fmts
         assert "BLEND" in fmts
         assert "GLB" in fmts
         assert "STL" in fmts
 
-    with patch("core.common.capabilities.is_blender_installed", return_value=False):
+    with patch("cad.core.common.capabilities.is_blender_installed", return_value=False):
         fmts_no_blender = get_available_formats(include_auto=True)
         assert "BLEND" not in fmts_no_blender
         assert "AUTO" in fmts_no_blender
@@ -122,13 +122,13 @@ def test_available_formats_filtering():
 
 def test_test_scene_backends_conditional():
     """Verify TestScene only displays PyVista backend if remesh is installed."""
-    with patch("scenes.test.is_remesh_installed", return_value=False):
+    with patch("cad.scenes.test.is_remesh_installed", return_value=False):
         scene = TestScene()
         backends = scene.SIMPLIFY_BACKENDS
         assert "PyVista (VTK C++)" not in backends
         assert backends == ["Custom (Pure Python)"]
 
-    with patch("scenes.test.is_remesh_installed", return_value=True):
+    with patch("cad.scenes.test.is_remesh_installed", return_value=True):
         scene = TestScene()
         backends = scene.SIMPLIFY_BACKENDS
         assert "PyVista (VTK C++)" in backends
@@ -137,12 +137,12 @@ def test_test_scene_backends_conditional():
 
 def test_introspection_operations_schema_conditional():
     """Verify operations schema dynamically filters allowed backends if remesh not installed."""
-    with patch("core.common.capabilities.is_remesh_installed", return_value=False):
+    with patch("cad.core.common.capabilities.is_remesh_installed", return_value=False):
         schema = get_operations_schema()
         assert "pyvista" not in schema["simplify_mesh"]["parameters"]["backend"]["allowed"]
         assert schema["simplify_mesh"]["parameters"]["backend"]["default"] == "custom"
 
-    with patch("core.common.capabilities.is_remesh_installed", return_value=True):
+    with patch("cad.core.common.capabilities.is_remesh_installed", return_value=True):
         schema_full = get_operations_schema()
         assert "pyvista" in schema_full["simplify_mesh"]["parameters"]["backend"]["allowed"]
 

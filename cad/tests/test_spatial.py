@@ -24,8 +24,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from core.geometry.enums import OriginMode, SimplifierBackend, DecimateMethod, CSGOperation
-from core.geometry.transform import (
+from cad.core.geometry.enums import OriginMode, SimplifierBackend, DecimateMethod, CSGOperation
+from cad.core.geometry.transform import (
     normalize_vector,
     quat_to_matrix,
     matrix_to_quat,
@@ -38,10 +38,10 @@ from core.geometry.transform import (
     world_to_local,
     transform_normals,
 )
-from core.geometry.stl_helper import STLHelper
-from core.geometry.object import MeshObject, ObjectGroup
-from core.geometry.part import CADPart, CADAssembly
-from core.spatial.raycast import (
+from cad.core.geometry.stl_helper import STLHelper
+from cad.core.geometry.object import MeshObject, ObjectGroup
+from cad.core.geometry.part import CADPart, CADAssembly
+from cad.core.spatial.raycast import (
     ray_triangles_intersection,
     ray_aabb_intersection,
     ray_aabb_dist,
@@ -54,8 +54,8 @@ from core.spatial.raycast import (
     raycast_scene_geometry,
     raycast_camera_plane,
 )
-from core.sdf.sdf_mesher import SDFMesher, normalize_resolution
-from core.sdf.sdf import (
+from cad.core.sdf.sdf_mesher import SDFMesher, normalize_resolution
+from cad.core.sdf.sdf import (
     SDFOperation,
     UnionOp,
     IntersectionOp,
@@ -722,7 +722,7 @@ class TestSDFMesher:
     def test_chunked_mesher_handles_chunks_without_surface(self):
         """Verify chunked mesher gracefully skips chunks where no isosurface exists or where skimage raises without crashing."""
         from unittest.mock import patch
-        import core.sdf.sdf_mesher as sm_mod
+        import cad.core.sdf.sdf_mesher as sm_mod
 
         def small_sphere_sdf(p):
             return np.linalg.norm(p, axis=-1) - 2.0
@@ -752,7 +752,7 @@ class TestSDFMesher:
                 return real_mc(*args, **kwargs)
 
             # Test both single-worker and multi-worker modes handle chunk failure gracefully
-            with patch("core.sdf.sdf_mesher._skimage_marching_cubes", side_effect=flaky_mc):
+            with patch("cad.core.sdf.sdf_mesher._skimage_marching_cubes", side_effect=flaky_mc):
                 verts_flaky, faces_flaky, _, _ = mesher.mesh(sdf_func=two_spheres_sdf, bounding_box=bbox, resolution=24, chunk_size=8, workers=2)
                 assert len(verts_flaky) > 0
                 assert len(faces_flaky) > 0
@@ -813,7 +813,7 @@ class TestSDFModelAndGroup:
         assert model.signed_distance_local(np.array([0.0, 0.0, 5.0])) < 1.0
 
     def test_sdf_group_combinations(self):
-        from core.primitives.primitives import SphereModel
+        from cad.core.primitives.primitives import SphereModel
 
         s1 = SphereModel(radius=8.0, rings=8, sectors=8)
         s2 = SphereModel(radius=8.0, rings=8, sectors=8)
@@ -857,7 +857,7 @@ class TestSDFModelAndGroup:
         assert len(mesh_obj.vertices) == group.vertex_count
 
     def test_extract_leaf_objects_and_merge_to_sdf_group(self):
-        from core.primitives.primitives import SphereModel, BoxModel
+        from cad.core.primitives.primitives import SphereModel, BoxModel
 
         b = BoxModel(length=10.0, width=10.0, height=10.0)
         s = SphereModel(radius=6.0, rings=8, sectors=8)
@@ -984,7 +984,7 @@ class TestCADPartAndAssembly:
         assert empty_grp.bounding_box[0][0] == 0.0
 
         # 3. Ground mode child transform and z ground offset
-        from core.primitives.primitives import SphereModel
+        from cad.core.primitives.primitives import SphereModel
         s1 = SphereModel(radius=5.0, rings=8, sectors=8, origin_mode=OriginMode.GROUND)
         grp_ground = SDFGroup("GroundGrp", objects=[s1], origin_mode=OriginMode.GROUND, resolution=10)
         M_child = grp_ground.get_child_transform()
@@ -1029,9 +1029,9 @@ class TestCADPartAndAssembly:
 
     def test_object_group_and_cad_part_gradients_and_features(self):
         """Test ObjectGroup vertex normals, numerical gradients, and CADPart feature integration."""
-        from core.primitives.primitives import BoxModel, SphereModel
-        from core.geometry.object import ObjectGroup
-        from core.geometry.part import CADPart
+        from cad.core.primitives.primitives import BoxModel, SphereModel
+        from cad.core.geometry.object import ObjectGroup
+        from cad.core.geometry.part import CADPart
 
         box = BoxModel(10.0, 10.0, 10.0)
         sph = SphereModel(radius=5.0, rings=8, sectors=8)
@@ -1171,8 +1171,8 @@ class TestBVHAndSpatialAcceleration:
 
     def test_scene_spatial_index_lifecycle_and_invalidation(self):
         """Verify SceneSpatialIndex build, validity checks, and version invalidation."""
-        from core.primitives.primitives import BoxModel
-        from core.geometry.object import ObjectGroup, MeshObject
+        from cad.core.primitives.primitives import BoxModel
+        from cad.core.geometry.object import ObjectGroup, MeshObject
 
         # Empty group
         empty_grp = ObjectGroup("EmptyGrp")
@@ -1216,8 +1216,8 @@ class TestBVHAndSpatialAcceleration:
 
     def test_spatial_index_raycast_and_pick_all(self):
         """Verify raycast closest-hit and pick_all sorting with SceneSpatialIndex."""
-        from core.primitives.primitives import BoxModel
-        from core.geometry.object import ObjectGroup
+        from cad.core.primitives.primitives import BoxModel
+        from cad.core.geometry.object import ObjectGroup
 
         # Box A at z in [10, 20], Box B at z in [40, 50]
         box_a = BoxModel(10.0, 10.0, 10.0, name="BoxA")
@@ -1264,7 +1264,7 @@ class TestBVHAndSpatialAcceleration:
 
     def test_collect_leaf_mesh_objects_skips_group_meshing(self):
         """Verify collect_leaf_mesh_objects does NOT invoke construct_mesh on containers with children."""
-        from core.geometry.object import ObjectGroup, MeshObject
+        from cad.core.geometry.object import ObjectGroup, MeshObject
 
         # Container group with construct_mesh mocked to fail if called
         grp = ObjectGroup("ContainerGroup")

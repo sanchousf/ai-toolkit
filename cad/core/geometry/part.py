@@ -13,12 +13,8 @@ if TYPE_CHECKING:
 
 T = TypeVar("T")
 
-try:
-    from .object import MeshObject, ObjectGroup
-    from ..common.constants import DEFAULT_GRADIENT_EPS, DEFAULT_CAD_COLOR
-except (ImportError, ValueError):
-    from core.geometry.object import MeshObject, ObjectGroup
-    from core.common.constants import DEFAULT_GRADIENT_EPS, DEFAULT_CAD_COLOR
+from .object import MeshObject, ObjectGroup
+from ..common.constants import DEFAULT_GRADIENT_EPS, DEFAULT_CAD_COLOR
 
 
 class CADPart(MeshObject):

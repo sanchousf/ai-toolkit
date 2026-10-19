@@ -48,12 +48,8 @@ try:
 except (ImportError, Exception):
     dpg = None
 
-try:
-    from .object import MeshObject, ObjectGroup
-    from .transform import combine_transforms
-except ImportError:
-    from core.geometry.object import MeshObject, ObjectGroup
-    from core.geometry.transform import combine_transforms
+from .object import MeshObject, ObjectGroup
+from .transform import combine_transforms
 
 
 # Default Maya-style color palette for bones and skeleton rigs

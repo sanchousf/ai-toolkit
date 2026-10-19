@@ -21,85 +21,32 @@ try:
 except ImportError:
     dpg = None
 
-if "core.modeling.assembly" in sys.modules:
-    from scene import (
-        BaseScene,
-        CADPart,
-        OriginMode,
-        BoxModel,
-        CylinderModel,
-    )
-    from core.geometry.object import MeshObject
-    from core.modeling.engineering import (
-        create_hole_tool,
-        create_shell,
-        create_metric_thread,
-        METRIC_FASTENERS,
-        HoleType,
-    )
-    from core.modeling.assembly import (
-        Assembly,
-        CoincidentMate,
-        ConcentricMate,
-    )
-    from core.analysis import (
-        analyze_printability,
-        find_optimal_print_orientation,
-        PrinterBedSpec,
-    )
-else:
-    try:
-        from cad.scene import (
-            BaseScene,
-            CADPart,
-            OriginMode,
-            BoxModel,
-            CylinderModel,
-            MeshObject,
-        )
-        from cad.core.modeling.engineering import (
-            create_hole_tool,
-            create_shell,
-            create_metric_thread,
-            METRIC_FASTENERS,
-            HoleType,
-        )
-        from cad.core.modeling.assembly import (
-            Assembly,
-            CoincidentMate,
-            ConcentricMate,
-        )
-        from cad.core.analysis import (
-            analyze_printability,
-            find_optimal_print_orientation,
-            PrinterBedSpec,
-        )
-    except ImportError:
-        from scene import (
-            BaseScene,
-            CADPart,
-            OriginMode,
-            BoxModel,
-            CylinderModel,
-        )
-        from core.geometry.object import MeshObject
-        from core.modeling.engineering import (
-            create_hole_tool,
-            create_shell,
-            create_metric_thread,
-            METRIC_FASTENERS,
-            HoleType,
-        )
-        from core.modeling.assembly import (
-            Assembly,
-            CoincidentMate,
-            ConcentricMate,
-        )
-        from core.analysis import (
-            analyze_printability,
-            find_optimal_print_orientation,
-            PrinterBedSpec,
-        )
+from cad.scene import (
+    BaseScene,
+    CADPart,
+    OriginMode,
+    BoxModel,
+    CylinderModel,
+    MeshObject,
+)
+from cad.core.modeling.engineering import (
+    create_hole_tool,
+    create_shell,
+    create_metric_thread,
+    METRIC_FASTENERS,
+    HoleType,
+)
+from cad.core.modeling.features import mesh_boolean
+from cad.core.modeling.assembly import (
+    Assembly,
+    CoincidentMate,
+    ConcentricMate,
+)
+from cad.core.analysis import (
+    analyze_printability,
+    find_optimal_print_orientation,
+    PrinterBedSpec,
+)
 
 
 class AssemblyDemoScene(BaseScene):
@@ -188,7 +135,6 @@ class AssemblyDemoScene(BaseScene):
         if boss_meshes:
             merged_bosses = trimesh.util.concatenate(boss_meshes)
             bosses_part = CADPart("Standoffs", vertices=merged_bosses.vertices, faces=merged_bosses.faces)
-            from core.modeling.features import mesh_boolean
             base = mesh_boolean("union", base, bosses_part, name="Enclosure_Base")
             base.color = (52, 101, 164, 255)
 
@@ -202,7 +148,6 @@ class AssemblyDemoScene(BaseScene):
                 direction=[0.0, 0.0, -1.0],
                 name=f"BaseHoleCutter_{i+1}",
             )
-            from core.modeling.features import mesh_boolean
             base = mesh_boolean("cut", base, cutter, name="Enclosure_Base")
             base.color = (52, 101, 164, 255)
 
@@ -223,7 +168,6 @@ class AssemblyDemoScene(BaseScene):
                 direction=[0.0, 0.0, -1.0],
                 name=f"LidHoleCutter_{i+1}",
             )
-            from core.modeling.features import mesh_boolean
             lid = mesh_boolean("cut", lid, cb_cutter, name="Enclosure_Lid")
             lid.color = (75, 125, 190, 255)
 

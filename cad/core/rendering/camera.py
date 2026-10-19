@@ -8,22 +8,13 @@ import math
 from typing import Tuple, Optional, Any
 import numpy as np
 
-try:
-    from ..common.constants import (
-        DEFAULT_CAMERA_FAR_CLIP,
-        DEFAULT_CAMERA_ZOOM_IN_FACTOR,
-        DEFAULT_CAMERA_ZOOM_OUT_FACTOR,
-        DEFAULT_CAMERA_YAW_DEG,
-        DEFAULT_CAMERA_PITCH_DEG,
-    )
-except ImportError:
-    from core.common.constants import (
-        DEFAULT_CAMERA_FAR_CLIP,
-        DEFAULT_CAMERA_ZOOM_IN_FACTOR,
-        DEFAULT_CAMERA_ZOOM_OUT_FACTOR,
-        DEFAULT_CAMERA_YAW_DEG,
-        DEFAULT_CAMERA_PITCH_DEG,
-    )
+from ..common.constants import (
+    DEFAULT_CAMERA_FAR_CLIP,
+    DEFAULT_CAMERA_ZOOM_IN_FACTOR,
+    DEFAULT_CAMERA_ZOOM_OUT_FACTOR,
+    DEFAULT_CAMERA_YAW_DEG,
+    DEFAULT_CAMERA_PITCH_DEG,
+)
 
 
 def distance(p1: Any, p2: Any) -> float:

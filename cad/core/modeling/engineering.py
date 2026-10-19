@@ -13,16 +13,10 @@ import manifold3d
 import trimesh
 from scipy.spatial.transform import Rotation
 
-try:
-    from ..geometry.object import MeshObject
-    from ..geometry.part import CADPart
-    from ..common.constants import GEOMETRIC_TOLERANCE, MIN_FEATURE_SIZE
-    from .features import Feature, to_manifold
-except ImportError:
-    from core.geometry.object import MeshObject
-    from core.geometry.part import CADPart
-    from core.common.constants import GEOMETRIC_TOLERANCE, MIN_FEATURE_SIZE
-    from core.modeling.features import Feature, to_manifold
+from ..geometry.object import MeshObject
+from ..geometry.part import CADPart
+from ..common.constants import GEOMETRIC_TOLERANCE, MIN_FEATURE_SIZE
+from .features import Feature, to_manifold
 
 
 class HoleType(str, Enum):

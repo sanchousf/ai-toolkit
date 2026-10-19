@@ -22,30 +22,17 @@ from .primitives import (
     WedgeModel,
     RegularPrismModel,
 )
-try:
-    from ..geometry.file_model import (
-        FileModel,
-        MeshFileModel,
-        SceneFileModel,
-        FileGroupModel,
-        FileObject,
-        MeshFileObject,
-        SceneModel,
-        SceneObject,
-        FileGroup,
-    )
-except ImportError:
-    from core.geometry.file_model import (
-        FileModel,
-        MeshFileModel,
-        SceneFileModel,
-        FileGroupModel,
-        FileObject,
-        MeshFileObject,
-        SceneModel,
-        SceneObject,
-        FileGroup,
-    )
+from ..geometry.file_model import (
+    FileModel,
+    MeshFileModel,
+    SceneFileModel,
+    FileGroupModel,
+    FileObject,
+    MeshFileObject,
+    SceneModel,
+    SceneObject,
+    FileGroup,
+)
 
 __all__ = [
     "BoxModel",

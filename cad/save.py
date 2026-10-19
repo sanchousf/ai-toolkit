@@ -25,77 +25,44 @@ import numpy as np
 WORKSPACE_ROOT = Path(__file__).resolve().parent
 if str(WORKSPACE_ROOT) not in sys.path:
     sys.path.insert(0, str(WORKSPACE_ROOT))
+parent_root = WORKSPACE_ROOT.parent
+if str(parent_root) not in sys.path:
+    sys.path.insert(0, str(parent_root))
 
-try:
-    from .scene import (
-        BaseScene,
-        SceneEntry,
-        discover_scenes,
-        resolve_scene,
-        load_scene_from_file,
-        load_scene_from_code,
-    )
-    from .core.geometry import (
-        MeshObject,
-        ObjectGroup,
-        STLHelper,
-        OriginMode,
-        SimplifierBackend,
-        CSGOperation,
-    )
-    from .core.modeling import MeshSimplifier
-    from .core.sdf import merge_to_sdf_group, SDFGroup
-    from .core.common import (
-        ProgressManager,
-        CADDomainError,
-        CADSceneError,
-        CADGeometryError,
-        CADExportError,
-        extract_location_from_exc,
-    )
-    from .core.rendering import (
-        setup_camera_for_scene,
-        render_scene_to_file,
-        parse_orientation,
-        compute_camera_fit,
-    )
-    from .core.io import CADExporter
-    from .core.analysis import analyze_printability, find_optimal_print_orientation, PrinterBedSpec
-except (ImportError, ValueError):
-    from scene import (
-        BaseScene,
-        SceneEntry,
-        discover_scenes,
-        resolve_scene,
-        load_scene_from_file,
-        load_scene_from_code,
-    )
-    from core.geometry import (
-        MeshObject,
-        ObjectGroup,
-        STLHelper,
-        OriginMode,
-        SimplifierBackend,
-        CSGOperation,
-    )
-    from core.modeling import MeshSimplifier
-    from core.sdf import merge_to_sdf_group, SDFGroup
-    from core.common import (
-        ProgressManager,
-        CADDomainError,
-        CADSceneError,
-        CADGeometryError,
-        CADExportError,
-        extract_location_from_exc,
-    )
-    from core.rendering import (
-        setup_camera_for_scene,
-        render_scene_to_file,
-        parse_orientation,
-        compute_camera_fit,
-    )
-    from core.io import CADExporter
-    from core.analysis import analyze_printability, find_optimal_print_orientation, PrinterBedSpec
+from cad.scene import (
+    BaseScene,
+    SceneEntry,
+    discover_scenes,
+    resolve_scene,
+    load_scene_from_file,
+    load_scene_from_code,
+)
+from cad.core.geometry import (
+    MeshObject,
+    ObjectGroup,
+    STLHelper,
+    OriginMode,
+    SimplifierBackend,
+    CSGOperation,
+)
+from cad.core.modeling import MeshSimplifier
+from cad.core.sdf import merge_to_sdf_group, SDFGroup
+from cad.core.common import (
+    ProgressManager,
+    CADDomainError,
+    CADSceneError,
+    CADGeometryError,
+    CADExportError,
+    extract_location_from_exc,
+)
+from cad.core.rendering import (
+    setup_camera_for_scene,
+    render_scene_to_file,
+    parse_orientation,
+    compute_camera_fit,
+)
+from cad.core.io import CADExporter
+from cad.core.analysis import analyze_printability, find_optimal_print_orientation, PrinterBedSpec
 
 
 def parse_resolution(res_str: str) -> Tuple[int, int]:
@@ -165,16 +132,8 @@ def parse_color(color_str: Optional[str]) -> Optional[Tuple[int, int, int, int]]
     return (26, 29, 36, 255)
 
 
-try:
-    from .version import __version__
-except (ImportError, ValueError):
-    try:
-        from cad.version import __version__
-    except (ImportError, ModuleNotFoundError):
-        try:
-            from version import __version__
-        except (ImportError, ModuleNotFoundError):
-            __version__ = "invalid"
+from cad.version import __version__
+
 
 
 def save_scene(
@@ -242,10 +201,7 @@ def save_scene(
         model = inst.get_model()
         scene_display_name = entry.display_name
     else:
-        try:
-            from .core.config import resolve_scene_and_dir, load_workspace_config
-        except (ImportError, ValueError):
-            from core.config import resolve_scene_and_dir, load_workspace_config
+        from cad.core.config import resolve_scene_and_dir, load_workspace_config
 
         s_dir, default_sc = resolve_scene_and_dir(
             scenes_dir=scenes_dir,
@@ -275,19 +231,13 @@ def save_scene(
 
     # Auto orientation
     if auto_orient:
-        try:
-            from .core.config import get_printer_bed
-        except (ImportError, ValueError):
-            from core.config import get_printer_bed
+        from cad.core.config import get_printer_bed
         bed = get_printer_bed(printer_bed, config_dir=config_dir, config_file=config_file)
         _, model, _ = find_optimal_print_orientation(model, bed_spec=bed)
 
     # Boolean merge vs SDF merge
     if boolean_merge:
-        try:
-            from .core.modeling.features import exact_mesh_merge
-        except (ImportError, ValueError):
-            from core.modeling.features import exact_mesh_merge
+        from cad.core.modeling.features import exact_mesh_merge
         model = exact_mesh_merge(model, name=f"{model.name}_Merged")
     elif sdf_merge is not None:
         op = CSGOperation.from_value(sdf_merge)
@@ -335,10 +285,7 @@ def save_scene(
         )
 
     if solidify:
-        try:
-            from .core.analysis.topology import detect_hollow_spaces
-        except (ImportError, ValueError):
-            from core.analysis.topology import detect_hollow_spaces
+        from cad.core.analysis.topology import detect_hollow_spaces
         cav_infos = detect_hollow_spaces(
             model,
             axis=cavity_axis,
@@ -947,10 +894,7 @@ def main(argv: Optional[List[str]] = None):
     args = parser.parse_args(argv)
 
     # Discover scenes using config fallback
-    try:
-        from .core.config import resolve_scene_and_dir, get_printer_bed, load_workspace_config
-    except (ImportError, ValueError):
-        from core.config import resolve_scene_and_dir, get_printer_bed, load_workspace_config
+    from cad.core.config import resolve_scene_and_dir, get_printer_bed, load_workspace_config
 
     cfg = load_workspace_config(config_dir=args.config_dir, config_file=args.config)
 
@@ -1161,10 +1105,7 @@ def main(argv: Optional[List[str]] = None):
             print(f"[INFO] [3/4] Merging scene objects via exact Manifold3D boolean union...", flush=True)
             import time as _t
             t_m_start = _t.perf_counter()
-            try:
-                from .core.modeling.features import exact_mesh_merge
-            except (ImportError, ValueError):
-                from core.modeling.features import exact_mesh_merge
+            from cad.core.modeling.features import exact_mesh_merge
             model = exact_mesh_merge(model, name=f"{model.name}_Merged")
             t_m_dur = _t.perf_counter() - t_m_start
             print(f"[SUCCESS] [3/4] Exact boolean union complete in {t_m_dur:.2f}s: {model.face_count:,} faces, {model.vertex_count:,} vertices.", flush=True)
@@ -1242,10 +1183,7 @@ def main(argv: Optional[List[str]] = None):
                 except ValueError:
                     print(f"[WARNING] Invalid --plug-indices '{args.plug_indices}'. Expected comma-separated integers.", file=sys.stderr)
 
-            try:
-                from .core.analysis.topology import detect_hollow_spaces
-            except (ImportError, ValueError):
-                from core.analysis.topology import detect_hollow_spaces
+            from cad.core.analysis.topology import detect_hollow_spaces
 
             if not args.json:
                 print(f"[INFO] Detecting enclosed cavities along {args.cavity_axis} axis (min vol: {args.cavity_min_vol:.1f} mm³, algo: {args.cavity_algorithm}, auto_cap: {args.cavity_auto_cap})...")
@@ -1493,10 +1431,7 @@ def main(argv: Optional[List[str]] = None):
         should_start_viewer = (not did_save_action) and (not args.json)
 
     if should_start_viewer and not args.json:
-        try:
-            from .view import SceneViewerApp
-        except (ImportError, ValueError):
-            from view import SceneViewerApp
+        from cad.view import SceneViewerApp
         app = SceneViewerApp(
             initial_scene=scene_display_name,
             scenes_dir=scenes_dir,

@@ -33,7 +33,7 @@ try:
     from cad.core.bridge import CollabBridge
     from cad.view import SceneViewerApp
 except (ImportError, ModuleNotFoundError):
-    from scene import (
+    from cad.scene import (
         BaseScene,
         BoxModel,
         headless_ui,
@@ -46,7 +46,7 @@ except (ImportError, ModuleNotFoundError):
         SceneValidationResult,
         main as check_main,
     )
-    from core.config import (
+    from cad.core.config import (
         load_workspace_config,
         resolve_scenes_dir,
         get_default_scene,
@@ -54,7 +54,7 @@ except (ImportError, ModuleNotFoundError):
         resolve_scene_and_dir,
         get_bridge_port,
     )
-    from core.bridge import CollabBridge
+    from cad.core.bridge import CollabBridge
     from view import SceneViewerApp
 
 

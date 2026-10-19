@@ -13,14 +13,9 @@ import numpy as np
 import dearpygui.dearpygui as dpg
 
 from .camera import FlyingCamera
-try:
-    from ..geometry.object import MeshObject
-    from ..geometry.transform import quat_to_matrix, euler_to_matrix, axis_angle_to_matrix
-    from ..common.constants import GEOMETRIC_TOLERANCE
-except ImportError:
-    from core.geometry.object import MeshObject
-    from core.geometry.transform import quat_to_matrix, euler_to_matrix, axis_angle_to_matrix
-    from core.common.constants import GEOMETRIC_TOLERANCE
+from ..geometry.object import MeshObject
+from ..geometry.transform import quat_to_matrix, euler_to_matrix, axis_angle_to_matrix
+from ..common.constants import GEOMETRIC_TOLERANCE
 
 
 class GizmoMode(str, Enum):

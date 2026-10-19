@@ -373,10 +373,7 @@ def get_schema_for_type(type_name: str) -> Optional[Dict[str, Any]]:
     key = type_name.strip().lower()
 
     if key in ("config", "workspace", "workspaceconfig", "cad.config", "cadconfig", ".cadrc"):
-        try:
-            from .config import WORKSPACE_CONFIG_SCHEMA
-        except (ImportError, ValueError):
-            from cad.core.config import WORKSPACE_CONFIG_SCHEMA
+        from .config import WORKSPACE_CONFIG_SCHEMA
         res = dict(WORKSPACE_CONFIG_SCHEMA)
         res.setdefault("name", "CADWorkspaceConfig")
         return res

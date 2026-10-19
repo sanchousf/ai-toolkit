@@ -24,10 +24,7 @@ if TYPE_CHECKING:
     import manifold3d
     from ..analysis.topology import TopologyReport
 
-try:
-    from ..common.constants import DEFAULT_GRADIENT_EPS, DEFAULT_CAD_COLOR
-except ImportError:
-    from core.common.constants import DEFAULT_GRADIENT_EPS, DEFAULT_CAD_COLOR
+from ..common.constants import DEFAULT_GRADIENT_EPS, DEFAULT_CAD_COLOR
 
 
 from .enums import EulerOrder
@@ -713,10 +710,7 @@ class MeshObject(ABC):
         simplified using MeshSimplifier (merges small edges, sliver triangles, and flat surfaces).
         """
         res = resolution if resolution is not None else self.mesh_resolution
-        try:
-            from ..sdf.sdf_mesher import SDFMesher
-        except ImportError:
-            from core.sdf.sdf_mesher import SDFMesher
+        from ..sdf.sdf_mesher import SDFMesher
         mesher = SDFMesher(default_resolution=res)
         
         bbox = None
@@ -736,10 +730,7 @@ class MeshObject(ABC):
 
         if simplify and len(verts) > 0 and len(faces) > 0:
             try:
-                try:
-                    from ..modeling.remesh import MeshSimplifier
-                except ImportError:
-                    from core.modeling.remesh import MeshSimplifier
+                from ..modeling.remesh import MeshSimplifier
                 s = simplifier if simplifier is not None else MeshSimplifier()
                 verts, faces = s.simplify(verts, faces)
             except Exception:
@@ -763,10 +754,7 @@ class MeshObject(ABC):
         """
         if getattr(self, "_faces", None) is not None and len(self._faces) > 0 and getattr(self, "_vertices", None) is not None and len(self._vertices) > 0:
             if getattr(self, "_mesh_sdf", None) is None:
-                try:
-                    from ..sdf.mesh_sdf import TriangleMeshSDF
-                except ImportError:
-                    from core.sdf.mesh_sdf import TriangleMeshSDF
+                from ..sdf.mesh_sdf import TriangleMeshSDF
                 self._mesh_sdf = TriangleMeshSDF(self._vertices, self._faces)
             return self._mesh_sdf.evaluate(point)
 

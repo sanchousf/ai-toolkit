@@ -15,10 +15,7 @@ import shapely.ops as so
 if TYPE_CHECKING:
     from .operations import ExtrusionModel, RevolveModel, SweepModel
 
-try:
-    from ..common.constants import MIN_FEATURE_SIZE, GEOMETRIC_TOLERANCE
-except ImportError:
-    from core.common.constants import MIN_FEATURE_SIZE, GEOMETRIC_TOLERANCE
+from ..common.constants import MIN_FEATURE_SIZE, GEOMETRIC_TOLERANCE
 
 
 

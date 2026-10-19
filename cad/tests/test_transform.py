@@ -13,7 +13,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from core.geometry.transform import (
+from cad.core.geometry.transform import (
     Transform,
     EulerOrder,
     DEFAULT_EULER_ORDER,
@@ -33,9 +33,9 @@ from core.geometry.transform import (
     world_to_local,
     transform_normals,
 )
-from core.geometry.vector import Vector3, Axis
-from core.primitives import BoxModel
-from core.geometry.object import ObjectGroup
+from cad.core.geometry.vector import Vector3, Axis
+from cad.core.primitives import BoxModel
+from cad.core.geometry.object import ObjectGroup
 
 
 class TestQuaternionHelpers:

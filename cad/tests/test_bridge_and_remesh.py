@@ -17,13 +17,13 @@ CAD_DIR = Path(__file__).resolve().parent.parent
 if str(CAD_DIR) not in sys.path:
     sys.path.insert(0, str(CAD_DIR))
 
-from core.geometry.object import MeshObject, ObjectGroup
-from core.geometry.part import CADPart
-from core.primitives.primitives import BoxModel
-from core.bridge.bridge import main
-from core.modeling.remesh_custom import CustomMeshSimplifier, point_in_polygon_2d
-from core.rendering.preview import PreviewRenderer
-from core.rendering.gizmo import GizmoMode
+from cad.core.geometry.object import MeshObject, ObjectGroup
+from cad.core.geometry.part import CADPart
+from cad.core.primitives.primitives import BoxModel
+from cad.core.bridge.bridge import main
+from cad.core.modeling.remesh_custom import CustomMeshSimplifier, point_in_polygon_2d
+from cad.core.rendering.preview import PreviewRenderer
+from cad.core.rendering.gizmo import GizmoMode
 
 
 # ==============================================================================
@@ -74,9 +74,9 @@ def test_bridge_cli_commands():
 
     cmd_resp = {"status": "ok", "success": True}
 
-    with patch("core.bridge.bridge.query_status", return_value=status_mock), \
-         patch("core.bridge.bridge.send_command", return_value=cmd_resp), \
-         patch("core.bridge.bridge.query_object", return_value={
+    with patch("cad.core.bridge.bridge.query_status", return_value=status_mock), \
+         patch("cad.core.bridge.bridge.send_command", return_value=cmd_resp), \
+         patch("cad.core.bridge.bridge.query_object", return_value={
              "object": {
                  "name": "Box1",
                  "type": "BoxModel",
@@ -159,7 +159,7 @@ def test_bridge_cli_missing_args_and_errors():
     # Empty status with no selected, no drawings, no measures, no tweaks
     empty_status = {"selected_object": None, "ui_tweaks": {}, "drawings": {"stroke_count": 0}, "measurements": []}
 
-    with patch("core.bridge.bridge.query_status", return_value=empty_status):
+    with patch("cad.core.bridge.bridge.query_status", return_value=empty_status):
         out = run_bridge_main_args(["selected"])
         assert "No object currently selected" in out
 
@@ -183,17 +183,17 @@ def test_bridge_cli_missing_args_and_errors():
     assert "Specify output file path" in run_bridge_main_args(["export"])
 
     # Query object returning error
-    with patch("core.bridge.bridge.query_object", return_value={"error": "Object not found"}):
+    with patch("cad.core.bridge.bridge.query_object", return_value={"error": "Object not found"}):
         out = run_bridge_main_args(["get", "NonExistent"])
         assert "Error: Object not found" in out
 
     # URLError connection refused handling
-    with patch("core.bridge.bridge.query_status", side_effect=urllib.error.URLError("Connection Refused")):
+    with patch("cad.core.bridge.bridge.query_status", side_effect=urllib.error.URLError("Connection Refused")):
         out = run_bridge_main_args(["status"])
         assert "Connection Refused" in out
 
     # Generic exception handling
-    with patch("core.bridge.bridge.query_status", side_effect=RuntimeError("Generic Failure")):
+    with patch("cad.core.bridge.bridge.query_status", side_effect=RuntimeError("Generic Failure")):
         out = run_bridge_main_args(["status"])
         assert "Generic Failure" in out
 
@@ -324,8 +324,8 @@ def test_preview_renderer_advanced_branches():
 
         # 1. set_use_opengl failure fallback
         renderer.gl_renderer = None
-        with patch("core.rendering.preview.HAS_OPENGL", True), \
-             patch("core.rendering.preview.OpenGLOffscreenRenderer", side_effect=RuntimeError("OpenGL not available")):
+        with patch("cad.core.rendering.preview.HAS_OPENGL", True), \
+             patch("cad.core.rendering.preview.OpenGLOffscreenRenderer", side_effect=RuntimeError("OpenGL not available")):
             renderer.set_use_opengl(True)
             assert renderer.use_opengl is False
 
@@ -392,8 +392,8 @@ def test_preview_renderer_advanced_branches():
 # ==============================================================================
 
 def test_collab_bridge_server_and_remesh_delegation(tmp_path):
-    from core.bridge.bridge import CollabBridge
-    from core.modeling.remesh import MeshSimplifier
+    from cad.core.bridge.bridge import CollabBridge
+    from cad.core.modeling.remesh import MeshSimplifier
 
     box = BoxModel(length=10, width=10, height=10, name="MyBox")
     scene_mock = MagicMock()
@@ -490,7 +490,7 @@ def test_bridge_topology_section_and_cavity_routes():
     """Verify CollabBridge HTTP routes for /analysis/topology, /section, and /model/fill_cavity."""
     import urllib.request
     import time
-    from core.bridge.bridge import CollabBridge
+    from cad.core.bridge.bridge import CollabBridge
 
     cube = BoxModel(10.0, 10.0, 10.0)
     mock_app = MagicMock()

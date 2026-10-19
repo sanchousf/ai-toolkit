@@ -20,13 +20,13 @@ CAD_DIR = TESTS_DIR.parent
 if str(CAD_DIR) not in sys.path:
     sys.path.insert(0, str(CAD_DIR))
 
-from core.geometry.object import MeshObject
-from core.geometry.part import CADPart
-from core.primitives.primitives import BoxModel, CylinderModel, WedgeModel, RegularPrismModel
-from core.modeling.sketch import WorkPlane, Sketch2D
-from core.modeling.operations import ExtrusionModel, RevolveModel, SweepModel, LoftModel
-from core.modeling.modifiers import linear_pattern, circular_pattern, mirror_object, align_objects
-from core.modeling.features import (
+from cad.core.geometry.object import MeshObject
+from cad.core.geometry.part import CADPart
+from cad.core.primitives.primitives import BoxModel, CylinderModel, WedgeModel, RegularPrismModel
+from cad.core.modeling.sketch import WorkPlane, Sketch2D
+from cad.core.modeling.operations import ExtrusionModel, RevolveModel, SweepModel, LoftModel
+from cad.core.modeling.modifiers import linear_pattern, circular_pattern, mirror_object, align_objects
+from cad.core.modeling.features import (
     FeatureTree, BaseBodyFeature, ExtrudeFeature, RevolveFeature, CutFeature, AddFeature, mesh_boolean
 )
 
@@ -397,8 +397,8 @@ def test_cadpart_feature_tree_rebuild():
 
 def test_cadpart_direct_sdf_group_and_object_group():
     """Verify CADPart can be initialized directly with an SDFGroup or ObjectGroup."""
-    from core.sdf.sdf import SDFGroup, DifferenceOp
-    from core.geometry.object import ObjectGroup
+    from cad.core.sdf.sdf import SDFGroup, DifferenceOp
+    from cad.core.geometry.object import ObjectGroup
 
     b = BoxModel(dx=30.0, dy=30.0, dz=10.0, origin_mode="center")
     c = CylinderModel(radius=5.0, height=20.0, origin_mode="center")

@@ -15,8 +15,8 @@ if str(REPO_ROOT) not in sys.path:
 import numpy as np
 import pytest
 
-from core.geometry.enums import OriginMode
-from core.primitives.primitives import (
+from cad.core.geometry.enums import OriginMode
+from cad.core.primitives.primitives import (
     BoxModel,
     SphereModel,
     CylinderModel,
@@ -26,8 +26,8 @@ from core.primitives.primitives import (
     WedgeModel,
     RegularPrismModel,
 )
-from core.primitives.polyline import PolylineModel, PolylineObject
-from core.primitives.text import (
+from cad.core.primitives.polyline import PolylineModel, PolylineObject
+from cad.core.primitives.text import (
     TextObject,
     get_system_font_directories,
     get_system_fonts_map,
@@ -427,7 +427,7 @@ def test_text_object_and_fonts():
 
 def test_text_and_fonts_deep_coverage(monkeypatch):
     """Test platform font paths, fallback maps, direct font file paths, and TextObject options."""
-    import core.primitives.text as text_mod
+    import cad.core.primitives.text as text_mod
 
     # 1. Platform directories (darwin & linux)
     monkeypatch.setattr(sys, "platform", "darwin")
@@ -491,7 +491,7 @@ def test_text_and_fonts_deep_coverage(monkeypatch):
 
 def test_polyline_advanced_branches():
     """Test 2D coordinates input, vertical polyline parallel transport, SDF meshing, and parameter updates."""
-    from core.primitives.polyline import PolylineModel
+    from cad.core.primitives.polyline import PolylineModel
 
     # 1. Vertical Polyline along Z axis (tests tangent alignment with world_up)
     vert_pts = np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 50.0], [0.0, 0.0, 100.0]])

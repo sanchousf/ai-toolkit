@@ -18,60 +18,33 @@ from .gizmo import TransformGizmo, GizmoMode, GizmoSpace
 from .grid import ViewportGrid, GridPlane
 from .measure import MeasurementTool, Measurement
 
-try:
-    from ..geometry.object import MeshObject, ObjectGroup
-    from ..geometry.vector import Vector3
-    from ..scratchpad.scratchpad import SceneScratchpad
-    from ..common.constants import (
-        GEOMETRIC_TOLERANCE,
-        DEFAULT_BUILD_PLATE_SIZE,
-        DEFAULT_GRID_STEP,
-        DEFAULT_GRID_DIVISIONS,
-        DEFAULT_AXES_LENGTH,
-        ADAPTIVE_GRID_DISTANCE_THRESHOLD,
-        ADAPTIVE_GRID_SCALE_FACTOR,
-        ADAPTIVE_AXES_SCALE_FACTOR,
-        MIN_ADAPTIVE_GRID_SIZE,
-        MIN_ADAPTIVE_AXES_LENGTH,
-        DEFAULT_CAD_COLOR,
-        VIEWPORT_BG_COLOR,
-    )
-    from ..common.color import normalize_color
-    from ..spatial.raycast import (
-        ray_triangles_intersection,
-        ray_aabb_intersection,
-        collect_leaf_mesh_objects,
-        raycast_scene_geometry,
-        raycast_camera_plane,
-        get_or_create_spatial_index,
-    )
-except ImportError:
-    from core.geometry.object import MeshObject, ObjectGroup
-    from core.geometry.vector import Vector3
-    from core.scratchpad.scratchpad import SceneScratchpad
-    from core.common.constants import (
-        GEOMETRIC_TOLERANCE,
-        DEFAULT_BUILD_PLATE_SIZE,
-        DEFAULT_GRID_STEP,
-        DEFAULT_GRID_DIVISIONS,
-        DEFAULT_AXES_LENGTH,
-        ADAPTIVE_GRID_DISTANCE_THRESHOLD,
-        ADAPTIVE_GRID_SCALE_FACTOR,
-        ADAPTIVE_AXES_SCALE_FACTOR,
-        MIN_ADAPTIVE_GRID_SIZE,
-        MIN_ADAPTIVE_AXES_LENGTH,
-        DEFAULT_CAD_COLOR,
-        VIEWPORT_BG_COLOR,
-    )
-    from core.common.color import normalize_color
-    from core.spatial.raycast import (
-        ray_triangles_intersection,
-        ray_aabb_intersection,
-        collect_leaf_mesh_objects,
-        raycast_scene_geometry,
-        raycast_camera_plane,
-        get_or_create_spatial_index,
-    )
+from ..geometry.object import MeshObject, ObjectGroup
+from ..geometry.bone import Bone
+from ..geometry.vector import Vector3
+from ..scratchpad.scratchpad import SceneScratchpad
+from ..common.constants import (
+    GEOMETRIC_TOLERANCE,
+    DEFAULT_BUILD_PLATE_SIZE,
+    DEFAULT_GRID_STEP,
+    DEFAULT_GRID_DIVISIONS,
+    DEFAULT_AXES_LENGTH,
+    ADAPTIVE_GRID_DISTANCE_THRESHOLD,
+    ADAPTIVE_GRID_SCALE_FACTOR,
+    ADAPTIVE_AXES_SCALE_FACTOR,
+    MIN_ADAPTIVE_GRID_SIZE,
+    MIN_ADAPTIVE_AXES_LENGTH,
+    DEFAULT_CAD_COLOR,
+    VIEWPORT_BG_COLOR,
+)
+from ..common.color import normalize_color
+from ..spatial.raycast import (
+    ray_triangles_intersection,
+    ray_aabb_intersection,
+    collect_leaf_mesh_objects,
+    raycast_scene_geometry,
+    raycast_camera_plane,
+    get_or_create_spatial_index,
+)
 
 
 def get_object_name(obj: Any) -> str:
@@ -92,10 +65,7 @@ def find_object_parent_transform(
     """
     Compute cumulative world transform of a target object's parent in the scene graph.
     """
-    try:
-        from ..geometry.transform import combine_transforms
-    except ImportError:
-        from core.geometry.transform import combine_transforms
+    from ..geometry.transform import combine_transforms
     if root is target:
         return parent_transform
     if isinstance(root, ObjectGroup) or hasattr(root, "children"):
@@ -462,10 +432,7 @@ class PreviewRenderer:
         target_model = model if model is not None else (getattr(self, "_current_model", None) or self._cached_model_ref)
         if target_model is None:
             return None
-        try:
-            from ..spatial.raycast import compute_section_cap_geometry
-        except (ImportError, ValueError):
-            from core.spatial.raycast import compute_section_cap_geometry
+        from ..spatial.raycast import compute_section_cap_geometry
         return compute_section_cap_geometry(target_model, self.clip_plane, selected_object=selected_object)
 
     def clear_clip_plane(self) -> None:
@@ -840,10 +807,7 @@ class PreviewRenderer:
         # Draw crisp section contour lines along cut plane boundary if active
         if getattr(self, "clip_plane_enabled", False) and getattr(self, "clip_plane", None) is not None:
             try:
-                try:
-                    from .io.exporter import CADExporter
-                except (ImportError, ValueError):
-                    from core.io.exporter import CADExporter
+                from ..io.exporter import CADExporter
                 import trimesh
                 n_vec, d_val = self.clip_plane
                 origin = n_vec * d_val
@@ -1286,14 +1250,6 @@ class PreviewRenderer:
         If a bone's gizmo is on, renders the whole skeleton if any object belonging
         to the skeleton is selected.
         """
-        try:
-            from ..geometry.bone import Bone
-        except ImportError:
-            try:
-                from core.geometry.bone import Bone
-            except ImportError:
-                return
-
         if dpg is None or not dpg.does_item_exist(self.drawlist_tag):
             return
 

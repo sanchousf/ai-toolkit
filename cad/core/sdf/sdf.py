@@ -10,26 +10,15 @@ import math
 from typing import Tuple, Optional, List, Union, Callable, Iterator, Dict, Any, Sequence
 import numpy as np
 
-try:
-    from ..geometry.object import MeshObject, ObjectGroup
-    from ..geometry.part import CADPart
-    from ..geometry.enums import OriginMode, CSGOperation, CavityAlgorithm
-    from ..geometry.vector import Vector3, Axis
-    from ..geometry.transform import combine_transforms, compose_transform_matrix
-    from ..modeling.remesh import MeshSimplifier
-    from ..common.progress import ProgressManager
-    from ..common.constants import MIN_FEATURE_SIZE
-    from .sdf_mesher import SDFMesher
-except ImportError:
-    from core.geometry.object import MeshObject, ObjectGroup
-    from core.geometry.part import CADPart
-    from core.geometry.enums import OriginMode, CSGOperation, CavityAlgorithm
-    from core.geometry.vector import Vector3, Axis
-    from core.geometry.transform import combine_transforms, compose_transform_matrix
-    from core.modeling.remesh import MeshSimplifier
-    from core.common.progress import ProgressManager
-    from core.common.constants import MIN_FEATURE_SIZE
-    from core.sdf.sdf_mesher import SDFMesher
+from ..geometry.object import MeshObject, ObjectGroup
+from ..geometry.part import CADPart
+from ..geometry.enums import OriginMode, CSGOperation, CavityAlgorithm
+from ..geometry.vector import Vector3, Axis
+from ..geometry.transform import combine_transforms, compose_transform_matrix
+from ..modeling.remesh import MeshSimplifier
+from ..common.progress import ProgressManager
+from ..common.constants import MIN_FEATURE_SIZE
+from .sdf_mesher import SDFMesher
 
 
 

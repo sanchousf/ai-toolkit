@@ -10,14 +10,9 @@ import math
 from typing import Tuple, Optional, List, Union, Any
 import numpy as np
 
-try:
-    from ..geometry.object import MeshObject
-    from ..geometry.enums import OriginMode
-    from ..common.constants import GEOMETRIC_TOLERANCE
-except ImportError:
-    from core.geometry.object import MeshObject
-    from core.geometry.enums import OriginMode
-    from core.common.constants import GEOMETRIC_TOLERANCE
+from ..geometry.object import MeshObject
+from ..geometry.enums import OriginMode
+from ..common.constants import GEOMETRIC_TOLERANCE
 
 from .polyline import PolylineModel, PolylineObject
 

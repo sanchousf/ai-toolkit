@@ -20,32 +20,18 @@ try:
 except ImportError:
     dpg = None
 
-try:
-    from cad.scene import (
-        BaseScene,
-        MeshObject,
-        ObjectGroup,
-        Bone,
-        SkinBinding,
-        SkinnedMesh,
-        create_skinned_cylinder,
-        CylinderModel,
-        TorusModel,
-        OriginMode,
-    )
-except ImportError:
-    from scene import (
-        BaseScene,
-        MeshObject,
-        ObjectGroup,
-        Bone,
-        SkinBinding,
-        SkinnedMesh,
-        create_skinned_cylinder,
-        CylinderModel,
-        TorusModel,
-        OriginMode,
-    )
+from cad.scene import (
+    BaseScene,
+    MeshObject,
+    ObjectGroup,
+    Bone,
+    SkinBinding,
+    SkinnedMesh,
+    create_skinned_cylinder,
+    CylinderModel,
+    TorusModel,
+    OriginMode,
+)
 
 
 class BoneSkinningDemoScene(BaseScene):

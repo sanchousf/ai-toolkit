@@ -32,12 +32,8 @@ from .remesh_custom import (
     PlanarPolygon,
     point_in_polygon_2d,
 )
-try:
-    from ..geometry.enums import SimplifierBackend, DecimateMethod
-    from ..common.progress import ProgressManager
-except ImportError:
-    from core.geometry.enums import SimplifierBackend, DecimateMethod
-    from core.common.progress import ProgressManager
+from ..geometry.enums import SimplifierBackend, DecimateMethod
+from ..common.progress import ProgressManager
 
 if HAS_PYVISTA:
     try:

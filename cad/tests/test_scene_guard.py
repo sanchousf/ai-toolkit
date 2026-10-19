@@ -13,7 +13,7 @@ CAD_DIR = Path(__file__).resolve().parent.parent
 if str(CAD_DIR) not in sys.path:
     sys.path.insert(0, str(CAD_DIR))
 
-from scene import (
+from cad.scene import (
     BaseScene,
     EmptyScene,
     ErrorScene,
@@ -21,7 +21,7 @@ from scene import (
     discover_scenes,
     resolve_scene,
 )
-from core.geometry import MeshObject
+from cad.core.geometry import MeshObject
 from view import SceneViewerApp
 
 
@@ -155,8 +155,8 @@ def test_broken_scene_hot_reload_recovery(tmp_path):
 
         # Now fix the file
         working_code = """
-from scene import BaseScene
-from core.geometry import MeshObject
+from cad.scene import BaseScene
+from cad.core.geometry import MeshObject
 
 class LiveWorkingScene(BaseScene):
     name = "Live Working Scene"

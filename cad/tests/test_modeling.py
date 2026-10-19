@@ -17,13 +17,13 @@ import numpy as np
 import pytest
 import shapely.geometry as sg
 
-from core.geometry.object import MeshObject, ObjectGroup
-from core.geometry.part import CADPart, CADAssembly
-from core.geometry.vector import Axis
-from core.geometry.enums import OriginMode, CSGOperation, SimplifierBackend, DecimateMethod
-from core.sdf.sdf import SDFGroup, UnionOp, SmoothUnionOp
-from core.primitives.primitives import BoxModel, CylinderModel, SphereModel
-from core.modeling.assembly import (
+from cad.core.geometry.object import MeshObject, ObjectGroup
+from cad.core.geometry.part import CADPart, CADAssembly
+from cad.core.geometry.vector import Axis
+from cad.core.geometry.enums import OriginMode, CSGOperation, SimplifierBackend, DecimateMethod
+from cad.core.sdf.sdf import SDFGroup, UnionOp, SmoothUnionOp
+from cad.core.primitives.primitives import BoxModel, CylinderModel, SphereModel
+from cad.core.modeling.assembly import (
     AssemblyMate,
     CoincidentMate,
     ConcentricMate,
@@ -31,14 +31,14 @@ from core.modeling.assembly import (
     DistanceMate,
     Assembly,
 )
-from core.modeling.sketch import WorkPlane, Sketch2D
-from core.modeling.operations import (
+from cad.core.modeling.sketch import WorkPlane, Sketch2D
+from cad.core.modeling.operations import (
     ExtrusionModel,
     RevolveModel,
     SweepModel,
     LoftModel,
 )
-from core.modeling.features import (
+from cad.core.modeling.features import (
     to_manifold,
     exact_mesh_merge,
     mesh_boolean,
@@ -54,13 +54,13 @@ from core.modeling.features import (
     extract_cavity,
     fill_cavity,
 )
-from core.modeling.modifiers import (
+from cad.core.modeling.modifiers import (
     linear_pattern,
     circular_pattern,
     mirror_object,
     align_objects,
 )
-from core.modeling.engineering import (
+from cad.core.modeling.engineering import (
     HoleType,
     FastenerFit,
     METRIC_FASTENERS,
@@ -70,7 +70,7 @@ from core.modeling.engineering import (
     ShellFeature,
     create_metric_thread,
 )
-from core.modeling.remesh import (
+from cad.core.modeling.remesh import (
     MeshSimplifier,
     simplify_mesh,
     HAS_PYVISTA,
@@ -898,8 +898,8 @@ def test_remesh_and_simplifier_features():
 def test_remesh_edge_cases_and_vtk_monitor():
     """Test MeshSimplifier attribute delegation, clean_mesh empty arrays, and VTK monitor hooks."""
     from unittest.mock import MagicMock
-    from core.common.progress import ProgressManager
-    from core.modeling.remesh import MeshSimplifier, simplify_mesh, HAS_PYVISTA
+    from cad.core.common.progress import ProgressManager
+    from cad.core.modeling.remesh import MeshSimplifier, simplify_mesh, HAS_PYVISTA
 
     cube = BoxModel(10.0, 10.0, 10.0)
 
@@ -924,7 +924,7 @@ def test_remesh_edge_cases_and_vtk_monitor():
 
     # 3. VTK Progress Monitor hook if PyVista is available
     if HAS_PYVISTA:
-        import core.modeling.remesh as remesh_mod
+        import cad.core.modeling.remesh as remesh_mod
         if hasattr(remesh_mod, "_VTKProgressMonitor"):
             pm = ProgressManager("VTKTest", enabled=True, use_rich=False)
             mock_algo = MagicMock()
@@ -963,8 +963,8 @@ def test_exact_mesh_merge():
 
 def test_cad_exporter_with_sdf_group():
     """Verify CADExporter exports synthesized SDFGroup mesh instead of unmerged child meshes."""
-    from core.sdf import SDFGroup
-    from core.io.exporter import CADExporter
+    from cad.core.sdf import SDFGroup
+    from cad.core.io.exporter import CADExporter
 
     b = BoxModel(10.0, 10.0, 10.0)
     s = SphereModel(5.0).translate(x=5.0)
@@ -981,8 +981,8 @@ def test_cad_exporter_with_sdf_group():
 # Modeling Features, Manifold Conversions, and FeatureTree Coverage
 # ==============================================================================
 from unittest.mock import patch, MagicMock
-from core.modeling.sketch import Sketch2D
-from core.modeling.features import (
+from cad.core.modeling.sketch import Sketch2D
+from cad.core.modeling.features import (
     to_manifold,
     exact_mesh_merge,
     RevolveFeature,

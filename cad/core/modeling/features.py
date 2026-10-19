@@ -11,22 +11,13 @@ from typing import List, Dict, Any, Optional, Union, Sequence, Callable
 import numpy as np
 import manifold3d
 
-try:
-    from ..geometry.object import MeshObject, ObjectGroup
-    from ..geometry.part import CADPart
-    from ..geometry.enums import OriginMode, CSGOperation
-    from ..geometry.vector import Vector3, Axis
-    from ..common.constants import BLEND_EPSILON
-    from .sketch import Sketch2D
-    from .operations import ExtrusionModel, RevolveModel, SweepModel
-except ImportError:
-    from core.geometry.object import MeshObject, ObjectGroup
-    from core.geometry.part import CADPart
-    from core.geometry.enums import OriginMode, CSGOperation
-    from core.geometry.vector import Vector3, Axis
-    from core.common.constants import BLEND_EPSILON
-    from core.modeling.sketch import Sketch2D
-    from core.modeling.operations import ExtrusionModel, RevolveModel, SweepModel
+from ..geometry.object import MeshObject, ObjectGroup
+from ..geometry.part import CADPart
+from ..geometry.enums import OriginMode, CSGOperation
+from ..geometry.vector import Vector3, Axis
+from ..common.constants import BLEND_EPSILON
+from .sketch import Sketch2D
+from .operations import ExtrusionModel, RevolveModel, SweepModel
 
 
 
@@ -152,10 +143,7 @@ def mesh_boolean(
     op_clean = str(op).lower().strip()
     part_name = name or f"{a.name}_{op_clean}_{b.name}"
 
-    try:
-        from ..sdf.sdf import SDFGroup, SDFOps, UnionOp, DifferenceOp, IntersectionOp
-    except ImportError:
-        from core.sdf.sdf import SDFGroup, SDFOps, UnionOp, DifferenceOp, IntersectionOp
+    from ..sdf.sdf import SDFGroup, SDFOps, UnionOp, DifferenceOp, IntersectionOp
 
     # Determine SDF combination functor
     if op_clean in ("cut", "difference", "subtract", "sub", "-"):
@@ -184,10 +172,7 @@ def mesh_boolean(
 
     # If smooth blend requested, use core.sdf for mesh generation
     if blend_radius > BLEND_EPSILON:
-        try:
-            from ..sdf.sdf import merge_to_sdf_group
-        except ImportError:
-            from core.sdf.sdf import merge_to_sdf_group
+        from ..sdf.sdf import merge_to_sdf_group
 
         csg_op = CSGOperation.from_value(op_clean, default=CSGOperation.UNION)
         if csg_op == CSGOperation.DIFFERENCE:

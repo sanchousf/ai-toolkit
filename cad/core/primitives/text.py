@@ -15,12 +15,8 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from scipy.ndimage import distance_transform_edt, map_coordinates
 
-try:
-    from ..geometry.object import MeshObject
-    from ..sdf.sdf_mesher import SDFMesher
-except ImportError:
-    from core.geometry.object import MeshObject
-    from core.sdf.sdf_mesher import SDFMesher
+from ..geometry.object import MeshObject
+from ..sdf.sdf_mesher import SDFMesher
 
 
 # ==============================================================================

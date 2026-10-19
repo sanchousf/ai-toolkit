@@ -15,14 +15,9 @@ import manifold3d
 if TYPE_CHECKING:
     from ..geometry.part import CADPart
 
-try:
-    from ..geometry.object import MeshObject
-    from ..geometry.vector import Vector3, Axis
-    from ..geometry.enums import CavityAlgorithm
-except ImportError:
-    from core.geometry.object import MeshObject
-    from core.geometry.vector import Vector3, Axis
-    from core.geometry.enums import CavityAlgorithm
+from ..geometry.object import MeshObject
+from ..geometry.vector import Vector3, Axis
+from ..geometry.enums import CavityAlgorithm
 
 
 @dataclass
@@ -372,10 +367,7 @@ def _manifold_to_cavity_info(
     invert_normals: bool = False,
 ) -> Optional[CavityInfo]:
     """Constructs a CavityInfo descriptor from a manifold3d.Manifold solid."""
-    try:
-        from ..geometry.part import CADPart
-    except (ImportError, ValueError):
-        from core.geometry.part import CADPart
+    from ..geometry.part import CADPart
 
     vol = float(solid_m.volume())
     dm = solid_m.to_mesh()
@@ -620,10 +612,7 @@ def _detect_hollow_spaces_sliced(
     """Unified slicing pipeline: 2D sectioning, polygon hierarchy, component tracing, and solid conversion."""
     from shapely.geometry import Point, Polygon
     from shapely.ops import unary_union
-    try:
-        from ..io.exporter import CADExporter
-    except (ImportError, ValueError):
-        from core.io.exporter import CADExporter
+    from ..io.exporter import CADExporter
 
     leaf_meshes = CADExporter._to_trimesh_leaves(model) if hasattr(CADExporter, "_to_trimesh_leaves") else [CADExporter._to_trimesh(model)]
     if not leaf_meshes:
@@ -782,10 +771,7 @@ def detect_hollow_spaces_manifold(
     Finds genuine negative-volume interior shells. If auto_cap is True, tests if capping
     open boundaries at min_coord / max_coord encloses analytical voids.
     """
-    try:
-        from ..modeling.features import to_manifold
-    except (ImportError, ValueError):
-        from core.modeling.features import to_manifold
+    from ..modeling.features import to_manifold
 
     manifold_cavities: List[CavityInfo] = []
     try:

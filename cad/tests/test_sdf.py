@@ -15,13 +15,13 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from core.geometry.vector import Axis
-from core.geometry.enums import CSGOperation, OriginMode
-from core.geometry.object import MeshObject, ObjectGroup
-from core.geometry.part import CADPart
-from core.primitives.primitives import BoxModel, SphereModel
-from core.modeling.features import exact_mesh_merge
-from core.sdf.sdf import (
+from cad.core.geometry.vector import Axis
+from cad.core.geometry.enums import CSGOperation, OriginMode
+from cad.core.geometry.object import MeshObject, ObjectGroup
+from cad.core.geometry.part import CADPart
+from cad.core.primitives.primitives import BoxModel, SphereModel
+from cad.core.modeling.features import exact_mesh_merge
+from cad.core.sdf.sdf import (
     SDFOperation,
     UnionOp,
     IntersectionOp,
@@ -131,7 +131,7 @@ def test_sdf_cavities_and_solidify_manifold_construction():
     grp = SDFGroup("HollowGroup", objects=[hollow])
 
     # Mock detect_hollow_spaces to return a cavity plug
-    with patch("core.analysis.topology.detect_hollow_spaces") as mock_detect:
+    with patch("cad.core.analysis.topology.detect_hollow_spaces") as mock_detect:
         cav_info = MagicMock()
         cav_info.part = inner
         mock_detect.return_value = [cav_info]

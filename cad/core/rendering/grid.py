@@ -12,10 +12,7 @@ import numpy as np
 import dearpygui.dearpygui as dpg
 
 from .camera import FlyingCamera
-try:
-    from ..common.constants import GEOMETRIC_TOLERANCE
-except ImportError:
-    from core.common.constants import GEOMETRIC_TOLERANCE
+from ..common.constants import GEOMETRIC_TOLERANCE
 
 
 class GridPlane(str, Enum):

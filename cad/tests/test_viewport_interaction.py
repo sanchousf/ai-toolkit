@@ -17,20 +17,20 @@ CAD_DIR = Path(__file__).resolve().parent.parent
 if str(CAD_DIR) not in sys.path:
     sys.path.insert(0, str(CAD_DIR))
 
-from core.geometry.object import MeshObject, ObjectGroup
-from core.geometry.part import CADPart
-from core.primitives.primitives import BoxModel
-from core.rendering.camera import FlyingCamera
-from core.rendering.gizmo import TransformGizmo, GizmoMode
-from core.rendering.grid import GridPlane
-from core.rendering.preview import PreviewRenderer
-from core.rendering.image_renderer import (
+from cad.core.geometry.object import MeshObject, ObjectGroup
+from cad.core.geometry.part import CADPart
+from cad.core.primitives.primitives import BoxModel
+from cad.core.rendering.camera import FlyingCamera
+from cad.core.rendering.gizmo import TransformGizmo, GizmoMode
+from cad.core.rendering.grid import GridPlane
+from cad.core.rendering.preview import PreviewRenderer
+from cad.core.rendering.image_renderer import (
     parse_orientation,
     setup_camera_for_scene,
     render_scene_to_file,
 )
-from core.scratchpad.scratchpad import DrawStroke, SceneScratchpad
-from core.common.progress import ProgressManager, NullProgress
+from cad.core.scratchpad.scratchpad import DrawStroke, SceneScratchpad
+from cad.core.common.progress import ProgressManager, NullProgress
 
 
 def create_dpg_mock():
@@ -578,9 +578,9 @@ def test_progress_manager_branches():
 def test_scene_viewer_file_management(tmp_path):
     """Verify SceneViewerApp multi-format file management (save/load GLB, STL, OBJ, BLEND, PLY, DXF)."""
     from view import SceneViewerApp
-    from scene.base import ModelWrapperScene
-    from core.primitives import BoxModel
-    from core.io import CADExporter, CADLoader
+    from cad.scene.base import ModelWrapperScene
+    from cad.core.primitives import BoxModel
+    from cad.core.io import CADExporter, CADLoader
 
     viewer = SceneViewerApp.__new__(SceneViewerApp)
     viewer.renderer = MagicMock()
@@ -664,12 +664,12 @@ def test_scene_viewer_file_management(tmp_path):
         blend_target = tmp_path / "box_saved.blend"
         with patch("view.dpg.does_item_exist", side_effect=lambda tag: tag in ("input_file_path", "combo_file_format")), \
              patch("view.dpg.get_value", side_effect=lambda tag: str(blend_target) if tag == "input_file_path" else "BLEND"):
-            from core.io.blender import is_blender_available
+            from cad.core.io.blender import is_blender_available
             if not is_blender_available():
                 def _fake_export(model, path, **kwargs):
                     path.write_bytes(b"BLEND")
                     return path
-                with patch("core.io.exporter.CADExporter.export", side_effect=_fake_export):
+                with patch("cad.core.io.exporter.CADExporter.export", side_effect=_fake_export):
                     viewer.save_file_callback()
                     assert blend_target.is_file()
                     assert "Saved BLEND" in viewer.status_message
@@ -682,21 +682,21 @@ def test_scene_viewer_file_management(tmp_path):
         locked_target = tmp_path / "locked.stl"
         with patch("view.dpg.does_item_exist", side_effect=lambda tag: tag == "input_file_path"), \
              patch("view.dpg.get_value", return_value=str(locked_target)), \
-             patch("core.io.exporter.CADExporter.export", side_effect=[PermissionError("File in use"), locked_target]):
+             patch("cad.core.io.exporter.CADExporter.export", side_effect=[PermissionError("File in use"), locked_target]):
             viewer.save_file_callback()
             assert "was locked by external app" in viewer.status_message
 
         # 4g. PermissionError on alternate path failure
         with patch("view.dpg.does_item_exist", side_effect=lambda tag: tag == "input_file_path"), \
              patch("view.dpg.get_value", return_value=str(locked_target)), \
-             patch("core.io.exporter.CADExporter.export", side_effect=[PermissionError("File in use"), PermissionError("Alt failed")]):
+             patch("cad.core.io.exporter.CADExporter.export", side_effect=[PermissionError("File in use"), PermissionError("Alt failed")]):
             viewer.save_file_callback()
             assert "Permission error saving" in viewer.status_message
 
         # 4h. Generic export error
         with patch("view.dpg.does_item_exist", side_effect=lambda tag: tag == "input_file_path"), \
              patch("view.dpg.get_value", return_value=str(locked_target)), \
-             patch("core.io.exporter.CADExporter.export", side_effect=RuntimeError("Disk failure")):
+             patch("cad.core.io.exporter.CADExporter.export", side_effect=RuntimeError("Disk failure")):
             viewer.save_file_callback()
             assert "Error saving" in viewer.status_message
 
@@ -792,8 +792,8 @@ def test_default_stl_path_property_compatibility(tmp_path):
 
 def test_camera_first_person_look_navigation():
     """Verify right-click first person look navigation vs middle-click pan navigation."""
-    from core.rendering.camera import FlyingCamera
-    from core.rendering.preview import PreviewRenderer
+    from cad.core.rendering.camera import FlyingCamera
+    from cad.core.rendering.preview import PreviewRenderer
     from unittest.mock import patch
 
     cam = FlyingCamera(eye=(0.0, -100.0, 50.0), target=(0.0, 0.0, 0.0))
@@ -870,7 +870,7 @@ def test_camera_first_person_look_navigation():
 def test_scene_viewer_on_object_selected_binding():
     """Verify PreviewRenderer.on_object_selected is hooked to SceneViewerApp and updates UI."""
     from view import SceneViewerApp
-    from core.primitives import BoxModel
+    from cad.core.primitives import BoxModel
     from unittest.mock import patch, MagicMock
 
     app = SceneViewerApp(start_bridge=False, use_opengl=False)
@@ -912,10 +912,10 @@ def test_scene_viewer_on_object_selected_binding():
 
 def test_gizmo_scale_full_lifecycle():
     """Verify TransformGizmo click-and-drag scaling lifecycle for all handles and renderer info updates."""
-    from core.primitives import BoxModel
-    from core.rendering.gizmo import TransformGizmo, GizmoMode
-    from core.rendering.camera import FlyingCamera
-    from core.rendering.preview import PreviewRenderer
+    from cad.core.primitives import BoxModel
+    from cad.core.rendering.gizmo import TransformGizmo, GizmoMode
+    from cad.core.rendering.camera import FlyingCamera
+    from cad.core.rendering.preview import PreviewRenderer
     from unittest.mock import patch, MagicMock
 
     box = BoxModel(length=20.0, width=20.0, height=20.0, name="ScaleBox")
@@ -1010,8 +1010,8 @@ def test_import_and_export_file_selector_dialog_filters(tmp_path):
 def test_live_slicing_inspector_controls():
     """Verify live slicing inspector plane positioning, stepping, flipping, and renderer updates."""
     from view import SceneViewerApp
-    from core.rendering.preview import PreviewRenderer
-    from core.rendering.camera import FlyingCamera
+    from cad.core.rendering.preview import PreviewRenderer
+    from cad.core.rendering.camera import FlyingCamera
 
     viewer = SceneViewerApp.__new__(SceneViewerApp)
     cam = FlyingCamera()
@@ -1072,8 +1072,8 @@ def test_live_slicing_inspector_controls():
 def test_live_slicing_layer_analysis_and_cavity_filling(tmp_path):
     """Verify layer contour analysis, cavity detection, filling, and SVG export."""
     from view import SceneViewerApp
-    from core.rendering.preview import PreviewRenderer
-    from core.rendering.camera import FlyingCamera
+    from cad.core.rendering.preview import PreviewRenderer
+    from cad.core.rendering.camera import FlyingCamera
     import trimesh
 
     viewer = SceneViewerApp.__new__(SceneViewerApp)
@@ -1139,10 +1139,10 @@ def test_live_slicing_layer_analysis_and_cavity_filling(tmp_path):
 def test_live_slicing_flip_and_assembly_screws_preservation():
     """Verify Z-axis flip does not double-negate offset and fill_cavity preserves assembly fasteners."""
     from view import SceneViewerApp
-    from core.rendering.preview import PreviewRenderer
-    from core.rendering.gl_preview import OpenGLOffscreenRenderer
-    from core.rendering.camera import FlyingCamera
-    from scenes.assembly_demo import AssemblyDemoScene
+    from cad.core.rendering.preview import PreviewRenderer
+    from cad.core.rendering.gl_preview import OpenGLOffscreenRenderer
+    from cad.core.rendering.camera import FlyingCamera
+    from cad.scenes.assembly_demo import AssemblyDemoScene
 
     viewer = SceneViewerApp.__new__(SceneViewerApp)
     cam = FlyingCamera()
@@ -1162,7 +1162,7 @@ def test_live_slicing_flip_and_assembly_screws_preservation():
     gl_mock.set_clip_plane.assert_called_with(axis="Z", offset=15.0, flip=True, enabled=True, cap=True)
 
     # 2. Verify OpenGLOffscreenRenderer itself sets the exact same normal and offset
-    with patch("core.rendering.gl_preview.glfw"):
+    with patch("cad.core.rendering.gl_preview.glfw"):
         gl_renderer = OpenGLOffscreenRenderer.__new__(OpenGLOffscreenRenderer)
         gl_renderer.invalidate_geometry = MagicMock()
         gl_renderer.set_clip_plane(axis="Z", offset=15.0, flip=True, enabled=True, cap=True)
@@ -1212,7 +1212,7 @@ def test_live_slicing_flip_and_assembly_screws_preservation():
 
 def test_camera_distance_dependent_navigation_speed():
     """Verify camera movement speed scales with distance(camera_pos, anchor_pos_) for WASD and Pan."""
-    from core.rendering.camera import FlyingCamera, distance
+    from cad.core.rendering.camera import FlyingCamera, distance
 
     # 1. Standalone distance helper
     p1 = np.array([10.0, 0.0, 0.0], dtype=np.float32)
@@ -1274,8 +1274,8 @@ def test_camera_distance_dependent_navigation_speed():
 
 def test_camera_anchor_properties_and_accessors():
     """Verify camera anchor, anchor_pos, camera_pos aliases and move_speed property."""
-    from core.rendering.camera import FlyingCamera
-    from core.rendering.preview import PreviewRenderer
+    from cad.core.rendering.camera import FlyingCamera
+    from cad.core.rendering.preview import PreviewRenderer
 
     cam = FlyingCamera(eye=np.array([0.0, 0.0, 120.0]), target=np.array([0.0, 0.0, 20.0]), speed_coef=1.5)
     assert pytest.approx(cam.distance_to_anchor(), abs=1e-3) == 100.0
@@ -1312,9 +1312,9 @@ def test_camera_anchor_properties_and_accessors():
 
 def test_orbit_selected_object_center():
     """Verify turntable orbit rotates around the selected object center without centering the camera view on it."""
-    from core.rendering.camera import FlyingCamera
-    from core.rendering.preview import PreviewRenderer
-    from core.primitives import BoxModel
+    from cad.core.rendering.camera import FlyingCamera
+    from cad.core.rendering.preview import PreviewRenderer
+    from cad.core.primitives import BoxModel
     from unittest.mock import patch
 
     initial_eye = np.array([0.0, -150.0, 50.0], dtype=np.float32)
@@ -1395,9 +1395,9 @@ def test_orbit_selected_object_center():
 def test_slice_axis_camera_forward_live_and_fixed():
     """Verify 'Camera Forward (Live)' updates clip normal on camera move and 'Camera Forward (Fixed)' locks it."""
     from view import SceneViewerApp
-    from core.rendering.preview import PreviewRenderer
-    from core.rendering.camera import FlyingCamera
-    from core.primitives import BoxModel
+    from cad.core.rendering.preview import PreviewRenderer
+    from cad.core.rendering.camera import FlyingCamera
+    from cad.core.primitives import BoxModel
 
     viewer = SceneViewerApp.__new__(SceneViewerApp)
     cam = FlyingCamera(eye=np.array([0.0, -100.0, 0.0], dtype=np.float32), target=np.array([0.0, 0.0, 0.0], dtype=np.float32))
@@ -1468,10 +1468,10 @@ def test_slice_axis_camera_forward_live_and_fixed():
 def test_slice_whole_scene_when_no_object_selected():
     """Verify that when no object is selected, slicing clips the entire scene, and selecting an object clips only that object."""
     from view import SceneViewerApp
-    from core.rendering.preview import PreviewRenderer
-    from core.rendering.camera import FlyingCamera
-    from core.primitives import BoxModel
-    from core.modeling.assembly import CADAssembly
+    from cad.core.rendering.preview import PreviewRenderer
+    from cad.core.rendering.camera import FlyingCamera
+    from cad.core.primitives import BoxModel
+    from cad.core.modeling.assembly import CADAssembly
 
     viewer = SceneViewerApp.__new__(SceneViewerApp)
     cam = FlyingCamera(eye=np.array([0.0, -150.0, 50.0], dtype=np.float32), target=np.array([0.0, 0.0, 10.0], dtype=np.float32))

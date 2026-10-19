@@ -23,17 +23,8 @@ except ImportError:
     _ScipyDelaunay = None
     HAS_SCIPY = False
 
-try:
-    from ..geometry.object import MeshObject, ObjectGroup
-    from ..common.progress import ProgressManager
-except ImportError:
-    try:
-        from core.geometry.object import MeshObject, ObjectGroup
-        from core.common.progress import ProgressManager
-    except ImportError:
-        MeshObject = None
-        ObjectGroup = None
-        ProgressManager = None
+from ..geometry.object import MeshObject, ObjectGroup
+from ..common.progress import ProgressManager
 
 
 

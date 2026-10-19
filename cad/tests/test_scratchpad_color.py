@@ -8,7 +8,7 @@ import pytest
 import numpy as np
 from unittest.mock import MagicMock, patch
 
-from core.scratchpad.scratchpad import (
+from cad.core.scratchpad.scratchpad import (
     DrawStroke,
     SceneScratchpad,
     DEFAULT_STROKE_PALETTE,
@@ -183,7 +183,7 @@ def test_stroke_conversions_preserve_color():
 
 def test_collab_bridge_color_endpoints_and_actions():
     """Verify CollabBridge handles color queries, commands, and actions."""
-    from core.bridge.bridge import CollabBridge
+    from cad.core.bridge.bridge import CollabBridge
 
     app_mock = MagicMock()
     app_mock.renderer.scratchpad = SceneScratchpad()

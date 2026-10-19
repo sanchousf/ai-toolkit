@@ -9,14 +9,9 @@ import math
 from typing import Optional, List, Tuple, Union, Sequence, Dict, Any
 import numpy as np
 
-try:
-    from .object import MeshObject, DEFAULT_CAD_COLOR
-    from .bone import Bone
-    from .transform import combine_transforms
-except (ImportError, ValueError):
-    from core.geometry.object import MeshObject, DEFAULT_CAD_COLOR
-    from core.geometry.bone import Bone
-    from core.geometry.transform import combine_transforms
+from .object import MeshObject, DEFAULT_CAD_COLOR
+from .bone import Bone
+from .transform import combine_transforms
 
 
 # Distinct vibrant color palette for multi-bone weight visualization
