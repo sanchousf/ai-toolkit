@@ -5,8 +5,13 @@ with feature tree history, material tagging, and boundary representation feature
 """
 
 from __future__ import annotations
-from typing import Optional, Tuple, Union, Sequence, Any, List
+from typing import Optional, Tuple, Union, Sequence, Any, List, TypeVar, TYPE_CHECKING
 import numpy as np
+
+if TYPE_CHECKING:
+    from ..modeling.features import FeatureTree
+
+T = TypeVar("T")
 
 try:
     from .object import MeshObject, ObjectGroup
@@ -76,7 +81,7 @@ class CADPart(MeshObject):
     def base_object(self, val: Optional[MeshObject]) -> None:
         self._base_object = val
 
-    def cast_as(self, target_type: type) -> Optional[Any]:
+    def cast_as(self, target_type: type[T]) -> Optional[T]:
         """Return base_object if compatible with target_type, else self if compatible, else None."""
         if isinstance(self._base_object, target_type):
             return self._base_object
@@ -104,7 +109,7 @@ class CADPart(MeshObject):
         return super().signed_distance_gradient_local(point, eps=eps)
 
     @property
-    def feature_tree(self):
+    def feature_tree(self) -> FeatureTree:
         """Sequential parametric feature tree for this part."""
         if self._feature_tree is None:
             from ..modeling.features import FeatureTree

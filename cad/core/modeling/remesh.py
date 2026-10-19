@@ -14,8 +14,11 @@ Fallback Engine:
 from __future__ import annotations
 import copy
 import math
-from typing import Tuple, Optional, List, Union, Dict, Any
+from typing import Tuple, Optional, List, Union, Dict, Any, TYPE_CHECKING
 import numpy as np
+
+if TYPE_CHECKING:
+    from ..geometry.object import MeshObject, ObjectGroup
 
 # 1. Detection of PyVista (VTK C++ decimation backend)
 try:
@@ -339,10 +342,10 @@ class MeshSimplifier:
 
     def simplify_object(
         self,
-        mesh_obj: Any,
+        mesh_obj: Optional[MeshObject],
         inplace: bool = True,
         **kwargs,
-    ) -> Any:
+    ) -> Optional[MeshObject]:
         """Simplify a MeshObject instance."""
         if mesh_obj is None:
             return None
@@ -366,10 +369,10 @@ class MeshSimplifier:
 
     def simplify_group(
         self,
-        group: Any,
+        group: Optional[ObjectGroup],
         inplace: bool = True,
         **kwargs,
-    ) -> Any:
+    ) -> Optional[ObjectGroup]:
         """Recursively simplify all mesh objects within an ObjectGroup container."""
         if group is None or not hasattr(group, "children"):
             return group

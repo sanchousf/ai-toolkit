@@ -1,6 +1,10 @@
 from __future__ import annotations
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple, TYPE_CHECKING
 import numpy as np
+
+if TYPE_CHECKING:
+    from ..primitives.polyline import PolylineModel
+    from ..geometry.part import CADPart
 
 DEFAULT_STROKE_PALETTE: Dict[str, Tuple[int, int, int, int]]
 
@@ -34,13 +38,13 @@ class DrawStroke:
         thickness: Optional[float] = ...,
         closed: Optional[bool] = ...,
         name: Optional[str] = ...,
-    ) -> Any: ...
+    ) -> PolylineModel: ...
     def to_sweep(
         self,
         radius: float = ...,
         segments: int = ...,
         name: Optional[str] = ...,
-    ) -> Any: ...
+    ) -> CADPart: ...
 
 class SceneScratchpad:
     strokes: List[DrawStroke]

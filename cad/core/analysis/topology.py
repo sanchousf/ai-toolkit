@@ -6,11 +6,14 @@ connected shells, floating debris/slivers, non-manifold edges, and internal copl
 
 from __future__ import annotations
 from dataclasses import dataclass, field, asdict
-from typing import List, Dict, Tuple, Optional, Union, Sequence, Any, Set
+from typing import List, Dict, Tuple, Optional, Union, Sequence, Any, Set, TYPE_CHECKING
 import warnings
 import numpy as np
 import trimesh
 import manifold3d
+
+if TYPE_CHECKING:
+    from ..geometry.part import CADPart
 
 try:
     from ..geometry.object import MeshObject
@@ -285,7 +288,7 @@ class CavityInfo:
     volume: float
     bounds: Tuple[Tuple[float, float, float], Tuple[float, float, float]]
     centroid: Tuple[float, float, float]
-    mesh: Any  # CADPart
+    mesh: CADPart
     is_watertight: bool = True
 
     @property
@@ -293,7 +296,7 @@ class CavityInfo:
         return self.volume
 
     @property
-    def part(self) -> Any:
+    def part(self) -> CADPart:
         return self.mesh
 
     def to_dict(self) -> Dict[str, Any]:
@@ -370,9 +373,9 @@ def _manifold_to_cavity_info(
 ) -> Optional[CavityInfo]:
     """Constructs a CavityInfo descriptor from a manifold3d.Manifold solid."""
     try:
-        from ...scene import CADPart
+        from ..geometry.part import CADPart
     except (ImportError, ValueError):
-        from scene import CADPart
+        from core.geometry.part import CADPart
 
     vol = float(solid_m.volume())
     dm = solid_m.to_mesh()

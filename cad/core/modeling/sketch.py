@@ -6,11 +6,14 @@ offsetting (buffering), hole subtraction, and 2D-to-3D coordinate transformation
 
 from __future__ import annotations
 import math
-from typing import List, Tuple, Optional, Sequence, Union, Any, Iterator
+from typing import List, Tuple, Optional, Sequence, Union, Any, Iterator, TYPE_CHECKING
 import numpy as np
 import shapely.geometry as sg
 import shapely.affinity as sa
 import shapely.ops as so
+
+if TYPE_CHECKING:
+    from .operations import ExtrusionModel, RevolveModel, SweepModel
 
 try:
     from ..common.constants import MIN_FEATURE_SIZE, GEOMETRIC_TOLERANCE
@@ -415,7 +418,7 @@ class Sketch2D:
         origin_mode: str = "ground",
         color: Tuple[int, int, int, int] = (64, 150, 240, 255),
         name: Optional[str] = None,
-    ) -> Any:
+    ) -> ExtrusionModel:
         """Extrude this 2D sketch into a 3D solid ExtrusionModel."""
         from .operations import ExtrusionModel
         return ExtrusionModel(
@@ -436,7 +439,7 @@ class Sketch2D:
         origin_mode: str = "ground",
         color: Tuple[int, int, int, int] = (64, 150, 240, 255),
         name: Optional[str] = None,
-    ) -> Any:
+    ) -> RevolveModel:
         """Revolve this 2D sketch profile around an axis into a 3D solid RevolveModel."""
         from .operations import RevolveModel
         return RevolveModel(
@@ -455,7 +458,7 @@ class Sketch2D:
         origin_mode: str = "ground",
         color: Tuple[int, int, int, int] = (64, 150, 240, 255),
         name: Optional[str] = None,
-    ) -> Any:
+    ) -> SweepModel:
         """Sweep this 2D sketch profile along a 3D polyline path into a 3D SweepModel."""
         from .operations import SweepModel
         return SweepModel(

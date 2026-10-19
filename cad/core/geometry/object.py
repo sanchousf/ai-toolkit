@@ -6,9 +6,23 @@ and the ObjectGroup container.
 
 from __future__ import annotations
 from abc import ABC, abstractmethod
-from typing import Tuple, Optional, List, Union, Iterator, Callable, Sequence, Any
+from typing import (
+    Tuple,
+    Optional,
+    List,
+    Union,
+    Iterator,
+    Callable,
+    Sequence,
+    Any,
+    TYPE_CHECKING,
+)
 import math
 import numpy as np
+
+if TYPE_CHECKING:
+    import manifold3d
+    from ..analysis.topology import TopologyReport
 
 try:
     from ..common.constants import DEFAULT_GRADIENT_EPS, DEFAULT_CAD_COLOR
@@ -117,7 +131,7 @@ class MeshObject(ABC):
     # ---------------- Color Property ----------------
 
     @property
-    def color(self) -> Any:
+    def color(self) -> Tuple[int, int, int, int]:
         """Object diffuse color tuple (R, G, B, A). Defaults to CAD silver/steel if unspecified."""
         return getattr(self, "_color", None) or DEFAULT_CAD_COLOR
 
@@ -823,17 +837,17 @@ class MeshObject(ABC):
 
     # ---------------- Direct 3D Boolean Operations ----------------
 
-    def cut(self, other: MeshObject, blend_radius: float = 0.0) -> CADPart:
+    def cut(self, other: MeshObject, blend_radius: float = 0.0) -> MeshObject:
         """Boolean Difference / Cut: self - other."""
         from ..modeling.features import mesh_boolean
         return mesh_boolean("cut", self, other, blend_radius=blend_radius)
 
-    def union(self, other: MeshObject, blend_radius: float = 0.0) -> CADPart:
+    def union(self, other: MeshObject, blend_radius: float = 0.0) -> MeshObject:
         """Boolean Union / Join: self + other."""
         from ..modeling.features import mesh_boolean
         return mesh_boolean("union", self, other, blend_radius=blend_radius)
 
-    def intersect(self, other: MeshObject, blend_radius: float = 0.0) -> CADPart:
+    def intersect(self, other: MeshObject, blend_radius: float = 0.0) -> MeshObject:
         """Boolean Intersection: self & other."""
         from ..modeling.features import mesh_boolean
         return mesh_boolean("intersect", self, other, blend_radius=blend_radius)
@@ -841,12 +855,12 @@ class MeshObject(ABC):
     difference = cut
     intersection = intersect
 
-    def to_manifold(self) -> Any:
+    def to_manifold(self) -> manifold3d.Manifold:
         """Convert MeshObject to manifold3d.Manifold representation."""
         from ..modeling.features import to_manifold
         return to_manifold(self)
 
-    def fuse(self, other: MeshObject, overlap: float = 0.5, tolerance: Optional[float] = None, name: Optional[str] = None) -> CADPart:
+    def fuse(self, other: MeshObject, overlap: float = 0.5, tolerance: Optional[float] = None, name: Optional[str] = None) -> MeshObject:
         """Penetrating CSG Boolean Union that resolves zero-tolerance coincident boundary seams."""
         from ..modeling.features import fuzzy_union
         if tolerance is not None:
@@ -861,8 +875,8 @@ class MeshObject(ABC):
         buffer_overlap: float = 0.5,
         min_sliver_volume: float = 1.0,
         name: Optional[str] = None,
-    ) -> CADPart:
-        """Extract underside void cavity / hollow pocket into a solid plug CADPart."""
+    ) -> MeshObject:
+        """Extract underside void cavity / hollow pocket into a solid plug object."""
         from ..modeling.features import extract_cavity
         return extract_cavity(
             model=self,
@@ -882,7 +896,7 @@ class MeshObject(ABC):
         buffer_overlap: float = 0.5,
         min_sliver_volume: float = 1.0,
         name: Optional[str] = None,
-    ) -> CADPart:
+    ) -> MeshObject:
         """Solidify hollow model by extracting its cavity plug and fusing it into a watertight solid."""
         from ..modeling.features import fill_cavity
         return fill_cavity(
@@ -895,25 +909,25 @@ class MeshObject(ABC):
             name=name,
         )
 
-    def remove_slivers(self, min_volume: float = 1.0, min_ratio: float = 0.001, min_volume_ratio: Optional[float] = None) -> CADPart:
+    def remove_slivers(self, min_volume: float = 1.0, min_ratio: float = 0.001, min_volume_ratio: Optional[float] = None) -> MeshObject:
         """Remove detached floating slivers, small boolean debris, and stray fragments."""
         from ..modeling.features import remove_floating_slivers
         if min_volume_ratio is not None:
             min_ratio = min_volume_ratio
         return remove_floating_slivers(self, min_volume=min_volume, min_ratio=min_ratio)
 
-    def inspect_topology(self, min_debris_volume: float = 1.0) -> Any:
+    def inspect_topology(self, min_debris_volume: float = 1.0) -> TopologyReport:
         """Analyze watertightness, 2-manifold integrity, Euler number, genus, shells, and debris."""
         from ..analysis.topology import analyze_topology
         return analyze_topology(self, min_debris_volume=min_debris_volume)
 
-    def __sub__(self, other: MeshObject) -> CADPart:
+    def __sub__(self, other: MeshObject) -> MeshObject:
         return self.cut(other)
 
-    def __add__(self, other: MeshObject) -> CADPart:
+    def __add__(self, other: MeshObject) -> MeshObject:
         return self.union(other)
 
-    def __and__(self, other: MeshObject) -> CADPart:
+    def __and__(self, other: MeshObject) -> MeshObject:
         return self.intersect(other)
 
 

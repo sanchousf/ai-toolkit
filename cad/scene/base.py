@@ -262,12 +262,12 @@ class ModelWrapperScene(BaseScene):
         else:
             self.model = model_or_factory
 
-    def get_model(self) -> Any:
+    def get_model(self) -> MeshObject:
         if callable(self._model_or_factory) and not hasattr(self._model_or_factory, "vertices"):
             return self._model_or_factory()
         return self.model
 
-    def construct_model(self) -> Any:
+    def construct_model(self) -> MeshObject:
         return self.get_model()
 
 

@@ -8,8 +8,12 @@ semantic object intersection detection, and collaborative AI querying via Collab
 from __future__ import annotations
 import time
 import math
-from typing import List, Dict, Any, Optional, Tuple, Sequence, Union
+from typing import List, Dict, Any, Optional, Tuple, Sequence, Union, TYPE_CHECKING
 import numpy as np
+
+if TYPE_CHECKING:
+    from ..primitives.polyline import PolylineModel
+    from ..geometry.part import CADPart
 
 try:
     import dearpygui.dearpygui as dpg
@@ -143,7 +147,7 @@ class DrawStroke:
             return np.zeros(3, dtype=np.float32)
         return np.mean(np.array(self.points_3d), axis=0)
 
-    def to_polyline(self, thickness: Optional[float] = None, closed: Optional[bool] = None, name: Optional[str] = None) -> Any:
+    def to_polyline(self, thickness: Optional[float] = None, closed: Optional[bool] = None, name: Optional[str] = None) -> PolylineModel:
         """
         Convert this 3D stroke into a parametric PolylineModel.
         """
@@ -169,7 +173,7 @@ class DrawStroke:
         radius: float = 2.0,
         segments: int = 16,
         name: Optional[str] = None
-    ) -> Any:
+    ) -> CADPart:
         """
         Sweep a circular cross-section along this 3D stroke into a watertight 3D CADPart.
         """
