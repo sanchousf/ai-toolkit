@@ -211,3 +211,31 @@ class TestSkinnedCylinderGenerator:
         # Bending the arm increases Y extent
         assert flexed_bounds[1] > orig_bounds[1]
 
+
+class TestSkinningDemoScene:
+    """Verify skinning demo scene construction, accessories, and posing."""
+
+    def test_skinning_demo_accessories_attached(self):
+        from cad.scenes.skinning_demo import BoneSkinningDemoScene
+        scene = BoneSkinningDemoScene()
+
+        assert scene.shoulder_ring is not None
+        assert scene.wrist_band is not None
+        assert scene.shoulder_ring in scene.root_bone.children
+        assert scene.wrist_band in scene.wrist_bone.children
+
+        # Verify initial model has vertices for accessories + arm + pedestal
+        model = scene.get_model()
+        v_count_with_acc = len(model.get_vertices())
+        assert v_count_with_acc > 1500
+
+        # Toggle accessories off
+        scene.show_accessories = False
+        scene.construct_model()
+        v_count_without_acc = len(scene.get_model().get_vertices())
+        assert v_count_without_acc < v_count_with_acc
+
+        # Toggle back on
+        scene.show_accessories = True
+        scene.construct_model()
+        assert len(scene.get_model().get_vertices()) == v_count_with_acc

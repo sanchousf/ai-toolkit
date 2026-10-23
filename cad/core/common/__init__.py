@@ -7,6 +7,8 @@ from .progress import ProgressManager, NullProgress, ProgressCallback
 from .constants import (
     GEOMETRIC_TOLERANCE,
     MIN_FEATURE_SIZE,
+    MIN_DIMENSION,
+    MIN_PRIMITIVE_DIMENSION,
     BLEND_EPSILON,
     DEFAULT_GRADIENT_EPS,
     EPSILON,
@@ -64,6 +66,8 @@ __all__ = [
     "ProgressCallback",
     "GEOMETRIC_TOLERANCE",
     "MIN_FEATURE_SIZE",
+    "MIN_DIMENSION",
+    "MIN_PRIMITIVE_DIMENSION",
     "BLEND_EPSILON",
     "DEFAULT_GRADIENT_EPS",
     "EPSILON",

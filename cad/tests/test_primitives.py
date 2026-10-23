@@ -228,6 +228,15 @@ def test_torus_wedge_and_prism():
     assert torus.origin_mode == OriginMode.CENTER
     torus.update_parameters(major_radius=18.0, tube_radius=4.0)
     assert torus.major_radius == 18.0
+    assert torus.minor_radius == 4.0
+
+    # Verify minor_radius and name keyword argument alias support
+    named_torus = TorusModel(name="CustomRing", major_radius=15.0, minor_radius=2.5)
+    assert named_torus.name == "CustomRing"
+    assert named_torus.tube_radius == 2.5
+    assert named_torus.minor_radius == 2.5
+    named_torus.minor_radius = 3.0
+    assert named_torus.tube_radius == 3.0
 
     # Torus SDF: on major circle center (x=18, y=0, z=0), d is -tube_radius
     d_ring = torus.signed_distance_local(np.array([18.0, 0.0, 0.0]))
@@ -522,3 +531,32 @@ def test_polyline_advanced_branches():
     assert poly_sdf.mesh_mode == "sdf"
     assert len(poly_sdf.vertices) > 0
 
+
+def test_primitive_dimension_clamping_and_constants():
+    """Verify MIN_DIMENSION constant and that dimensions below 0.1 mm are accepted down to MIN_DIMENSION."""
+    from cad import MIN_DIMENSION, MIN_PRIMITIVE_DIMENSION, TorusModel, BoxModel, CylinderModel, SphereModel
+
+    assert MIN_DIMENSION <= 1e-4
+    assert MIN_PRIMITIVE_DIMENSION == MIN_DIMENSION
+
+    # Sub-0.1mm Torus
+    micro_torus = TorusModel(major_radius=0.05, tube_radius=0.005)
+    assert micro_torus.major_radius == 0.05
+    assert micro_torus.tube_radius == 0.005
+    assert len(micro_torus.vertices) > 0
+
+    # Negative or zero clamping to MIN_DIMENSION
+    clamped_torus = TorusModel(major_radius=-10.0, tube_radius=0.0)
+    assert clamped_torus.major_radius == MIN_DIMENSION
+    assert clamped_torus.tube_radius == MIN_DIMENSION
+
+    # Sub-0.1mm Box
+    micro_box = BoxModel(length=0.02, width=0.01, height=0.005)
+    assert micro_box.length == 0.02
+    assert micro_box.width == 0.01
+    assert micro_box.height == 0.005
+
+    # Sub-0.1mm Cylinder
+    micro_cyl = CylinderModel(radius=0.01, height=0.05)
+    assert micro_cyl.radius == 0.01
+    assert micro_cyl.height == 0.05

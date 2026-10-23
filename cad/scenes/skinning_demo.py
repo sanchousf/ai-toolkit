@@ -54,9 +54,12 @@ class BoneSkinningDemoScene(BaseScene):
 
         # Rig & Display Options
         self.show_skeleton: bool = True
+        self.show_accessories: bool = True
         self.shading_mode: str = "Standard Lit Material"
         self.animate_rig: bool = False
         self.is_animated: bool = False
+        self.shoulder_ring: Optional[TorusModel] = None
+        self.wrist_band: Optional[TorusModel] = None
 
         # Internal Rig Structure
         self._arm_length: float = 75.0
@@ -150,25 +153,29 @@ class BoneSkinningDemoScene(BaseScene):
 
         # 3. Rigid Attachments: Gold Shoulder Pauldron & Metallic Wrist Ring
         try:
-            shoulder_ring = TorusModel(
+            self.shoulder_ring = TorusModel(
                 major_radius=r * 1.25,
                 minor_radius=1.2,
+                origin_mode=OriginMode.CENTER,
                 color=(230, 180, 50, 255),
                 name="Shoulder_Armor_Pauldron",
             )
-            shoulder_ring.position = np.array([0.0, 0.0, 3.0], dtype=np.float32)
-            self.root_bone.attach_mesh(shoulder_ring)
+            self.shoulder_ring.position = np.array([0.0, 0.0, 3.0], dtype=np.float32)
+            self.root_bone.attach_mesh(self.shoulder_ring)
 
-            wrist_band = TorusModel(
+            self.wrist_band = TorusModel(
                 major_radius=r * 0.95,
                 minor_radius=1.0,
+                origin_mode=OriginMode.CENTER,
                 color=(70, 170, 240, 255),
                 name="Wrist_Energy_Band",
             )
-            wrist_band.position = np.array([0.0, 0.0, bl * 0.2], dtype=np.float32)
-            self.wrist_bone.attach_mesh(wrist_band)
-        except Exception:
-            pass
+            self.wrist_band.position = np.array([0.0, 0.0, bl * 0.2], dtype=np.float32)
+            self.wrist_bone.attach_mesh(self.wrist_band)
+        except Exception as e:
+            print(f"[WARN] Failed to attach accessories: {e}")
+            self.shoulder_ring = None
+            self.wrist_band = None
 
         # 4. Decorative Mounting Pedestal
         try:
@@ -201,9 +208,13 @@ class BoneSkinningDemoScene(BaseScene):
         self.elbow_bone.rotation_euler = [self.elbow_bend, 0.0, self.elbow_twist]
         self.wrist_bone.rotation_euler = [self.wrist_pitch, self.wrist_yaw, 0.0]
 
-        # 2. Toggle skeleton gizmo visibility
+        # 2. Toggle skeleton gizmo & accessories visibility
         for b in self.bones_list:
             b.show_gizmo = self.show_skeleton
+        if self.shoulder_ring is not None:
+            self.shoulder_ring.visible = self.show_accessories
+        if self.wrist_band is not None:
+            self.wrist_band.visible = self.show_accessories
 
         # 3. Update Shading & Weight Visualization
         if self.shading_mode == "Standard Lit Material":
@@ -298,6 +309,7 @@ class BoneSkinningDemoScene(BaseScene):
             "slider_wrist_pitch",
             "slider_wrist_yaw",
             "chk_show_skeleton",
+            "chk_show_accessories",
             "chk_animate_rig",
             "combo_shading_mode",
             "combo_pose_preset",
@@ -321,6 +333,8 @@ class BoneSkinningDemoScene(BaseScene):
 
         def on_display_change(sender, val):
             self.show_skeleton = bool(dpg.get_value("chk_show_skeleton"))
+            if dpg.does_item_exist("chk_show_accessories"):
+                self.show_accessories = bool(dpg.get_value("chk_show_accessories"))
             self.shading_mode = str(dpg.get_value("combo_shading_mode"))
             self.construct_model()
             if on_change_callback:
@@ -441,6 +455,12 @@ class BoneSkinningDemoScene(BaseScene):
                 label="Show Maya Skeleton Gizmo",
                 tag="chk_show_skeleton",
                 default_value=self.show_skeleton,
+                callback=on_display_change,
+            )
+            dpg.add_checkbox(
+                label="Show Accessories (Pauldron & Wrist Band)",
+                tag="chk_show_accessories",
+                default_value=self.show_accessories,
                 callback=on_display_change,
             )
             dpg.add_checkbox(

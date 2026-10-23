@@ -21,6 +21,8 @@ from .primitives import (
     TorusModel,
     WedgeModel,
     RegularPrismModel,
+    MIN_DIMENSION,
+    MIN_PRIMITIVE_DIMENSION,
 )
 from ..geometry.file_model import (
     FileModel,
@@ -43,6 +45,8 @@ __all__ = [
     "TorusModel",
     "WedgeModel",
     "RegularPrismModel",
+    "MIN_DIMENSION",
+    "MIN_PRIMITIVE_DIMENSION",
     "PolylineModel",
     "PolylineObject",
     "TextModel",

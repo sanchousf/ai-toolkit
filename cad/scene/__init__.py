@@ -51,6 +51,8 @@ from cad.core.primitives import (
     TorusModel,
     WedgeModel,
     RegularPrismModel,
+    MIN_DIMENSION,
+    MIN_PRIMITIVE_DIMENSION,
     PolylineModel,
     TextModel,
 )
@@ -146,6 +148,8 @@ __all__ = [
     "TorusModel",
     "WedgeModel",
     "RegularPrismModel",
+    "MIN_DIMENSION",
+    "MIN_PRIMITIVE_DIMENSION",
     "PolylineModel",
     "TextModel",
     "WorkPlane",
