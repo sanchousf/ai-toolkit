@@ -505,6 +505,54 @@ class Bone(ObjectGroup):
 
     # ---------------- 2D/3D Viewport Overlay Rendering (On-Top) ----------------
 
+    def draw_gizmos(
+        self,
+        camera: Any,
+        view_width: float,
+        view_height: float,
+        drawlist_tag: str = "viewport_drawlist",
+        selected_object: Optional[Any] = None,
+        origin_x: float = 0.0,
+        origin_y: float = 0.0,
+        visited: Optional[Set[int]] = None,
+        **kwargs: Any,
+    ) -> None:
+        """
+        Draw skeletal overlay gizmo for this bone hierarchy.
+        Determines whether this bone/skeleton is part of the selected hierarchy,
+        rendering the skeleton overlay once per skeleton root.
+        """
+        if visited is None:
+            visited = set()
+
+        root = self.root_bone
+        if id(root) not in visited:
+            visited.add(id(root))
+            if root.show_gizmo:
+                if selected_object is None or root.belongs_to_skeleton(selected_object):
+                    root.render_skeleton_overlay(
+                        camera=camera,
+                        view_width=view_width,
+                        view_height=view_height,
+                        drawlist_tag=drawlist_tag,
+                        selected_object=selected_object,
+                        origin_x=origin_x,
+                        origin_y=origin_y,
+                    )
+
+        super().draw_gizmos(
+            camera=camera,
+            view_width=view_width,
+            view_height=view_height,
+            drawlist_tag=drawlist_tag,
+            selected_object=selected_object,
+            origin_x=origin_x,
+            origin_y=origin_y,
+            visited=visited,
+            **kwargs,
+        )
+
+
     def render_skeleton_overlay(
         self,
         camera: Any,

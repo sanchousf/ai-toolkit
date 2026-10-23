@@ -344,3 +344,72 @@ class TestSkeletonOverlayRendering:
             with patch.object(root, "render_skeleton_overlay") as mock_render:
                 renderer.render_skeleton_overlay(model=root)
                 assert mock_render.called
+
+    def test_mesh_object_and_object_group_draw_gizmos(self):
+        """Verify virtual draw_gizmos on MeshObject and propagation in ObjectGroup."""
+        obj = MeshObject("SoloObj")
+        cam = MagicMock()
+        # MeshObject.draw_gizmos is a virtual no-op
+        obj.draw_gizmos(camera=cam, view_width=800, view_height=600)
+
+        child1 = MeshObject("Child1")
+        child2 = MeshObject("Child2")
+        group = ObjectGroup("Group", objects=[child1, child2])
+
+        with patch.object(child1, "draw_gizmos") as mock_c1,              patch.object(child2, "draw_gizmos") as mock_c2:
+            group.draw_gizmos(camera=cam, view_width=800, view_height=600)
+            assert mock_c1.called
+            assert mock_c2.called
+
+    def test_bone_draw_gizmos_hierarchy_and_single_render(self):
+        """Verify Bone.draw_gizmos determines hierarchy membership and renders once per root."""
+        root = Bone("Root")
+        child = Bone("Child")
+        part = BoxModel(10, 10, 10)
+        root.add_child_bone(child)
+        child.attach_mesh(part)
+
+        cam = MagicMock()
+        unrelated = BoxModel(5, 5, 5)
+
+        # 1. Unrelated selected object -> no render
+        with patch.object(root, "render_skeleton_overlay") as mock_render:
+            root.draw_gizmos(camera=cam, view_width=800, view_height=600, selected_object=unrelated)
+            assert not mock_render.called
+
+        # 2. Part belonging to skeleton -> renders exactly once for the skeleton
+        with patch.object(root, "render_skeleton_overlay") as mock_render:
+            root.draw_gizmos(camera=cam, view_width=800, view_height=600, selected_object=part)
+            assert mock_render.call_count == 1
+
+        # 3. None selected -> renders exactly once for the skeleton
+        with patch.object(root, "render_skeleton_overlay") as mock_render:
+            root.draw_gizmos(camera=cam, view_width=800, view_height=600, selected_object=None)
+            assert mock_render.call_count == 1
+
+    def test_preview_renderer_draw_gizmos_dispatch(self):
+        """Verify PreviewRenderer.draw_gizmos dispatches to scene objects."""
+        from cad.core.rendering.preview import PreviewRenderer
+
+        renderer = PreviewRenderer(width=800, height=600, drawlist_tag="viewport_drawlist")
+        mock_model = MagicMock(spec=MeshObject)
+
+        with patch("cad.core.rendering.preview.dpg") as mock_dpg:
+            mock_dpg.does_item_exist.return_value = True
+            renderer.draw_gizmos(model=mock_model)
+            assert mock_model.draw_gizmos.called
+
+    def test_selected_child_draw_gizmos_called_only_once(self):
+        """Verify that when selected_object is a child of model, its draw_gizmos is called only once."""
+        from cad.core.rendering.preview import PreviewRenderer
+
+        renderer = PreviewRenderer(width=800, height=600, drawlist_tag="viewport_drawlist")
+        child = MeshObject("Child")
+        parent = ObjectGroup("Parent", objects=[child])
+        renderer.selected_object = child
+
+        with patch("cad.core.rendering.preview.dpg") as mock_dpg:
+            mock_dpg.does_item_exist.return_value = True
+            with patch.object(child, "draw_gizmos", wraps=child.draw_gizmos) as mock_child_draw:
+                renderer.draw_gizmos(model=parent)
+                assert mock_child_draw.call_count == 1

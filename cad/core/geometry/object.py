@@ -823,6 +823,7 @@ class MeshObject(ABC):
         normalized_grad = grad / safe_norms
         return normalized_grad[0] if is_single else normalized_grad
 
+
     # ---------------- Direct 3D Boolean Operations ----------------
 
     def cut(self, other: MeshObject, blend_radius: float = 0.0) -> MeshObject:
@@ -917,6 +918,25 @@ class MeshObject(ABC):
 
     def __and__(self, other: MeshObject) -> MeshObject:
         return self.intersect(other)
+
+    def draw_gizmos(
+        self,
+        camera: Any,
+        view_width: float,
+        view_height: float,
+        drawlist_tag: str = "viewport_drawlist",
+        selected_object: Optional[Any] = None,
+        origin_x: float = 0.0,
+        origin_y: float = 0.0,
+        visited: Optional[Set[int]] = None,
+        **kwargs: Any,
+    ) -> None:
+        """
+        Draw 2D/3D viewport overlay gizmos for this object.
+        Virtual method to be overridden by subclasses (e.g. Bone).
+        """
+        if visited is not None:
+            visited.add(id(self))
 
 
 # ==============================================================================
@@ -1354,6 +1374,52 @@ class ObjectGroup(MeshObject):
         normalized_grad = grad / safe_norms
 
         return normalized_grad[0] if is_single else normalized_grad
+
+    def draw_gizmos(
+        self,
+        camera: Any,
+        view_width: float,
+        view_height: float,
+        drawlist_tag: str = "viewport_drawlist",
+        selected_object: Optional[Any] = None,
+        origin_x: float = 0.0,
+        origin_y: float = 0.0,
+        visited: Optional[Set[int]] = None,
+        **kwargs: Any,
+    ) -> None:
+        """
+        Draw overlay gizmos for this group and propagate to all child objects.
+        """
+        if visited is None:
+            visited = set()
+        if id(self) in visited:
+            return
+        visited.add(id(self))
+
+        super().draw_gizmos(
+            camera=camera,
+            view_width=view_width,
+            view_height=view_height,
+            drawlist_tag=drawlist_tag,
+            selected_object=selected_object,
+            origin_x=origin_x,
+            origin_y=origin_y,
+            visited=visited,
+            **kwargs,
+        )
+        for child in getattr(self, "children", []):
+            if hasattr(child, "draw_gizmos") and id(child) not in visited:
+                child.draw_gizmos(
+                    camera=camera,
+                    view_width=view_width,
+                    view_height=view_height,
+                    drawlist_tag=drawlist_tag,
+                    selected_object=selected_object,
+                    origin_x=origin_x,
+                    origin_y=origin_y,
+                    visited=visited,
+                    **kwargs,
+                )
 
 
 # Alias for convenience and naming preference

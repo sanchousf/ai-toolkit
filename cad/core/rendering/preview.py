@@ -19,7 +19,6 @@ from .grid import ViewportGrid, GridPlane
 from .measure import MeasurementTool, Measurement
 
 from ..geometry.object import MeshObject, ObjectGroup
-from ..geometry.bone import Bone
 from ..geometry.vector import Vector3
 from ..scratchpad.scratchpad import SceneScratchpad
 from ..common.constants import (
@@ -1244,51 +1243,47 @@ class PreviewRenderer:
                 parent=self.drawlist_tag
             )
 
-    def render_skeleton_overlay(self, model: Optional[MeshObject] = None, origin_x: float = 0.0, origin_y: float = 0.0) -> None:
+    def draw_gizmos(self, model: Optional[MeshObject] = None, origin_x: float = 0.0, origin_y: float = 0.0) -> None:
         """
-        Render skeleton bone overlays on top of 3D geometry like scratchpad strokes.
-        If a bone's gizmo is on, renders the whole skeleton if any object belonging
-        to the skeleton is selected.
+        Render overlay gizmos for all objects in the scene.
+        Dispatches draw_gizmos to scene objects, letting each object determine how and when to draw.
         """
         if dpg is None or not dpg.does_item_exist(self.drawlist_tag):
             return
 
-        roots: List[Bone] = []
+        visited: Set[int] = set()
 
-        def check_and_add(obj: Any):
-            if isinstance(obj, Bone):
-                roots.append(obj.root_bone)
-            elif hasattr(obj, "_parent") and obj._parent is not None:
-                curr = obj._parent
-                while curr is not None:
-                    if isinstance(curr, Bone):
-                        roots.append(curr.root_bone)
-                        break
-                    curr = getattr(curr, "_parent", None)
+        if model is not None and hasattr(model, "draw_gizmos"):
+            model.draw_gizmos(
+                camera=self.camera,
+                view_width=self.width,
+                view_height=self.height,
+                drawlist_tag=self.drawlist_tag,
+                selected_object=self.selected_object,
+                origin_x=origin_x,
+                origin_y=origin_y,
+                visited=visited,
+            )
 
-        if self.selected_object is not None:
-            check_and_add(self.selected_object)
+        if (
+            self.selected_object is not None
+            and id(self.selected_object) not in visited
+            and hasattr(self.selected_object, "draw_gizmos")
+        ):
+            self.selected_object.draw_gizmos(
+                camera=self.camera,
+                view_width=self.width,
+                view_height=self.height,
+                drawlist_tag=self.drawlist_tag,
+                selected_object=self.selected_object,
+                origin_x=origin_x,
+                origin_y=origin_y,
+                visited=visited,
+            )
 
-        if not roots and model is not None:
-            check_and_add(model)
-            if hasattr(model, "children"):
-                for child in getattr(model, "children", []):
-                    check_and_add(child)
-
-        visited = set()
-        for root in roots:
-            if id(root) not in visited:
-                visited.add(id(root))
-                if root.show_gizmo:
-                    root.render_skeleton_overlay(
-                        camera=self.camera,
-                        view_width=self.width,
-                        view_height=self.height,
-                        drawlist_tag=self.drawlist_tag,
-                        selected_object=self.selected_object,
-                        origin_x=origin_x,
-                        origin_y=origin_y,
-                    )
+    def render_skeleton_overlay(self, model: Optional[MeshObject] = None, origin_x: float = 0.0, origin_y: float = 0.0) -> None:
+        """Backward-compatible wrapper routing to draw_gizmos."""
+        self.draw_gizmos(model=model, origin_x=origin_x, origin_y=origin_y)
 
     def draw_hud(self, origin_x: float, origin_y: float, model: Optional[MeshObject] = None) -> None:
         """
@@ -1508,8 +1503,8 @@ class PreviewRenderer:
                 drawlist_tag=self.drawlist_tag
             )
 
-        # 5b. Skeleton Bone Overlay (drawn on top like scratchpad strokes)
-        self.render_skeleton_overlay(model, origin_x, origin_y)
+        # 5b. Scene Object Gizmos (e.g. skeleton bones, drawn on top like scratchpad strokes)
+        self.draw_gizmos(model, origin_x, origin_y)
 
         # 6. Multi-Plane Viewport Grid (when plane is not default XY or during CPU fallback)
         if self.show_grid and hasattr(self, "grid") and self.grid.visible:
