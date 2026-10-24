@@ -123,6 +123,186 @@ def quat_inverse(q: Sequence[float]) -> np.ndarray:
     return np.array([arr[0], -arr[1], -arr[2], -arr[3]], dtype=np.float32) / norm_sq
 
 
+def quat_slerp(
+    q1: Sequence[float],
+    q2: Sequence[float],
+    t: float,
+) -> np.ndarray:
+    """
+    Spherical Linear Interpolation (SLERP) between two unit quaternions [w, x, y, z].
+    Traverses the shortest great-circle arc on the unit 3-sphere with constant angular velocity.
+
+    Args:
+        q1: Initial unit quaternion [w, x, y, z].
+        q2: Target unit quaternion [w, x, y, z].
+        t: Interpolation parameter in [0.0, 1.0].
+
+    Returns:
+        Interpolated unit quaternion [w, x, y, z].
+    """
+    q1_arr = np.asarray(q1, dtype=np.float32).flatten()
+    q2_arr = np.asarray(q2, dtype=np.float32).flatten()
+
+    norm1 = float(np.linalg.norm(q1_arr))
+    norm2 = float(np.linalg.norm(q2_arr))
+    if norm1 > 1e-8:
+        q1_arr = q1_arr / norm1
+    if norm2 > 1e-8:
+        q2_arr = q2_arr / norm2
+
+    dot = float(np.dot(q1_arr, q2_arr))
+    if dot < 0.0:
+        q2_arr = -q2_arr
+        dot = -dot
+
+    if dot > 0.9995:
+        res = (1.0 - t) * q1_arr + t * q2_arr
+        norm = float(np.linalg.norm(res))
+        return (res / norm).astype(np.float32) if norm > 1e-8 else q1_arr.copy()
+
+    theta = math.acos(max(-1.0, min(1.0, dot)))
+    sin_theta = math.sin(theta)
+    w1 = math.sin((1.0 - t) * theta) / sin_theta
+    w2 = math.sin(t * theta) / sin_theta
+
+    res = w1 * q1_arr + w2 * q2_arr
+    norm = float(np.linalg.norm(res))
+    return (res / norm).astype(np.float32) if norm > 1e-8 else q1_arr.copy()
+
+
+def quat_nlerp(
+    quaternions: Sequence[Sequence[float]],
+    weights: Sequence[float],
+) -> np.ndarray:
+    """
+    Normalized Linear Interpolation (NLERP) for multi-quaternion blending with antipodal alignment.
+    Industry standard for multi-bone rotational blending (commutativity, pure rotation, zero shear/scale warping).
+
+    Args:
+        quaternions: Sequence of N unit quaternions [w, x, y, z].
+        weights: Sequence of N scalar weights (e.g. summing to 1.0).
+
+    Returns:
+        Blended unit quaternion [w, x, y, z].
+    """
+    quats = [np.asarray(q, dtype=np.float32).flatten() for q in quaternions]
+    w_arr = np.asarray(weights, dtype=np.float32).flatten()
+
+    if len(quats) == 0:
+        return np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+    if len(quats) == 1:
+        norm = float(np.linalg.norm(quats[0]))
+        return (quats[0] / norm).astype(np.float32) if norm > 1e-8 else np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+
+    normed_quats = []
+    for q in quats:
+        n = float(np.linalg.norm(q))
+        normed_quats.append(q / n if n > 1e-8 else np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32))
+
+    ref_idx = int(np.argmax(np.abs(w_arr)))
+    q_ref = normed_quats[ref_idx]
+
+    blended = np.zeros(4, dtype=np.float32)
+    for q, w in zip(normed_quats, w_arr):
+        if abs(w) < 1e-8:
+            continue
+        sign = 1.0 if float(np.dot(q, q_ref)) >= 0.0 else -1.0
+        blended += (w * sign) * q
+
+    norm_b = float(np.linalg.norm(blended))
+    if norm_b > 1e-8:
+        return (blended / norm_b).astype(np.float32)
+    return q_ref.copy()
+
+
+
+def quat_to_dual_quat(
+    q_rot: Sequence[float],
+    trans: Sequence[float],
+) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    Construct a unit dual quaternion (qr, qd) representing rigid 3D rotation and translation.
+    
+    Args:
+        q_rot: Unit rotation quaternion [w, x, y, z].
+        trans: Translation vector [x, y, z].
+        
+    Returns:
+        Tuple of (qr, qd), where each is a float32 NumPy array of shape (4,):
+          - qr: Real unit quaternion [w_r, x_r, y_r, z_r] (rotation).
+          - qd: Dual quaternion [w_d, x_d, y_d, z_d] = 0.5 * (trans_quat * qr).
+    """
+    qr = np.asarray(q_rot, dtype=np.float32).flatten()
+    norm = float(np.linalg.norm(qr))
+    if norm > 1e-8:
+        qr = qr / norm
+    else:
+        qr = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+
+    t = np.asarray(trans, dtype=np.float32).flatten()
+    tx = float(t[0]) if len(t) > 0 else 0.0
+    ty = float(t[1]) if len(t) > 1 else 0.0
+    tz = float(t[2]) if len(t) > 2 else 0.0
+
+    wr, xr, yr, zr = qr[0], qr[1], qr[2], qr[3]
+    qd = 0.5 * np.array([
+        - tx * xr - ty * yr - tz * zr,
+          tx * wr + ty * zr - tz * yr,
+        - tx * zr + ty * wr + tz * xr,
+          tx * yr - ty * xr + tz * wr,
+    ], dtype=np.float32)
+
+    return qr, qd
+
+
+def dual_quat_to_quat_and_trans(
+    qr: Sequence[float],
+    qd: Sequence[float],
+) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    Extract unit rotation quaternion [w, x, y, z] and translation vector [x, y, z] from a dual quaternion.
+    """
+    qr_arr = np.asarray(qr, dtype=np.float32).flatten()
+    qd_arr = np.asarray(qd, dtype=np.float32).flatten()
+
+    norm = float(np.linalg.norm(qr_arr))
+    if norm > 1e-8:
+        qr_arr = qr_arr / norm
+        qd_arr = qd_arr / norm
+
+    wr, xr, yr, zr = qr_arr[0], qr_arr[1], qr_arr[2], qr_arr[3]
+    wd, xd, yd, zd = qd_arr[0], qd_arr[1], qd_arr[2], qd_arr[3]
+
+    vr = np.array([xr, yr, zr], dtype=np.float32)
+    vd = np.array([xd, yd, zd], dtype=np.float32)
+    trans = 2.0 * (wr * vd - wd * vr + np.cross(vr, vd))
+
+    return qr_arr, trans.astype(np.float32)
+
+
+def dual_quat_transform_point(
+    qr: Sequence[float],
+    qd: Sequence[float],
+    point: Union[Sequence[float], np.ndarray],
+) -> np.ndarray:
+    """
+    Transform 3D point(s) using a unit dual quaternion (qr, qd).
+    Uses the optimized Kavan closed-form point transformation (zero matrix allocations).
+    Supports single point (3,) or batch of points (N, 3).
+    """
+    p = np.asarray(point, dtype=np.float32)
+    is_single = (p.ndim == 1)
+    pts = p.reshape(-1, 3)
+
+    qr_arr, trans = dual_quat_to_quat_and_trans(qr, qd)
+    wr = qr_arr[0]
+    vr = qr_arr[1:4]
+
+    temp = np.cross(vr, pts) + wr * pts
+    res = pts + 2.0 * np.cross(vr, temp) + trans
+
+    return res[0] if is_single else res
+
 def euler_to_matrix(
     rx: Union[float, Sequence[float]],
     ry: Optional[float] = None,
@@ -901,7 +1081,13 @@ class Transform:
         return world_to_local(point, self.to_matrix())
 
     def inverse(self) -> Transform:
-        """Return the inverse Transform."""
+        """Return the inverse Transform. Uses fast, exact quaternion-conjugate inversion for rigid transforms."""
+        if np.allclose(self._scale, 1.0, atol=1e-5):
+            q_inv = quat_conjugate(self._quaternion)
+            R_inv = quat_to_matrix(q_inv)
+            p_inv = - (R_inv @ self._position)
+            return Transform(position=p_inv, quaternion=q_inv, scale=self._scale.copy(), euler_order=self._euler_order)
+
         M = self.to_matrix()
         try:
             M_inv = np.linalg.inv(M)
@@ -909,20 +1095,73 @@ class Transform:
             M_inv = np.eye(4, dtype=np.float32)
         return Transform.from_matrix(M_inv)
 
+
+    def to_dual_quaternion(self) -> Tuple[np.ndarray, np.ndarray]:
+        """Convert this Transform's rotation and translation to a unit dual quaternion (qr, qd)."""
+        return quat_to_dual_quat(self._quaternion, self._position)
+
+    @property
+    def dual_quaternion(self) -> Tuple[np.ndarray, np.ndarray]:
+        """Alias for to_dual_quaternion()."""
+        return self.to_dual_quaternion()
+
+    @classmethod
+    def from_dual_quaternion(
+        cls,
+        qr: Sequence[float],
+        qd: Sequence[float],
+        scale: Optional[Union[float, Sequence[float]]] = None,
+    ) -> Transform:
+        """Create a Transform from a unit dual quaternion (qr, qd)."""
+        quat, trans = dual_quat_to_quat_and_trans(qr, qd)
+        return cls(position=trans, quaternion=quat, scale=scale)
+
+    def delta_to(self, target: "Transform") -> "Transform":
+        """
+        Compute relative delta Transform to reach target from self:
+        delta = target @ ~self, such that delta @ self == target.
+        """
+        return target @ self.inverse()
+
+    @property
+    def shape(self) -> Tuple[int, int]:
+        """Matrix dimension compatibility property (4, 4)."""
+        return (4, 4)
+
+    def __array__(self, dtype=None) -> np.ndarray:
+        """NumPy array protocol support: allows Transform to be passed directly to np.asarray(), np.allclose, etc."""
+        mat = self.to_matrix()
+        return mat.astype(dtype) if dtype is not None else mat
+
+    def __getitem__(self, item: Any) -> Any:
+        """Matrix indexing support: allows accessing rows, cols, or slices like tf[:3, 3] or tf[row, col]."""
+        return self.to_matrix()[item]
+
     # ---------------- Operators ----------------
 
     def __matmul__(self, other: Any) -> Any:
         """
         Transform composition or point/vector transformation:
           - `T1 @ T2`: Compose two transforms (T1 applied after T2).
+          - `T @ M`: Compose Transform with 4x4 matrix.
           - `T @ point`: Transform 3D point or Vector3.
         """
         if isinstance(other, Transform):
             return Transform.from_matrix(self.to_matrix() @ other.to_matrix())
         if hasattr(other, "x") and hasattr(other, "y") and hasattr(other, "z") and not isinstance(other, np.ndarray):
             return self.transform_point(other)
+        if isinstance(other, np.ndarray) and other.shape == (4, 4):
+            return Transform.from_matrix(self.to_matrix() @ other)
         if isinstance(other, (np.ndarray, list, tuple)):
             return self.transform_point(other)
+        return NotImplemented
+
+    def __rmatmul__(self, other: Any) -> Any:
+        """Right matrix multiplication support: M_4x4 @ T."""
+        if isinstance(other, Transform):
+            return Transform.from_matrix(other.to_matrix() @ self.to_matrix())
+        if isinstance(other, np.ndarray) and other.shape == (4, 4):
+            return Transform.from_matrix(other @ self.to_matrix())
         return NotImplemented
 
     def __mul__(self, other: Any) -> Any:
@@ -955,10 +1194,79 @@ class Transform:
         """`~T`: Invert transform."""
         return self.inverse()
 
+    def slerp(self, other: "Transform", t: float) -> "Transform":
+        """
+        Spherical linear interpolation between this transform and another transform.
+        Translation and scale are linearly interpolated (LERP); rotation is interpolated along the shortest spherical arc (SLERP).
+        """
+        t_val = float(t)
+        new_pos = (1.0 - t_val) * self._position + t_val * other._position
+        new_scale = (1.0 - t_val) * self._scale + t_val * other._scale
+        new_quat = quat_slerp(self._quaternion, other._quaternion, t_val)
+        return Transform(position=new_pos, quaternion=new_quat, scale=new_scale, euler_order=self._euler_order)
+
+    def nlerp(self, other: "Transform", t: float) -> "Transform":
+        """
+        Normalized linear interpolation between this transform and another transform.
+        Translation and scale are linearly interpolated (LERP); rotation is interpolated via NLERP with antipodal alignment.
+        """
+        t_val = float(t)
+        new_pos = (1.0 - t_val) * self._position + t_val * other._position
+        new_scale = (1.0 - t_val) * self._scale + t_val * other._scale
+        new_quat = quat_nlerp([self._quaternion, other._quaternion], [1.0 - t_val, t_val])
+        return Transform(position=new_pos, quaternion=new_quat, scale=new_scale, euler_order=self._euler_order)
+
+    @classmethod
+    def blend(
+        cls,
+        transforms: Sequence["Transform"],
+        weights: Sequence[float],
+        method: str = "nlerp",
+    ) -> "Transform":
+        """
+        Blend multiple Transforms using weighted LERP for position/scale and NLERP/SLERP for rotation.
+        
+        Args:
+            transforms: Sequence of Transform instances.
+            weights: Blending weights for each transform (summing to 1.0).
+            method: Rotation interpolation method ('nlerp' or 'slerp'). Defaults to 'nlerp'.
+        """
+        if len(transforms) == 0:
+            return cls()
+        if len(transforms) == 1:
+            return transforms[0].copy()
+
+        w_arr = np.asarray(weights, dtype=np.float32)
+        total_w = float(np.sum(w_arr))
+        norm_w = w_arr / total_w if total_w > 1e-8 else np.ones(len(transforms), dtype=np.float32) / len(transforms)
+
+        blended_pos = np.zeros(3, dtype=np.float32)
+        blended_scale = np.zeros(3, dtype=np.float32)
+        quats = []
+
+        for tf, w in zip(transforms, norm_w):
+            blended_pos += w * tf.position
+            blended_scale += w * tf.scale
+            quats.append(tf.quaternion)
+
+        if method == "slerp" and len(transforms) == 2:
+            t = float(norm_w[1])
+            blended_quat = quat_slerp(quats[0], quats[1], t)
+        else:
+            blended_quat = quat_nlerp(quats, norm_w)
+
+        return cls(position=blended_pos, quaternion=blended_quat, scale=blended_scale)
+
     def __eq__(self, other: Any) -> bool:
+        """Fast component-wise equality check (position, scale, and antipodal quaternion rotation)."""
         if not isinstance(other, Transform):
             return False
-        return bool(np.allclose(self.to_matrix(), other.to_matrix(), atol=1e-5))
+        if not np.allclose(self._position, other._position, atol=1e-5):
+            return False
+        if not np.allclose(self._scale, other._scale, atol=1e-5):
+            return False
+        dot = abs(float(np.dot(self._quaternion, other._quaternion)))
+        return dot >= (1.0 - 1e-4)
 
     def copy(self) -> Transform:
         """Return deep independent copy of this Transform."""
@@ -995,6 +1303,8 @@ __all__ = [
     "quat_multiply",
     "quat_conjugate",
     "quat_inverse",
+    "quat_slerp",
+    "quat_nlerp",
     "euler_to_matrix",
     "matrix_to_euler",
     "quat_to_euler",
@@ -1006,6 +1316,9 @@ __all__ = [
     "world_to_local",
     "transform_normals",
     "normalize_vector",
+    "quat_to_dual_quat",
+    "dual_quat_to_quat_and_trans",
+    "dual_quat_transform_point",
 ]
 
 

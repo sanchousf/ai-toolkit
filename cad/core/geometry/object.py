@@ -346,7 +346,22 @@ class MeshObject(ABC):
     @property
     def world_transform(self) -> Transform:
         """Cumulative world Transform combining all ancestor transforms."""
-        return Transform.from_matrix(self.world_transform_matrix)
+        p = getattr(self, "_parent", None)
+        if p is None:
+            return self._transform.copy()
+
+        chain = [self._transform]
+        curr = p
+        visited = {id(self)}
+        while curr is not None and id(curr) not in visited:
+            visited.add(id(curr))
+            chain.append(curr._transform)
+            curr = getattr(curr, "_parent", None)
+
+        res = chain[-1].copy()
+        for tf in reversed(chain[:-1]):
+            res = res @ tf
+        return res
 
     def get_world_transform(self) -> Transform:
         """Get cumulative world Transform."""
@@ -355,20 +370,22 @@ class MeshObject(ABC):
     @property
     def world_transform_matrix(self) -> np.ndarray:
         """4x4 Cumulative world transformation matrix combining all ancestor transforms."""
-        chain = []
-        curr = self
-        while curr is not None:
-            chain.append(curr.transform_matrix)
-            curr = getattr(curr, "_parent", None)
-        res = np.eye(4, dtype=np.float32)
-        for mat in reversed(chain):
-            res = combine_transforms(res, mat)
-        return res
+        return self.world_transform.to_matrix()
 
     @property
     def world_position(self) -> np.ndarray:
         """3D Position in world coordinates."""
-        return self.world_transform_matrix[:3, 3]
+        return self.world_transform.position
+
+    @property
+    def world_quaternion(self) -> np.ndarray:
+        """Rotation unit quaternion [w, x, y, z] in world coordinates."""
+        return self.world_transform.quaternion
+
+    @property
+    def world_rotation_matrix(self) -> np.ndarray:
+        """3x3 Rotation matrix in world coordinates."""
+        return self.world_transform.rotation_matrix
 
     # Backward compatibility internal aliases
     @property

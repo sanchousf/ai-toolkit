@@ -20,6 +20,11 @@ from cad.core.geometry.transform import (
     quat_multiply,
     quat_conjugate,
     quat_inverse,
+    quat_slerp,
+    quat_nlerp,
+    quat_to_dual_quat,
+    dual_quat_to_quat_and_trans,
+    dual_quat_transform_point,
     quat_to_euler,
     euler_to_quat,
     quat_to_matrix,
@@ -93,6 +98,70 @@ class TestQuaternionHelpers:
             e_direct = quat_to_euler(q, degrees=True)
             np.testing.assert_allclose(e_direct, e_mat, atol=1e-4)
 
+
+
+    def test_quat_slerp(self):
+        q_id = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+        q_z90 = np.array([math.cos(math.pi / 4), 0.0, 0.0, math.sin(math.pi / 4)], dtype=np.float32)
+
+        # Bounds: t=0 and t=1
+        np.testing.assert_allclose(quat_slerp(q_id, q_z90, 0.0), q_id, atol=1e-6)
+        np.testing.assert_allclose(quat_slerp(q_id, q_z90, 1.0), q_z90, atol=1e-6)
+
+        # Midpoint: 45 deg around Z
+        q_mid = quat_slerp(q_id, q_z90, 0.5)
+        expected_mid = np.array([math.cos(math.pi / 8), 0.0, 0.0, math.sin(math.pi / 8)], dtype=np.float32)
+        np.testing.assert_allclose(q_mid, expected_mid, atol=1e-5)
+        assert np.isclose(np.linalg.norm(q_mid), 1.0)
+
+        # Antipodal check: -q represents the same physical rotation
+        q_z90_neg = -q_z90
+        q_mid_neg = quat_slerp(q_id, q_z90_neg, 0.5)
+        np.testing.assert_allclose(q_mid_neg, expected_mid, atol=1e-5)
+
+    def test_quat_nlerp(self):
+        q_id = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+        q_z90 = np.array([math.cos(math.pi / 4), 0.0, 0.0, math.sin(math.pi / 4)], dtype=np.float32)
+
+        # 2-quaternion blend matches slerp closely for small angles
+        n_mid = quat_nlerp([q_id, q_z90], [0.5, 0.5])
+        s_mid = quat_slerp(q_id, q_z90, 0.5)
+        np.testing.assert_allclose(n_mid, s_mid, atol=1e-3)
+        assert np.isclose(np.linalg.norm(n_mid), 1.0)
+
+        # Antipodal handling
+        n_neg = quat_nlerp([q_id, -q_z90], [0.5, 0.5])
+        np.testing.assert_allclose(n_neg, n_mid, atol=1e-5)
+
+        # Multi-quaternion blend
+        q_x90 = np.array([math.cos(math.pi / 4), math.sin(math.pi / 4), 0.0, 0.0], dtype=np.float32)
+        q_multi = quat_nlerp([q_id, q_z90, q_x90], [0.5, 0.25, 0.25])
+        assert np.isclose(np.linalg.norm(q_multi), 1.0)
+
+
+    def test_dual_quaternion_conversions_and_transform_point(self):
+        tf = Transform(position=[10.0, 20.0, 30.0], rotation=[30.0, 45.0, 60.0])
+        qr, qd = tf.to_dual_quaternion()
+
+        # Check round-trip back to Transform
+        tf_recovered = Transform.from_dual_quaternion(qr, qd)
+        np.testing.assert_allclose(tf_recovered.position, tf.position, atol=1e-5)
+        diff = min(
+            np.max(np.abs(tf_recovered.quaternion - tf.quaternion)),
+            np.max(np.abs(tf_recovered.quaternion + tf.quaternion))
+        )
+        assert diff < 1e-5
+
+        # Check point transformation
+        pts = np.array([
+            [1.0, 2.0, 3.0],
+            [-5.0, 0.0, 10.0],
+            [0.0, 0.0, 0.0]
+        ], dtype=np.float32)
+
+        pts_tf = tf.transform_point(pts)
+        pts_dq = dual_quat_transform_point(qr, qd, pts)
+        np.testing.assert_allclose(pts_dq, pts_tf, atol=1e-5)
 
 class TestTransformClass:
     def test_default_initialization(self):
@@ -241,6 +310,32 @@ class TestTransformClass:
         np.testing.assert_allclose(w, [11.0, 2.0, 3.0])
         loc = world_to_local(w, t_parent)
         np.testing.assert_allclose(loc, pt)
+
+
+    def test_transform_slerp_and_nlerp(self):
+        t1 = Transform(position=[0.0, 0.0, 0.0], rotation=[0.0, 0.0, 0.0], scale=[1.0, 1.0, 1.0])
+        t2 = Transform(position=[10.0, 20.0, 30.0], rotation=[0.0, 0.0, 90.0], scale=[2.0, 2.0, 2.0])
+
+        # SLERP
+        t_slerp = t1.slerp(t2, 0.5)
+        np.testing.assert_allclose(t_slerp.position, [5.0, 10.0, 15.0], atol=1e-5)
+        np.testing.assert_allclose(t_slerp.scale, [1.5, 1.5, 1.5], atol=1e-5)
+        np.testing.assert_allclose(t_slerp.euler_angles, [0.0, 0.0, 45.0], atol=1e-4)
+
+        # NLERP
+        t_nlerp = t1.nlerp(t2, 0.5)
+        np.testing.assert_allclose(t_nlerp.position, [5.0, 10.0, 15.0], atol=1e-5)
+        np.testing.assert_allclose(t_nlerp.scale, [1.5, 1.5, 1.5], atol=1e-5)
+        np.testing.assert_allclose(t_nlerp.euler_angles, [0.0, 0.0, 45.0], atol=1e-3)
+
+    def test_transform_blend_multi(self):
+        t1 = Transform(position=[0.0, 0.0, 0.0], rotation=[0.0, 0.0, 0.0])
+        t2 = Transform(position=[10.0, 0.0, 0.0], rotation=[90.0, 0.0, 0.0])
+        t3 = Transform(position=[0.0, 10.0, 0.0], rotation=[0.0, 90.0, 0.0])
+
+        t_blend = Transform.blend([t1, t2, t3], [0.5, 0.25, 0.25])
+        np.testing.assert_allclose(t_blend.position, [2.5, 2.5, 0.0], atol=1e-5)
+        assert np.isclose(np.linalg.norm(t_blend.quaternion), 1.0)
 
 
 class TestMeshObjectTransformIntegration:

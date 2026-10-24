@@ -9,10 +9,11 @@ import pytest
 from cad.core.geometry.bone import Bone
 from cad.core.geometry.skinning import (
     SkinBinding,
+    SkinMethod,
     SkinnedMesh,
-    create_skinned_cylinder,
     heatmap_color,
 )
+from cad.scenes.skinning_demo import create_skinned_cylinder
 from cad.core.geometry.object import MeshObject
 
 
@@ -678,3 +679,72 @@ class TestSkinningDemoAnimationAndSelection:
 
             alignment = float(np.dot(watch_normal, n_surf))
             assert alignment > 0.999, f"Watch normal must stay strictly parallel to mesh surface normal, got {alignment}"
+
+    def test_skinning_deform_transform_nlerp_and_slerp(self):
+        """Verify deform_transform produces pure rotations with det=1.0 and no scale distortion using NLERP and SLERP."""
+        from cad.core.geometry.bone import Bone
+        from cad.core.primitives import BoxModel
+
+        b0 = Bone("Bone0", length=20.0)
+        b1 = Bone("Bone1", length=20.0)
+        b0.add_child_bone(b1, position=[0.0, 0.0, 20.0])
+
+        box = BoxModel(2.0, 2.0, 2.0)
+        box.position = np.array([0.0, 0.0, 10.0], dtype=np.float32)
+
+        # Bind box with 50% bone0 and 50% bone1 weights
+        binding = b0.skin(box, transform_weights=[0.5, 0.5])
+
+        # Rotate Bone1 by 60 deg around X and 45 deg around Y
+        b1.rotation_euler = [60.0, 45.0, 0.0]
+
+        mat_nlerp = binding.deform_transform(box, method="nlerp")
+        mat_slerp = binding.deform_transform(box, method="slerp")
+
+        # Both must produce valid 4x4 matrices with pure SO(3) rotations
+        for mat in [mat_nlerp, mat_slerp]:
+            R = mat[:3, :3]
+            det = float(np.linalg.det(R))
+            assert np.isclose(det, 1.0, atol=1e-4), f"Determinant must be 1.0, got {det}"
+            # Columns must be unit length and orthogonal
+            scales = np.linalg.norm(R, axis=0)
+            np.testing.assert_allclose(scales, [1.0, 1.0, 1.0], atol=1e-4)
+            np.testing.assert_allclose(R @ R.T, np.eye(3), atol=1e-4)
+
+        # NLERP and SLERP should closely match for 2-bone interpolation
+        np.testing.assert_allclose(mat_nlerp, mat_slerp, atol=1e-2)
+
+    def test_dual_quaternion_skinning_prevents_candy_wrapper_collapse(self):
+        """Verify DQS preserves 100% volume during 180° twist, while classic linear LBS collapses."""
+        from cad.core.geometry.bone import Bone
+        from cad.core.geometry.skinning import SkinBinding, SkinMethod
+        from cad.core.geometry.object import MeshObject
+
+        # Create a ring of vertices in XY plane at radius 5.0
+        angles = np.linspace(0, 2 * math.pi, 24, endpoint=False)
+        ring_verts = np.column_stack([5.0 * np.cos(angles), 5.0 * np.sin(angles), np.zeros(24)]).astype(np.float32)
+
+        mesh = MeshObject(vertices=ring_verts)
+
+        b0 = Bone("Base", length=20.0)
+        b1 = Bone("Tip", length=20.0)
+        b0.add_child_bone(b1, position=[0.0, 0.0, 20.0])
+
+        # 50/50 blend between base and tip
+        weights = np.column_stack([np.full(24, 0.5), np.full(24, 0.5)]).astype(np.float32)
+        binding = SkinBinding(bones=[b0, b1], target_mesh=mesh, weights=weights)
+
+        # Twist Tip bone by 180° around Z
+        b1.rotation_euler = [0.0, 0.0, 180.0]
+
+        # 1. Dual Quaternion Skinning (DQS)
+        v_dqs = binding.deform_vertices(method=SkinMethod.DUAL_QUATERNION)
+        radius_dqs = float(np.mean(np.linalg.norm(v_dqs[:, :2], axis=1)))
+
+        # 2. Classic Linear Blend Skinning (LBS)
+        v_lbs = binding.deform_vertices(method=SkinMethod.CLASSIC_LINEAR)
+        radius_lbs = float(np.mean(np.linalg.norm(v_lbs[:, :2], axis=1)))
+
+        # DQS must preserve 100% radius (5.0 mm), while LBS collapses to near 0
+        assert np.isclose(radius_dqs, 5.0, atol=1e-3), f"DQS radius must be 5.0 mm, got {radius_dqs}"
+        assert radius_lbs < 0.01, f"LBS must collapse under 180° twist, got {radius_lbs}"

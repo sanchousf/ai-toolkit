@@ -9,6 +9,7 @@ Supports:
 """
 
 from __future__ import annotations
+from enum import Enum
 import inspect
 import math
 from typing import Optional, List, Tuple, Union, Sequence, Dict, Any, Callable
@@ -16,7 +17,7 @@ import numpy as np
 
 from .object import MeshObject, DEFAULT_CAD_COLOR
 from .bone import Bone
-from .transform import combine_transforms
+from .transform import Transform, combine_transforms, quat_slerp, quat_nlerp, matrix_to_quat, quat_to_matrix
 
 
 # Distinct vibrant color palette for multi-bone weight visualization
@@ -170,6 +171,12 @@ def compile_transform_lambda(fn: Callable) -> Callable:
         return lambda bone, bone_idx, obj_pos, bone_pos, barycentric, skeleton_barycentric, dist, mesh: fn(bone)
 
 
+
+class SkinMethod(str, Enum):
+    """Skeletal skinning vertex deformation algorithms."""
+    DUAL_QUATERNION = "dual_quaternion"   # DQS / DLB: Preserves volume under twists, zero candy-wrapper collapse (Maya standard)
+    CLASSIC_LINEAR = "classic_linear"     # LBS: Traditional linear blend skinning
+
 class SkinBinding:
     """
     Manages skeletal bind poses, inverse bind matrices, vertex-bone weights,
@@ -188,6 +195,7 @@ class SkinBinding:
         transform_fn: Optional[Callable] = None,
         bind_matrices: Optional[List[np.ndarray]] = None,
         mesh_bind_matrix: Optional[np.ndarray] = None,
+        skin_method: Union[str, SkinMethod] = SkinMethod.DUAL_QUATERNION,
     ):
         if not bones:
             raise ValueError("SkinBinding requires at least one Bone.")
@@ -195,8 +203,9 @@ class SkinBinding:
         self.bones: List[Bone] = list(bones)
         self.num_bones: int = len(self.bones)
         self.target_mesh: Optional[MeshObject] = target_mesh
+        self.skin_method: SkinMethod = SkinMethod(skin_method)
 
-        # Resolve rest vertices and mesh reference bind matrix
+        # Resolve rest vertices and mesh reference bind transform
         if target_mesh is not None:
             if rest_vertices is None:
                 existing_rest = getattr(target_mesh, "rest_vertices", None)
@@ -214,9 +223,17 @@ class SkinBinding:
             if getattr(target_mesh, "rest_vertices", None) is None and rest_vertices is not None:
                 target_mesh.rest_vertices = np.asarray(rest_vertices, dtype=np.float32).copy()
             if getattr(target_mesh, "rest_transform", None) is None:
-                target_mesh.rest_transform = target_mesh.transform_matrix.copy()
+                target_mesh.rest_transform = (
+                    target_mesh.transform.copy()
+                    if hasattr(target_mesh, "transform")
+                    else Transform.from_matrix(target_mesh.transform_matrix)
+                )
             if mesh_bind_matrix is None:
-                mesh_bind_matrix = target_mesh.world_transform_matrix.copy()
+                mesh_bind_matrix = (
+                    target_mesh.world_transform.copy()
+                    if hasattr(target_mesh, "world_transform")
+                    else Transform.from_matrix(target_mesh.world_transform_matrix)
+                )
 
         if rest_vertices is not None:
             self.rest_vertices: np.ndarray = np.asarray(rest_vertices, dtype=np.float32).copy()
@@ -225,28 +242,33 @@ class SkinBinding:
             self.rest_vertices = np.empty((0, 3), dtype=np.float32)
             self.num_vertices = 0
 
-        self.mesh_bind_matrix: np.ndarray = (
-            np.asarray(mesh_bind_matrix, dtype=np.float32).copy()
-            if mesh_bind_matrix is not None
-            else np.eye(4, dtype=np.float32)
-        )
+        # Resolve mesh reference bind Transform
+        if mesh_bind_matrix is not None:
+            self.mesh_bind_transform: Transform = (
+                mesh_bind_matrix.copy()
+                if isinstance(mesh_bind_matrix, Transform)
+                else Transform.from_matrix(mesh_bind_matrix)
+            )
+        else:
+            self.mesh_bind_transform = Transform()
 
         # Store bind pose transforms for each bone: B_j
         if bind_matrices is not None:
             if len(bind_matrices) != self.num_bones:
                 raise ValueError(f"Expected {self.num_bones} bind matrices, got {len(bind_matrices)}.")
-            self.bind_matrices: List[np.ndarray] = [np.asarray(m, dtype=np.float32).copy() for m in bind_matrices]
+            self.bind_transforms: List[Transform] = [
+                m.copy() if isinstance(m, Transform) else Transform.from_matrix(m) for m in bind_matrices
+            ]
         else:
-            self.bind_matrices = [bone.world_transform_matrix.copy() for bone in self.bones]
+            self.bind_transforms = [
+                bone.world_transform.copy()
+                if hasattr(bone, "world_transform")
+                else Transform.from_matrix(bone.world_transform_matrix)
+                for bone in self.bones
+            ]
 
-        # Compute inverse bind matrices: B_j^{-1}
-        self.inverse_bind_matrices: List[np.ndarray] = []
-        for M in self.bind_matrices:
-            try:
-                inv_m = np.linalg.inv(M)
-            except np.linalg.LinAlgError:
-                inv_m = np.eye(4, dtype=np.float32)
-            self.inverse_bind_matrices.append(inv_m.astype(np.float32))
+        # Compute inverse bind transforms: B_j^{-1}
+        self.inverse_bind_transforms: List[Transform] = [~tf for tf in self.bind_transforms]
 
         # Setup or compute per-vertex weights
         if weight_fn is not None and self.num_vertices > 0:
@@ -268,7 +290,7 @@ class SkinBinding:
         else:
             self.transform_weights = None
 
-        self._last_applied_bone_matrices: Optional[List[np.ndarray]] = None
+        self._last_applied_bone_transforms: Optional[List[Transform]] = None
 
     def set_weights(self, weights: np.ndarray) -> None:
         """Set and normalize the (num_vertices, num_bones) vertex weight matrix."""
@@ -523,103 +545,172 @@ class SkinBinding:
         row_sums = np.sum(weights, axis=1, keepdims=True)
         return (weights / np.where(row_sums < 1e-8, 1.0, row_sums)).astype(np.float32)
 
-    def deform_vertices(self, world_space: bool = False, target_mesh: Optional[MeshObject] = None) -> np.ndarray:
+
+    @property
+    def bind_matrices(self) -> List[np.ndarray]:
+        """Bone bind matrices as 4x4 NumPy arrays for backward compatibility."""
+        return [tf.to_matrix() for tf in self.bind_transforms]
+
+    @bind_matrices.setter
+    def bind_matrices(self, mats: List[Union[np.ndarray, Transform]]) -> None:
+        self.bind_transforms = [
+            m.copy() if isinstance(m, Transform) else Transform.from_matrix(m) for m in mats
+        ]
+        self.inverse_bind_transforms = [~tf for tf in self.bind_transforms]
+
+    @property
+    def inverse_bind_matrices(self) -> List[np.ndarray]:
+        """Inverse bone bind matrices as 4x4 NumPy arrays for backward compatibility."""
+        return [tf.to_matrix() for tf in self.inverse_bind_transforms]
+
+    @property
+    def mesh_bind_matrix(self) -> np.ndarray:
+        """Mesh reference bind matrix as 4x4 NumPy array for backward compatibility."""
+        return self.mesh_bind_transform.to_matrix()
+
+    @mesh_bind_matrix.setter
+    def mesh_bind_matrix(self, val: Union[np.ndarray, Transform]) -> None:
+        self.mesh_bind_transform = val.copy() if isinstance(val, Transform) else Transform.from_matrix(val)
+
+    def deform_vertices(
+        self,
+        world_space: bool = False,
+        target_mesh: Optional[MeshObject] = None,
+        method: Optional[Union[str, SkinMethod]] = None,
+    ) -> np.ndarray:
         """
-        Evaluate Linear Blend Skinning (LBS) on all rest vertices.
-        v'_i = sum_j ( w_{i, j} * M_j * B_j^{-1} * (M_mesh_bind * v_rest_local_i) )
+        Evaluate skeletal skinning deformation on all rest vertices.
+        Supports both Dual Quaternion Skinning (DQS / DLB, default) and Classic Linear Blend Skinning (LBS).
         """
         if self.num_vertices == 0 or self.weights is None:
             return self.rest_vertices.copy()
 
-        # Compute skinning transformation matrices: T_j = M_j @ B_j^{-1}
-        T_mats = []
-        for j, bone in enumerate(self.bones):
-            M_curr = bone.world_transform_matrix
-            B_inv = self.inverse_bind_matrices[j]
-            T = (M_curr @ B_inv).astype(np.float32)
-            T_mats.append(T)
+        active_method = SkinMethod(method) if method is not None else self.skin_method
 
-        T_stack = np.stack(T_mats, axis=0)  # Shape: (K, 4, 4)
+        # Compute delta transforms for each bone directly in Transform space: T_j = M_j @ B_j^{-1}
+        delta_transforms = [
+            bone.world_transform @ inv_bind
+            for bone, inv_bind in zip(self.bones, self.inverse_bind_transforms)
+        ]
 
-        # 1. Convert rest local vertices to rest world vertices using mesh_bind_matrix
-        v_homo = np.hstack([self.rest_vertices, np.ones((self.num_vertices, 1), dtype=np.float32)])
-        rest_world_verts = (v_homo @ self.mesh_bind_matrix.T)[:, :3].astype(np.float32)
-        rest_world_homo = np.hstack([rest_world_verts, np.ones((self.num_vertices, 1), dtype=np.float32)])
+        # Convert rest local vertices to rest world vertices using mesh_bind_transform
+        rest_world_verts = self.mesh_bind_transform.transform_point(self.rest_vertices)
 
-        # 2. Transform rest world vertices by every bone: (K, N, 3)
-        transformed_bones = np.einsum("ni,kji->kjn", rest_world_homo, T_stack)[:, :3, :]
-        transformed_bones = np.swapaxes(transformed_bones, 1, 2)  # (K, N, 3)
+        if active_method == SkinMethod.DUAL_QUATERNION:
+            # Dual Quaternion Linear Blending (DLB) - Maya DQS standard
+            qr_list = []
+            qd_list = []
+            for tf in delta_transforms:
+                qr, qd = tf.to_dual_quaternion()
+                qr_list.append(qr)
+                qd_list.append(qd)
 
-        # 3. Blend across bones using weights (N, K)
-        deformed_world = np.sum(self.weights.T[:, :, np.newaxis] * transformed_bones, axis=0)  # (N, 3)
+            qr_stack = np.stack(qr_list, axis=0)  # Shape: (K, 4)
+            qd_stack = np.stack(qd_list, axis=0)  # Shape: (K, 4)
 
-        # 4. If local coordinates are requested (world_space=False):
-        # Convert deformed world vertices back into target_mesh's current local coordinate frame
+            # Antipodal alignment with reference bone 0 (shortest geodesic arc)
+            ref_qr = qr_stack[0]
+            dots = np.sum(qr_stack * ref_qr, axis=1)  # (K,)
+            signs = np.where(dots < 0.0, -1.0, 1.0)[:, np.newaxis]
+            qr_stack *= signs
+            qd_stack *= signs
+
+            # Blend dual quaternions across all vertices: (N, K) @ (K, 4) -> (N, 4)
+            Qr = self.weights @ qr_stack
+            Qd = self.weights @ qd_stack
+
+            # Normalize blended dual quaternions by rotation quaternion norm
+            norms = np.linalg.norm(Qr, axis=1, keepdims=True)
+            norms = np.where(norms < 1e-8, 1.0, norms)
+            Qr /= norms
+            Qd /= norms
+
+            # Vectorized Kavan closed-form point transformation (zero 4x4 matrix allocations)
+            wr = Qr[:, 0:1]
+            vr = Qr[:, 1:4]
+            wd = Qd[:, 0:1]
+            vd = Qd[:, 1:4]
+
+            # Translation vector per vertex: t = 2 * (wr * vd - wd * vr + vr x vd)
+            t = 2.0 * (wr * vd - wd * vr + np.cross(vr, vd))
+
+            # Transformed position: p' = p + 2 * vr x (vr x p + wr * p) + t
+            temp = np.cross(vr, rest_world_verts) + wr * rest_world_verts
+            deformed_world = rest_world_verts + 2.0 * np.cross(vr, temp) + t
+
+        else:
+            # Classic Linear Blend Skinning (LBS) via 3D affine transform
+            R_stack = np.stack([tf.rotation_matrix for tf in delta_transforms], axis=0)  # (K, 3, 3)
+            t_stack = np.stack([tf.position for tf in delta_transforms], axis=0)         # (K, 3)
+            transformed_bones = (rest_world_verts[np.newaxis, :, :] @ R_stack.transpose(0, 2, 1)) + t_stack[:, np.newaxis, :]
+            deformed_world = np.sum(self.weights.T[:, :, np.newaxis] * transformed_bones, axis=0)
+
+        # If local coordinates are requested (world_space=False):
+        # Convert deformed world vertices back into target_mesh's local frame using its Transform
         if not world_space:
             mesh = target_mesh or self.target_mesh
             if mesh is not None:
-                M_curr = mesh.world_transform_matrix
-                try:
-                    M_curr_inv = np.linalg.inv(M_curr)
-                except np.linalg.LinAlgError:
-                    M_curr_inv = np.eye(4, dtype=np.float32)
-                def_homo = np.hstack([deformed_world, np.ones((self.num_vertices, 1), dtype=np.float32)])
-                return (def_homo @ M_curr_inv.T)[:, :3].astype(np.float32)
+                return mesh.world_transform.inverse_transform_point(deformed_world).astype(np.float32)
 
         return deformed_world.astype(np.float32)
 
-    def deform_transform(self, target_mesh: Optional[MeshObject] = None) -> np.ndarray:
+    def deform_transform(
+        self,
+        target_mesh: Optional[MeshObject] = None,
+        method: str = "nlerp",
+    ) -> Transform:
         """
-        Evaluate blended transform matrix for object-level transform skinning.
+        Evaluate blended Transform for object-level transform skinning.
+
+        Operates directly on Transform objects using quaternion NLERP (default) or SLERP
+        for rotation, and LERP for translation.
+
+        Args:
+            target_mesh: MeshObject being skinned.
+            method: Blending method for rotation ('nlerp' or 'slerp'). Defaults to 'nlerp'.
+
         Returns:
-            Blended 4x4 local transform matrix for target_mesh.
+            Blended Transform for target_mesh (supports array protocol and matrix indexing).
         """
         if self.transform_weights is None:
-            return np.eye(4, dtype=np.float32)
+            return Transform()
 
         mesh = target_mesh or self.target_mesh
-        rest_world_mat = (
+        rest_tf = (
             getattr(mesh, "rest_transform", None)
             if mesh is not None and getattr(mesh, "rest_transform", None) is not None
-            else self.mesh_bind_matrix
+            else self.mesh_bind_transform
         )
+        if not isinstance(rest_tf, Transform):
+            rest_tf = Transform.from_matrix(rest_tf)
 
-        # Compute blended delta matrix: T_blend = sum_j ( w_j * M_j @ B_j^{-1} )
-        T_blend = np.zeros((4, 4), dtype=np.float32)
+        delta_transforms: List[Transform] = []
+        active_weights: List[float] = []
+
         for j, bone in enumerate(self.bones):
             w = float(self.transform_weights[j])
             if w <= 0.0:
                 continue
-            M_curr = bone.world_transform_matrix
-            B_inv = self.inverse_bind_matrices[j]
-            T_j = M_curr @ B_inv
-            T_blend += (w * T_j).astype(np.float32)
+            # Delta transform directly in Transform space: T_j = bone.world_transform @ inv_bind_transform
+            delta_tf = bone.world_transform @ self.inverse_bind_transforms[j]
+            delta_transforms.append(delta_tf)
+            active_weights.append(w)
 
-        new_world_mat = T_blend @ rest_world_mat
+        if not active_weights:
+            return rest_tf.copy()
 
-        # Ensure rotational part remains a pure orthonormal rotation without scale distortion
-        try:
-            R_raw = new_world_mat[:3, :3]
-            U, _, Vt = np.linalg.svd(R_raw)
-            R_ortho = U @ Vt
-            if np.linalg.det(R_ortho) < 0:
-                U[:, -1] *= -1
-                R_ortho = U @ Vt
-            rest_scales = np.linalg.norm(rest_world_mat[:3, :3], axis=0)
-            new_world_mat[:3, :3] = R_ortho * rest_scales[np.newaxis, :]
-        except Exception:
-            pass
+        # Blend delta transforms directly in Transform space
+        delta_blend = Transform.blend(delta_transforms, active_weights, method=method)
 
-        # Convert to local matrix if mesh has parent
+        # Apply blended delta to rest world transform: new_world = delta_blend @ rest_world
+        new_world_tf = delta_blend @ rest_tf
+
+        # If mesh has a parent, convert from world transform to local transform: ~parent_world @ new_world
         if mesh is not None and getattr(mesh, "_parent", None) is not None:
-            try:
-                parent_world = mesh._parent.world_transform_matrix
-                p_inv = np.linalg.inv(parent_world)
-                return (p_inv @ new_world_mat).astype(np.float32)
-            except Exception:
-                return new_world_mat
+            parent_world_tf = mesh._parent.world_transform
+            return ~parent_world_tf @ new_world_tf
 
-        return new_world_mat
+        return new_world_tf
 
     def apply(self, target_mesh: MeshObject, world_space: bool = False) -> None:
         """
@@ -636,19 +727,19 @@ class SkinBinding:
                 target_mesh.recompute_normals()
 
         if self.transform_weights is not None:
-            target_mesh.transform_matrix = self.deform_transform(target_mesh=target_mesh)
+            target_mesh.transform = self.deform_transform(target_mesh=target_mesh)
 
-        self._last_applied_bone_matrices = [b.world_transform_matrix.copy() for b in self.bones]
+        self._last_applied_bone_transforms = [b.world_transform.copy() for b in self.bones]
 
     def ensure_updated(self, target_mesh: MeshObject) -> None:
         """
         Check if any bone world transform has changed since last evaluation.
         If changed, automatically re-evaluate skinning deformation.
         """
-        current_mats = [b.world_transform_matrix for b in self.bones]
-        if self._last_applied_bone_matrices is None or not all(
-            np.array_equal(curr, last)
-            for curr, last in zip(current_mats, self._last_applied_bone_matrices)
+        curr_tfs = [b.world_transform for b in self.bones]
+        if self._last_applied_bone_transforms is None or not all(
+            curr == last
+            for curr, last in zip(curr_tfs, self._last_applied_bone_transforms)
         ):
             self.apply(target_mesh, world_space=False)
 
@@ -685,86 +776,10 @@ class SkinBinding:
 SkinnedMesh = MeshObject
 
 
-def create_skinned_cylinder(
-    length: float = 60.0,
-    radius: float = 6.0,
-    num_bones: int = 3,
-    radial_segments: int = 24,
-    height_segments: int = 36,
-    name: str = "SkinnedArm",
-) -> Tuple[MeshObject, Bone, List[Bone]]:
-    """
-    Generate an articulated multi-segment cylinder MeshObject rigged with an organic Bone chain.
-    Returns:
-        (skinned_mesh_object, root_bone, bone_list)
-    """
-    # 1. Create subdivision cylinder vertices and faces along Z axis from 0 to length
-    zs = np.linspace(0.0, length, height_segments + 1, dtype=np.float32)
-    thetas = np.linspace(0.0, 2.0 * math.pi, radial_segments, endpoint=False, dtype=np.float32)
-
-    verts = []
-    for z in zs:
-        rel_z = z / length
-        bulge = 1.0 + 0.15 * math.sin(rel_z * math.pi * num_bones)
-        r = radius * bulge
-        for th in thetas:
-            x = float(r * math.cos(th))
-            y = float(r * math.sin(th))
-            verts.append([x, y, float(z)])
-
-    verts_arr = np.array(verts, dtype=np.float32)
-
-    faces = []
-    for h in range(height_segments):
-        ring0 = h * radial_segments
-        ring1 = (h + 1) * radial_segments
-        for r_idx in range(radial_segments):
-            next_r = (r_idx + 1) % radial_segments
-            v0 = ring0 + r_idx
-            v1 = ring0 + next_r
-            v2 = ring1 + next_r
-            v3 = ring1 + r_idx
-            faces.append([v0, v1, v2])
-            faces.append([v0, v2, v3])
-
-    faces_arr = np.array(faces, dtype=np.int32)
-
-    # 2. Build hierarchical bone chain
-    bone_len = length / float(num_bones)
-    root_bone = Bone(f"{name}_RootBone", length=bone_len, radius=radius * 0.45)
-    bone_list = [root_bone]
-
-    curr_parent = root_bone
-    for b_idx in range(1, num_bones):
-        child_bone = Bone(f"{name}_Bone{b_idx}", length=bone_len, radius=radius * 0.4)
-        curr_parent.add_child_bone(child_bone, position=[0.0, 0.0, bone_len])
-        bone_list.append(child_bone)
-        curr_parent = child_bone
-
-    # 3. Create standard MeshObject and skin it to root_bone
-    mesh = MeshObject(
-        name=name,
-        vertices=verts_arr,
-        faces=faces_arr,
-        color=(210, 180, 150, 255),
-    )
-
-    # Use lambda skinning based on skeleton barycentric coordinate u along the arm
-    binding = root_bone.skin(
-        mesh,
-        bones=bone_list,
-        weight_fn=lambda idx, pos, bone, barycentric, skeleton_barycentric: (
-            max(0.0, 1.0 - abs(skeleton_barycentric - (bone_list.index(bone) / float(num_bones))) * num_bones)
-        ),
-    )
-
-    return mesh, root_bone, bone_list
-
-
 __all__ = [
     "SkinBinding",
+    "SkinMethod",
     "SkinnedMesh",
-    "create_skinned_cylinder",
     "heatmap_color",
     "compile_weight_lambda",
     "compile_transform_lambda",

@@ -27,12 +27,90 @@ from cad.scene import (
     Bone,
     SkinBinding,
     SkinnedMesh,
-    create_skinned_cylinder,
     BoxModel,
     CylinderModel,
     TorusModel,
     OriginMode,
 )
+
+
+
+def create_skinned_cylinder(
+    length: float = 60.0,
+    radius: float = 6.0,
+    num_bones: int = 3,
+    radial_segments: int = 24,
+    height_segments: int = 36,
+    name: str = "SkinnedArm",
+) -> Tuple[MeshObject, Bone, List[Bone]]:
+    """
+    Generate an articulated multi-segment cylinder MeshObject rigged with an organic Bone chain.
+    Demo utility for procedurally authoring rigged cylindrical test meshes.
+    
+    Returns:
+        (skinned_mesh_object, root_bone, bone_list)
+    """
+    # 1. Create subdivision cylinder vertices and faces along Z axis from 0 to length
+    zs = np.linspace(0.0, length, height_segments + 1, dtype=np.float32)
+    thetas = np.linspace(0.0, 2.0 * math.pi, radial_segments, endpoint=False, dtype=np.float32)
+
+    verts = []
+    for z in zs:
+        rel_z = z / length
+        bulge = 1.0 + 0.15 * math.sin(rel_z * math.pi * num_bones)
+        r = radius * bulge
+        for th in thetas:
+            x = float(r * math.cos(th))
+            y = float(r * math.sin(th))
+            verts.append([x, y, float(z)])
+
+    verts_arr = np.array(verts, dtype=np.float32)
+
+    faces = []
+    for h in range(height_segments):
+        ring0 = h * radial_segments
+        ring1 = (h + 1) * radial_segments
+        for r_idx in range(radial_segments):
+            next_r = (r_idx + 1) % radial_segments
+            v0 = ring0 + r_idx
+            v1 = ring0 + next_r
+            v2 = ring1 + next_r
+            v3 = ring1 + r_idx
+            faces.append([v0, v1, v2])
+            faces.append([v0, v2, v3])
+
+    faces_arr = np.array(faces, dtype=np.int32)
+
+    # 2. Build hierarchical bone chain
+    bone_len = length / float(num_bones)
+    root_bone = Bone(f"{name}_RootBone", length=bone_len, radius=radius * 0.45)
+    bone_list = [root_bone]
+
+    curr_parent = root_bone
+    for b_idx in range(1, num_bones):
+        child_bone = Bone(f"{name}_Bone{b_idx}", length=bone_len, radius=radius * 0.4)
+        curr_parent.add_child_bone(child_bone, position=[0.0, 0.0, bone_len])
+        bone_list.append(child_bone)
+        curr_parent = child_bone
+
+    # 3. Create standard MeshObject and skin it to root_bone
+    mesh = MeshObject(
+        name=name,
+        vertices=verts_arr,
+        faces=faces_arr,
+        color=(210, 180, 150, 255),
+    )
+
+    # Use lambda skinning based on skeleton barycentric coordinate u along the arm
+    binding = root_bone.skin(
+        mesh,
+        bones=bone_list,
+        weight_fn=lambda idx, pos, bone, barycentric, skeleton_barycentric: (
+            max(0.0, 1.0 - abs(skeleton_barycentric - (bone_list.index(bone) / float(num_bones))) * num_bones)
+        ),
+    )
+
+    return mesh, root_bone, bone_list
 
 
 class BoneSkinningDemoScene(BaseScene):

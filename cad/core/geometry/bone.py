@@ -304,6 +304,7 @@ class Bone(ObjectGroup):
         transform_weights: Optional[Sequence[float]] = None,
         bind_matrices: Optional[Sequence[np.ndarray]] = None,
         auto_update: bool = True,
+        skin_method: str = "dual_quaternion",
     ) -> Any:
         """
         Skin any MeshObject to this bone or its skeletal hierarchy.
@@ -335,6 +336,7 @@ class Bone(ObjectGroup):
             transform_weights=transform_weights,
             transform_fn=transform_fn,
             bind_matrices=bind_matrices,
+            skin_method=skin_method,
         )
         target.skin_binding = binding
         if auto_update:
