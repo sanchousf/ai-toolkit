@@ -219,6 +219,8 @@ class MeshObject(ABC):
     @property
     def transform(self) -> Transform:
         """Spatial Transform entity (position, rotation quaternion, scale)."""
+        if getattr(self, "_skin_binding", None) is not None:
+            self._skin_binding.ensure_updated(self)
         return self._transform
 
     @transform.setter
@@ -254,7 +256,7 @@ class MeshObject(ABC):
     @property
     def position(self) -> np.ndarray:
         """3D Position offset vector [X, Y, Z] in millimeters."""
-        return self._transform.position
+        return self.transform.position
 
     @position.setter
     def position(self, val: Union[float, Sequence[float], np.ndarray]) -> None:
@@ -336,6 +338,8 @@ class MeshObject(ABC):
     @property
     def transform_matrix(self) -> np.ndarray:
         """4x4 Homogeneous transformation matrix combining Position, Rotation, and Scale."""
+        if getattr(self, "_skin_binding", None) is not None:
+            self._skin_binding.ensure_updated(self)
         return self._transform.to_matrix()
 
     @transform_matrix.setter
@@ -346,9 +350,15 @@ class MeshObject(ABC):
     @property
     def world_transform(self) -> Transform:
         """Cumulative world Transform combining all ancestor transforms."""
+        cached = getattr(self, "_cached_world_transform", None)
+        if cached is not None:
+            return cached
+
         p = getattr(self, "_parent", None)
         if p is None:
-            return self._transform.copy()
+            res = self._transform.copy()
+            self._cached_world_transform = res
+            return res
 
         chain = [self._transform]
         curr = p
@@ -361,6 +371,7 @@ class MeshObject(ABC):
         res = chain[-1].copy()
         for tf in reversed(chain[:-1]):
             res = res @ tf
+        self._cached_world_transform = res
         return res
 
     def get_world_transform(self) -> Transform:
@@ -752,10 +763,12 @@ class MeshObject(ABC):
         without destroying local canonical geometry cache (_mesh_cached).
         """
         MeshObject._global_transform_version = (MeshObject._global_transform_version + 1) & 0x7FFFFFFF
+        self._cached_world_transform = None
         p = getattr(self, "_parent", None)
         visited = {id(self)}
         while p is not None and id(p) not in visited:
             visited.add(id(p))
+            p._cached_world_transform = None
             if hasattr(p, "_cached_world_verts"):
                 p._cached_world_verts = None
                 p._cached_normals = None

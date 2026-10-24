@@ -362,23 +362,21 @@ class Bone(ObjectGroup):
 
     def _notify_skinned_targets(self) -> None:
         """
-        Trigger automatic skinning updates for all objects bound to this bone
-        or any of its descendant bones.
+        Mark all skinned targets bound to this bone or any of its descendant bones
+        as needing a skinning update upon next access.
         """
-        if getattr(self, "_is_updating_skin", False):
-            return
-        self._is_updating_skin = True
-        try:
-            targets = set()
-            for bone in self.get_all_bones():
-                if hasattr(bone, "_skinned_targets"):
-                    for target in bone._skinned_targets:
-                        targets.add(target)
-            for target in targets:
-                if hasattr(target, "update_skin"):
-                    target.update_skin()
-        finally:
-            self._is_updating_skin = False
+        targets = set()
+        for bone in self.get_all_bones():
+            if hasattr(bone, "_skinned_targets"):
+                for target in bone._skinned_targets:
+                    targets.add(target)
+        for target in targets:
+            binding = getattr(target, "_skin_binding", None)
+            if binding is not None:
+                binding.mark_dirty()
+            elif hasattr(target, "update_skin"):
+                # If target has a custom update_skin without standard SkinBinding
+                target.update_skin()
 
     def invalidate_transform_cache(self) -> None:
         """Invalidate spatial transform caches and automatically update all skinned targets."""

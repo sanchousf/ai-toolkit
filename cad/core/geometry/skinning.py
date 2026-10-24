@@ -291,6 +291,7 @@ class SkinBinding:
             self.transform_weights = None
 
         self._last_applied_bone_transforms: Optional[List[Transform]] = None
+        self._dirty: bool = True
 
         # Automatically register target mesh with influencing bones for reactive updates on bone movement
         if self.target_mesh is not None:
@@ -786,12 +787,20 @@ class SkinBinding:
 
         return new_world_tf
 
+    def mark_dirty(self) -> None:
+        """Mark this binding as needing re-evaluation upon next vertex or transform access."""
+        self._dirty = True
+        if self.target_mesh is not None:
+            # Invalidate cached transformed geometry on target mesh so get_vertices evaluates
+            self.target_mesh.invalidate_transform_cache()
+
     def apply(self, target_mesh: MeshObject, world_space: bool = False) -> None:
         """
         Apply active skinning deformation to target_mesh:
         - Deforms vertices if vertex skinning weights are present.
         - Deforms object transform if transform skinning weights are present.
         """
+        self._dirty = False
         if self.weights is not None and self.num_vertices > 0:
             target_mesh._vertices = self.deform_vertices(world_space=world_space, target_mesh=target_mesh)
             target_mesh._mesh_cached = True
@@ -801,15 +810,21 @@ class SkinBinding:
                 target_mesh.recompute_normals()
 
         if self.transform_weights is not None:
-            target_mesh.transform = self.deform_transform(target_mesh=target_mesh)
+            new_tf = self.deform_transform(target_mesh=target_mesh)
+            target_mesh._transform = new_tf
+            target_mesh.invalidate_transform_cache()
 
         self._last_applied_bone_transforms = [b.world_transform.copy() for b in self.bones]
 
     def ensure_updated(self, target_mesh: MeshObject) -> None:
         """
-        Check if any bone world transform has changed since last evaluation.
+        Check if binding is dirty or any bone world transform has changed since last evaluation.
         If changed, automatically re-evaluate skinning deformation.
         """
+        if getattr(self, "_dirty", True):
+            self.apply(target_mesh, world_space=False)
+            return
+
         curr_tfs = [b.world_transform for b in self.bones]
         if self._last_applied_bone_transforms is None or not all(
             curr == last
