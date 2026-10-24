@@ -239,3 +239,149 @@ class TestSkinningDemoScene:
         scene.show_accessories = True
         scene.construct_model()
         assert len(scene.get_model().get_vertices()) == v_count_with_acc
+
+
+class TestLambdaSkinningAndBarycentrics:
+    """Verify lambda-based vertex and transform skinning and barycentric coordinates."""
+
+    def test_bone_barycentric_coordinates(self):
+        root = Bone("Root", length=20.0)
+        mid = Bone("Mid", length=30.0)
+        root.add_child_bone(mid, position=[0.0, 0.0, 20.0])
+
+        # Test local bone barycentric coordinates on Root (Z from 0 to 20)
+        assert np.isclose(root.get_barycentric_coordinate(np.array([0.0, 0.0, 0.0])), 0.0)
+        assert np.isclose(root.get_barycentric_coordinate(np.array([0.0, 0.0, 10.0])), 0.5)
+        assert np.isclose(root.get_barycentric_coordinate(np.array([0.0, 0.0, 20.0])), 1.0)
+
+        # Test local bone barycentric coordinates on Mid (Z from 20 to 50 in world)
+        assert np.isclose(mid.get_barycentric_coordinate(np.array([0.0, 0.0, 20.0])), 0.0)
+        assert np.isclose(mid.get_barycentric_coordinate(np.array([0.0, 0.0, 35.0])), 0.5)
+        assert np.isclose(mid.get_barycentric_coordinate(np.array([0.0, 0.0, 50.0])), 1.0)
+
+        # Test skeleton barycentric coordinate u across total length 50 (20 + 30)
+        assert np.isclose(root.get_skeleton_barycentric_coordinate(np.array([0.0, 0.0, 0.0])), 0.0)
+        assert np.isclose(root.get_skeleton_barycentric_coordinate(np.array([0.0, 0.0, 20.0])), 20.0 / 50.0)
+        assert np.isclose(root.get_skeleton_barycentric_coordinate(np.array([0.0, 0.0, 35.0])), 35.0 / 50.0)
+        assert np.isclose(root.get_skeleton_barycentric_coordinate(np.array([0.0, 0.0, 50.0])), 1.0)
+
+    def test_vertex_skinning_with_3arg_lambda(self):
+        b0 = Bone("B0", length=20.0)
+        b1 = Bone("B1", length=20.0)
+        b0.add_child_bone(b1, position=[0.0, 0.0, 20.0])
+
+        verts = np.array([
+            [0.0, 0.0, 5.0],   # Bone 0 domain
+            [0.0, 0.0, 35.0],  # Bone 1 domain
+        ], dtype=np.float32)
+
+        mesh = MeshObject("TestMesh", vertices=verts)
+        # Lambda taking (idx, pos, bone)
+        b0.skin(
+            mesh,
+            bones=[b0, b1],
+            weight_fn=lambda idx, pos, bone: 1.0 if (pos[2] < 20.0 and bone.name == "B0") or (pos[2] >= 20.0 and bone.name == "B1") else 0.0
+        )
+
+        assert mesh.weights is not None
+        assert np.allclose(mesh.weights[0], [1.0, 0.0])
+        assert np.allclose(mesh.weights[1], [0.0, 1.0])
+
+        # Rotate b1 by 90 deg around X and deform
+        b1.rotation_euler = [90.0, 0.0, 0.0]
+        mesh.update_skin(world_space=True)
+
+        assert np.allclose(mesh.vertices[0], [0.0, 0.0, 5.0], atol=1e-4)
+        # Vertex 1 at Z=35 is 15 units above pivot (0,0,20), rotated 90 deg -> (0, -15, 20)
+        assert np.allclose(mesh.vertices[1], [0.0, -15.0, 20.0], atol=1e-4)
+
+    def test_vertex_skinning_with_barycentric_lambda(self):
+        b0 = Bone("Root", length=50.0)
+        b1 = Bone("Tip", length=50.0)
+        b0.add_child_bone(b1, position=[0.0, 0.0, 50.0])
+
+        verts = np.array([
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 50.0],
+            [0.0, 0.0, 100.0],
+        ], dtype=np.float32)
+
+        mesh = MeshObject("BarycentricMesh", vertices=verts)
+
+        # Lambda using barycentric coordinate along each bone
+        b0.skin(
+            mesh,
+            bones=[b0, b1],
+            weight_fn=lambda idx, pos, bone, barycentric: (
+                max(0.0, 1.0 - barycentric) if bone.name == "Root" else max(0.0, barycentric)
+            )
+        )
+
+        assert mesh.weights is not None
+        # Vertex 0 at root head has barycentric=0 on Root -> 1.0 on Root
+        assert mesh.weights[0, 0] > 0.9
+        # Vertex 2 at tip tail has barycentric=1 on Tip -> 1.0 on Tip
+        assert mesh.weights[2, 1] > 0.9
+
+    def test_transform_skinning_with_lambda(self):
+        b0 = Bone("Shoulder", length=25.0)
+        b1 = Bone("Elbow", length=25.0)
+        b0.add_child_bone(b1, position=[0.0, 0.0, 25.0])
+
+        # Accessory placed rigidly at the elbow
+        accessory = MeshObject("Pauldron")
+        accessory.position = [0.0, 0.0, 25.0]
+
+        # Transform skinning lambda: follows Elbow bone 100%
+        b0.skin(
+            accessory,
+            bones=[b0, b1],
+            transform_fn=lambda bone, object_pos, barycentric: 1.0 if bone.name == "Elbow" else 0.0
+        )
+
+        assert accessory.skin_binding.transform_weights is not None
+        assert np.allclose(accessory.skin_binding.transform_weights, [0.0, 1.0])
+
+        # Rotate shoulder by 90 deg around X
+        b0.rotation_euler = [90.0, 0.0, 0.0]
+        accessory.update_skin()
+
+        # Elbow pivot (0, 0, 25) rotates around origin to (0, -25, 0)
+        assert np.allclose(accessory.world_transform_matrix[:3, 3], [0.0, -25.0, 0.0], atol=1e-4)
+
+    def test_skinned_mesh_backward_compatibility(self):
+        from cad.core.geometry.skinning import SkinnedMesh
+        assert SkinnedMesh is MeshObject
+
+        b0 = Bone("B0", length=10.0)
+        # Verify direct mesh.skin() method
+        mesh = MeshObject("DirectSkin", vertices=np.array([[0.0, 0.0, 5.0]]))
+        binding = mesh.skin(b0, weight_fn=lambda bone: 1.0)
+        assert mesh.skin_binding is binding
+        assert mesh.weights.shape == (1, 1)
+
+        # Reset pose
+        mesh.reset_pose()
+        assert np.allclose(mesh.vertices, [[0.0, 0.0, 5.0]])
+
+    def test_automatic_reactive_deformation_on_get_vertices(self):
+        """Verify that posing bones automatically deforms vertices on query without manual update_skin calls."""
+        from cad.core.primitives import CylinderModel
+        b0 = Bone('Root', length=20.0)
+        b1 = Bone('Mid', length=20.0)
+        b0.add_child_bone(b1, position=[0.0, 0.0, 20.0])
+
+        cyl = CylinderModel(radius=5.0, height=40.0)
+        b0.attach_mesh(cyl)
+        b0.skin(cyl)
+
+        # In rest pose: Z spans [0, 40], Y spans [-5, 5]
+        v0 = cyl.get_vertices(b0.world_transform_matrix)
+        assert np.isclose(v0[:, 2].min(), 0.0)
+        assert np.isclose(v0[:, 2].max(), 40.0)
+
+        # Pose bone Mid by 90 deg around X: vertices must automatically deform on query
+        b1.rotation_euler = [90.0, 0.0, 0.0]
+        v1 = cyl.get_vertices(b0.world_transform_matrix)
+        assert v1[:, 1].min() < -15.0
+        assert v1[:, 2].max() < 30.0

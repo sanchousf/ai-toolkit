@@ -64,6 +64,15 @@ class MeshObject(ABC):
         mesh_resolution: Union[int, Tuple[int, int, int]] = (32, 32, 32),
         user_data: Any = None,
         visible: bool = True,
+        bones: Optional[Sequence[Any]] = None,
+        weights: Optional[np.ndarray] = None,
+        weight_fn: Optional[Any] = None,
+        transform_fn: Optional[Any] = None,
+        transform_weights: Optional[Sequence[float]] = None,
+        base_mesh: Optional[MeshObject] = None,
+        show_weights: bool = False,
+        weight_bone_index: Optional[int] = None,
+        **kwargs: Any,
     ):
         self.name: str = name
         self._color: Any = color if color is not None else DEFAULT_CAD_COLOR
@@ -92,6 +101,35 @@ class MeshObject(ABC):
         if len(self._faces) > 0 and len(self._vertices) > 0:
             self._mesh_cached = True
             self.recompute_normals()
+
+        # Skinning state
+        self._skin_binding: Optional[Any] = None
+        self._rest_vertices: Optional[np.ndarray] = self._vertices.copy() if len(self._vertices) > 0 else None
+        self._rest_transform: Optional[np.ndarray] = None
+        self._show_weights: bool = bool(show_weights)
+        self._weight_bone_index: Optional[int] = weight_bone_index
+        self._cached_weight_face_colors: Optional[np.ndarray] = None
+
+        if base_mesh is not None:
+            if vertices is None and base_mesh.get_vertices() is not None:
+                self._vertices = base_mesh.get_vertices().copy()
+                self._rest_vertices = self._vertices.copy()
+            if faces is None and base_mesh.get_faces() is not None:
+                self._faces = base_mesh.get_faces().copy()
+            if len(self._faces) > 0 and len(self._vertices) > 0:
+                self._mesh_cached = True
+                self.recompute_normals()
+
+        if bones:
+            bones_list = list(bones)
+            bones_list[0].skin(
+                self,
+                bones=bones_list,
+                weights=weights,
+                weight_fn=weight_fn,
+                transform_fn=transform_fn,
+                transform_weights=transform_weights,
+            )
 
     # ---------------- Visibility Property ----------------
 
@@ -485,6 +523,8 @@ class MeshObject(ABC):
         """
         if not getattr(self, "visible", True):
             return np.empty((0, 3), dtype=np.float32)
+        if getattr(self, "_skin_binding", None) is not None:
+            self._skin_binding.ensure_updated(self)
         if self._vertices is None or (not self._mesh_cached and len(self._vertices) == 0):
             self.construct_mesh()
         if self._vertices is None or len(self._vertices) == 0:
@@ -550,6 +590,19 @@ class MeshObject(ABC):
     @property
     def face_colors(self) -> np.ndarray:
         """Array of (N_faces, 4) colors corresponding to each face."""
+        # If weight visualization is active on a skinned mesh
+        if getattr(self, "_show_weights", False) and getattr(self, "_skin_binding", None) is not None:
+            if getattr(self, "_cached_weight_face_colors", None) is not None:
+                return self._cached_weight_face_colors.copy()
+            f = self.faces
+            if len(f) > 0:
+                v_cols = self._skin_binding.get_vertex_weight_colors(bone_idx=getattr(self, "_weight_bone_index", None))
+                if len(v_cols) > 0:
+                    f_cols = np.mean(v_cols[f, :3], axis=1).astype(np.uint8)
+                    alpha = np.full((len(f), 1), 255, dtype=np.uint8)
+                    self._cached_weight_face_colors = np.hstack([f_cols, alpha])
+                    return self._cached_weight_face_colors.copy()
+
         n_f = len(self.faces)
         if n_f == 0:
             return np.empty((0, 4), dtype=np.uint8)
@@ -691,12 +744,17 @@ class MeshObject(ABC):
                 p._cached_normals = None
                 p._cached_vertex_normals = None
                 p._cached_bbox = None
+            if hasattr(p, "_cached_face_colors"):
+                p._cached_face_colors = None
             p = getattr(p, "_parent", None)
 
     def invalidate_cache(self) -> None:
         """Invalidate the local canonical mesh and transformed geometry cache."""
         self._mesh_cached = False
         self._mesh_sdf = None
+        self._cached_weight_face_colors = None
+        if hasattr(self, "_cached_face_colors"):
+            self._cached_face_colors = None
         self.invalidate_transform_cache()
 
     def construct_mesh(
@@ -918,6 +976,103 @@ class MeshObject(ABC):
 
     def __and__(self, other: MeshObject) -> MeshObject:
         return self.intersect(other)
+
+    # ---------------- Skeletal Rigging & Linear Blend Skinning ----------------
+
+    @property
+    def skin_binding(self) -> Optional[Any]:
+        """Active SkinBinding instance if this MeshObject is rigged/skinned."""
+        return getattr(self, "_skin_binding", None)
+
+    @skin_binding.setter
+    def skin_binding(self, binding: Optional[Any]) -> None:
+        self._skin_binding = binding
+        self._cached_weight_face_colors = None
+
+    @property
+    def binding(self) -> Optional[Any]:
+        """Alias for skin_binding."""
+        return self.skin_binding
+
+    @binding.setter
+    def binding(self, binding: Optional[Any]) -> None:
+        self.skin_binding = binding
+
+    @property
+    def rest_vertices(self) -> Optional[np.ndarray]:
+        """Reference un-deformed canonical vertices in rest bind pose."""
+        return getattr(self, "_rest_vertices", None)
+
+    @rest_vertices.setter
+    def rest_vertices(self, verts: Optional[np.ndarray]) -> None:
+        self._rest_vertices = np.asarray(verts, dtype=np.float32).copy() if verts is not None else None
+
+    @property
+    def rest_transform(self) -> Optional[np.ndarray]:
+        """Reference 4x4 transform matrix in rest bind pose for transform skinning."""
+        return getattr(self, "_rest_transform", None)
+
+    @rest_transform.setter
+    def rest_transform(self, mat: Optional[np.ndarray]) -> None:
+        self._rest_transform = np.asarray(mat, dtype=np.float32).copy() if mat is not None else None
+
+    @property
+    def show_weights(self) -> bool:
+        """Whether vertex bone weights are visualized as viewport face colors."""
+        return getattr(self, "_show_weights", False)
+
+    @show_weights.setter
+    def show_weights(self, val: bool) -> None:
+        self._show_weights = bool(val)
+        self._cached_weight_face_colors = None
+        self.invalidate_cache()
+
+    @property
+    def weight_bone_index(self) -> Optional[int]:
+        """Specific bone index to visualize as heatmap, or None for multi-bone blend."""
+        return getattr(self, "_weight_bone_index", None)
+
+    @weight_bone_index.setter
+    def weight_bone_index(self, val: Optional[int]) -> None:
+        self._weight_bone_index = val
+        self._cached_weight_face_colors = None
+        self.invalidate_cache()
+
+    @property
+    def weights(self) -> Optional[np.ndarray]:
+        """Per-vertex bone weight matrix of shape (num_vertices, num_bones)."""
+        if self.skin_binding is not None:
+            return self.skin_binding.weights
+        return None
+
+    @weights.setter
+    def weights(self, val: np.ndarray) -> None:
+        if self.skin_binding is not None:
+            self.skin_binding.set_weights(val)
+            self.update_skin()
+
+    def update_skin(self, world_space: bool = False) -> None:
+        """
+        Evaluate Linear Blend Skinning (LBS) on this MeshObject.
+        Updates vertices for vertex skinning and/or transform for transform skinning.
+        """
+        if getattr(self, "_skin_binding", None) is not None:
+            self._skin_binding.apply(self, world_space=world_space)
+
+    def reset_pose(self) -> None:
+        """Reset deformed vertices and/or transform back to canonical rest pose."""
+        if getattr(self, "_rest_vertices", None) is not None:
+            self._vertices = self._rest_vertices.copy()
+            if len(self._faces) > 0:
+                self.recompute_normals()
+        if getattr(self, "_rest_transform", None) is not None:
+            self.transform_matrix = self._rest_transform.copy()
+        self._cached_weight_face_colors = None
+        self.invalidate_transform_cache()
+
+    def skin(self, bone: Any, **kwargs: Any) -> Any:
+        """Convenience method: skin this MeshObject to a Bone or skeletal hierarchy."""
+        return bone.skin(self, **kwargs)
 
     def draw_gizmos(
         self,
@@ -1374,6 +1529,103 @@ class ObjectGroup(MeshObject):
         normalized_grad = grad / safe_norms
 
         return normalized_grad[0] if is_single else normalized_grad
+
+    # ---------------- Skeletal Rigging & Linear Blend Skinning ----------------
+
+    @property
+    def skin_binding(self) -> Optional[Any]:
+        """Active SkinBinding instance if this MeshObject is rigged/skinned."""
+        return getattr(self, "_skin_binding", None)
+
+    @skin_binding.setter
+    def skin_binding(self, binding: Optional[Any]) -> None:
+        self._skin_binding = binding
+        self._cached_weight_face_colors = None
+
+    @property
+    def binding(self) -> Optional[Any]:
+        """Alias for skin_binding."""
+        return self.skin_binding
+
+    @binding.setter
+    def binding(self, binding: Optional[Any]) -> None:
+        self.skin_binding = binding
+
+    @property
+    def rest_vertices(self) -> Optional[np.ndarray]:
+        """Reference un-deformed canonical vertices in rest bind pose."""
+        return getattr(self, "_rest_vertices", None)
+
+    @rest_vertices.setter
+    def rest_vertices(self, verts: Optional[np.ndarray]) -> None:
+        self._rest_vertices = np.asarray(verts, dtype=np.float32).copy() if verts is not None else None
+
+    @property
+    def rest_transform(self) -> Optional[np.ndarray]:
+        """Reference 4x4 transform matrix in rest bind pose for transform skinning."""
+        return getattr(self, "_rest_transform", None)
+
+    @rest_transform.setter
+    def rest_transform(self, mat: Optional[np.ndarray]) -> None:
+        self._rest_transform = np.asarray(mat, dtype=np.float32).copy() if mat is not None else None
+
+    @property
+    def show_weights(self) -> bool:
+        """Whether vertex bone weights are visualized as viewport face colors."""
+        return getattr(self, "_show_weights", False)
+
+    @show_weights.setter
+    def show_weights(self, val: bool) -> None:
+        self._show_weights = bool(val)
+        self._cached_weight_face_colors = None
+        self.invalidate_cache()
+
+    @property
+    def weight_bone_index(self) -> Optional[int]:
+        """Specific bone index to visualize as heatmap, or None for multi-bone blend."""
+        return getattr(self, "_weight_bone_index", None)
+
+    @weight_bone_index.setter
+    def weight_bone_index(self, val: Optional[int]) -> None:
+        self._weight_bone_index = val
+        self._cached_weight_face_colors = None
+        self.invalidate_cache()
+
+    @property
+    def weights(self) -> Optional[np.ndarray]:
+        """Per-vertex bone weight matrix of shape (num_vertices, num_bones)."""
+        if self.skin_binding is not None:
+            return self.skin_binding.weights
+        return None
+
+    @weights.setter
+    def weights(self, val: np.ndarray) -> None:
+        if self.skin_binding is not None:
+            self.skin_binding.set_weights(val)
+            self.update_skin()
+
+    def update_skin(self, world_space: bool = False) -> None:
+        """
+        Evaluate Linear Blend Skinning (LBS) on this MeshObject.
+        Updates vertices for vertex skinning and/or transform for transform skinning.
+        """
+        if getattr(self, "_skin_binding", None) is not None:
+            self._skin_binding.apply(self, world_space=world_space)
+
+    def reset_pose(self) -> None:
+        """Reset deformed vertices and/or transform back to canonical rest pose."""
+        if getattr(self, "_rest_vertices", None) is not None:
+            self._vertices = self._rest_vertices.copy()
+            if len(self._faces) > 0:
+                self.recompute_normals()
+        if getattr(self, "_rest_transform", None) is not None:
+            self.transform_matrix = self._rest_transform.copy()
+        self._cached_weight_face_colors = None
+        self.invalidate_transform_cache()
+
+    def skin(self, bone: Any, **kwargs: Any) -> Any:
+        """Convenience method: skin this MeshObject to a Bone or skeletal hierarchy."""
+        return bone.skin(self, **kwargs)
 
     def draw_gizmos(
         self,

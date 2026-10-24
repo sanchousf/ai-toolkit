@@ -1024,6 +1024,7 @@ class PreviewRenderer:
             if child is self.selected_object:
                 self.selected_object_transform = M
                 return
+        self.selected_object_transform = find_object_parent_transform(model, self.selected_object)
 
     def update_selected_object_info(self, rebuild_props: bool = False) -> None:
         """Update cached selection bounding box, dimensions, and notify UI listeners."""
@@ -1106,7 +1107,7 @@ class PreviewRenderer:
                     "class": child.__class__.__name__,
                     "parent": getattr(parent_group, "name", "None") if parent_group else "None",
                     "parent_obj": parent_group,
-                    "position": [float(c) for c in child.position],
+                    "position": [float(c) for c in (child.world_position if parent_group is not None else child.position)],
                     "centroid": [float(c) for c in centroid_p],
                     "size": [float(s) for s in size_p],
                     "min_xyz": [float(m) for m in min_p],
@@ -1141,7 +1142,7 @@ class PreviewRenderer:
             "class": target_obj.__class__.__name__,
             "parent": getattr(target_obj, "_parent", None).name if getattr(target_obj, "_parent", None) else "None",
             "parent_obj": getattr(target_obj, "_parent", None),
-            "position": [float(c) for c in target_obj.position],
+            "position": [float(c) for c in (target_obj.world_position if getattr(target_obj, "_parent", None) is not None else target_obj.position)],
             "centroid": [float(c) for c in centroid_p],
             "size": [float(s) for s in size_p],
             "min_xyz": [float(m) for m in min_p],

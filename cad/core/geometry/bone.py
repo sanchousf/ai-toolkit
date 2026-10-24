@@ -212,6 +212,135 @@ class Bone(ObjectGroup):
         self.add(mesh)
         return self
 
+    # ---------------- Skinning & Barycentric Coordinates ----------------
+
+    def get_barycentric_coordinate(self, point: np.ndarray, world_space: bool = True) -> float:
+        """
+        Calculate 1D barycentric projection parameter t of a 3D point onto this bone's segment [head, tail].
+        t = 0.0 at the bone's head pivot, t = 1.0 at its tail.
+        """
+        pt = np.asarray(point, dtype=np.float32)
+        head = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+        tails = self.get_bone_tails_local()
+        tail = tails[0] if len(tails) > 0 else np.array([0.0, 0.0, float(self.length)], dtype=np.float32)
+
+        if world_space:
+            M = self.world_transform_matrix
+            head_w = M[:3, 3]
+            tail_w = (M @ np.append(tail, 1.0))[:3]
+        else:
+            head_w = head
+            tail_w = tail
+
+        seg = tail_w - head_w
+        seg_len_sq = float(np.dot(seg, seg))
+        if seg_len_sq < 1e-8:
+            return 0.0
+        return float(np.dot(pt - head_w, seg) / seg_len_sq)
+
+    def get_skeleton_barycentric_coordinate(self, point: np.ndarray, world_space: bool = True) -> float:
+        """
+        Calculate global normalized barycentric coordinate u in [0, 1] of a 3D point
+        projected onto the entire skeleton chain containing this bone.
+        u = 0.0 at the root bone head, u = 1.0 at the furthest leaf bone tail.
+        """
+        pt = np.asarray(point, dtype=np.float32)
+        skel_bones = self.skeleton_bones
+        if not skel_bones:
+            return 0.0
+
+        lengths = []
+        segments = []
+        for b in skel_bones:
+            head = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+            tails = b.get_bone_tails_local()
+            tail = tails[0] if len(tails) > 0 else np.array([0.0, 0.0, float(b.length)], dtype=np.float32)
+            if world_space:
+                M = b.world_transform_matrix
+                h_w = M[:3, 3]
+                t_w = (M @ np.append(tail, 1.0))[:3]
+            else:
+                h_w = head
+                t_w = tail
+            seg = t_w - h_w
+            l = float(np.linalg.norm(seg))
+            lengths.append(l)
+            segments.append((h_w, t_w))
+
+        total_length = sum(lengths)
+        if total_length < 1e-8:
+            return 0.0
+
+        cum_lengths = [0.0]
+        for l in lengths:
+            cum_lengths.append(cum_lengths[-1] + l)
+
+        best_dist = float("inf")
+        best_u = 0.0
+
+        for j, (h_w, t_w) in enumerate(segments):
+            seg = t_w - h_w
+            l_sq = float(np.dot(seg, seg))
+            if l_sq < 1e-8:
+                t = 0.0
+                proj = h_w
+            else:
+                t = float(np.clip(np.dot(pt - h_w, seg) / l_sq, 0.0, 1.0))
+                proj = h_w + t * seg
+            dist = float(np.linalg.norm(pt - proj))
+            if dist < best_dist:
+                best_dist = dist
+                best_u = (cum_lengths[j] + t * lengths[j]) / total_length
+
+        return float(np.clip(best_u, 0.0, 1.0))
+
+    def skin(
+        self,
+        target: MeshObject,
+        weight_fn: Optional[Any] = None,
+        transform_fn: Optional[Any] = None,
+        bones: Optional[Sequence[Bone]] = None,
+        weights: Optional[np.ndarray] = None,
+        transform_weights: Optional[Sequence[float]] = None,
+        bind_matrices: Optional[Sequence[np.ndarray]] = None,
+        auto_update: bool = True,
+    ) -> Any:
+        """
+        Skin any MeshObject to this bone or its skeletal hierarchy.
+
+        Args:
+            target: MeshObject to skin (standard mesh, CAD solid primitive, or composite group).
+            weight_fn: Optional lambda or callable computing per-vertex bone weights.
+                       Can take (index, pos, bone), (index, pos, bone, barycentric), kwargs, etc.
+            transform_fn: Optional lambda or callable computing transform/rigid skinning weights for the object.
+                          Can take (bone), (bone, object_pos), (bone, object_pos, barycentric), etc.
+            bones: Optional list of influencing bones. Defaults to self.skeleton_bones.
+            weights: Explicit (num_vertices, num_bones) weight matrix.
+            transform_weights: Explicit (num_bones,) weight vector for transform skinning.
+            bind_matrices: Optional reference bind matrices for each bone.
+            auto_update: Whether to evaluate initial skinning deformation immediately.
+
+        Returns:
+            SkinBinding instance attached to target.
+        """
+        from .skinning import SkinBinding
+
+        target_bones = list(bones) if bones is not None else self.skeleton_bones
+
+        binding = SkinBinding(
+            bones=target_bones,
+            target_mesh=target,
+            weights=weights,
+            weight_fn=weight_fn,
+            transform_weights=transform_weights,
+            transform_fn=transform_fn,
+            bind_matrices=bind_matrices,
+        )
+        target.skin_binding = binding
+        if auto_update:
+            target.update_skin()
+        return binding
+
     # ---------------- Geometry & SDF Isolation Overrides ----------------
     # A Bone's own visual gizmo must NEVER leak into parent vertices, faces,
     # or signed distance field queries. It only passes downstream mesh children.
@@ -305,6 +434,22 @@ class Bone(ObjectGroup):
         if not getattr(self, "visible", True):
             return 0
         return sum(child.face_count for child in self.children if child and getattr(child, "visible", True))
+
+    @property
+    def face_colors(self) -> np.ndarray:
+        """Collect face colors only from attached non-bone children."""
+        if not getattr(self, "visible", True):
+            return np.empty((0, 4), dtype=np.uint8)
+        child_cols = []
+        for child in self.children:
+            if child is None or not getattr(child, "visible", True):
+                continue
+            fc = getattr(child, "face_colors", None)
+            if fc is not None and len(fc) > 0:
+                child_cols.append(fc)
+        if not child_cols:
+            return np.empty((0, 4), dtype=np.uint8)
+        return np.vstack(child_cols)
 
     def signed_distance_local(self, point: np.ndarray) -> Union[float, np.ndarray]:
         """

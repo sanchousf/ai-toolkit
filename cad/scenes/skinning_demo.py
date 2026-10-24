@@ -55,7 +55,7 @@ class BoneSkinningDemoScene(BaseScene):
         # Rig & Display Options
         self.show_skeleton: bool = True
         self.show_accessories: bool = True
-        self.shading_mode: str = "Standard Lit Material"
+        self.shading_mode: str = "Multi-Bone Weight Blend"
         self.animate_rig: bool = False
         self.is_animated: bool = False
         self.shoulder_ring: Optional[TorusModel] = None
@@ -137,18 +137,21 @@ class BoneSkinningDemoScene(BaseScene):
         verts_arr = np.array(verts, dtype=np.float32)
         faces_arr = np.array(faces, dtype=np.int32)
 
-        self.skinned_arm = SkinnedMesh(
+        self.skinned_arm = MeshObject(
             name="DeformableArm",
             vertices=verts_arr,
             faces=faces_arr,
             color=(225, 195, 165, 255),  # Warm skin/silicone tone
         )
-        binding = self.skinned_arm.bind(self.bones_list)
 
-        # Smooth axis weights across the 4 joints
+        # Skin standard MeshObject to bone hierarchy using lambda weighting
         joint_zs = [0.0, bl, bl * 2.0, self._arm_length]
-        self.skinned_arm.weights = binding.auto_compute_axis_weights(
-            joint_zs, axis=2, blend_width=bl * 0.55
+        self.root_bone.skin(
+            self.skinned_arm,
+            bones=self.bones_list,
+            weight_fn=lambda idx, pos, bone, barycentric, skeleton_barycentric: (
+                max(0.0, 1.0 - abs(pos[2] - joint_zs[self.bones_list.index(bone)]) / (bl * 0.75))
+            ),
         )
 
         # 3. Rigid Attachments: Gold Shoulder Pauldron & Metallic Wrist Ring
@@ -255,6 +258,29 @@ class BoneSkinningDemoScene(BaseScene):
             return self.model
         return self.construct_model()
 
+    def on_object_selected(self, obj: Optional[MeshObject], name: str, info: Dict[str, Any]) -> None:
+        """Dynamically update weight visualization when a bone or the skinned arm is selected."""
+        if obj is not None and isinstance(obj, Bone) and obj in self.bones_list:
+            bone_idx = self.bones_list.index(obj)
+            self.skinned_arm.show_weights = True
+            self.skinned_arm.weight_bone_index = bone_idx
+            mode_label = f"Heatmap: {obj.name.replace('_', ' ')}"
+            self.shading_mode = mode_label
+            if dpg and dpg.does_item_exist("combo_shading_mode"):
+                dpg.set_value("combo_shading_mode", mode_label)
+            if hasattr(self, "model") and self.model is not None:
+                self.model.invalidate_cache()
+            self.construct_model()
+        elif obj is self.skinned_arm:
+            self.skinned_arm.show_weights = True
+            self.skinned_arm.weight_bone_index = None
+            self.shading_mode = "Multi-Bone Weight Blend"
+            if dpg and dpg.does_item_exist("combo_shading_mode"):
+                dpg.set_value("combo_shading_mode", "Multi-Bone Weight Blend")
+            if hasattr(self, "model") and self.model is not None:
+                self.model.invalidate_cache()
+            self.construct_model()
+
     def set_pose_preset(self, preset_name: str) -> None:
         """Apply predefined standard pose angles."""
         if preset_name == "Rest Pose":
@@ -354,6 +380,7 @@ class BoneSkinningDemoScene(BaseScene):
             dpg.set_value("slider_elbow_twist", self.elbow_twist)
             dpg.set_value("slider_wrist_pitch", self.wrist_pitch)
             dpg.set_value("slider_wrist_yaw", self.wrist_yaw)
+            self.construct_model()
             if on_change_callback:
                 on_change_callback()
 

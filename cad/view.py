@@ -730,6 +730,12 @@ class InMemScene(CadScene):
                     ud_str = "(None)"
                 dpg.set_value("prop_obj_userdata", ud_str)
 
+            if hasattr(self.active_scene, "on_object_selected"):
+                try:
+                    self.active_scene.on_object_selected(obj, name, info)
+                except Exception as e:
+                    print(f"[WARN] Error in active_scene.on_object_selected: {e}")
+
             # Check if this object is a floor zone in active scene for direct tweaking
             if hasattr(self.active_scene, "floor_zones") and name in self.active_scene.floor_zones:
                 if dpg.does_item_exist("group_zone_quick_edit"):
@@ -1289,6 +1295,36 @@ class InMemScene(CadScene):
         dpg.add_drag_floatx(label="Position [X,Y,Z]", default_value=list(obj.position), size=3, speed=0.5, format="%.2f", min_value=-100000.0, max_value=100000.0, callback=self._on_dynamic_prop_changed, user_data=("position", "float3"), parent="group_dynamic_properties")
         dpg.add_drag_floatx(label="Rotation [R,P,Y]", default_value=list(obj.euler_angles), size=3, speed=1.0, format="%.1f°", min_value=-360.0, max_value=360.0, callback=self._on_dynamic_prop_changed, user_data=("euler_angles", "float3"), parent="group_dynamic_properties")
         dpg.add_drag_floatx(label="Scale [X,Y,Z]", default_value=list(obj.scale), size=3, speed=0.05, format="%.3f", min_value=0.001, max_value=1000.0, callback=self._on_dynamic_prop_changed, user_data=("scale", "float3"), parent="group_dynamic_properties")
+
+        if getattr(obj, "_parent", None) is not None:
+            wpos = getattr(obj, "world_position", None)
+            if wpos is not None:
+                dpg.add_text(f"World Pos: [{wpos[0]:.2f}, {wpos[1]:.2f}, {wpos[2]:.2f}] mm", color=(160, 200, 240, 255), parent="group_dynamic_properties")
+
+        # Bone & Skeleton Inspector
+        from cad.core.geometry.bone import Bone
+        if isinstance(obj, Bone):
+            dpg.add_separator(parent="group_dynamic_properties")
+            dpg.add_text("Bone Hierarchy & Dimensions:", color=(120, 220, 160, 255), parent="group_dynamic_properties")
+            dpg.add_text(f"Length: {obj.length:.2f} mm | Radius: {obj.radius:.2f} mm", color=(200, 230, 255, 255), parent="group_dynamic_properties")
+            head_p = obj.head
+            tail_p = obj.tail
+            dpg.add_text(f"Head: [{head_p[0]:.1f}, {head_p[1]:.1f}, {head_p[2]:.1f}]", color=(170, 210, 230, 255), parent="group_dynamic_properties")
+            dpg.add_text(f"Tail: [{tail_p[0]:.1f}, {tail_p[1]:.1f}, {tail_p[2]:.1f}]", color=(170, 210, 230, 255), parent="group_dynamic_properties")
+            child_bone_names = [cb.name for cb in obj.child_bones]
+            dpg.add_text(f"Child Bones: {', '.join(child_bone_names) if child_bone_names else '(leaf)'}", color=(180, 180, 200, 255), parent="group_dynamic_properties")
+
+        # Skin Binding & Weight Visualization Inspector
+        if getattr(obj, "skin_binding", None) is not None:
+            dpg.add_separator(parent="group_dynamic_properties")
+            dpg.add_text("Skin Binding & Weights:", color=(255, 180, 80, 255), parent="group_dynamic_properties")
+            sb = obj.skin_binding
+            dpg.add_text(f"Bones Influencing: {sb.num_bones} | Vertices: {sb.num_vertices}", color=(220, 220, 220, 255), parent="group_dynamic_properties")
+            def _toggle_weights(s, v):
+                obj.show_weights = bool(v)
+                if hasattr(self, "on_model_modified"):
+                    self.on_model_modified()
+            dpg.add_checkbox(label="Show Weight Heatmap", default_value=bool(getattr(obj, "show_weights", False)), callback=_toggle_weights, parent="group_dynamic_properties")
 
         # 2. SDF Container Properties & Operator Pipeline
         if hasattr(obj, "_op") or hasattr(obj, "operation"):
