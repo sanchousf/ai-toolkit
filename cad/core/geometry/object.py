@@ -1003,8 +1003,17 @@ class MeshObject(ABC):
 
     @skin_binding.setter
     def skin_binding(self, binding: Optional[Any]) -> None:
+        old_binding = getattr(self, "_skin_binding", None)
+        if old_binding is not None and getattr(old_binding, "bones", None):
+            for b in old_binding.bones:
+                if hasattr(b, "_unregister_skinned_target"):
+                    b._unregister_skinned_target(self)
         self._skin_binding = binding
         self._cached_weight_face_colors = None
+        if binding is not None and getattr(binding, "bones", None):
+            for b in binding.bones:
+                if hasattr(b, "_register_skinned_target"):
+                    b._register_skinned_target(self)
 
     @property
     def binding(self) -> Optional[Any]:
@@ -1162,11 +1171,20 @@ class ObjectGroup(MeshObject):
 
     def invalidate_transform_cache(self) -> None:
         """Invalidate world-space transformed geometry and bounding box caches."""
-        self._cached_world_verts = None
-        self._cached_normals = None
-        self._cached_vertex_normals = None
-        self._cached_bbox = None
-        super().invalidate_transform_cache()
+        if getattr(self, "_is_invalidating_transform", False):
+            return
+        self._is_invalidating_transform = True
+        try:
+            self._cached_world_verts = None
+            self._cached_normals = None
+            self._cached_vertex_normals = None
+            self._cached_bbox = None
+            super().invalidate_transform_cache()
+            for child in list(getattr(self, "children", [])):
+                if hasattr(child, "invalidate_transform_cache"):
+                    child.invalidate_transform_cache()
+        finally:
+            self._is_invalidating_transform = False
 
     def invalidate_cache(self) -> None:
         """Invalidate the geometry cache and propagate up to parent if present."""
@@ -1569,8 +1587,17 @@ class ObjectGroup(MeshObject):
 
     @skin_binding.setter
     def skin_binding(self, binding: Optional[Any]) -> None:
+        old_binding = getattr(self, "_skin_binding", None)
+        if old_binding is not None and getattr(old_binding, "bones", None):
+            for b in old_binding.bones:
+                if hasattr(b, "_unregister_skinned_target"):
+                    b._unregister_skinned_target(self)
         self._skin_binding = binding
         self._cached_weight_face_colors = None
+        if binding is not None and getattr(binding, "bones", None):
+            for b in binding.bones:
+                if hasattr(b, "_register_skinned_target"):
+                    b._register_skinned_target(self)
 
     @property
     def binding(self) -> Optional[Any]:
@@ -1646,14 +1673,16 @@ class ObjectGroup(MeshObject):
 
     def update_skin(self, world_space: bool = False) -> None:
         """
-        Evaluate Linear Blend Skinning (LBS) on this MeshObject.
-        Updates vertices for vertex skinning and/or transform for transform skinning.
+        Evaluate skinning deformation on this ObjectGroup and propagate down to all children.
         """
         if getattr(self, "_skin_binding", None) is not None:
             self._skin_binding.apply(self, world_space=world_space)
+        for child in list(getattr(self, "children", [])):
+            if hasattr(child, "update_skin"):
+                child.update_skin(world_space=world_space)
 
     def reset_pose(self) -> None:
-        """Reset deformed vertices and/or transform back to canonical rest pose."""
+        """Reset deformed vertices and/or transform back to canonical rest pose for this group and all children."""
         if getattr(self, "_rest_vertices", None) is not None:
             self._vertices = self._rest_vertices.copy()
             if len(self._faces) > 0:
@@ -1665,6 +1694,9 @@ class ObjectGroup(MeshObject):
                 self.transform_matrix = self._rest_transform.copy()
         self._cached_weight_face_colors = None
         self.invalidate_transform_cache()
+        for child in list(getattr(self, "children", [])):
+            if hasattr(child, "reset_pose"):
+                child.reset_pose()
 
     def skin(self, bone: Any, **kwargs: Any) -> Any:
         """Convenience method: skin this MeshObject to a Bone or skeletal hierarchy."""

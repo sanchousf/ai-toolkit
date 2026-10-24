@@ -292,6 +292,21 @@ class SkinBinding:
 
         self._last_applied_bone_transforms: Optional[List[Transform]] = None
 
+        # Automatically register target mesh with influencing bones for reactive updates on bone movement
+        if self.target_mesh is not None:
+            for b in self.bones:
+                if hasattr(b, "_register_skinned_target"):
+                    b._register_skinned_target(self.target_mesh)
+
+    def unbind(self) -> None:
+        """Remove this binding from target_mesh and unregister from influencing bones."""
+        if self.target_mesh is not None:
+            for b in self.bones:
+                if hasattr(b, "_unregister_skinned_target"):
+                    b._unregister_skinned_target(self.target_mesh)
+            self.target_mesh._skin_binding = None
+            self.target_mesh = None
+
     def set_weights(self, weights: np.ndarray) -> None:
         """Set and normalize the (num_vertices, num_bones) vertex weight matrix."""
         w_arr = np.asarray(weights, dtype=np.float32)

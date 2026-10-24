@@ -30,11 +30,16 @@ from .transform import (
 )
 from .stl_helper import STLHelper as STLHelper
 from .part import CADPart as CADPart, CADAssembly as CADAssembly
-from .bone import Bone as Bone
+from .bone import (
+    Bone as Bone,
+    DEFAULT_BONE_COLOR as DEFAULT_BONE_COLOR,
+    DEFAULT_SELECTED_BONE_COLOR as DEFAULT_SELECTED_BONE_COLOR,
+    DEFAULT_JOINT_COLOR as DEFAULT_JOINT_COLOR,
+)
 from .skinning import (
     SkinBinding as SkinBinding,
+    SkinMethod as SkinMethod,
     SkinnedMesh as SkinnedMesh,
-    create_skinned_cylinder as create_skinned_cylinder,
 )
 from .object import (
     MeshObject as MeshObject,

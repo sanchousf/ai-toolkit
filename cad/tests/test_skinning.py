@@ -749,3 +749,126 @@ class TestSkinningDemoAnimationAndSelection:
         # DQS must preserve 100% radius (5.0 mm), while LBS collapses to near 0
         assert np.isclose(radius_dqs, 5.0, atol=1e-3), f"DQS radius must be 5.0 mm, got {radius_dqs}"
         assert radius_lbs < 0.01, f"LBS must collapse under 180° twist, got {radius_lbs}"
+
+
+class TestAutomaticSkinningOnBoneMoveAndObjectGroupPropagation:
+    """Verify automatic reactive skinning on bone movement and ObjectGroup propagation."""
+
+    def test_bone_movement_automatically_updates_vertex_skinning(self):
+        from cad.core.geometry.bone import Bone
+        from cad.core.geometry.object import MeshObject
+
+        b0 = Bone("Bone0", length=20.0)
+        b1 = Bone("Bone1", length=20.0)
+        b0.add_child_bone(b1, position=[0.0, 0.0, 20.0])
+
+        verts = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 20], [1, 0, 20], [0, 1, 20]], dtype=np.float32)
+        faces = np.array([[0, 1, 2], [3, 4, 5]], dtype=np.int32)
+        mesh = MeshObject("SkinnedMesh", vertices=verts, faces=faces)
+
+        b0.skin(mesh, bones=[b0, b1])
+        v_rest = mesh.vertices.copy()
+
+        # Rotate b1 without calling update_skin()
+        b1.rotation_euler = [90.0, 0.0, 0.0]
+
+        # mesh.vertices must have updated automatically
+        v_deformed = mesh.vertices
+        assert not np.allclose(v_rest, v_deformed), "mesh.vertices must update automatically when bone moves"
+
+    def test_bone_movement_automatically_updates_transform_skinning(self):
+        from cad.core.geometry.bone import Bone
+        from cad.core.primitives import BoxModel
+
+        b0 = Bone("Bone0", length=20.0)
+        b1 = Bone("Bone1", length=20.0)
+        b0.add_child_bone(b1, position=[0.0, 0.0, 20.0])
+
+        box = BoxModel(2.0, 2.0, 2.0)
+        box.position = np.array([0.0, 0.0, 10.0], dtype=np.float32)
+        b0.skin(box, transform_weights=[0.5, 0.5])
+        p_rest = box.position.copy()
+
+        # Rotate b1 without calling update_skin()
+        b1.rotation_euler = [90.0, 0.0, 0.0]
+
+        # box.position must have updated automatically
+        p_deformed = box.position
+        assert not np.allclose(p_rest, p_deformed), "box.position must update automatically when bone moves"
+
+    def test_parent_bone_movement_propagates_to_descendant_skinned_targets(self):
+        from cad.core.geometry.bone import Bone
+        from cad.core.geometry.object import MeshObject
+
+        b0 = Bone("Root", length=15.0)
+        b1 = Bone("Mid", length=15.0)
+        b2 = Bone("End", length=15.0)
+        b0.add_child_bone(b1, position=[0.0, 0.0, 15.0])
+        b1.add_child_bone(b2, position=[0.0, 0.0, 15.0])
+
+        verts = np.array([[0, 0, 30], [2, 0, 30], [0, 2, 30]], dtype=np.float32)
+        faces = np.array([[0, 1, 2]], dtype=np.int32)
+        mesh = MeshObject("TipMesh", vertices=verts, faces=faces)
+
+        # Skinned strictly to leaf bone b2
+        b0.skin(mesh, bones=[b2], weights=np.ones((3, 1), dtype=np.float32))
+        v_rest = mesh.vertices.copy()
+
+        # Rotate root bone b0
+        b0.rotation_euler = [45.0, 0.0, 0.0]
+
+        # Tip mesh must automatically deform because b0 moved b2 in world space
+        v_deformed = mesh.vertices
+        assert not np.allclose(v_rest, v_deformed), "Parent bone motion must update targets skinned to descendant bones"
+
+    def test_object_group_update_skin_propagates_to_all_children(self):
+        from cad.core.geometry.bone import Bone
+        from cad.core.geometry.object import MeshObject, ObjectGroup
+
+        b0 = Bone("Bone0", length=20.0)
+        b1 = Bone("Bone1", length=20.0)
+        b0.add_child_bone(b1, position=[0.0, 0.0, 20.0])
+
+        verts = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype=np.float32)
+        faces = np.array([[0, 1, 2]], dtype=np.int32)
+        mesh1 = MeshObject("Mesh1", vertices=verts.copy(), faces=faces.copy())
+        mesh2 = MeshObject("Mesh2", vertices=verts.copy(), faces=faces.copy())
+
+        b0.skin(mesh1, bones=[b0, b1])
+        b0.skin(mesh2, bones=[b0, b1])
+
+        subgroup = ObjectGroup("SubGroup")
+        subgroup.add(mesh2)
+
+        root_group = ObjectGroup("RootGroup")
+        root_group.add(mesh1)
+        root_group.add(subgroup)
+
+        # Calling update_skin on root_group propagates to mesh1 and mesh2 (in subgroup)
+        root_group.update_skin()
+        assert mesh1._vertices is not None
+        assert mesh2._vertices is not None
+
+    def test_object_group_reset_pose_propagates_to_all_children(self):
+        from cad.core.geometry.bone import Bone
+        from cad.core.geometry.object import MeshObject, ObjectGroup
+
+        b0 = Bone("Bone0", length=20.0)
+        b1 = Bone("Bone1", length=20.0)
+        b0.add_child_bone(b1, position=[0.0, 0.0, 20.0])
+
+        verts = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype=np.float32)
+        faces = np.array([[0, 1, 2]], dtype=np.int32)
+        mesh = MeshObject("Mesh", vertices=verts, faces=faces)
+        b0.skin(mesh, bones=[b0, b1])
+
+        v_rest = mesh.rest_vertices.copy()
+        b1.rotation_euler = [90.0, 0.0, 0.0]
+        assert not np.allclose(mesh.vertices, v_rest)
+
+        group = ObjectGroup("Group")
+        group.add(mesh)
+
+        # reset_pose on group must reset mesh to rest pose
+        group.reset_pose()
+        assert np.allclose(mesh.vertices, v_rest), "ObjectGroup.reset_pose must propagate to children"

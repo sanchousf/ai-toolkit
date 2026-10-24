@@ -417,21 +417,6 @@ class BoneSkinningDemoScene(BaseScene):
         if self.tentacle_watch is not None:
             self.tentacle_watch.visible = self.show_accessories
 
-        # 3. Execute Linear Blend / Dual Quaternion Skinning Deformation
-        self.skinned_arm.update_skin()
-        if self.elbow_flex_guard is not None:
-            self.elbow_flex_guard.update_skin()
-        if self.wrist_band is not None:
-            self.wrist_band.update_skin()
-        if self.tentacle_watch is not None:
-            self.tentacle_watch.update_skin()
-
-        # Invalidate composite group transform/bounds cache so scene bounding box refreshes dynamically
-        if hasattr(self, "root_group") and self.root_group is not None:
-            self.root_group.invalidate_transform_cache()
-            self.model = self.root_group
-            return self.root_group
-
         return self.model
 
     def get_model(self) -> MeshObject:

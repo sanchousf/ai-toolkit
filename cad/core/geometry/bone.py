@@ -5,6 +5,7 @@ Provides the Bone class, an ObjectGroup subclass for hierarchical skeletal riggi
 
 from __future__ import annotations
 import math
+import weakref
 from typing import Optional, List, Tuple, Union, Sequence, Any, Set, Iterator
 import numpy as np
 
@@ -339,9 +340,50 @@ class Bone(ObjectGroup):
             skin_method=skin_method,
         )
         target.skin_binding = binding
+        for b in target_bones:
+            if hasattr(b, "_register_skinned_target"):
+                b._register_skinned_target(target)
         if auto_update:
             target.update_skin()
         return binding
+
+    # ---------------- Automatic Reactive Skinning on Bone Movement ----------------
+
+    def _register_skinned_target(self, target: Any) -> None:
+        """Register a MeshObject whose skinning deformation depends on this bone."""
+        if not hasattr(self, "_skinned_targets"):
+            self._skinned_targets = weakref.WeakSet()
+        self._skinned_targets.add(target)
+
+    def _unregister_skinned_target(self, target: Any) -> None:
+        """Unregister a previously skinned MeshObject."""
+        if hasattr(self, "_skinned_targets"):
+            self._skinned_targets.discard(target)
+
+    def _notify_skinned_targets(self) -> None:
+        """
+        Trigger automatic skinning updates for all objects bound to this bone
+        or any of its descendant bones.
+        """
+        if getattr(self, "_is_updating_skin", False):
+            return
+        self._is_updating_skin = True
+        try:
+            targets = set()
+            for bone in self.get_all_bones():
+                if hasattr(bone, "_skinned_targets"):
+                    for target in bone._skinned_targets:
+                        targets.add(target)
+            for target in targets:
+                if hasattr(target, "update_skin"):
+                    target.update_skin()
+        finally:
+            self._is_updating_skin = False
+
+    def invalidate_transform_cache(self) -> None:
+        """Invalidate spatial transform caches and automatically update all skinned targets."""
+        super().invalidate_transform_cache()
+        self._notify_skinned_targets()
 
     # ---------------- Geometry & SDF Isolation Overrides ----------------
     # A Bone's own visual gizmo must NEVER leak into parent vertices, faces,
