@@ -203,7 +203,14 @@ class SkinBinding:
                 if existing_rest is not None and len(existing_rest) > 0:
                     rest_vertices = existing_rest
                 else:
-                    rest_vertices = target_mesh.get_vertices()
+                    if getattr(target_mesh, "_vertices", None) is None or len(target_mesh._vertices) == 0:
+                        if hasattr(target_mesh, "construct_mesh"):
+                            target_mesh.construct_mesh()
+                    loc_v = getattr(target_mesh, "_vertices", None)
+                    if loc_v is not None and len(loc_v) > 0:
+                        rest_vertices = loc_v.copy()
+                    else:
+                        rest_vertices = target_mesh.get_vertices()
             if getattr(target_mesh, "rest_vertices", None) is None and rest_vertices is not None:
                 target_mesh.rest_vertices = np.asarray(rest_vertices, dtype=np.float32).copy()
             if getattr(target_mesh, "rest_transform", None) is None:
@@ -246,7 +253,7 @@ class SkinBinding:
             self.weights: Optional[np.ndarray] = self.compute_weights_from_lambda(weight_fn, target_mesh=target_mesh)
         elif weights is not None and self.num_vertices > 0:
             self.set_weights(weights)
-        elif self.num_vertices > 0:
+        elif self.num_vertices > 0 and transform_fn is None and transform_weights is None:
             self.weights = self.auto_compute_distance_weights()
         else:
             self.weights = None
@@ -589,6 +596,19 @@ class SkinBinding:
             T_blend += (w * T_j).astype(np.float32)
 
         new_world_mat = T_blend @ rest_world_mat
+
+        # Ensure rotational part remains a pure orthonormal rotation without scale distortion
+        try:
+            R_raw = new_world_mat[:3, :3]
+            U, _, Vt = np.linalg.svd(R_raw)
+            R_ortho = U @ Vt
+            if np.linalg.det(R_ortho) < 0:
+                U[:, -1] *= -1
+                R_ortho = U @ Vt
+            rest_scales = np.linalg.norm(rest_world_mat[:3, :3], axis=0)
+            new_world_mat[:3, :3] = R_ortho * rest_scales[np.newaxis, :]
+        except Exception:
+            pass
 
         # Convert to local matrix if mesh has parent
         if mesh is not None and getattr(mesh, "_parent", None) is not None:

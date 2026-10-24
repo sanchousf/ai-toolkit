@@ -28,6 +28,7 @@ from cad.scene import (
     SkinBinding,
     SkinnedMesh,
     create_skinned_cylinder,
+    BoxModel,
     CylinderModel,
     TorusModel,
     OriginMode,
@@ -52,6 +53,9 @@ class BoneSkinningDemoScene(BaseScene):
         self.elbow_twist: float = 0.0
         self.wrist_pitch: float = 20.0
         self.wrist_yaw: float = 0.0
+        self.hand_pitch: float = 0.0
+        self.hand_yaw: float = 0.0
+        self.hand_roll: float = 0.0
 
         # Rig & Display Options
         self.show_accessories: bool = True
@@ -59,6 +63,8 @@ class BoneSkinningDemoScene(BaseScene):
         self.is_animated: bool = False
         self.shoulder_ring: Optional[TorusModel] = None
         self.wrist_band: Optional[TorusModel] = None
+        self.elbow_flex_guard: Optional[TorusModel] = None
+        self.tentacle_watch: Optional[BoxModel] = None
 
         # Internal Rig Structure
         self._arm_length: float = 75.0
@@ -79,7 +85,7 @@ class BoneSkinningDemoScene(BaseScene):
         self.root_bone = Bone("Shoulder_Bone", length=bl, radius=r * 0.45)
         self.elbow_bone = Bone("Elbow_Bone", length=bl, radius=r * 0.40)
         self.wrist_bone = Bone("Wrist_Bone", length=bl, radius=r * 0.35)
-        self.hand_bone = Bone("Hand_Bone", length=bl * 0.5, radius=r * 0.25)
+        self.hand_bone = Bone("Hand_Bone", length=bl * 0.6, radius=r * 0.25)
 
         self.root_bone.add_child_bone(self.elbow_bone, position=[0.0, 0.0, bl])
         self.elbow_bone.add_child_bone(self.wrist_bone, position=[0.0, 0.0, bl])
@@ -143,14 +149,52 @@ class BoneSkinningDemoScene(BaseScene):
             color=(225, 195, 165, 255),  # Warm skin/silicone tone
         )
 
-        # Skin standard MeshObject to bone hierarchy using lambda weighting
-        joint_zs = [0.0, bl, bl * 2.0, self._arm_length]
+        # Joint-centered & tentacle skinning weighting across skeletal articulations:
+        # Joint 1 (Elbow): z = bl (25.0 mm) between Shoulder_Bone [0] and Elbow_Bone [1]
+        # Forearm / Wrist: z = 45..50 mm between Elbow_Bone [1] and Wrist_Bone [2]
+        # Tentacle Section: continuous smooth blend between Wrist_Bone [2] (z=50) and Hand_Bone [3] (z=75)
+        def compute_rig_weight(world_pos, bone):
+            z = world_pos[2]
+            blend_elbow = 5.0
+            t_elbow = float(np.clip((z - (bl - blend_elbow)) / (2.0 * blend_elbow), 0.0, 1.0))
+            if z < 45.0:
+                w0 = 1.0 - t_elbow
+                w1 = t_elbow
+                w2 = 0.0
+                w3 = 0.0
+            elif z < 50.0:
+                t_ew = (z - 45.0) / 5.0
+                w0 = 0.0
+                w1 = 1.0 - t_ew
+                w2 = t_ew
+                w3 = 0.0
+            elif z <= 75.0:
+                t_tent = (z - 50.0) / 25.0
+                w0 = 0.0
+                w1 = 0.0
+                w2 = 1.0 - t_tent
+                w3 = t_tent
+            else:
+                w0 = 0.0
+                w1 = 0.0
+                w2 = 0.0
+                w3 = 1.0
+
+            if bone == self.bones_list[0]:
+                return w0
+            elif bone == self.bones_list[1]:
+                return w1
+            elif bone == self.bones_list[2]:
+                return w2
+            elif bone == self.bones_list[3]:
+                return w3
+            return 0.0
+
+        # Skin standard MeshObject to bone hierarchy using joint-centered lambda weighting
         self.root_bone.skin(
             self.skinned_arm,
             bones=self.bones_list,
-            weight_fn=lambda idx, pos, bone, barycentric, skeleton_barycentric: (
-                max(0.0, 1.0 - abs(pos[2] - joint_zs[self.bones_list.index(bone)]) / (bl * 0.75))
-            ),
+            weight_fn=compute_rig_weight,
         )
 
         # 3. Rigid Attachments: Gold Shoulder Pauldron & Metallic Wrist Ring
@@ -165,6 +209,13 @@ class BoneSkinningDemoScene(BaseScene):
             self.shoulder_ring.position = np.array([0.0, 0.0, 3.0], dtype=np.float32)
             self.root_bone.attach_mesh(self.shoulder_ring)
 
+        except Exception as e:
+            print(f"[WARN] Failed to attach shoulder accessory: {e}")
+            self.shoulder_ring = None
+
+        # 3b. Skinned Accessory: Metallic Wrist Energy Band
+        # Skinned across the tentacle base (z = 55 mm) so it smoothly accounts for Hand & Wrist motion
+        try:
             self.wrist_band = TorusModel(
                 major_radius=r * 0.95,
                 minor_radius=1.0,
@@ -172,14 +223,60 @@ class BoneSkinningDemoScene(BaseScene):
                 color=(70, 170, 240, 255),
                 name="Wrist_Energy_Band",
             )
-            self.wrist_band.position = np.array([0.0, 0.0, bl * 0.2], dtype=np.float32)
-            self.wrist_bone.attach_mesh(self.wrist_band)
+            self.wrist_band.position = np.array([0.0, 0.0, 2.0 * bl + bl * 0.2], dtype=np.float32)
+            self.root_bone.skin(
+                self.wrist_band,
+                bones=self.bones_list,
+                weight_fn=compute_rig_weight,
+            )
         except Exception as e:
-            print(f"[WARN] Failed to attach accessories: {e}")
-            self.shoulder_ring = None
+            print(f"[WARN] Failed to create wrist energy band: {e}")
             self.wrist_band = None
 
-        # 4. Decorative Mounting Pedestal
+        # 4. Skinned Accessory: Elbow Joint Flex Guard
+        # Skinned directly to the skeleton across the flexing joint (Shoulder & Elbow bones)
+        # to demonstrate smooth linear blend skinning and joint deformation tracking.
+        try:
+            self.elbow_flex_guard = TorusModel(
+                major_radius=r * 1.18,
+                minor_radius=1.2,
+                origin_mode=OriginMode.CENTER,
+                color=(240, 60, 60, 255),  # Vibrant crimson flex guard
+                name="Elbow_Flex_Guard",
+            )
+            self.elbow_flex_guard.position = np.array([0.0, 0.0, bl], dtype=np.float32)
+            self.root_bone.skin(
+                self.elbow_flex_guard,
+                bones=self.bones_list,
+                weight_fn=compute_rig_weight,
+            )
+        except Exception as e:
+            print(f"[WARN] Failed to create elbow flex guard: {e}")
+            self.elbow_flex_guard = None
+
+        # 5. Rigid Transform-Skinned Accessory: Smartwatch Box on Tentacle
+        # Positioned at z = 62.5 mm (midpoint of the tentacle between Wrist and Hand) on the +X outer surface.
+        # Uses purely rigid transform skinning (no vertex deformation) so only its position & rotation follow the tentacle.
+        try:
+            self.tentacle_watch = BoxModel(
+                length=3.0,
+                width=6.0,
+                height=7.0,
+                origin_mode=OriginMode.CENTER,
+                color=(40, 180, 240, 255),  # Sleek cyan / electric smartwatch casing
+                name="Tentacle_Watch_Module",
+            )
+            self.tentacle_watch.position = np.array([5.8, 0.0, bl * 2.5], dtype=np.float32)
+            self.root_bone.skin(
+                self.tentacle_watch,
+                bones=self.bones_list,
+                transform_fn=lambda bone, object_pos: compute_rig_weight(object_pos, bone),
+            )
+        except Exception as e:
+            print(f"[WARN] Failed to create tentacle watch module: {e}")
+            self.tentacle_watch = None
+
+        # 6. Decorative Mounting Pedestal
         try:
             self.pedestal = CylinderModel(
                 radius=r * 2.2,
@@ -196,6 +293,12 @@ class BoneSkinningDemoScene(BaseScene):
         self.root_group = ObjectGroup("RiggingScene")
         self.root_group.add(self.root_bone)
         self.root_group.add(self.skinned_arm)
+        if self.elbow_flex_guard is not None:
+            self.root_group.add(self.elbow_flex_guard)
+        if self.wrist_band is not None:
+            self.root_group.add(self.wrist_band)
+        if self.tentacle_watch is not None:
+            self.root_group.add(self.tentacle_watch)
         if self.pedestal is not None:
             self.root_group.add(self.pedestal)
         self.model = self.root_group
@@ -205,27 +308,74 @@ class BoneSkinningDemoScene(BaseScene):
         Evaluate current joint poses, execute linear blend skinning,
         and assemble the root scene graph node.
         """
-        # If live animation is on, compute smooth sinusoidal flexing
+        # If live animation is on, compute smooth sinusoidal flexing and tentacle wave
         if self.animate_rig:
             t = time.time() * 2.0
-            self.elbow_bend = 45.0 + 35.0 * math.sin(t)
-            self.wrist_pitch = 25.0 * math.cos(t * 1.3)
+            self.elbow_bend = 40.0 + 30.0 * math.sin(t)
             self.shoulder_pitch = 15.0 * math.sin(t * 0.7)
             self.shoulder_yaw = 20.0 * math.cos(t * 0.5)
+
+            # Multi-axis undulating traveling wave along the tentacle section (Wrist -> Hand)
+            t_tent = t * 2.5
+            self.wrist_pitch = 30.0 * math.sin(t_tent)
+            self.wrist_yaw = 25.0 * math.cos(t_tent * 0.8)
+            self.hand_pitch = 50.0 * math.sin(t_tent - 1.2)  # Traveling wave phase delay
+            self.hand_yaw = 40.0 * math.cos(t_tent * 0.8 - 1.2)
+            self.hand_roll = 25.0 * math.sin(t_tent * 1.5)
 
         # 1. Apply joint rotations
         self.root_bone.rotation_euler = [self.shoulder_pitch, self.shoulder_yaw, 0.0]
         self.elbow_bone.rotation_euler = [self.elbow_bend, 0.0, self.elbow_twist]
         self.wrist_bone.rotation_euler = [self.wrist_pitch, self.wrist_yaw, 0.0]
+        self.hand_bone.rotation_euler = [self.hand_pitch, self.hand_yaw, self.hand_roll]
 
         # 2. Toggle accessories visibility
         if self.shoulder_ring is not None:
             self.shoulder_ring.visible = self.show_accessories
         if self.wrist_band is not None:
             self.wrist_band.visible = self.show_accessories
+        if self.elbow_flex_guard is not None:
+            self.elbow_flex_guard.visible = self.show_accessories
+        if self.tentacle_watch is not None:
+            self.tentacle_watch.visible = self.show_accessories
 
         # 3. Execute Linear Blend Skinning Deformation
         self.skinned_arm.update_skin()
+        if self.elbow_flex_guard is not None:
+            self.elbow_flex_guard.update_skin()
+        if self.wrist_band is not None:
+            self.wrist_band.update_skin()
+
+        # 4. Surface-Frame Rigid Transform Tracking for Watch Module:
+        # Keeps the rigid box strictly parallel to the curved tentacle mesh surface at all times.
+        if self.tentacle_watch is not None:
+            v_arm = self.skinned_arm.get_vertices()
+            h = 33
+            ri = 0
+            rad_segs = 24
+            idx_c = h * rad_segs + ri
+            idx_next_z = (h + 1) * rad_segs + ri
+            idx_prev_z = (h - 1) * rad_segs + ri
+            idx_next_th = h * rad_segs + (ri + 1) % rad_segs
+            idx_prev_th = h * rad_segs + (ri - 1) % rad_segs
+
+            p_c = v_arm[idx_c]
+            t_spine = v_arm[idx_next_z] - v_arm[idx_prev_z]
+            t_spine /= max(1e-6, float(np.linalg.norm(t_spine)))
+            b_circ = v_arm[idx_next_th] - v_arm[idx_prev_th]
+            b_circ /= max(1e-6, float(np.linalg.norm(b_circ)))
+            n_surf = np.cross(b_circ, t_spine)
+            n_surf /= max(1e-6, float(np.linalg.norm(n_surf)))
+            b_circ = np.cross(t_spine, n_surf)
+            b_circ /= max(1e-6, float(np.linalg.norm(b_circ)))
+
+            Lx = 3.0
+            box_center = p_c + (Lx * 0.5) * n_surf
+            R = np.column_stack([n_surf, b_circ, t_spine])
+            M = np.eye(4, dtype=np.float32)
+            M[:3, :3] = R
+            M[:3, 3] = box_center
+            self.tentacle_watch.transform_matrix = M
 
         # Invalidate composite group transform/bounds cache so scene bounding box refreshes dynamically
         if hasattr(self, "root_group") and self.root_group is not None:
@@ -253,6 +403,9 @@ class BoneSkinningDemoScene(BaseScene):
             self.elbow_twist = 0.0
             self.wrist_pitch = 0.0
             self.wrist_yaw = 0.0
+            self.hand_pitch = 0.0
+            self.hand_yaw = 0.0
+            self.hand_roll = 0.0
         elif preset_name == "Flex 90° (L-Bend)":
             self.shoulder_pitch = 0.0
             self.shoulder_yaw = 0.0
@@ -281,6 +434,19 @@ class BoneSkinningDemoScene(BaseScene):
             self.elbow_twist = 0.0
             self.wrist_pitch = -10.0
             self.wrist_yaw = 0.0
+            self.hand_pitch = 0.0
+            self.hand_yaw = 0.0
+            self.hand_roll = 0.0
+        elif preset_name == "Tentacle Wave (S-Curve)":
+            self.shoulder_pitch = 10.0
+            self.shoulder_yaw = 0.0
+            self.elbow_bend = 20.0
+            self.elbow_twist = 0.0
+            self.wrist_pitch = 35.0
+            self.wrist_yaw = -25.0
+            self.hand_pitch = -50.0
+            self.hand_yaw = 35.0
+            self.hand_roll = 20.0
 
         self.construct_model()
 
@@ -297,6 +463,9 @@ class BoneSkinningDemoScene(BaseScene):
             "slider_elbow_twist",
             "slider_wrist_pitch",
             "slider_wrist_yaw",
+            "slider_hand_pitch",
+            "slider_hand_yaw",
+            "slider_hand_roll",
             "chk_show_accessories",
             "chk_animate_rig",
             "combo_pose_preset",
@@ -314,6 +483,12 @@ class BoneSkinningDemoScene(BaseScene):
             self.elbow_twist = float(dpg.get_value("slider_elbow_twist"))
             self.wrist_pitch = float(dpg.get_value("slider_wrist_pitch"))
             self.wrist_yaw = float(dpg.get_value("slider_wrist_yaw"))
+            if dpg.does_item_exist("slider_hand_pitch"):
+                self.hand_pitch = float(dpg.get_value("slider_hand_pitch"))
+            if dpg.does_item_exist("slider_hand_yaw"):
+                self.hand_yaw = float(dpg.get_value("slider_hand_yaw"))
+            if dpg.does_item_exist("slider_hand_roll"):
+                self.hand_roll = float(dpg.get_value("slider_hand_roll"))
             self.construct_model()
             if on_change_callback:
                 on_change_callback()
@@ -339,6 +514,12 @@ class BoneSkinningDemoScene(BaseScene):
             dpg.set_value("slider_elbow_twist", self.elbow_twist)
             dpg.set_value("slider_wrist_pitch", self.wrist_pitch)
             dpg.set_value("slider_wrist_yaw", self.wrist_yaw)
+            if dpg.does_item_exist("slider_hand_pitch"):
+                dpg.set_value("slider_hand_pitch", self.hand_pitch)
+            if dpg.does_item_exist("slider_hand_yaw"):
+                dpg.set_value("slider_hand_yaw", self.hand_yaw)
+            if dpg.does_item_exist("slider_hand_roll"):
+                dpg.set_value("slider_hand_roll", self.hand_roll)
             self.construct_model()
             if on_change_callback:
                 on_change_callback()
@@ -357,6 +538,7 @@ class BoneSkinningDemoScene(BaseScene):
                     "Curled Arm (120°)",
                     "S-Curve Wave",
                     "Reach Forward",
+                    "Tentacle Wave (S-Curve)",
                 ],
                 default_value="Flex 90° (L-Bend)",
                 tag="combo_pose_preset",
@@ -420,10 +602,37 @@ class BoneSkinningDemoScene(BaseScene):
                 format="%.1f°",
                 callback=on_angle_change,
             )
+            dpg.add_slider_float(
+                label="Hand / Tentacle Pitch",
+                tag="slider_hand_pitch",
+                default_value=self.hand_pitch,
+                min_value=-90.0,
+                max_value=90.0,
+                format="%.1f°",
+                callback=on_angle_change,
+            )
+            dpg.add_slider_float(
+                label="Hand / Tentacle Yaw",
+                tag="slider_hand_yaw",
+                default_value=self.hand_yaw,
+                min_value=-90.0,
+                max_value=90.0,
+                format="%.1f°",
+                callback=on_angle_change,
+            )
+            dpg.add_slider_float(
+                label="Hand / Tentacle Roll",
+                tag="slider_hand_roll",
+                default_value=self.hand_roll,
+                min_value=-90.0,
+                max_value=90.0,
+                format="%.1f°",
+                callback=on_angle_change,
+            )
 
             dpg.add_separator()
             dpg.add_checkbox(
-                label="Show Accessories (Pauldron & Wrist Band)",
+                label="Show Accessories (Pauldron, Guard, Wrist Band & Watch)",
                 tag="chk_show_accessories",
                 default_value=self.show_accessories,
                 callback=on_display_change,

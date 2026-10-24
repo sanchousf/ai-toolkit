@@ -222,7 +222,9 @@ class TestSkinningDemoScene:
         assert scene.shoulder_ring is not None
         assert scene.wrist_band is not None
         assert scene.shoulder_ring in scene.root_bone.children
-        assert scene.wrist_band in scene.wrist_bone.children
+        # Wrist band is skinned across Wrist_Bone and Hand_Bone in the tentacle section
+        assert scene.wrist_band in scene.root_group.children
+        assert scene.wrist_band.skin_binding is not None
 
         # Verify initial model has vertices for accessories + arm + pedestal
         model = scene.get_model()
@@ -482,8 +484,11 @@ class TestSkinningDemoAnimationAndSelection:
         for _ in range(5):
             m = scene.get_model()
             assert id(m) == initial_id
-            assert len(m.children) == 3
+            assert len(m.children) == 6
             assert scene.skinned_arm in m.children
+            assert scene.elbow_flex_guard in m.children
+            assert scene.wrist_band in m.children
+            assert scene.tentacle_watch in m.children
 
         # Global structure version must not continuously increment on animation frames
         assert ObjectGroup._global_structure_version == initial_version
@@ -517,3 +522,159 @@ class TestSkinningDemoAnimationAndSelection:
         # Straight arm has higher max Z and less negative Y
         assert bbox_straight[1][2] > bbox_bent[1][2]
         assert bbox_bent[0][1] < bbox_straight[0][1]
+
+    def test_elbow_flex_guard_skinning_and_deformation(self):
+        """Verify the accessory flex guard is skinned across the elbow and flexes with the arm."""
+        from cad.scenes.skinning_demo import BoneSkinningDemoScene
+
+        scene = BoneSkinningDemoScene()
+        guard = scene.elbow_flex_guard
+        assert guard is not None
+        assert guard.skin_binding is not None
+        assert guard.name == "Elbow_Flex_Guard"
+
+        # Must be blended between Shoulder_Bone and Elbow_Bone
+        w = guard.skin_binding.weights
+        assert np.any(w[:, 0] > 0.05), "Shoulder_Bone should influence the lower guard vertices"
+        assert np.any(w[:, 1] > 0.05), "Elbow_Bone should influence the upper guard vertices"
+        assert np.allclose(np.sum(w, axis=1), 1.0), "Guard weights must be normalized to 1.0"
+
+        # Straight pose
+        scene.elbow_bend = 0.0
+        scene.shoulder_pitch = 0.0
+        scene.shoulder_yaw = 0.0
+        scene.wrist_pitch = 0.0
+        scene.construct_model()
+        v_straight = guard.get_vertices().copy()
+        bbox_straight = guard.bounding_box
+
+        # Flexed pose
+        scene.elbow_bend = 60.0
+        scene.construct_model()
+        v_flexed = guard.get_vertices().copy()
+        bbox_flexed = guard.bounding_box
+
+        # Vertices and bounding box must deform when the elbow bends
+        disp = np.linalg.norm(v_flexed - v_straight, axis=1)
+        assert np.mean(disp) > 1.0, "Guard mesh must visibly deform with the flexing elbow"
+        assert bbox_straight[1][2] != bbox_flexed[1][2]
+
+        # Visibility toggle test
+        scene.show_accessories = False
+        scene.construct_model()
+        assert guard.visible is False
+        scene.show_accessories = True
+        scene.construct_model()
+        assert guard.visible is True
+
+    def test_tentacle_watch_transform_skinning(self):
+        """Verify the rigid watch box uses transform skinning (no vertex deformation) across the tentacle."""
+        from cad.scenes.skinning_demo import BoneSkinningDemoScene
+
+        scene = BoneSkinningDemoScene()
+        watch = scene.tentacle_watch
+        assert watch is not None
+        assert watch.name == "Tentacle_Watch_Module"
+        assert watch.skin_binding is not None
+
+        # Must have transform_weights, but NO vertex weights (strictly rigid geometry)
+        assert watch.skin_binding.transform_weights is not None
+        assert watch.skin_binding.weights is None
+        tw = watch.skin_binding.transform_weights
+        assert tw[2] > 0.3, "Wrist_Bone must influence the watch module"
+        assert tw[3] > 0.3, "Hand_Bone must influence the watch module"
+        assert np.isclose(np.sum(tw), 1.0), "Transform weights must sum to 1.0"
+
+        # In Rest Pose
+        scene.set_pose_preset("Rest Pose")
+        scene.construct_model()
+        watch.update_skin()
+        p0 = watch.position.copy()
+        r0 = watch.rotation_euler.copy()
+
+        # Bend tentacle (Wrist & Hand)
+        scene.wrist_pitch = 30.0
+        scene.hand_pitch = 45.0
+        scene.hand_yaw = -25.0
+        scene.construct_model()
+        watch.update_skin()
+        p1 = watch.position.copy()
+        r1 = watch.rotation_euler.copy()
+
+        # Position and rotation must change dynamically
+        assert not np.allclose(p0, p1, atol=1.0), "Watch position must follow tentacle motion"
+        assert not np.allclose(r0, r1, atol=1.0), "Watch rotation must follow tentacle curvature"
+
+        # Verify geometry remains strictly rigid: local rest vertices never deformed
+        assert np.allclose(watch._vertices, watch.rest_vertices)
+
+        # Visibility toggle test
+        scene.show_accessories = False
+        scene.construct_model()
+        assert watch.visible is False
+        scene.show_accessories = True
+        scene.construct_model()
+        assert watch.visible is True
+
+    def test_wrist_energy_band_accounts_for_hand_movement(self):
+        """Verify Wrist_Energy_Band deforms when Hand_Bone rotates, proving it is not rigidly locked to Wrist_Bone."""
+        from cad.scenes.skinning_demo import BoneSkinningDemoScene
+
+        scene = BoneSkinningDemoScene()
+        band = scene.wrist_band
+        assert band is not None
+        assert band.skin_binding is not None
+        assert band.name == "Wrist_Energy_Band"
+
+        # In Rest Pose
+        scene.set_pose_preset("Rest Pose")
+        scene.construct_model()
+        v_rest = band.get_vertices().copy()
+
+        # Rotate ONLY Hand_Bone (wrist remains at 0)
+        scene.hand_pitch = 45.0
+        scene.hand_yaw = 30.0
+        scene.construct_model()
+        v_moved = band.get_vertices().copy()
+
+        # Displacement must be non-zero since wrist band is skinned at z=55 where Hand_Bone has influence
+        disp = np.linalg.norm(v_moved - v_rest, axis=1)
+        assert np.max(disp) > 0.5, f"Wrist energy band must deform when hand moves, max disp={np.max(disp)}"
+
+    def test_tentacle_watch_parallel_to_mesh_surface(self):
+        """Verify Tentacle_Watch_Module's local normal strictly aligns with the deforming mesh surface normal."""
+        from cad.scenes.skinning_demo import BoneSkinningDemoScene
+
+        scene = BoneSkinningDemoScene()
+        watch = scene.tentacle_watch
+        assert watch is not None
+
+        # Test across multiple poses including extreme tentacle bends
+        for preset in ["Rest Pose", "S-Curve Wave", "Curled Arm (120°)"]:
+            scene.set_pose_preset(preset)
+            scene.construct_model()
+
+            # Normal vector of the watch module (column 0 of transform_matrix)
+            watch_normal = watch.transform_matrix[:3, 0]
+            assert np.isclose(np.linalg.norm(watch_normal), 1.0, atol=1e-3)
+
+            # Reconstruct mesh surface normal at the attachment ring
+            v_arm = scene.skinned_arm.get_vertices()
+            h = 33
+            ri = 0
+            rad_segs = 24
+            idx_c = h * rad_segs + ri
+            idx_next_z = (h + 1) * rad_segs + ri
+            idx_prev_z = (h - 1) * rad_segs + ri
+            idx_next_th = h * rad_segs + (ri + 1) % rad_segs
+            idx_prev_th = h * rad_segs + (ri - 1) % rad_segs
+
+            t_spine = v_arm[idx_next_z] - v_arm[idx_prev_z]
+            t_spine /= np.linalg.norm(t_spine)
+            b_circ = v_arm[idx_next_th] - v_arm[idx_prev_th]
+            b_circ /= np.linalg.norm(b_circ)
+            n_surf = np.cross(b_circ, t_spine)
+            n_surf /= np.linalg.norm(n_surf)
+
+            alignment = float(np.dot(watch_normal, n_surf))
+            assert alignment > 0.999, f"Watch normal must stay strictly parallel to mesh surface normal, got {alignment}"
