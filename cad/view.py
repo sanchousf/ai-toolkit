@@ -485,6 +485,12 @@ class SceneViewerApp:
 
         self.active_scene = new_scene
 
+        # Synchronize default scene render mode if specified
+        if hasattr(self.active_scene, "default_render_mode"):
+            self.renderer.render_mode = self.active_scene.default_render_mode
+            if dpg.does_item_exist("combo_render_mode"):
+                dpg.set_value("combo_render_mode", self.renderer.render_mode)
+
         # Re-populate dynamic scene controls safely
         if dpg.does_item_exist("group_scene_controls"):
             dpg.delete_item("group_scene_controls", children_only=True)
@@ -1259,23 +1265,37 @@ class InMemScene(CadScene):
 
     def _update_selected_info_labels(self, obj: MeshObject) -> None:
         """Refresh read-only summary labels for the currently selected object."""
-        verts = obj.get_vertices(self.renderer.selected_object_transform)
-        if len(verts) > 0:
-            min_p = np.min(verts, axis=0)
-            max_p = np.max(verts, axis=0)
-            size_p = max_p - min_p
-            if dpg.does_item_exist("prop_obj_dim"):
-                dpg.set_value("prop_obj_dim", f"{size_p[0]:.1f} x {size_p[1]:.1f} x {size_p[2]:.1f} mm")
-            if dpg.does_item_exist("prop_obj_pos"):
-                dpg.set_value("prop_obj_pos", f"[{obj.position[0]:.1f}, {obj.position[1]:.1f}, {obj.position[2]:.1f}] mm")
-            if dpg.does_item_exist("prop_obj_bbox"):
-                dpg.set_value("prop_obj_bbox", f"[{min_p[0]:.1f}, {min_p[1]:.1f}, {min_p[2]:.1f}] to [{max_p[0]:.1f}, {max_p[1]:.1f}, {max_p[2]:.1f}]")
-            if dpg.does_item_exist("prop_obj_color"):
-                dpg.set_value("prop_obj_color", str(obj.color))
-            if dpg.does_item_exist("prop_obj_tris"):
-                dpg.set_value("prop_obj_tris", f"{obj.face_count} faces ({obj.vertex_count} verts)")
-            if dpg.does_item_exist("prop_obj_visible"):
-                dpg.set_value("prop_obj_visible", bool(getattr(obj, "visible", True)))
+        if obj is None:
+            return
+        from cad.core.geometry.bone import Bone
+        if isinstance(obj, Bone) or hasattr(obj, "get_gizmo_mesh"):
+            min_p, max_p, size_p = obj.bounding_box
+            pos = getattr(obj, "head_world_position", getattr(obj, "world_position", obj.position))
+        else:
+            self.renderer.refresh_selected_object_transform()
+            verts = obj.get_vertices(self.renderer.selected_object_transform)
+            if len(verts) > 0:
+                min_p = np.min(verts, axis=0)
+                max_p = np.max(verts, axis=0)
+                size_p = max_p - min_p
+            else:
+                min_p = np.zeros(3, dtype=np.float32)
+                max_p = np.zeros(3, dtype=np.float32)
+                size_p = np.zeros(3, dtype=np.float32)
+            pos = getattr(obj, "world_position", obj.position)
+
+        if dpg.does_item_exist("prop_obj_dim"):
+            dpg.set_value("prop_obj_dim", f"{size_p[0]:.1f} x {size_p[1]:.1f} x {size_p[2]:.1f} mm")
+        if dpg.does_item_exist("prop_obj_pos"):
+            dpg.set_value("prop_obj_pos", f"[{pos[0]:.1f}, {pos[1]:.1f}, {pos[2]:.1f}] mm")
+        if dpg.does_item_exist("prop_obj_bbox"):
+            dpg.set_value("prop_obj_bbox", f"[{min_p[0]:.1f}, {min_p[1]:.1f}, {min_p[2]:.1f}] to [{max_p[0]:.1f}, {max_p[1]:.1f}, {max_p[2]:.1f}]")
+        if dpg.does_item_exist("prop_obj_color"):
+            dpg.set_value("prop_obj_color", str(getattr(obj, "color", "")))
+        if dpg.does_item_exist("prop_obj_tris"):
+            dpg.set_value("prop_obj_tris", f"{getattr(obj, 'face_count', 0)} faces ({getattr(obj, 'vertex_count', 0)} verts)")
+        if dpg.does_item_exist("prop_obj_visible"):
+            dpg.set_value("prop_obj_visible", bool(getattr(obj, "visible", True)))
 
     def _build_dynamic_properties_ui(self, obj: Optional[MeshObject]) -> None:
         """Dynamically inspect and construct editable widgets for all properties of the selected object."""
@@ -3002,7 +3022,7 @@ class InMemScene(CadScene):
         """Switch shading mode."""
         if app_data:
             self.renderer.render_mode = app_data
-            self.renderer.mark_dirty(reload_geometry=False)
+            self.renderer.mark_dirty(reload_geometry=True)
 
     def _setup_fonts(self) -> None:
         """Load modern system font with full Unicode and Emoji support."""
@@ -3368,8 +3388,9 @@ class InMemScene(CadScene):
                             callback=self.reset_camera_callback
                         )
                         dpg.add_combo(
-                            items=["Shaded + Wireframe", "Shaded", "Wireframe"],
-                            default_value="Shaded + Wireframe",
+                            items=["Shaded + Wireframe", "Shaded", "Wireframe", "Skinning Heatmap"],
+                            default_value=getattr(self.renderer, "render_mode", "Shaded + Wireframe"),
+                            tag="combo_render_mode",
                             width=175,
                             callback=self.render_mode_callback
                         )
@@ -3397,6 +3418,12 @@ class InMemScene(CadScene):
                         )
 
                     with dpg.group(horizontal=True):
+                        dpg.add_checkbox(
+                            label="Skeleton Gizmos",
+                            tag="chk_show_skeleton_gizmos",
+                            default_value=getattr(self.renderer, "show_skeleton_gizmos", True),
+                            callback=lambda s, v: (setattr(self.renderer, "show_skeleton_gizmos", bool(v)), self.renderer.mark_dirty(False))
+                        )
                         dpg.add_checkbox(
                             label="OpenGL Z-Buffer",
                             default_value=self.renderer.use_opengl,
@@ -3795,6 +3822,8 @@ class InMemScene(CadScene):
                 if model is not None:
                     if getattr(self.active_scene, "is_animated", False) or getattr(model, "is_animated", False):
                         self.renderer.mark_dirty(reload_geometry=True)
+                        if self.renderer.selected_object is not None:
+                            self._update_selected_info_labels(self.renderer.selected_object)
                     self.check_scene_hierarchy_changes(model)
                     self.renderer.update_and_render(model)
                 if hasattr(self.renderer, "scratchpad"):

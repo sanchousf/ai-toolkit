@@ -385,3 +385,135 @@ class TestLambdaSkinningAndBarycentrics:
         v1 = cyl.get_vertices(b0.world_transform_matrix)
         assert v1[:, 1].min() < -15.0
         assert v1[:, 2].max() < 30.0
+
+
+class TestCommonSkinningVisualizationSettings:
+    """Verify common Visualization settings: skeleton gizmos toggle and skinning heatmap mode."""
+
+    def test_preview_renderer_show_skeleton_gizmos(self):
+        from cad.core.rendering.preview import PreviewRenderer
+        renderer = PreviewRenderer(width=300, height=200)
+        assert hasattr(renderer, "show_skeleton_gizmos")
+        assert renderer.show_skeleton_gizmos is True
+
+        b = Bone("TestBone", length=25.0)
+        # When show_skeleton_gizmos is False, draw_gizmos skips cleanly
+        renderer.show_skeleton_gizmos = False
+        renderer.draw_gizmos(b)
+        renderer.show_skeleton_gizmos = True
+
+    def test_global_skinning_heatmap_render_mode(self):
+        from unittest.mock import patch, MagicMock
+        from cad.core.rendering.preview import PreviewRenderer
+        from cad.core.geometry.object import ObjectGroup
+
+        b0 = Bone("RootBone", length=20.0)
+        b1 = Bone("TipBone", length=20.0)
+        b0.add_child_bone(b1, position=[0.0, 0.0, 20.0])
+
+        verts = np.array([[0,0,0],[1,0,0],[0,1,0],[0,0,20],[1,0,20],[0,1,20]], dtype=np.float32)
+        faces = np.array([[0,1,2],[3,4,5]], dtype=np.int32)
+        mesh = MeshObject("SkinnedSubject", vertices=verts, faces=faces)
+        b0.skin(mesh, bones=[b0, b1])
+
+        group = ObjectGroup("World")
+        group.add(b0)
+        group.add(mesh)
+
+        renderer = PreviewRenderer(width=300, height=200)
+        renderer.gizmo.enabled = False
+        with patch("cad.core.rendering.preview.dpg") as mock_dpg:
+            mock_dpg.does_item_exist.return_value = False
+            mock_dpg.get_mouse_pos.return_value = (0.0, 0.0)
+            mock_dpg.is_mouse_button_down.return_value = False
+            mock_dpg.is_dearpygui_running.return_value = True
+            renderer.render_mode = "Shaded + Wireframe"
+            renderer.update_and_render(group)
+            assert mesh.show_weights is False
+
+            # Switch to Skinning Heatmap
+            renderer.render_mode = "Skinning Heatmap"
+            renderer.update_and_render(group)
+            assert mesh.show_weights is True
+            assert mesh.weight_bone_index is None
+
+            # Select TipBone: should automatically visualize TipBone's heatmap (index 1)
+            renderer.selected_object = b1
+            renderer.update_and_render(group)
+            assert mesh.show_weights is True
+            assert mesh.weight_bone_index == 1
+
+            # Select RootBone: should visualize RootBone's heatmap (index 0)
+            renderer.selected_object = b0
+            renderer.update_and_render(group)
+            assert mesh.show_weights is True
+            assert mesh.weight_bone_index == 0
+
+            # Clear selection: reverts to multi-bone blend
+            renderer.selected_object = None
+            renderer.update_and_render(group)
+            assert mesh.show_weights is True
+            assert mesh.weight_bone_index is None
+
+            # Switch back to Shaded: weights should deactivate
+            renderer.render_mode = "Shaded + Wireframe"
+            renderer.update_and_render(group)
+            assert mesh.show_weights is False
+
+    def test_demo_scene_default_render_mode(self):
+        from cad.scenes.skinning_demo import BoneSkinningDemoScene
+        scene = BoneSkinningDemoScene()
+        assert getattr(scene, "default_render_mode", "") == "Skinning Heatmap"
+
+
+class TestSkinningDemoAnimationAndSelection:
+    """Verify animation stability, tree node click persistence, and bounding box accuracy."""
+
+    def test_skinning_demo_model_reuse_during_animation(self):
+        from cad.scenes.skinning_demo import BoneSkinningDemoScene
+        from cad.core.geometry.object import ObjectGroup
+
+        scene = BoneSkinningDemoScene()
+        initial_model = scene.get_model()
+        initial_id = id(initial_model)
+        initial_version = ObjectGroup._global_structure_version
+
+        scene.animate_rig = True
+        for _ in range(5):
+            m = scene.get_model()
+            assert id(m) == initial_id
+            assert len(m.children) == 3
+            assert scene.skinned_arm in m.children
+
+        # Global structure version must not continuously increment on animation frames
+        assert ObjectGroup._global_structure_version == initial_version
+
+    def test_bone_bounding_box_and_head_position(self):
+        b = Bone("Shoulder", length=25.0, radius=2.5)
+        min_xyz, max_xyz, size_xyz = b.bounding_box
+        assert not np.all(size_xyz == 0.0)
+        assert size_xyz[2] >= 25.0
+        assert hasattr(b, "head_world_position")
+        assert np.allclose(b.head_world_position, [0.0, 0.0, 0.0])
+
+    def test_skinned_arm_bounding_box_animates(self):
+        from cad.scenes.skinning_demo import BoneSkinningDemoScene
+
+        scene = BoneSkinningDemoScene()
+        scene.animate_rig = False
+        
+        # Test across two distinct poses
+        scene.elbow_bend = 0.0
+        scene.shoulder_pitch = 0.0
+        scene.shoulder_yaw = 0.0
+        scene.wrist_pitch = 0.0
+        scene.construct_model()
+        bbox_straight = scene.skinned_arm.bounding_box
+
+        scene.elbow_bend = 90.0
+        scene.construct_model()
+        bbox_bent = scene.skinned_arm.bounding_box
+
+        # Straight arm has higher max Z and less negative Y
+        assert bbox_straight[1][2] > bbox_bent[1][2]
+        assert bbox_bent[0][1] < bbox_straight[0][1]

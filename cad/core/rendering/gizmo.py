@@ -101,6 +101,15 @@ class TransformGizmo:
         """Get the pivot / center position of target in world coordinates."""
         if target is None:
             return np.zeros(3, dtype=np.float32)
+        if hasattr(target, "head_world_position"):
+            return np.asarray(target.head_world_position, dtype=np.float32).copy()
+        if getattr(target, "_skin_binding", None) is not None:
+            try:
+                c = target.centroid
+                if c is not None and len(c) == 3:
+                    return np.asarray(c, dtype=np.float32).copy()
+            except Exception:
+                pass
         if hasattr(target, "world_position"):
             return np.asarray(target.world_position, dtype=np.float32).copy()
         if hasattr(target, "world_transform_matrix"):

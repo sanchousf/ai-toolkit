@@ -101,11 +101,12 @@ class PreviewRenderer:
         self.height: int = height
 
         # Display settings
-        self.render_mode: str = "Shaded + Wireframe"  # "Shaded", "Wireframe", "Shaded + Wireframe"
+        self.render_mode: str = "Shaded + Wireframe"  # "Shaded", "Wireframe", "Shaded + Wireframe", "Skinning Heatmap"
         self.show_grid: bool = True
         self.show_axes: bool = True
         self.show_bbox: bool = True
         self.show_hud: bool = True
+        self.show_skeleton_gizmos: bool = True
 
         # Lighting parameters
         self.light_dir: np.ndarray = np.array([0.5, -0.6, 0.8], dtype=np.float32)
@@ -785,7 +786,7 @@ class PreviewRenderer:
         tag = self.drawlist_tag
         draw_tri = dpg.draw_triangle
 
-        if "Shaded" in mode and "Wireframe" in mode:
+        if ("Shaded" in mode and "Wireframe" in mode) or mode == "Skinning Heatmap":
             for k in range(len(sort_order)):
                 r, g, b = int(r_vals[k]), int(g_vals[k]), int(b_vals[k])
                 a = int(base_a[k])
@@ -848,11 +849,11 @@ class PreviewRenderer:
         """Return the world-space center (bounding-box centroid) of the currently selected object."""
         if self.selected_object is None:
             return None
-        if self.selected_object_info and "centroid" in self.selected_object_info:
-            c = self.selected_object_info["centroid"]
-            if c is not None and len(c) == 3:
-                return np.array(c, dtype=np.float32)
         try:
+            from ..geometry.bone import Bone
+            if isinstance(self.selected_object, Bone) or hasattr(self.selected_object, "get_gizmo_mesh"):
+                return np.asarray(self.selected_object.centroid, dtype=np.float32)
+            self.refresh_selected_object_transform()
             verts = self.selected_object.get_vertices(self.selected_object_transform)
             if len(verts) > 0:
                 min_p = np.min(verts, axis=0)
@@ -865,8 +866,14 @@ class PreviewRenderer:
                 return np.array(self.selected_object.centroid, dtype=np.float32)
             except Exception:
                 pass
+        if hasattr(self.selected_object, "world_position"):
+            return np.array(self.selected_object.world_position, dtype=np.float32)
         if hasattr(self.selected_object, "position"):
             return np.array(self.selected_object.position, dtype=np.float32)
+        if self.selected_object_info and "centroid" in self.selected_object_info:
+            c = self.selected_object_info["centroid"]
+            if c is not None and len(c) == 3:
+                return np.array(c, dtype=np.float32)
         return None
 
     def set_orbit_selected_object(self, enabled: bool) -> None:
@@ -1016,6 +1023,10 @@ class PreviewRenderer:
         """Update selected_object_transform from the current model hierarchy."""
         if self.selected_object is None:
             return
+        parent = getattr(self.selected_object, "_parent", None)
+        if parent is not None and hasattr(parent, "world_transform_matrix"):
+            self.selected_object_transform = parent.world_transform_matrix
+            return
         model = self._current_model if self._current_model is not None else self._cached_model_ref
         if model is None:
             return
@@ -1163,12 +1174,18 @@ class PreviewRenderer:
         if self.selected_object is None:
             return
 
+        self.refresh_selected_object_transform()
+
         try:
-            verts = self.selected_object.get_vertices(self.selected_object_transform)
-            if len(verts) == 0:
-                return
-            min_p = np.min(verts, axis=0)
-            max_p = np.max(verts, axis=0)
+            from ..geometry.bone import Bone
+            if isinstance(self.selected_object, Bone) or hasattr(self.selected_object, "get_gizmo_mesh"):
+                min_p, max_p, _ = self.selected_object.bounding_box
+            else:
+                verts = self.selected_object.get_vertices(self.selected_object_transform)
+                if len(verts) == 0:
+                    return
+                min_p = np.min(verts, axis=0)
+                max_p = np.max(verts, axis=0)
         except Exception:
             return
 
@@ -1250,6 +1267,8 @@ class PreviewRenderer:
         Dispatches draw_gizmos to scene objects, letting each object determine how and when to draw.
         """
         if dpg is None or not dpg.does_item_exist(self.drawlist_tag):
+            return
+        if not getattr(self, "show_skeleton_gizmos", True):
             return
 
         visited: Set[int] = set()
@@ -1423,6 +1442,7 @@ class PreviewRenderer:
         self._current_model = model
         if hasattr(self, "scratchpad") and self.scratchpad is not None:
             self.scratchpad.set_model(model)
+        self._sync_skinning_visualization(model)
 
         # Update keyboard flight motion and mouse drag
         self.handle_flight_input(dt)
@@ -1541,6 +1561,49 @@ class PreviewRenderer:
         self._current_model = model
         self.is_dirty = False
 
+    def _sync_skinning_visualization(self, model: Optional[MeshObject]) -> None:
+        """Synchronize skinning weight visualization across all skinned meshes in scene."""
+        if model is None:
+            return
+        is_heatmap_mode = (getattr(self, "render_mode", "") == "Skinning Heatmap")
+
+        # Determine if a bone is currently selected
+        sel = self.selected_object
+        from ..geometry.bone import Bone
+
+        def _traverse(node):
+            if node is None:
+                return
+            sb = getattr(node, "_skin_binding", None)
+            if sb is not None:
+                curr_show = getattr(node, "_show_weights", False)
+                if is_heatmap_mode:
+                    bone_idx = None
+                    if isinstance(sel, Bone):
+                        bones = getattr(sb, "bones", [])
+                        if sel in bones:
+                            bone_idx = bones.index(sel)
+                    curr_bone_idx = getattr(node, "_weight_bone_index", None)
+                    if not curr_show or curr_bone_idx != bone_idx:
+                        node._show_weights = True
+                        node._weight_bone_index = bone_idx
+                        node._cached_weight_face_colors = None
+                        node.invalidate_cache()
+                        self.mark_dirty(reload_geometry=True)
+                else:
+                    if curr_show and getattr(node, "_heatmap_mode_active", False):
+                        node._show_weights = False
+                        node._weight_bone_index = None
+                        node._cached_weight_face_colors = None
+                        node.invalidate_cache()
+                        self.mark_dirty(reload_geometry=True)
+                node._heatmap_mode_active = is_heatmap_mode
+
+            for child in getattr(node, "children", []):
+                _traverse(child)
+
+        _traverse(model)
+
     def handle_flight_input(self, dt: float) -> None:
         """Poll keyboard for flying camera movement (active when holding right mouse button)."""
         try:
@@ -1579,10 +1642,13 @@ class PreviewRenderer:
 
     def handle_mouse_input(self) -> None:
         """Process mouse input each frame for smooth 60fps orbit, pan, and cursor object selection."""
-        mouse_pos = dpg.get_mouse_pos(local=False)
-        left_down = dpg.is_mouse_button_down(0)
-        right_down = dpg.is_mouse_button_down(1)
-        middle_down = dpg.is_mouse_button_down(2)
+        try:
+            mouse_pos = dpg.get_mouse_pos(local=False)
+            left_down = dpg.is_mouse_button_down(0)
+            right_down = dpg.is_mouse_button_down(1)
+            middle_down = dpg.is_mouse_button_down(2)
+        except Exception:
+            return
         any_down = left_down or right_down or middle_down
 
         # Get exact viewport container screen coordinates

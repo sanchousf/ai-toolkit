@@ -40,6 +40,7 @@ class BoneSkinningDemoScene(BaseScene):
     """
 
     name: str = "Skeletal Rigging & Skinning"
+    default_render_mode: str = "Skinning Heatmap"
 
     def __init__(self):
         super().__init__()
@@ -53,9 +54,7 @@ class BoneSkinningDemoScene(BaseScene):
         self.wrist_yaw: float = 0.0
 
         # Rig & Display Options
-        self.show_skeleton: bool = True
         self.show_accessories: bool = True
-        self.shading_mode: str = "Multi-Bone Weight Blend"
         self.animate_rig: bool = False
         self.is_animated: bool = False
         self.shoulder_ring: Optional[TorusModel] = None
@@ -193,6 +192,14 @@ class BoneSkinningDemoScene(BaseScene):
         except Exception:
             self.pedestal = None
 
+        # 5. Root composite container (stable instance preserved across frames)
+        self.root_group = ObjectGroup("RiggingScene")
+        self.root_group.add(self.root_bone)
+        self.root_group.add(self.skinned_arm)
+        if self.pedestal is not None:
+            self.root_group.add(self.pedestal)
+        self.model = self.root_group
+
     def construct_model(self) -> MeshObject:
         """
         Evaluate current joint poses, execute linear blend skinning,
@@ -211,44 +218,21 @@ class BoneSkinningDemoScene(BaseScene):
         self.elbow_bone.rotation_euler = [self.elbow_bend, 0.0, self.elbow_twist]
         self.wrist_bone.rotation_euler = [self.wrist_pitch, self.wrist_yaw, 0.0]
 
-        # 2. Toggle skeleton gizmo & accessories visibility
-        for b in self.bones_list:
-            b.show_gizmo = self.show_skeleton
+        # 2. Toggle accessories visibility
         if self.shoulder_ring is not None:
             self.shoulder_ring.visible = self.show_accessories
         if self.wrist_band is not None:
             self.wrist_band.visible = self.show_accessories
 
-        # 3. Update Shading & Weight Visualization
-        if self.shading_mode == "Standard Lit Material":
-            self.skinned_arm.show_weights = False
-        elif self.shading_mode == "Multi-Bone Weight Blend":
-            self.skinned_arm.show_weights = True
-            self.skinned_arm.weight_bone_index = None
-        elif "Shoulder" in self.shading_mode:
-            self.skinned_arm.show_weights = True
-            self.skinned_arm.weight_bone_index = 0
-        elif "Elbow" in self.shading_mode:
-            self.skinned_arm.show_weights = True
-            self.skinned_arm.weight_bone_index = 1
-        elif "Wrist" in self.shading_mode:
-            self.skinned_arm.show_weights = True
-            self.skinned_arm.weight_bone_index = 2
-        elif "Hand" in self.shading_mode:
-            self.skinned_arm.show_weights = True
-            self.skinned_arm.weight_bone_index = 3
+        # 3. Execute Linear Blend Skinning Deformation
+        self.skinned_arm.update_skin()
 
-        # 4. Execute Linear Blend Skinning Deformation
-        self.skinned_arm.update_skin(world_space=True)
+        # Invalidate composite group transform/bounds cache so scene bounding box refreshes dynamically
+        if hasattr(self, "root_group") and self.root_group is not None:
+            self.root_group.invalidate_transform_cache()
+            self.model = self.root_group
+            return self.root_group
 
-        # 5. Root composite container
-        root_group = ObjectGroup("RiggingScene")
-        root_group.add(self.root_bone)
-        root_group.add(self.skinned_arm)
-        if self.pedestal is not None:
-            root_group.add(self.pedestal)
-
-        self.model = root_group
         return self.model
 
     def get_model(self) -> MeshObject:
@@ -258,28 +242,7 @@ class BoneSkinningDemoScene(BaseScene):
             return self.model
         return self.construct_model()
 
-    def on_object_selected(self, obj: Optional[MeshObject], name: str, info: Dict[str, Any]) -> None:
-        """Dynamically update weight visualization when a bone or the skinned arm is selected."""
-        if obj is not None and isinstance(obj, Bone) and obj in self.bones_list:
-            bone_idx = self.bones_list.index(obj)
-            self.skinned_arm.show_weights = True
-            self.skinned_arm.weight_bone_index = bone_idx
-            mode_label = f"Heatmap: {obj.name.replace('_', ' ')}"
-            self.shading_mode = mode_label
-            if dpg and dpg.does_item_exist("combo_shading_mode"):
-                dpg.set_value("combo_shading_mode", mode_label)
-            if hasattr(self, "model") and self.model is not None:
-                self.model.invalidate_cache()
-            self.construct_model()
-        elif obj is self.skinned_arm:
-            self.skinned_arm.show_weights = True
-            self.skinned_arm.weight_bone_index = None
-            self.shading_mode = "Multi-Bone Weight Blend"
-            if dpg and dpg.does_item_exist("combo_shading_mode"):
-                dpg.set_value("combo_shading_mode", "Multi-Bone Weight Blend")
-            if hasattr(self, "model") and self.model is not None:
-                self.model.invalidate_cache()
-            self.construct_model()
+
 
     def set_pose_preset(self, preset_name: str) -> None:
         """Apply predefined standard pose angles."""
@@ -334,10 +297,8 @@ class BoneSkinningDemoScene(BaseScene):
             "slider_elbow_twist",
             "slider_wrist_pitch",
             "slider_wrist_yaw",
-            "chk_show_skeleton",
             "chk_show_accessories",
             "chk_animate_rig",
-            "combo_shading_mode",
             "combo_pose_preset",
         ):
             if dpg.does_item_exist(tag):
@@ -357,11 +318,9 @@ class BoneSkinningDemoScene(BaseScene):
             if on_change_callback:
                 on_change_callback()
 
-        def on_display_change(sender, val):
-            self.show_skeleton = bool(dpg.get_value("chk_show_skeleton"))
+        def on_display_change(sender=None, val=None):
             if dpg.does_item_exist("chk_show_accessories"):
                 self.show_accessories = bool(dpg.get_value("chk_show_accessories"))
-            self.shading_mode = str(dpg.get_value("combo_shading_mode"))
             self.construct_model()
             if on_change_callback:
                 on_change_callback()
@@ -463,27 +422,6 @@ class BoneSkinningDemoScene(BaseScene):
             )
 
             dpg.add_separator()
-            dpg.add_text("Skinning & Weight Visualization:", color=(120, 220, 160, 255))
-            dpg.add_combo(
-                items=[
-                    "Standard Lit Material",
-                    "Multi-Bone Weight Blend",
-                    "Heatmap: Shoulder Bone",
-                    "Heatmap: Elbow Bone",
-                    "Heatmap: Wrist Bone",
-                    "Heatmap: Hand Bone",
-                ],
-                default_value=self.shading_mode,
-                tag="combo_shading_mode",
-                width=355,
-                callback=on_display_change,
-            )
-            dpg.add_checkbox(
-                label="Show Maya Skeleton Gizmo",
-                tag="chk_show_skeleton",
-                default_value=self.show_skeleton,
-                callback=on_display_change,
-            )
             dpg.add_checkbox(
                 label="Show Accessories (Pauldron & Wrist Band)",
                 tag="chk_show_accessories",

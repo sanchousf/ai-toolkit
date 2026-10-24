@@ -735,7 +735,7 @@ class OpenGLOffscreenRenderer:
                                 if has_clip:
                                     glDisable(GL_CLIP_PLANE0)
 
-                        if "Shaded" in render_mode and "Wireframe" in render_mode:
+                        if ("Shaded" in render_mode and "Wireframe" in render_mode) or render_mode == "Skinning Heatmap":
                             # Pass 1: Filled Triangles with polygon offset to prevent Z-fighting
                             if use_vbos:
                                 glBindBuffer(GL_ARRAY_BUFFER, self._vbo_fill_colors)

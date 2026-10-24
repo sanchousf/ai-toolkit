@@ -468,6 +468,48 @@ class Bone(ObjectGroup):
             return float(min(child_dists))
         return np.minimum.reduce(child_dists)
 
+    @property
+    def bounding_box(self) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """
+        Compute bone bounding box in world space, encapsulating its diamond gizmo
+        and any attached non-bone children.
+        """
+        all_verts = []
+        try:
+            gizmo_mesh = self.get_gizmo_mesh(world_space=True)
+            if len(gizmo_mesh.vertices) > 0:
+                all_verts.append(gizmo_mesh.vertices)
+        except Exception:
+            pass
+
+        try:
+            child_verts = self.get_vertices()
+            if len(child_verts) > 0:
+                all_verts.append(child_verts)
+        except Exception:
+            pass
+
+        if not all_verts:
+            zeros = np.zeros(3, dtype=np.float32)
+            return zeros, zeros, zeros
+
+        combined = np.vstack(all_verts)
+        min_xyz = np.min(combined, axis=0)
+        max_xyz = np.max(combined, axis=0)
+        size_xyz = max_xyz - min_xyz
+        return min_xyz, max_xyz, size_xyz
+
+    @property
+    def centroid(self) -> np.ndarray:
+        """Centroid of the bone in world space."""
+        min_p, max_p, _ = self.bounding_box
+        return ((min_p + max_p) / 2.0).astype(np.float32)
+
+    @property
+    def head_world_position(self) -> np.ndarray:
+        """Head (origin) of the bone in world coordinates."""
+        return self.world_position
+
     # ---------------- Maya-Style Bone Gizmo Geometry ----------------
 
     def get_bone_tails_local(self) -> List[np.ndarray]:
