@@ -1025,13 +1025,23 @@ class MeshObject(ABC):
         self._rest_vertices = np.asarray(verts, dtype=np.float32).copy() if verts is not None else None
 
     @property
-    def rest_transform(self) -> Optional[np.ndarray]:
-        """Reference 4x4 transform matrix in rest bind pose for transform skinning."""
-        return getattr(self, "_rest_transform", None)
+    def rest_transform(self) -> Optional[Transform]:
+        """Reference transform in rest bind pose for transform skinning."""
+        tf = getattr(self, "_rest_transform", None)
+        if tf is None:
+            return None
+        if isinstance(tf, Transform):
+            return tf
+        return Transform.from_matrix(tf)
 
     @rest_transform.setter
-    def rest_transform(self, mat: Optional[np.ndarray]) -> None:
-        self._rest_transform = np.asarray(mat, dtype=np.float32).copy() if mat is not None else None
+    def rest_transform(self, val: Optional[Union[Transform, np.ndarray]]) -> None:
+        if val is None:
+            self._rest_transform = None
+        elif isinstance(val, Transform):
+            self._rest_transform = val.copy()
+        else:
+            self._rest_transform = Transform.from_matrix(val)
 
     @property
     def show_weights(self) -> bool:
@@ -1083,7 +1093,10 @@ class MeshObject(ABC):
             if len(self._faces) > 0:
                 self.recompute_normals()
         if getattr(self, "_rest_transform", None) is not None:
-            self.transform_matrix = self._rest_transform.copy()
+            if isinstance(self._rest_transform, Transform):
+                self.transform = self._rest_transform.copy()
+            else:
+                self.transform_matrix = self._rest_transform.copy()
         self._cached_weight_face_colors = None
         self.invalidate_transform_cache()
 
@@ -1578,13 +1591,23 @@ class ObjectGroup(MeshObject):
         self._rest_vertices = np.asarray(verts, dtype=np.float32).copy() if verts is not None else None
 
     @property
-    def rest_transform(self) -> Optional[np.ndarray]:
-        """Reference 4x4 transform matrix in rest bind pose for transform skinning."""
-        return getattr(self, "_rest_transform", None)
+    def rest_transform(self) -> Optional[Transform]:
+        """Reference transform in rest bind pose for transform skinning."""
+        tf = getattr(self, "_rest_transform", None)
+        if tf is None:
+            return None
+        if isinstance(tf, Transform):
+            return tf
+        return Transform.from_matrix(tf)
 
     @rest_transform.setter
-    def rest_transform(self, mat: Optional[np.ndarray]) -> None:
-        self._rest_transform = np.asarray(mat, dtype=np.float32).copy() if mat is not None else None
+    def rest_transform(self, val: Optional[Union[Transform, np.ndarray]]) -> None:
+        if val is None:
+            self._rest_transform = None
+        elif isinstance(val, Transform):
+            self._rest_transform = val.copy()
+        else:
+            self._rest_transform = Transform.from_matrix(val)
 
     @property
     def show_weights(self) -> bool:
@@ -1636,7 +1659,10 @@ class ObjectGroup(MeshObject):
             if len(self._faces) > 0:
                 self.recompute_normals()
         if getattr(self, "_rest_transform", None) is not None:
-            self.transform_matrix = self._rest_transform.copy()
+            if isinstance(self._rest_transform, Transform):
+                self.transform = self._rest_transform.copy()
+            else:
+                self.transform_matrix = self._rest_transform.copy()
         self._cached_weight_face_colors = None
         self.invalidate_transform_cache()
 

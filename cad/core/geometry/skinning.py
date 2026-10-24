@@ -17,7 +17,7 @@ import numpy as np
 
 from .object import MeshObject, DEFAULT_CAD_COLOR
 from .bone import Bone
-from .transform import Transform, combine_transforms, quat_slerp, quat_nlerp, matrix_to_quat, quat_to_matrix
+from .transform import Transform, combine_transforms, quat_slerp, quat_nlerp, matrix_to_quat, quat_to_matrix, quat_multiply
 
 
 # Distinct vibrant color palette for multi-bone weight visualization
@@ -699,11 +699,70 @@ class SkinBinding:
         if not active_weights:
             return rest_tf.copy()
 
-        # Blend delta transforms directly in Transform space
-        delta_blend = Transform.blend(delta_transforms, active_weights, method=method)
+        weights_arr = np.array(active_weights, dtype=np.float32).reshape(1, -1)
+        w_sum = float(np.sum(weights_arr))
+        if w_sum > 1e-8:
+            weights_arr /= w_sum
 
-        # Apply blended delta to rest world transform: new_world = delta_blend @ rest_world
-        new_world_tf = delta_blend @ rest_tf
+        active_method = self.skin_method
+        if active_method == SkinMethod.DUAL_QUATERNION:
+            qr_list = []
+            qd_list = []
+            for tf in delta_transforms:
+                qr, qd = tf.to_dual_quaternion()
+                qr_list.append(qr)
+                qd_list.append(qd)
+
+            qr_stack = np.stack(qr_list, axis=0)  # Shape: (K, 4)
+            qd_stack = np.stack(qd_list, axis=0)  # Shape: (K, 4)
+
+            # Antipodal alignment with reference bone 0
+            ref_qr = qr_stack[0]
+            dots = np.sum(qr_stack * ref_qr, axis=1)
+            signs = np.where(dots < 0.0, -1.0, 1.0)[:, np.newaxis]
+            qr_stack *= signs
+            qd_stack *= signs
+
+            # Blend dual quaternions across active bones
+            Qr = weights_arr @ qr_stack
+            Qd = weights_arr @ qd_stack
+
+            norm = float(np.linalg.norm(Qr))
+            if norm < 1e-8:
+                norm = 1.0
+            Qr /= norm
+            Qd /= norm
+
+            # Kavan closed-form point transformation for object rest position
+            p0 = rest_tf.position.reshape(1, 3)
+            wr = Qr[:, 0:1]
+            vr = Qr[:, 1:4]
+            wd = Qd[:, 0:1]
+            vd = Qd[:, 1:4]
+
+            t = 2.0 * (wr * vd - wd * vr + np.cross(vr, vd))
+            temp = np.cross(vr, p0) + wr * p0
+            new_pos = (p0 + 2.0 * np.cross(vr, temp) + t).flatten().astype(np.float32)
+
+            if method == "slerp" and len(delta_transforms) == 2:
+                rot_delta = Transform.blend(delta_transforms, active_weights, method="slerp")
+                new_quat = quat_multiply(rot_delta.quaternion, rest_tf.quaternion)
+            else:
+                new_quat = quat_multiply(Qr[0], rest_tf.quaternion)
+        else:
+            # Classic Linear Blend Skinning (LBS)
+            new_pos = np.zeros(3, dtype=np.float32)
+            for w, tf in zip(weights_arr.flatten(), delta_transforms):
+                new_pos += w * tf.transform_point(rest_tf.position)
+
+            rot_delta = Transform.blend(delta_transforms, active_weights, method=method)
+            new_quat = quat_multiply(rot_delta.quaternion, rest_tf.quaternion)
+
+        new_world_tf = Transform(
+            position=new_pos,
+            quaternion=new_quat,
+            scale=rest_tf.scale.copy(),
+        )
 
         # If mesh has a parent, convert from world transform to local transform: ~parent_world @ new_world
         if mesh is not None and getattr(mesh, "_parent", None) is not None:

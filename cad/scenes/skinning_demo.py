@@ -417,43 +417,14 @@ class BoneSkinningDemoScene(BaseScene):
         if self.tentacle_watch is not None:
             self.tentacle_watch.visible = self.show_accessories
 
-        # 3. Execute Linear Blend Skinning Deformation
+        # 3. Execute Linear Blend / Dual Quaternion Skinning Deformation
         self.skinned_arm.update_skin()
         if self.elbow_flex_guard is not None:
             self.elbow_flex_guard.update_skin()
         if self.wrist_band is not None:
             self.wrist_band.update_skin()
-
-        # 4. Surface-Frame Rigid Transform Tracking for Watch Module:
-        # Keeps the rigid box strictly parallel to the curved tentacle mesh surface at all times.
         if self.tentacle_watch is not None:
-            v_arm = self.skinned_arm.get_vertices()
-            h = 33
-            ri = 0
-            rad_segs = 24
-            idx_c = h * rad_segs + ri
-            idx_next_z = (h + 1) * rad_segs + ri
-            idx_prev_z = (h - 1) * rad_segs + ri
-            idx_next_th = h * rad_segs + (ri + 1) % rad_segs
-            idx_prev_th = h * rad_segs + (ri - 1) % rad_segs
-
-            p_c = v_arm[idx_c]
-            t_spine = v_arm[idx_next_z] - v_arm[idx_prev_z]
-            t_spine /= max(1e-6, float(np.linalg.norm(t_spine)))
-            b_circ = v_arm[idx_next_th] - v_arm[idx_prev_th]
-            b_circ /= max(1e-6, float(np.linalg.norm(b_circ)))
-            n_surf = np.cross(b_circ, t_spine)
-            n_surf /= max(1e-6, float(np.linalg.norm(n_surf)))
-            b_circ = np.cross(t_spine, n_surf)
-            b_circ /= max(1e-6, float(np.linalg.norm(b_circ)))
-
-            Lx = 3.0
-            box_center = p_c + (Lx * 0.5) * n_surf
-            R = np.column_stack([n_surf, b_circ, t_spine])
-            M = np.eye(4, dtype=np.float32)
-            M[:3, :3] = R
-            M[:3, 3] = box_center
-            self.tentacle_watch.transform_matrix = M
+            self.tentacle_watch.update_skin()
 
         # Invalidate composite group transform/bounds cache so scene bounding box refreshes dynamically
         if hasattr(self, "root_group") and self.root_group is not None:
