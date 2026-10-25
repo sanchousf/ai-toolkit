@@ -536,7 +536,7 @@ class OpenGLOffscreenRenderer:
             return
 
         try:
-            from .io.exporter import CADExporter
+            from ..io.exporter import CADExporter
             import trimesh
 
             n_vec, d_val = self.clip_plane
