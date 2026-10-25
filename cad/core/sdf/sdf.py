@@ -265,7 +265,7 @@ class UnionOp(SDFOperation):
     def construct_manifold(self, group: Any, parent_transform: Optional[np.ndarray] = None) -> Optional[Any]:
         import manifold3d
         from ..modeling.features import to_manifold
-        child_M = group.get_child_transform(parent_transform)
+        child_M = parent_transform
         valid_children = [c for c in group.children if _is_valid_csg_child(c)]
         if not valid_children:
             return manifold3d.Manifold()
@@ -305,7 +305,7 @@ class IntersectionOp(SDFOperation):
     def construct_manifold(self, group: Any, parent_transform: Optional[np.ndarray] = None) -> Optional[Any]:
         import manifold3d
         from ..modeling.features import to_manifold
-        child_M = group.get_child_transform(parent_transform)
+        child_M = parent_transform
         valid_children = [c for c in group.children if _is_valid_csg_child(c)]
         if not valid_children:
             return manifold3d.Manifold()
@@ -343,7 +343,7 @@ class DifferenceOp(SDFOperation):
     def construct_manifold(self, group: Any, parent_transform: Optional[np.ndarray] = None) -> Optional[Any]:
         import manifold3d
         from ..modeling.features import to_manifold
-        child_M = group.get_child_transform(parent_transform)
+        child_M = parent_transform
         valid_children = [c for c in group.children if _is_valid_csg_child(c)]
         if not valid_children:
             return manifold3d.Manifold()
@@ -580,7 +580,7 @@ class CavitiesOp(SDFOperation):
         from ..analysis.topology import detect_hollow_spaces
         from ..modeling.features import to_manifold
 
-        child_M = group.get_child_transform(parent_transform)
+        child_M = parent_transform
         manis = [to_manifold(c, parent_transform=child_M) for c in group.children if _is_valid_csg_child(c)]
         manis = [m for m in manis if not m.is_empty()]
         if not manis:
@@ -721,7 +721,7 @@ class SolidifyOp(SDFOperation):
         import manifold3d
         from ..modeling.features import to_manifold
 
-        child_M = group.get_child_transform(parent_transform)
+        child_M = parent_transform
         manis = [to_manifold(c, parent_transform=child_M) for c in group.children if _is_valid_csg_child(c)]
         manis = [m for m in manis if not m.is_empty()]
         if not manis:

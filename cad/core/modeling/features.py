@@ -29,7 +29,8 @@ def to_manifold(obj: MeshObject, parent_transform: Optional[np.ndarray] = None) 
     if isinstance(obj, ObjectGroup):
         # If obj is an SDFGroup with a sharp operation, construct manifold directly from operation
         if hasattr(obj, "_op") and getattr(obj._op, "is_sharp", False):
-            m = obj._op.construct_manifold(obj, parent_transform=parent_transform)
+            child_M = obj.get_child_transform(parent_transform)
+            m = obj._op.construct_manifold(obj, parent_transform=child_M)
             if m is not None and not m.is_empty():
                 return m
 
