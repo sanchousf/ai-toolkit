@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 from ..common.constants import DEFAULT_GRADIENT_EPS, DEFAULT_CAD_COLOR
 
 
-from .enums import EulerOrder
+from .enums import EulerOrder, EvaluationPath, BooleanPath
 from .transform import (
     Transform,
     quat_to_matrix,
@@ -211,6 +211,25 @@ class MeshObject(ABC):
         if not isinstance(self._user_data, dict):
             self._user_data = {"data": self._user_data} if self._user_data is not None else {}
         self._user_data["type"] = str(val)
+
+    @property
+    def is_sdf_object(self) -> bool:
+        """
+        Return True if this object is a procedural Signed Distance Field (SDF) object.
+        Standard MeshObjects, primitives, CADParts, and CSG results return False.
+        """
+        return False
+
+    def get_result_type(self) -> str:
+        """
+        Quick inspection method returning the geometric representation type of this object ('csg', 'sdf', or 'mesh').
+        """
+        if getattr(self, "_evaluated_path", None) is not None:
+            return getattr(self._evaluated_path, "value", str(self._evaluated_path))
+        if self.is_sdf_object:
+            return "sdf"
+        return "mesh"
+
 
     # ---------------- 3D Spatial Transformation Properties ----------------
 
@@ -914,20 +933,20 @@ class MeshObject(ABC):
 
     # ---------------- Direct 3D Boolean Operations ----------------
 
-    def cut(self, other: MeshObject, blend_radius: float = 0.0) -> MeshObject:
+    def cut(self, other: MeshObject, blend_radius: float = 0.0, path: Union[EvaluationPath, str] = EvaluationPath.AUTO) -> MeshObject:
         """Boolean Difference / Cut: self - other."""
         from ..modeling.features import mesh_boolean
-        return mesh_boolean("cut", self, other, blend_radius=blend_radius)
+        return mesh_boolean("cut", self, other, blend_radius=blend_radius, path=path)
 
-    def union(self, other: MeshObject, blend_radius: float = 0.0) -> MeshObject:
+    def union(self, other: MeshObject, blend_radius: float = 0.0, path: Union[EvaluationPath, str] = EvaluationPath.AUTO) -> MeshObject:
         """Boolean Union / Join: self + other."""
         from ..modeling.features import mesh_boolean
-        return mesh_boolean("union", self, other, blend_radius=blend_radius)
+        return mesh_boolean("union", self, other, blend_radius=blend_radius, path=path)
 
-    def intersect(self, other: MeshObject, blend_radius: float = 0.0) -> MeshObject:
+    def intersect(self, other: MeshObject, blend_radius: float = 0.0, path: Union[EvaluationPath, str] = EvaluationPath.AUTO) -> MeshObject:
         """Boolean Intersection: self & other."""
         from ..modeling.features import mesh_boolean
-        return mesh_boolean("intersect", self, other, blend_radius=blend_radius)
+        return mesh_boolean("intersect", self, other, blend_radius=blend_radius, path=path)
 
     difference = cut
     intersection = intersect

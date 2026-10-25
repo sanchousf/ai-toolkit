@@ -29,6 +29,8 @@ from cad.core.geometry import (
     OriginMode,
     CSGOperation,
     CavityAlgorithm,
+    EvaluationPath,
+    BooleanPath,
     Vector3,
     Axis,
     FileModel,

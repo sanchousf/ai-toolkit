@@ -13,7 +13,7 @@ import manifold3d
 
 from ..geometry.object import MeshObject, ObjectGroup
 from ..geometry.part import CADPart
-from ..geometry.enums import OriginMode, CSGOperation
+from ..geometry.enums import OriginMode, CSGOperation, EvaluationPath, BooleanPath
 from ..geometry.vector import Vector3, Axis
 from ..common.constants import BLEND_EPSILON
 from .sketch import Sketch2D
@@ -126,7 +126,8 @@ def mesh_boolean(
     b: MeshObject,
     blend_radius: float = 0.0,
     name: Optional[str] = None,
-) -> CADPart:
+    path: Union[EvaluationPath, str] = EvaluationPath.AUTO,
+) -> Union[CADPart, Any]:
     """
     Perform exact 3D boolean operation between two mesh objects.
 
@@ -143,7 +144,16 @@ def mesh_boolean(
     op_clean = str(op).lower().strip()
     part_name = name or f"{a.name}_{op_clean}_{b.name}"
 
-    from ..sdf.sdf import SDFGroup, SDFOps, UnionOp, DifferenceOp, IntersectionOp
+    from ..geometry.enums import EvaluationPath
+    from ..sdf.sdf import (
+        SDFGroup,
+        SDFOps,
+        UnionOp,
+        DifferenceOp,
+        IntersectionOp,
+        resolve_evaluation_path,
+        is_sdf_object,
+    )
 
     # Determine SDF combination functor
     if op_clean in ("cut", "difference", "subtract", "sub", "-"):
@@ -164,40 +174,21 @@ def mesh_boolean(
     else:
         sdf_op = UnionOp()
 
-    sdf_group = SDFGroup(
-        name=f"SDF_{part_name}",
-        objects=[a, b],
-        op=sdf_op,
-    )
+    # Universal path resolution: auto, CSG, SDF
+    active_path = resolve_evaluation_path(sdf_op, [a, b], requested_path=path)
 
-    # If smooth blend requested, use core.sdf for mesh generation
-    if blend_radius > BLEND_EPSILON:
-        from ..sdf.sdf import merge_to_sdf_group
-
-        csg_op = CSGOperation.from_value(op_clean, default=CSGOperation.UNION)
-        if csg_op == CSGOperation.DIFFERENCE:
-            sdf_op_enum = CSGOperation.SMOOTH_DIFFERENCE
-        elif csg_op == CSGOperation.INTERSECTION:
-            sdf_op_enum = CSGOperation.SMOOTH_INTERSECTION
-        else:
-            sdf_op_enum = CSGOperation.SMOOTH_UNION
-
-        merged = merge_to_sdf_group(
-            model=ObjectGroup("CSG_Group", [a, b]),
-            op=sdf_op_enum,
-            k=blend_radius,
-            name=part_name,
+    # If SDF path chosen or smooth blend requested, return SDF object
+    if active_path == EvaluationPath.SDF or blend_radius > BLEND_EPSILON:
+        sdf_group = SDFGroup(
+            name=f"SDF_{part_name}",
+            objects=[a, b],
+            op=sdf_op,
+            path=EvaluationPath.SDF,
         )
-        return CADPart(
-            name=merged.name,
-            vertices=merged.vertices,
-            faces=merged.faces,
-            base_object=merged,
-            color=a.color,
-            material=getattr(a, "material", "Generic"),
-        )
+        sdf_group.construct_mesh()
+        return sdf_group
 
-    # Exact Manifold3D Boolean
+    # Exact Manifold3D Boolean (CSG path)
     mani_a = to_manifold(a)
     mani_b = to_manifold(b)
 
@@ -218,10 +209,10 @@ def mesh_boolean(
         name=part_name,
         vertices=res_verts,
         faces=res_faces,
-        base_object=sdf_group,
         color=a.color,
         material=getattr(a, "material", "Generic"),
     )
+    part._evaluated_path = EvaluationPath.CSG
     return part
 
 

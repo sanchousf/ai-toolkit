@@ -257,6 +257,42 @@ class EulerOrder(str, Enum):
 
 DEFAULT_EULER_ORDER = EulerOrder.XYZ
 
+class EvaluationPath(str, Enum):
+    """
+    Evaluation / execution path for geometric operations and SDFGroups.
+
+    AUTO: Automatically selects CSG for manifold meshes or SDF if an operand is an SDF object or the op requires SDF.
+    CSG:  Forces exact Manifold3D constructive solid geometry boolean evaluation.
+    SDF:  Forces signed distance field voxelization and marching cubes meshing.
+    """
+    AUTO = "auto"
+    CSG = "csg"
+    SDF = "sdf"
+
+    @classmethod
+    def from_value(cls, val: Union[str, EvaluationPath], default: Optional[EvaluationPath] = None) -> EvaluationPath:
+        """Coerce string, UI label, or enum instance to EvaluationPath."""
+        if isinstance(val, cls):
+            return val
+        s = str(val).lower().strip()
+        if "auto" in s:
+            return cls.AUTO
+        if "csg" in s or "manifold" in s or "exact" in s or "brep" in s:
+            return cls.CSG
+        if "sdf" in s or "voxel" in s or "marching" in s:
+            return cls.SDF
+        try:
+            return cls(s)
+        except ValueError:
+            return default if default is not None else cls.AUTO
+
+    def __str__(self) -> str:
+        return self.value
+
+
+BooleanPath = EvaluationPath
+
+
 
 __all__ = [
     "OriginMode",
@@ -266,5 +302,7 @@ __all__ = [
     "CavityAlgorithm",
     "EulerOrder",
     "DEFAULT_EULER_ORDER",
+    "EvaluationPath",
+    "BooleanPath",
 ]
 

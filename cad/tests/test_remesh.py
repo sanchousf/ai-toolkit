@@ -188,6 +188,7 @@ def test_csg_box_sphere_simplification():
         op=SDFOps.UNION,
         resolution=28,
         simplify=False,
+        path="sdf",
     )
     raw_faces = len(group_raw.get_faces())
 
@@ -198,6 +199,7 @@ def test_csg_box_sphere_simplification():
         op=SDFOps.UNION,
         resolution=28,
         simplify=True,
+        path="sdf",
     )
     clean_verts = group_clean.get_vertices()
     clean_faces = group_clean.get_faces()

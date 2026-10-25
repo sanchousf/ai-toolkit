@@ -11,6 +11,8 @@ from .enums import (
     CavityAlgorithm,
     EulerOrder,
     DEFAULT_EULER_ORDER,
+    EvaluationPath,
+    BooleanPath,
 )
 from .transform import (
     Transform,
@@ -75,6 +77,8 @@ __all__ = [
     "SimplifierBackend",
     "EulerOrder",
     "DEFAULT_EULER_ORDER",
+    "EvaluationPath",
+    "BooleanPath",
     "Transform",
     "quat_to_matrix",
     "matrix_to_quat",
