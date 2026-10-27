@@ -228,6 +228,7 @@ class PendulumScene(BaseScene):
         self.arm_assembly.rotate_y(angle)
         return self.model
 
+    # In animated scenes (is_animated = True), re-evaluating each frame is intended:
     def get_model(self):
         return self.construct_model()
 ```
@@ -305,22 +306,19 @@ class AssembledEnclosureScene(CadScene):
 
     def construct_model(self):
         return self.root
-
-    def get_model(self):
-        return self.construct_model()
 ```
 
 #### Key Rules for File Models:
 - **Automatic Grouping**: If the file contains multiple objects (e.g. 3MF files with multiple parts), `FileModel` returns a `FileGroupModel` with all child meshes in `.children`.
 - **Exact SDF Support**: External meshes support exact Euclidean signed distance calculation (`.signed_distance()`), watertight sign detection (negative inside), and CSG boolean combinations.
 - **Both `CadScene` and `BaseScene`**: Either name can be imported from `cad.scene`.
-- **Interchangeable `get_model` and `construct_model`**: `BaseScene` automatically provides bidirectional fallback between `get_model()` and `construct_model()`.
+- **Model Caching & `get_model()`**: `BaseScene.get_model()` automatically caches and returns `self.model`. Avoid overriding `get_model()` with `return self.construct_model()`, as that bypasses caching and runs heavy geometry evaluations on every frame. `get_model()` can be overridden if necessary, but in this case caching the model must be done manually.
 
 ---
 
-## 6. Multi-Part Assembly, Hole Sealing & Solidify Inspection Patterns
+## 6. Multi-Part Assembly, Hole Sealing, Cutter Trimming & Solidify Patterns
 
-When authoring complex print-prep scenes (such as sealing hollow bases while keeping mounting sockets functional), structure the scene with configurable visual modes so users can inspect, solidify, or extract plugs with a single dropdown:
+When authoring complex print-prep scenes (such as sealing hollow bases while keeping mounting sockets functional and clean), structure the scene with configurable visual modes so users can inspect, solidify, or extract plugs with a single dropdown, combined with a negative cutter to trim any seal protrusions flush with socket floors:
 
 ```python
 from cad.scene import (
@@ -334,6 +332,7 @@ from cad.scene import (
     UnionOp,
     SolidifyOp,
     PlugOp,
+    DifferenceOp,
     Axis,
 )
 from shapely.geometry import Polygon
@@ -344,41 +343,57 @@ class MultiPartSolidifyScene(BaseScene):
 
     def __init__(self):
         super().__init__()
-        self.mode = "Solidified"  # "Inspection", "Solidified", "Multi-Part"
+        self.mode = "Solidified Base (SDF Solidify)"  # "Inspection", "Solidified", "Cavity Plug Only", "Multi-Part"
 
         # 1. Base mesh
         self.base = FileModel("housing.stl")
 
         # 2. Flush bottom seal
-        self.bottom_seal = CylinderModel(radius=78.34, height=0.3).translate(374.0, 110.0, 0.0)
+        self.bottom_seal = CylinderModel(radius=78.0, height=0.5).translate(374.0, 110.0, 0.0)
         self.bottom_seal.name = "Bottom_Seal"
 
         # 3. Custom perimeter patch sealing internal connection leak holes
-        # (orient CCW is mandatory for Manifold3D)
+        # Height is calibrated to stop flush with socket floor (Z=16.0 to 16.71)
         hole_poly = orient(Polygon([(348, 102), (354, 102), (354, 114), (348, 114)]).buffer(2.0), sign=1.0)
-        raw_patch = ExtrusionModel(sketch=hole_poly, height=1.2).translate(z=16.0)
+        raw_patch = ExtrusionModel(sketch=hole_poly, height=0.71).translate(z=16.0)
         self.feet_seal = CADPart(raw_patch.vertices, raw_patch.faces, name="Feet_Seal")
+
+        # 4. Negative cutter: Starts at socket floor (Z=16.58) and extends slightly outside socket walls
+        cutter_poly = orient(Polygon([(348, 102), (354, 102), (354, 114), (348, 114)]).buffer(0.35), sign=1.0)
+        raw_cutter = ExtrusionModel(sketch=cutter_poly, height=1.0).translate(z=16.58)
+        self.feet_cutter = CADPart(raw_cutter.vertices, raw_cutter.faces, name="Feet_Cutter")
 
         self.model = self.construct_model()
 
     def construct_model(self):
-        components = [self.base, self.bottom_seal, self.feet_seal]
+        base, bottom_seal, feet_seal, cutter = self.base, self.bottom_seal, self.feet_seal, self.feet_cutter
+        components = [base, bottom_seal, feet_seal]
 
-        if self.mode == "Inspection":
-            # Transparent / distinct colors to inspect alignment in viewer
-            return ObjectGroup("Inspection_Assembly", objects=components)
-        elif self.mode == "Multi-Part":
-            # Chained operator: Combines seals and extracts cavity plug
-            op = UnionOp() + PlugOp(axis=Axis.Z, min_volume=500.0, auto_cap=False)
-            return SDFGroup(name="Cavity_Plugs", objects=components, op=op)
-        else: # "Solidified"
-            # Solidifies internal cavity without sealing external sockets
-            op = UnionOp() + SolidifyOp(axis=Axis.Z, min_volume=500.0, auto_cap=False)
-            return SDFGroup(name="Solidified_Base", objects=components, op=op)
-
-    def get_model(self):
-        return self.construct_model()
+        if self.mode == "Multi-Part Inspection (Base + Plug)":
+            # Transparent / distinct parts to inspect alignment in viewer
+            plug_raw = SDFGroup("Plug_Raw", objects=components, op=UnionOp() + PlugOp(axis=Axis.Z, max_z=16.0, auto_cap=False))
+            clean_plug = SDFGroup("Plug_Clean", objects=[plug_raw, cutter], op=DifferenceOp())
+            return ObjectGroup("Inspection_Assembly", objects=[base, bottom_seal, feet_seal, clean_plug])
+            
+        elif self.mode == "Cavity Plug Only (SDF Cavities)":
+            # Extract cavity plug and trim flush with socket floor
+            plug_raw = SDFGroup("Plug_Raw", objects=components, op=UnionOp() + PlugOp(axis=Axis.Z, max_z=16.0, auto_cap=False))
+            return SDFGroup("Cavity_Plug", objects=[plug_raw, cutter], op=DifferenceOp())
+            
+        else: # "Solidified Base (SDF Solidify)"
+            # Solidify cavity then trim any bumps flush with socket floor via DifferenceOp
+            solid_raw = SDFGroup("Solid_Raw", objects=components, op=UnionOp() + SolidifyOp(axis=Axis.Z, max_z=16.0, auto_cap=False))
+            return SDFGroup("Solidified_Base", objects=[solid_raw, cutter], op=DifferenceOp())
 ```
+
+### 7. Blackbox Model Verification with Slicing Tools
+Even if the CAD tool is treated as a black box without source code, verify printability and solid filling using `audit_printability.py`:
+```powershell
+python skills/cad-slicer-sandbox/scripts/audit_printability.py --input output/solid_base.stl --slice-z 16.5 --export-svg section_16_5.svg
+```
+- If `interior_hole_loops == 0`, the cavity is 100% filled and the slice is fully solid.
+- If holes are detected, inspect the SVG or slice layers to adjust the hole seal buffer and height.
+
 
 
 

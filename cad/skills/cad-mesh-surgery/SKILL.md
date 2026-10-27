@@ -1,5 +1,5 @@
 ---
-name: mesh-surgery
+name: cad-mesh-surgery
 description: >-
   External sidecar toolkit for headless mesh healing, topological defect repair, floating sliver pruning, micro-buffering coincident faces, cavity extraction, and watertight hole filling outside closed-source or blackbox CAD engines. Activate whenever working with broken, non-manifold, degenerate, or hollow STL/OBJ/3MF files where the CAD kernel fails at CSG booleans or produces internal artifacts.
 license: MIT

@@ -12,17 +12,13 @@ Demonstrates:
 from pathlib import Path
 import sys
 
-CAD_DIR = Path(__file__).resolve().parent.parent.parent.parent / "cad"
-if str(CAD_DIR) not in sys.path:
-    sys.path.insert(0, str(CAD_DIR))
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent.parent
+for p in (REPO_ROOT, REPO_ROOT / "cad"):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
 
-try:
-    from cad.scene import BoxModel, CylinderModel, OriginMode, CADPart, CADExporter
-    from cad.core.modeling.assembly import Assembly, ConcentricMate, CoincidentMate
-except ImportError:
-    from scene import BoxModel, CylinderModel, OriginMode, CADPart
-    from core.modeling.assembly import Assembly, ConcentricMate, CoincidentMate
-    from core.io.exporter import CADExporter
+from cad.scene import BoxModel, CylinderModel, OriginMode, CADPart, CADExporter
+from cad.core.modeling.assembly import Assembly, ConcentricMate, CoincidentMate
 
 
 def build_pin_in_hole_assembly():

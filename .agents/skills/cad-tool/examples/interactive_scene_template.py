@@ -14,9 +14,10 @@ from pathlib import Path
 import sys
 from typing import Callable, Optional
 
-CAD_DIR = Path(__file__).resolve().parent.parent.parent.parent / "cad"
-if str(CAD_DIR) not in sys.path:
-    sys.path.insert(0, str(CAD_DIR))
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent.parent
+for p in (REPO_ROOT, REPO_ROOT / "cad"):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
 
 # Defensive Dear PyGui import for headless execution
 try:
@@ -24,26 +25,15 @@ try:
 except ImportError:
     dpg = None
 
-try:
-    from cad.scene import (
-        BaseScene,
-        MeshObject,
-        BoxModel,
-        CylinderModel,
-        Sketch2D,
-        ExtrusionModel,
-        OriginMode,
-    )
-except ImportError:
-    from scene import (
-        BaseScene,
-        MeshObject,
-        BoxModel,
-        CylinderModel,
-        Sketch2D,
-        ExtrusionModel,
-        OriginMode,
-    )
+from cad.scene import (
+    BaseScene,
+    MeshObject,
+    BoxModel,
+    CylinderModel,
+    Sketch2D,
+    ExtrusionModel,
+    OriginMode,
+)
 
 
 class CustomParametricWidgetScene(BaseScene):

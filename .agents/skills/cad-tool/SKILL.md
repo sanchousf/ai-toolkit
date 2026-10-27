@@ -344,9 +344,6 @@ class CombinedEnclosureScene(CadScene):
 
     def construct_model(self):
         return self.model
-
-    def get_model(self):
-        return self.construct_model()
 ```
 
 **Key Capabilities**:
@@ -387,6 +384,9 @@ When writing scenes that inherit from `BaseScene`, adhere to the 3 distinct engi
 - **Contract**:
   - Must return a valid non-`None` object.
   - Must handle parameter edge cases cleanly (e.g. clamp negative dimensions).
+  - **Model Caching & `get_model()` Contract**: `BaseScene.get_model()` automatically checks `self.model` to return the cached evaluation in $O(1)$ time without re-running boolean operations every frame (60 FPS rendering loop).
+  - **Do NOT override `get_model()` with `return self.construct_model()`**: Overriding `get_model()` to call `construct_model()` bypasses caching and forces expensive geometry recalculations on every frame.
+  - **Overriding `get_model()`**: `get_model()` can be overridden if necessary (e.g. for dynamic dispatch or specialized behavior), but in this case caching the model in `self.model` must be done manually.
 
 ---
 
@@ -421,9 +421,9 @@ When writing scenes that inherit from `BaseScene`, adhere to the 3 distinct engi
 6. **Animated Scenes Without `is_animated` Flag**:
    * *Anti-pattern*: Updating child transforms in a loop without setting `is_animated = True`. The CAD viewer caches OpenGL VBO vertex buffers for stationary scenes and will not re-upload geometry.
    * *Fix*: Declare `is_animated: bool = True` on the `BaseScene` class. The viewer then queries `get_model()` every frame and forces GPU VBO buffer recreation (`reload_geometry=True`).
-7. **`BaseScene` vs `CadScene` & Interchangeable Model Evaluation**:
-   * *Anti-pattern*: Assuming scenes only support `construct_model` or only `get_model`.
-   * *Fix*: Both `CadScene` and `BaseScene` are exported from `cad.scene`. Subclasses can define `construct_model()`, `get_model()`, or initialize `self.model` in `__init__`; the engine provides automatic bidirectional fallback and error-proof delegation.
+7. **`BaseScene` vs `CadScene` & Model Caching Contract**:
+   * *Anti-pattern*: Overriding `def get_model(self): return self.construct_model()`. The 3D viewport queries `get_model()` every frame (~60 FPS). Bypassing `self.model` forces the engine to recalculate boolean operations, mesh slices, and geometry from scratch every frame.
+   * *Fix*: Define `construct_model()` and initialize `self.model = self.construct_model()` in `__init__`. Do not override `get_model()` unless necessary; `BaseScene.get_model()` returns `self.model` automatically. `get_model()` can be overridden if necessary, but in this case caching the model must be done manually.
 8. **Accessing Children in Multi-Mesh `FileModel` Containers**:
    * *Anti-pattern*: Expecting `FileModel("multi.3mf").vertices` to contain all vertices directly without checking children.
    * *Fix*: Multi-object files return a `FileGroupModel`. Access individual sub-components via `model.children` (e.g. `[c.name for c in model.children]`).
@@ -544,6 +544,7 @@ class AnimatedRobotScene(BaseScene):
         self.arm.rotate_z(angle)
         return self.model
 
+    # In animated scenes (is_animated = True), re-evaluating each frame is intended:
     def get_model(self):
         return self.construct_model()
 ```
@@ -573,9 +574,6 @@ class MountedPartScene(CadScene):
 
     def construct_model(self):
         return self.model
-
-    def get_model(self):
-        return self.construct_model()
 ```
 
 ### Recipe 6: First-Class Cavity Detection & Solidify Plugging Workflow
@@ -684,37 +682,53 @@ cad save -s shell.py -o solid.stl --solidify --cavity-algorithm manifold --auto-
 
 ---
 
-### Method B: Targeted Custom Perimeter Patch Sealing (Socket Preservation)
+### Method B: Targeted Custom Perimeter Patch & Negative Cutter Trimming (Socket Preservation)
 Use when a hollow model has functional sockets/pockets (like feet mounting sockets) that **must remain open**, but small connection leak holes link the socket floor to the hollow internal body. Enabling `auto_cap` would close the sockets; disabling `auto_cap` without a patch causes the cavity algorithm to find zero enclosed voids because air leaks through the holes.
 
-#### Procedure:
-1. **Extract Perimeter**: Identify the 2D footprint or hole boundary (e.g. using the viewer scratchpad `cad-bridge drawings --json`, or cross-section slice contours).
-2. **Buffer Boundary**: Buffer the polygon by $\sim 1.5 - 2.0\text{ mm}$ to ensure complete overlap across the hole edges.
-3. **⚠️ MANDATORY Winding Order**: Orient polygon Counter-Clockwise (CCW) using `shapely.geometry.polygon.orient(poly, sign=1.0)`. Manifold3D triangulation fails or produces inverted surface normals if vertices are clockwise.
-4. **Extrude Thin Patch**: Extrude a thin plate ($1.0 - 1.2\text{ mm}$) positioned exactly at the socket floor level ($Z_{min} \rightarrow Z_{max}$).
-5. **Combine with Base & Bottom Seal**: Union the base, bottom rim seal, and patch with `auto_cap=False`.
+#### Complete 4-Step Engineering Workflow:
+1. **Targeted Positive Seal Patch ($Z \le Z_{floor}$)**:
+   - Identify the 2D footprint around the leak orifices (via viewer scratchpad annotations or slice contours).
+   - Buffer polygon slightly ($\sim 0.5 - 2.0\text{ mm}$) to ensure full perimeter overlap.
+   - **MANDATORY**: Enforce CCW winding with `shapely.geometry.polygon.orient(poly, sign=1.0)`.
+   - Extrude a thin patch stopping flush at the socket floor (e.g. $Z = 16.0 \rightarrow 16.71\text{ mm}$, `height = 0.71 mm`).
+2. **Cavity Solidification (`SolidifyOp` with `auto_cap=False`)**:
+   - Wrap the base, bottom seal, and positive seal patch in `SDFGroup(..., op=SolidifyOp(auto_cap=False))`.
+   - Because all leak orifices are sealed, the algorithm finds and fills the internal cavity 100% solid, while leaving sockets open to the ambient exterior.
+3. **Negative Socket Cutter Trimming (`DifferenceOp`)**:
+   - If patch extrusion extends slightly above the socket floor or creates internal steps, subtract a negative cutter extruded from the socket footprint.
+   - Start the cutter strictly at or above the socket floor ($Z_{min} = Z_{floor} - \epsilon \approx 16.58\text{ mm}$) with a small wall clearance buffer ($\approx 0.35\text{ mm}$) subtracted via `DifferenceOp`.
+   - This cleanly restores functional socket depth while preserving the seal below.
+4. **Independent Slicing Audit**:
+   - Audit layer cross-sections via `audit_printability.py --scan-z-min ... --scan-z-max ...`.
+   - Verify that layers below the socket floor ($Z \in [1.0, 16.0]\text{ mm}$) contain zero interior voids (`interior_hole_loops == 0`), while layers above ($Z \ge 16.71\text{ mm}$) maintain open, unobstructed socket perimeter holes.
 
 ```python
-from cad.scene import CadScene, FileModel, CylinderModel, ExtrusionModel, CADPart, SDFGroup, SolidifyOp, Axis
-from shapely.geometry import Polygon, MultiPolygon
+from cad.scene import (
+    CadScene, FileModel, CylinderModel, ExtrusionModel,
+    CADPart, SDFGroup, SolidifyOp, DifferenceOp, Axis
+)
+from shapely.geometry import Polygon
 from shapely.geometry.polygon import orient
 
 def make_feet_seal_patch() -> CADPart:
-    # 1. Footprint stroke/boundary points (e.g. around socket floor holes)
+    # 1. Footprint around socket floor holes (yellow annotated boundary)
     left_pts = [(348.0, 102.0), (354.0, 102.0), (354.0, 114.0), (348.0, 114.0)]
     right_pts = [(394.0, 104.0), (401.0, 104.0), (401.0, 116.0), (394.0, 116.0)]
-    
-    # 2. Buffer polygons by 2.0 mm to guarantee seal coverage
-    poly_left = Polygon(left_pts).buffer(2.0)
-    poly_right = Polygon(right_pts).buffer(2.0)
-    combined = poly_left.union(poly_right)
+    poly_left = Polygon(left_pts).buffer(0.5)
+    poly_right = Polygon(right_pts).buffer(0.5)
+    combined = orient(poly_left.union(poly_right), sign=1.0)
 
-    # 3. CRITICAL: Orient CCW (sign=1.0) for Manifold3D
-    oriented_poly = orient(combined, sign=1.0)
+    # Flush positive seal: stops exactly at socket floor Z = 16.71 mm
+    raw = ExtrusionModel(sketch=combined, height=0.71).translate(z=16.0)
+    return CADPart(raw.vertices, raw.faces, name="Feet_Seal")
 
-    # 4. Extrude thin seal plate (e.g. Z = 16.0 -> 17.2 mm, socket floor is at Z = 16.6 mm)
-    raw_patch = ExtrusionModel(sketch=oriented_poly, height=1.2).translate(z=16.0)
-    return CADPart(raw_patch.vertices, raw_patch.faces, name="Feet_Seal")
+def make_feet_cutter() -> CADPart:
+    # Negative cutter starting at socket floor Z = 16.58 mm with 0.35 mm wall buffer
+    left_pts = [(348.0, 102.0), (354.0, 102.0), (354.0, 114.0), (348.0, 114.0)]
+    right_pts = [(394.0, 104.0), (401.0, 104.0), (401.0, 116.0), (394.0, 116.0)]
+    cutter_poly = orient(Polygon(left_pts).union(Polygon(right_pts)).buffer(0.35), sign=1.0)
+    raw = ExtrusionModel(sketch=cutter_poly, height=5.0).translate(z=16.58)
+    return CADPart(raw.vertices, raw.faces, name="Feet_Cutter")
 
 class HornetBaseScene(CadScene):
     name = "Hornet Base Solidified"
@@ -724,12 +738,20 @@ class HornetBaseScene(CadScene):
         self.base = FileModel("hornet_base.stl")
         self.bottom_seal = CylinderModel(radius=78.34, height=0.3).translate(374.0, 110.0, 0.0)
         self.feet_seal = make_feet_seal_patch()
+        self.feet_cutter = make_feet_cutter()
 
-        # Solidify with auto_cap=False: Sockets remain open; interior cavity solidifies completely!
-        self.model = SDFGroup(
-            name="Hornet_Base_Solidified",
+        # Step 2: Solidify interior cavity (auto_cap=False preserves open sockets)
+        self.solidified = SDFGroup(
+            name="Solidified_Base",
             objects=[self.base, self.bottom_seal, self.feet_seal],
             op=SolidifyOp(axis=Axis.Z, min_volume=500.0, algorithm="manifold", auto_cap=False),
+        )
+
+        # Step 3: Trim socket floor with negative cutter DifferenceOp
+        self.model = SDFGroup(
+            name="Hornet_Base_Final",
+            objects=[self.solidified, self.feet_cutter],
+            op=DifferenceOp(),
         )
 
     def construct_model(self):
@@ -813,6 +835,64 @@ plug_model = SDFGroup(
     op=composite_plug,
 )
 ```
+
+---
+
+## ⬛ Blackbox Mode: Solidifying, Plugging, and Slicing without Source Code
+
+When using the CAD tool as an external opaque binary or service without access to its internal Python implementation:
+
+### 1. Headless Blackbox CLI Operations
+Treat `cad save` and `cad check` as standalone command-line executables:
+- **Solidifying Void Cavities**:
+  ```bash
+  # Exact manifold cavity filling
+  cad save -s model.stl -o solid.stl --solidify --cavity-algorithm manifold --no-auto-cap
+
+  # Organic / scanned models via linear ruled lofts
+  cad save -s scan.stl -o solid.stl --solidify --cavity-algorithm linear_slice --cavity-step 0.4
+  ```
+- **Extracting Cavity Plugs Only**:
+  ```bash
+  # Extract isolated interior core/plug without fusing to exterior shell
+  cad save -s model.stl -o plug.stl --solidify --plug-only --cavity-min-vol 50.0
+  ```
+- **Checking Cavities & Mesh Health**:
+  ```bash
+  cad check model.stl --json
+  ```
+
+### 2. Live IPC Bridge Daemon Operations
+If a viewer or background bridge server is active (port 8765):
+- **Drive Cross-Section Slicing Plane**:
+  ```bash
+  cad-bridge section Z 5.0          # Horizontal layer cut at Z = +5.0 mm
+  cad-bridge section X 0.0 --flip   # Sagittal cut at X = 0.0 mm with flipped normal
+  cad-bridge section clear          # Disable clipping plane
+  ```
+- **Trigger Remote Solidification or Plug Extraction**:
+  ```bash
+  cad-bridge solidify                                             # Solidify active model
+  cad-bridge plug "Housing" --plug-only                           # Extract isolated plug
+  cad-bridge plug "Base" --plug-only --no-auto-cap --max-z 16.8   # Custom cutoff boundaries
+  ```
+
+### 3. Independent Blackbox Slicing & Verification (`audit_printability.py`)
+Never trust that a model is solid based solely on metadata. Verify layer cross-sections independently using the standalone slicing auditor:
+- **Scan Layer Range Across Void Height**:
+  ```bash
+  python path/to/audit_printability.py solid.stl --scan-z-min 1.0 --scan-z-max 16.0 --scan-step 1.0
+  ```
+  * Verification Criterion: Every layer within the sealed cavity must have `interior_hole_loops == 0`.
+- **Inspect Specific Layer Cross-Section**:
+  ```bash
+  python path/to/audit_printability.py solid.stl --slice-z 5.0 --export-svg layer_5.svg
+  ```
+- **Verify Socket Clearance Above Socket Floor**:
+  ```bash
+  python path/to/audit_printability.py solid.stl --slice-z 17.0
+  ```
+  * Verification Criterion: Mounting socket holes must remain open and unobstructed (`interior_hole_loops >= 2`).
 
 ---
 

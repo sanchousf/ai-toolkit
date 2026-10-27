@@ -143,13 +143,13 @@ Even if the blackbox CAD engine claims a model is solidified, verify it independ
 
 ```powershell
 # 1. Single-layer cross-section check at Z = 5.0 mm (outputs interior_hole_loops)
-python ../slicer-sandbox/scripts/audit_printability.py model.stl --slice-z 5.0
+python ../cad-slicer-sandbox/scripts/audit_printability.py model.stl --slice-z 5.0
 
 # 2. Layer range scan across cavity height (e.g. Z = 1.0 mm to 16.0 mm, step = 1.0 mm)
-python ../slicer-sandbox/scripts/audit_printability.py model.stl --scan-z-min 1.0 --scan-z-max 16.0 --scan-step 1.0
+python ../cad-slicer-sandbox/scripts/audit_printability.py model.stl --scan-z-min 1.0 --scan-z-max 16.0 --scan-step 1.0
 
 # 3. Export SVG cross-section layer for visual inspection
-python ../slicer-sandbox/scripts/audit_printability.py model.stl --slice-z 5.0 --export-svg layer_5mm.svg
+python ../cad-slicer-sandbox/scripts/audit_printability.py model.stl --slice-z 5.0 --export-svg layer_5mm.svg
 ```
 
 ### Verification Criteria for Blackbox Solidification:
@@ -197,7 +197,7 @@ When blackbox CAD commands fail, follow this automated recovery matrix:
 
 | Blackbox Error Hint | Root Cause | Automated Self-Healing Action |
 | :--- | :--- | :--- |
-| `Boolean non-manifold input` | Self-intersecting or open boundaries in input mesh | Run `mesh-surgery/scripts/repair_mesh.py --manifold` before booleans |
+| `Boolean non-manifold input` | Self-intersecting or open boundaries in input mesh | Run `cad-mesh-surgery/scripts/repair_mesh.py --manifold` before booleans |
 | `Cavity count: 0` (expected voids) | Air leak through unsealed holes or boundary | Add positive seal patch across boundary; check winding order (`CCW`) |
 | `Coplanar face intersection` | Two cut faces share identical coordinate plane | Apply $+0.02\text{ mm}$ micro-offset or jitter before subtraction |
 | `Inverted normals / degenerate shell` | Clockwise (CW) polygon winding in 2D sketch | Enforce CCW winding: `shapely.geometry.polygon.orient(poly, sign=1.0)` |

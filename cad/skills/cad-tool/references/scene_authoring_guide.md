@@ -389,7 +389,7 @@ class MultiPartSolidifyScene(BaseScene):
 ### 7. Blackbox Model Verification with Slicing Tools
 Even if the CAD tool is treated as a black box without source code, verify printability and solid filling using `audit_printability.py`:
 ```powershell
-python skills/slicer-sandbox/scripts/audit_printability.py --input output/solid_base.stl --slice-z 16.5 --export-svg section_16_5.svg
+python skills/cad-slicer-sandbox/scripts/audit_printability.py --input output/solid_base.stl --slice-z 16.5 --export-svg section_16_5.svg
 ```
 - If `interior_hole_loops == 0`, the cavity is 100% filled and the slice is fully solid.
 - If holes are detected, inspect the SVG or slice layers to adjust the hole seal buffer and height.
