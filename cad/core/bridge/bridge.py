@@ -493,12 +493,10 @@ class InMemScene(CadScene):
         self.box = BoxModel(30, 30, 20)
         self.box.name = "Box"
         self.box.color = (70, 160, 240, 255)
+        self.model = self.construct_model()
 
     def construct_model(self):
         return self.box
-
-    def get_model(self):
-        return self.construct_model()
 '''
             bridge.queue_action({"type": "load_scene_code", "code": code_str, "name": str(name)})
             self._send_json_response(200, {

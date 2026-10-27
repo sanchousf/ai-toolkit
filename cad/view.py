@@ -583,12 +583,10 @@ class InMemScene(CadScene):
         self.box = BoxModel(30, 30, 20)
         self.box.name = "Box"
         self.box.color = (70, 160, 240, 255)
+        self.model = self.construct_model()
 
     def construct_model(self):
         return self.box
-
-    def get_model(self):
-        return self.construct_model()
 '''
         from .scene.loader import load_scene_from_code
         entry = load_scene_from_code(code, name=f"memory_{idx}")

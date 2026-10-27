@@ -344,9 +344,6 @@ class CombinedEnclosureScene(CadScene):
 
     def construct_model(self):
         return self.model
-
-    def get_model(self):
-        return self.construct_model()
 ```
 
 **Key Capabilities**:
@@ -387,6 +384,9 @@ When writing scenes that inherit from `BaseScene`, adhere to the 3 distinct engi
 - **Contract**:
   - Must return a valid non-`None` object.
   - Must handle parameter edge cases cleanly (e.g. clamp negative dimensions).
+  - **Model Caching & `get_model()` Contract**: `BaseScene.get_model()` automatically checks `self.model` to return the cached evaluation in $O(1)$ time without re-running boolean operations every frame (60 FPS rendering loop).
+  - **Do NOT override `get_model()` with `return self.construct_model()`**: Overriding `get_model()` to call `construct_model()` bypasses caching and forces expensive geometry recalculations on every frame.
+  - **Overriding `get_model()`**: `get_model()` can be overridden if necessary (e.g. for dynamic dispatch or specialized behavior), but in this case caching the model in `self.model` must be done manually.
 
 ---
 
@@ -421,9 +421,9 @@ When writing scenes that inherit from `BaseScene`, adhere to the 3 distinct engi
 6. **Animated Scenes Without `is_animated` Flag**:
    * *Anti-pattern*: Updating child transforms in a loop without setting `is_animated = True`. The CAD viewer caches OpenGL VBO vertex buffers for stationary scenes and will not re-upload geometry.
    * *Fix*: Declare `is_animated: bool = True` on the `BaseScene` class. The viewer then queries `get_model()` every frame and forces GPU VBO buffer recreation (`reload_geometry=True`).
-7. **`BaseScene` vs `CadScene` & Interchangeable Model Evaluation**:
-   * *Anti-pattern*: Assuming scenes only support `construct_model` or only `get_model`.
-   * *Fix*: Both `CadScene` and `BaseScene` are exported from `cad.scene`. Subclasses can define `construct_model()`, `get_model()`, or initialize `self.model` in `__init__`; the engine provides automatic bidirectional fallback and error-proof delegation.
+7. **`BaseScene` vs `CadScene` & Model Caching Contract**:
+   * *Anti-pattern*: Overriding `def get_model(self): return self.construct_model()`. The 3D viewport queries `get_model()` every frame (~60 FPS). Bypassing `self.model` forces the engine to recalculate boolean operations, mesh slices, and geometry from scratch every frame.
+   * *Fix*: Define `construct_model()` and initialize `self.model = self.construct_model()` in `__init__`. Do not override `get_model()` unless necessary; `BaseScene.get_model()` returns `self.model` automatically. `get_model()` can be overridden if necessary, but in this case caching the model must be done manually.
 8. **Accessing Children in Multi-Mesh `FileModel` Containers**:
    * *Anti-pattern*: Expecting `FileModel("multi.3mf").vertices` to contain all vertices directly without checking children.
    * *Fix*: Multi-object files return a `FileGroupModel`. Access individual sub-components via `model.children` (e.g. `[c.name for c in model.children]`).
@@ -544,6 +544,7 @@ class AnimatedRobotScene(BaseScene):
         self.arm.rotate_z(angle)
         return self.model
 
+    # In animated scenes (is_animated = True), re-evaluating each frame is intended:
     def get_model(self):
         return self.construct_model()
 ```
@@ -573,9 +574,6 @@ class MountedPartScene(CadScene):
 
     def construct_model(self):
         return self.model
-
-    def get_model(self):
-        return self.construct_model()
 ```
 
 ### Recipe 6: First-Class Cavity Detection & Solidify Plugging Workflow

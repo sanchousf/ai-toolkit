@@ -314,8 +314,6 @@ class MyBox(BaseScene):
     name = "Direct Memory Box"
     def construct_model(self):
         return BoxModel(20, 20, 10, origin_mode=OriginMode.CENTER)
-    def get_model(self):
-        return self.construct_model()
 """
 entry: SceneEntry = load_scene_from_code(code_str, name="memory_box")
 assert entry.is_in_memory is True

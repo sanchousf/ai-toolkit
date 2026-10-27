@@ -228,6 +228,7 @@ class PendulumScene(BaseScene):
         self.arm_assembly.rotate_y(angle)
         return self.model
 
+    # In animated scenes (is_animated = True), re-evaluating each frame is intended:
     def get_model(self):
         return self.construct_model()
 ```
@@ -305,16 +306,13 @@ class AssembledEnclosureScene(CadScene):
 
     def construct_model(self):
         return self.root
-
-    def get_model(self):
-        return self.construct_model()
 ```
 
 #### Key Rules for File Models:
 - **Automatic Grouping**: If the file contains multiple objects (e.g. 3MF files with multiple parts), `FileModel` returns a `FileGroupModel` with all child meshes in `.children`.
 - **Exact SDF Support**: External meshes support exact Euclidean signed distance calculation (`.signed_distance()`), watertight sign detection (negative inside), and CSG boolean combinations.
 - **Both `CadScene` and `BaseScene`**: Either name can be imported from `cad.scene`.
-- **Interchangeable `get_model` and `construct_model`**: `BaseScene` automatically provides bidirectional fallback between `get_model()` and `construct_model()`.
+- **Model Caching & `get_model()`**: `BaseScene.get_model()` automatically caches and returns `self.model`. Avoid overriding `get_model()` with `return self.construct_model()`, as that bypasses caching and runs heavy geometry evaluations on every frame. `get_model()` can be overridden if necessary, but in this case caching the model must be done manually.
 
 ---
 
@@ -386,9 +384,6 @@ class MultiPartSolidifyScene(BaseScene):
             # Solidify cavity then trim any bumps flush with socket floor via DifferenceOp
             solid_raw = SDFGroup("Solid_Raw", objects=components, op=UnionOp() + SolidifyOp(axis=Axis.Z, max_z=16.0, auto_cap=False))
             return SDFGroup("Solidified_Base", objects=[solid_raw, cutter], op=DifferenceOp())
-
-    def get_model(self):
-        return self.construct_model()
 ```
 
 ### 7. Blackbox Model Verification with Slicing Tools
