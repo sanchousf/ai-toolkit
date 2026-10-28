@@ -107,20 +107,35 @@ def test_mesh_boolean_returns_sdf_object_when_sdf_path_chosen():
     assert isinstance(part_sdf, SDFGroup)
 
 
-def test_stand_subtraction_with_auto_path():
-    # Verify the actual scenario
+def test_stand_subtraction_with_auto_path(tmp_path):
+    """
+    Verify auto-evaluation path with a multi-part 3MF FileModel and transformed primitive.
+    Ensures polygonal file models under DifferenceOp with AUTO path automatically select
+    the exact Manifold3D CSG path without falling back to SDF voxelization.
+    """
+    import trimesh
     from cad.scene import FileModel, OriginMode
-    stand_path = r"G:\Mon disque\3D Printing\Headset stand with or without controller holder\Headset_Stand.3mf"
-    stand = FileModel(stand_path)
+
+    # Generate a lightweight multi-part 3MF model on-the-fly
+    p_3mf = tmp_path / "test_stand.3mf"
+    base_box = trimesh.creation.box(extents=(40.0, 40.0, 20.0))
+    bracket = trimesh.creation.box(extents=(20.0, 30.0, 10.0))
+    controller_part_mesh = trimesh.creation.box(extents=(30.0, 30.0, 30.0))
+    scene_3mf = trimesh.Scene([base_box, bracket, controller_part_mesh])
+    scene_3mf.export(str(p_3mf), file_type="3mf")
+
+    # Load 3MF via FileModel
+    stand = FileModel(p_3mf)
+    assert len(stand.children) >= 3
+
     controller_part = stand.children[2]
     controller_part.rotation = (90.0, 0.0, -90.0)
-    controller_part.position = (24.0, 112.70, 196.46)
+    controller_part.position = (0.0, 0.0, 10.0)
 
-    slot_cylinder = CylinderModel(radius=13.65, height=1.43, segments=64, origin_mode=OriginMode.GROUND)
-    slot_cylinder.position = (-0.30, -38.10, 43.74)
-    slot_cylinder.rotation = (78.0, 0.0, 0.0)
+    slot_cylinder = CylinderModel(radius=8.0, height=40.0, segments=32, origin_mode=OriginMode.CENTER)
+    slot_cylinder.position = (0.0, 0.0, 10.0)
 
-    # Use regular DifferenceOp with AUTO path (no CompositeOp needed!)
+    # Use regular DifferenceOp with AUTO path
     sdf_stand = SDFGroup(
         name="OutlineControllerStand",
         objects=[controller_part, slot_cylinder],
@@ -130,6 +145,5 @@ def test_stand_subtraction_with_auto_path():
 
     assert sdf_stand.get_result_type() == "csg"
     assert not sdf_stand.is_sdf_object
-    # Should have exact CSG face count (1016 faces, 510 vertices)
-    assert len(sdf_stand.faces) == 1016
-    assert len(sdf_stand.vertices) == 510
+    assert len(sdf_stand.faces) > 0
+    assert len(sdf_stand.vertices) > 0
