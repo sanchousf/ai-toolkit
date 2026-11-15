@@ -112,13 +112,28 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Automatically match sidecar files (<video_stem>*.srt/.ass/.mka/...) next to each video.",
     )
-    p_add.add_argument("--sidecar-dir", type=Path, help="Directory to search for --auto-sidecars.")
+    p_add.add_argument(
+        "--sidecar-dir",
+        action="append",
+        type=Path,
+        dest="sidecar_dirs",
+        help="Directory to search for --auto-sidecars (repeatable; relative paths also check video's folder).",
+    )
+    p_add.add_argument(
+        "--sidecar-recursive",
+        action="store_true",
+        help="Recursively scan sidecar directories (or video folder) for --auto-sidecars.",
+    )
     p_add.add_argument(
         "--sidecar-rule",
         action="append",
         dest="sidecar_rules",
-        metavar="EXT:KEY=VAL,...",
-        help="Per-extension metadata for --auto-sidecars (e.g. '.ass:lang=rus,name=Russian (ASS),default=yes').",
+        metavar="EXT|GLOB:KEY=VAL,...",
+        help=(
+            "Metadata override for --auto-sidecars by extension or path glob "
+            "(e.g. '.ass:lang=rus,name=Russian (ASS),default=yes' or "
+            "'[AniMedia]/*.mka:lang=rus,name=Russian ({parent})')."
+        ),
     )
 
     # extract
@@ -276,7 +291,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                 args.target,
                 tracks=track_objs,
                 auto_sidecars=args.auto_sidecars,
-                sidecar_dir=args.sidecar_dir,
+                sidecar_dirs=args.sidecar_dirs,
+                sidecar_recursive=args.sidecar_recursive,
                 sidecar_rules=parsed_rules or None,
                 output=args.output,
                 output_dir=args.output_dir,

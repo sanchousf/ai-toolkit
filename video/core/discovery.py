@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Iterable, Optional
 
 from video.core.models import SidecarRule, ToolPaths, TrackAddition, TrackFlagEdit
@@ -261,13 +261,24 @@ def _parse_kv_fields(raw_fields: str) -> dict[str, str]:
 
 
 def parse_sidecar_rule(raw: str) -> SidecarRule:
-    """Parse `<ext>:lang=...,name=...,default=yes|no,forced=yes|no,delay=0`."""
+    """Parse `<ext|glob>:lang=...,name=...,default=yes|no,forced=yes|no,delay=0`."""
     if ":" not in raw:
-        raise ValueError(f"Sidecar rule must be '<ext>:<key=val,...>', got: {raw!r}")
-    ext_part, kv_part = raw.split(":", 1)
-    ext = ext_part.strip().lower()
-    if not ext.startswith("."):
-        ext = f".{ext}"
+        raise ValueError(f"Sidecar rule must be '<ext|glob>:<key=val,...>', got: {raw!r}")
+    selector_part, kv_part = raw.split(":", 1)
+    selector = selector_part.strip()
+    if not selector:
+        raise ValueError(f"Empty selector in sidecar rule: {raw!r}")
+
+    is_pattern = any(ch in selector for ch in ("/", "\\", "*", "?", "["))
+    pattern: Optional[str] = None
+    if is_pattern:
+        pattern = selector.replace("\\", "/")
+        ext = Path(pattern).suffix.lower()
+    else:
+        ext = selector.lower()
+        if not ext.startswith("."):
+            ext = f".{ext}"
+
     fields = _parse_kv_fields(kv_part)
     return SidecarRule(
         extension=ext,
@@ -276,6 +287,7 @@ def parse_sidecar_rule(raw: str) -> SidecarRule:
         default=_parse_bool(fields["default"]) if "default" in fields else None,
         forced=_parse_bool(fields["forced"]) if "forced" in fields else None,
         delay_ms=int(fields["delay"]) if "delay" in fields else 0,
+        pattern=pattern,
     )
 
 
@@ -329,55 +341,146 @@ def detect_subtitle_language(path: Path, max_bytes: int = 16384) -> Optional[str
     return best_lang if best_count >= 10 else None
 
 
+def _escape_glob_brackets(pattern: str) -> str:
+    """Escape literal `[` and `]` so folder names like `[AniMedia]` match literally."""
+    out: list[str] = []
+    for ch in pattern:
+        if ch == "[":
+            out.append("[[]")
+        elif ch == "]":
+            out.append("[]]")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _match_sidecar_rule(
+    candidate: Path,
+    pattern_rules: list[SidecarRule],
+    ext_rules: dict[str, SidecarRule],
+) -> Optional[SidecarRule]:
+    """Return the first matching path-pattern rule, falling back to extension rules."""
+    if pattern_rules:
+        cand_posix = PurePosixPath(candidate.as_posix().lower())
+        for rule in pattern_rules:
+            pat = (rule.pattern or "").lower()
+            if pat.startswith("**/"):
+                pat = pat[3:]
+            if not pat:
+                continue
+            if cand_posix.match(pat):
+                return rule
+            if "[" in pat or "]" in pat:
+                if cand_posix.match(_escape_glob_brackets(pat)):
+                    return rule
+    return ext_rules.get(candidate.suffix.lower())
+
+
+def _render_sidecar_name(template: Optional[str], candidate: Path) -> Optional[str]:
+    """Expand `{parent}`, `{stem}`, and `{ext}` placeholders in a sidecar track name."""
+    if template is None:
+        return None
+    return (
+        template.replace("{parent}", candidate.parent.name)
+        .replace("{stem}", candidate.stem)
+        .replace("{ext}", candidate.suffix.lstrip("."))
+    )
+
+
+def _resolve_sidecar_dirs(
+    video_path: Path,
+    search_dir: Optional[Path],
+    search_dirs: Optional[Iterable[Path]],
+) -> list[Path]:
+    """Resolve and deduplicate sidecar search directories."""
+    raw_dirs: list[Path] = []
+    if search_dir is not None:
+        raw_dirs.append(Path(search_dir))
+    if search_dirs is not None:
+        raw_dirs.extend(Path(d) for d in search_dirs)
+    if not raw_dirs:
+        raw_dirs.append(video_path.parent)
+
+    resolved: list[Path] = []
+    seen: set[Path] = set()
+    for directory in raw_dirs:
+        if not directory.is_dir() and not directory.is_absolute():
+            rel_candidate = video_path.parent / directory
+            if rel_candidate.is_dir():
+                directory = rel_candidate
+        if not directory.is_dir():
+            continue
+        key = directory.resolve()
+        if key not in seen:
+            seen.add(key)
+            resolved.append(directory)
+    return resolved
+
+
 def find_sidecar_tracks(
     video_path: Path,
     search_dir: Optional[Path] = None,
     rules: Optional[Iterable[SidecarRule]] = None,
+    search_dirs: Optional[Iterable[Path]] = None,
+    recursive: bool = False,
 ) -> list[TrackAddition]:
-    """Find sidecar audio/subtitle files matching `<video_stem>.*` in `search_dir`."""
-    directory = Path(search_dir) if search_dir else video_path.parent
-    if not directory.is_dir():
+    """Find sidecar audio/subtitle files matching `<video_stem>.*` in sidecar directory(ies)."""
+    directories = _resolve_sidecar_dirs(video_path, search_dir, search_dirs)
+    if not directories:
         return []
 
-    rule_map: dict[str, SidecarRule] = {}
+    pattern_rules: list[SidecarRule] = []
+    ext_rules: dict[str, SidecarRule] = {}
     for rule in rules or ():
-        ext = rule.extension.lower() if rule.extension.startswith(".") else f".{rule.extension.lower()}"
-        rule_map[ext] = rule
+        if rule.pattern:
+            pattern_rules.append(rule)
+        else:
+            ext = rule.extension.lower() if rule.extension.startswith(".") else f".{rule.extension.lower()}"
+            ext_rules[ext] = rule
 
     stem = video_path.stem
+    video_resolved = video_path.resolve()
+    seen_files: set[Path] = set()
     matches: list[TrackAddition] = []
-    for candidate in sorted(directory.iterdir()):
-        if not candidate.is_file() or candidate == video_path:
-            continue
-        ext = candidate.suffix.lower()
-        if ext not in SIDECAR_EXTENSIONS:
-            continue
-        c_stem = candidate.stem
-        if c_stem == stem or c_stem.startswith(f"{stem}."):
-            lang, forced, name = parse_sidecar_metadata(video_path, candidate)
-            rule = rule_map.get(ext)
-            if rule:
-                lang = rule.language or lang
-                name = rule.name if rule.name is not None else name
-                forced_val = rule.forced if rule.forced is not None else (True if forced else None)
-                default_val = rule.default
-                delay_ms = rule.delay_ms
-            else:
-                forced_val = True if forced else None
-                default_val = None
-                delay_ms = 0
 
-            if lang is None:
-                lang = detect_subtitle_language(candidate)
+    for directory in directories:
+        iterator = sorted(directory.rglob("*")) if recursive else sorted(directory.iterdir())
+        for candidate in iterator:
+            if not candidate.is_file():
+                continue
+            cand_resolved = candidate.resolve()
+            if cand_resolved == video_resolved or cand_resolved in seen_files:
+                continue
+            ext = candidate.suffix.lower()
+            if ext not in SIDECAR_EXTENSIONS:
+                continue
+            c_stem = candidate.stem
+            if c_stem == stem or c_stem.startswith(f"{stem}."):
+                seen_files.add(cand_resolved)
+                lang, forced, name = parse_sidecar_metadata(video_path, candidate)
+                rule = _match_sidecar_rule(candidate, pattern_rules, ext_rules)
+                if rule:
+                    lang = rule.language or lang
+                    name = _render_sidecar_name(rule.name, candidate) if rule.name is not None else name
+                    forced_val = rule.forced if rule.forced is not None else (True if forced else None)
+                    default_val = rule.default
+                    delay_ms = rule.delay_ms
+                else:
+                    forced_val = True if forced else None
+                    default_val = None
+                    delay_ms = 0
 
-            matches.append(
-                TrackAddition(
-                    path=candidate,
-                    language=lang,
-                    name=name,
-                    default=default_val,
-                    forced=forced_val,
-                    delay_ms=delay_ms,
+                if lang is None:
+                    lang = detect_subtitle_language(candidate)
+
+                matches.append(
+                    TrackAddition(
+                        path=candidate,
+                        language=lang,
+                        name=name,
+                        default=default_val,
+                        forced=forced_val,
+                        delay_ms=delay_ms,
+                    )
                 )
-            )
     return matches

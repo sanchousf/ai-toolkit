@@ -67,3 +67,39 @@ def test_cli_add_extract_remove_set_flags_dry_run(tmp_path: Path, capsys) -> Non
 
     out = capsys.readouterr().out
     assert "[DRY-RUN]" in out
+
+
+def test_cli_add_multi_sidecar_dirs_recursive_dry_run(tmp_path: Path, capsys) -> None:
+    vid = tmp_path / "Ep01.mkv"
+    vid.write_bytes(b"v")
+    ani_dir = tmp_path / "Rus Sound" / "[AniMedia]"
+    sub_dir = tmp_path / "RUS Subs"
+    ani_dir.mkdir(parents=True)
+    sub_dir.mkdir(parents=True)
+    (ani_dir / "Ep01.mka").write_bytes(b"a")
+    (sub_dir / "Ep01.ass").write_bytes(b"s")
+
+    with patch("video.tracks.find_tools", return_value=_mock_tools()):
+        rc = main(
+            [
+                "add",
+                str(tmp_path),
+                "--auto-sidecars",
+                "--sidecar-dir",
+                str(tmp_path / "Rus Sound"),
+                "--sidecar-dir",
+                str(sub_dir),
+                "--sidecar-recursive",
+                "--sidecar-rule",
+                "[AniMedia]/*.mka:lang=rus,name=Russian (AniMedia),default=no",
+                "--sidecar-rule",
+                ".ass:lang=rus,name=Russian (ASS),default=yes",
+                "--in-place",
+                "--dry-run",
+            ]
+        )
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "Added 2 track(s)." in out
+    assert "Russian (AniMedia)" in out
+    assert "Russian (ASS)" in out

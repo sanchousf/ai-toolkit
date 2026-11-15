@@ -58,6 +58,14 @@ video tracks add ./library --auto-sidecars \
   --sidecar-rule ".mka:lang=eng,name=English (AAC),default=no" \
   --sidecar-rule ".ass:lang=rus,name=Russian (ASS),default=yes" \
   --output-dir ./merged --jobs 4
+
+# Subfolder sidecars (repeatable --sidecar-dir, --sidecar-recursive, path-glob rules, {parent} template)
+video tracks add ./library --auto-sidecars \
+  --sidecar-dir "Rus Sound" --sidecar-dir "RUS Subs" --sidecar-recursive \
+  --sidecar-rule "[AniMedia]/*.mka:lang=rus,name=Russian (AniMedia),default=no" \
+  --sidecar-rule "[OSLIKt]/*.mka:lang=rus,name=Russian (OSLIKt),default=no" \
+  --sidecar-rule ".ass:lang=rus,name=Russian (ASS),default=yes" \
+  --in-place --jobs 4
 ```
 
 ### 3. Extract Tracks

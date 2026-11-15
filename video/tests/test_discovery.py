@@ -142,3 +142,48 @@ def test_get_mkvtoolnix_install_command_sudo_handling(monkeypatch) -> None:
         lambda name: "/usr/bin/apt-get" if name == "apt-get" else None,
     )
     assert get_mkvtoolnix_install_command() == ["apt-get", "install", "-y", "mkvtoolnix"]
+
+
+def test_find_sidecar_tracks_multi_dir_recursive_and_pattern_rules(tmp_path: Path) -> None:
+    vid = tmp_path / "Ep01.mkv"
+    vid.write_bytes(b"v")
+
+    ani_dir = tmp_path / "Rus Sound" / "[AniMedia]"
+    osl_dir = tmp_path / "Rus Sound" / "[OSLIKt]"
+    sub_dir = tmp_path / "RUS Subs"
+    for d in (ani_dir, osl_dir, sub_dir):
+        d.mkdir(parents=True)
+
+    mka_ani = ani_dir / "Ep01.mka"
+    mka_osl = osl_dir / "Ep01.mka"
+    ass_sub = sub_dir / "Ep01.ass"
+    mka_ani.write_bytes(b"a1")
+    mka_osl.write_bytes(b"a2")
+    ass_sub.write_text("Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Привет", encoding="utf-8")
+
+    rule_ani = parse_sidecar_rule(r"[AniMedia]\*.mka:lang=rus,name=Russian (AniMedia),default=no")
+    rule_mka_fallback = parse_sidecar_rule(".mka:lang=rus,name=Russian ({parent}),default=no")
+    rule_ass = parse_sidecar_rule("*/RUS Subs/*.ass:lang=rus,name=Russian (ASS),default=yes")
+
+    assert rule_ani.pattern == "[AniMedia]/*.mka"
+    assert rule_ani.extension == ".mka"
+
+    found = find_sidecar_tracks(
+        vid,
+        search_dirs=[Path("Rus Sound"), Path("RUS Subs"), sub_dir],
+        recursive=True,
+        rules=[rule_ani, rule_mka_fallback, rule_ass],
+    )
+    assert len(found) == 3
+    by_path = {t.path.resolve(): t for t in found}
+    assert by_path[mka_ani.resolve()].name == "Russian (AniMedia)"
+    assert by_path[mka_ani.resolve()].language == "rus"
+    assert by_path[mka_ani.resolve()].default is False
+
+    assert by_path[mka_osl.resolve()].name == "Russian ([OSLIKt])"
+    assert by_path[mka_osl.resolve()].language == "rus"
+    assert by_path[mka_osl.resolve()].default is False
+
+    assert by_path[ass_sub.resolve()].name == "Russian (ASS)"
+    assert by_path[ass_sub.resolve()].language == "rus"
+    assert by_path[ass_sub.resolve()].default is True

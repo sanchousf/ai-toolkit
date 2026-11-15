@@ -74,7 +74,7 @@ class TrackAddition:
 
 @dataclass(frozen=True)
 class SidecarRule:
-    """Default metadata overrides applied to auto-discovered sidecars by extension."""
+    """Default metadata overrides applied to auto-discovered sidecars by extension or path pattern."""
 
     extension: str  # e.g. ".ass", ".mka"
     language: Optional[str] = None
@@ -82,6 +82,7 @@ class SidecarRule:
     default: Optional[bool] = None
     forced: Optional[bool] = None
     delay_ms: int = 0
+    pattern: Optional[str] = None  # e.g. "[AniMedia]/*.mka", "*/RUS Subs/*.ass"
 
 
 @dataclass(frozen=True)

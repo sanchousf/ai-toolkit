@@ -185,6 +185,8 @@ def add_tracks(
     tracks: Optional[list[TrackAddition]] = None,
     auto_sidecars: bool = False,
     sidecar_dir: Optional[Path] = None,
+    sidecar_dirs: Optional[Iterable[Path]] = None,
+    sidecar_recursive: bool = False,
     sidecar_rules: Optional[list[SidecarRule]] = None,
     output: Optional[Path] = None,
     output_dir: Optional[Path] = None,
@@ -211,7 +213,13 @@ def add_tracks(
             additions = list(tracks or [])
             if auto_sidecars:
                 additions.extend(
-                    find_sidecar_tracks(video, search_dir=sidecar_dir, rules=sidecar_rules)
+                    find_sidecar_tracks(
+                        video,
+                        search_dir=sidecar_dir,
+                        search_dirs=sidecar_dirs,
+                        recursive=sidecar_recursive,
+                        rules=sidecar_rules,
+                    )
                 )
             if not additions:
                 return OperationResult(
