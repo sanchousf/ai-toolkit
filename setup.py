@@ -35,6 +35,11 @@ cad_project = load_subproject("cad")
 cad_deps = cad_project.get("dependencies", [])
 cad_opt_deps = cad_project.get("optional-dependencies", {})
 cad_scripts = cad_project.get("scripts", {})
+
+video_project = load_subproject("video")
+video_deps = video_project.get("dependencies", [])
+video_scripts = video_project.get("scripts", {})
+
 cad_license = cad_project.get("license", "MIT")
 cad_classifiers = cad_project.get("classifiers", [])
 cad_authors = cad_project.get("authors", [])
@@ -48,14 +53,18 @@ for a in cad_authors:
 cad_urls = cad_project.get("urls", {})
 
 # 2. Aggregate dependencies and extras
-install_requires = list(cad_deps)
+install_requires = list(dict.fromkeys([*cad_deps, *video_deps]))
 extras_require = {
     "cad": list(cad_deps),
+    "video": list(video_deps),
     **{k: list(v) for k, v in cad_opt_deps.items()},
 }
 
 # 3. Aggregate console scripts
-console_scripts = [f"{name} = {target}" for name, target in cad_scripts.items()]
+console_scripts = [
+    *[f"{name} = {target}" for name, target in cad_scripts.items()],
+    *[f"{name} = {target}" for name, target in video_scripts.items()],
+]
 
 # 4. Read long description & version
 readme_file = ROOT / "README.md"
@@ -84,9 +93,25 @@ setup(
     project_urls=cad_urls,
     license=cad_license,
     python_requires=">=3.9",
-    packages=find_packages(where=".", include=["cad*"], exclude=["cad.tests*", "cad.build*", "cad.dist*", "cad.*egg-info*", "output*", "ci*"]),
+    packages=find_packages(
+        where=".",
+        include=["cad*", "video*"],
+        exclude=[
+            "cad.tests*",
+            "cad.build*",
+            "cad.dist*",
+            "cad.*egg-info*",
+            "video.tests*",
+            "video.build*",
+            "video.dist*",
+            "video.*egg-info*",
+            "output*",
+            "ci*",
+        ],
+    ),
     package_data={
         "cad": ["**/*.md", "**/*.txt", "**/*.pyi", "py.typed"],
+        "video": ["**/*.md", "**/*.txt", "skills/**/*"],
     },
     install_requires=install_requires,
     extras_require=extras_require,

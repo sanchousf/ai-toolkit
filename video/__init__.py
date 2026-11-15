@@ -1,3 +1,5 @@
 """Lossless (zero-reencode) video container and track manipulation toolkit."""
 
-__version__ = "0.1.0"
+from video.version import VERSION, __version__
+
+__all__ = ["VERSION", "__version__"]

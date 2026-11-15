@@ -30,11 +30,12 @@ jobs:
       - name: Build sdist and wheel for all packages
         run: |
           python -m build cad --outdir dist/cad/
+          python -m build video --outdir dist/video/
           python -m build . --outdir dist/main/
 
       - name: Verify distribution archives
         run: |
-          twine check dist/cad/* dist/main/*
+          twine check dist/cad/* dist/video/* dist/main/*
 
       - name: Attach distributions to GitHub Release assets
         uses: softprops/action-gh-release@v2
@@ -42,6 +43,7 @@ jobs:
         with:
           files: |
             dist/cad/*
+            dist/video/*
             dist/main/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -50,6 +52,12 @@ jobs:
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist/cad/
+          skip-existing: true
+
+      - name: Publish Video package to PyPI (sanchousf-ai-toolkit-video)
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/video/
           skip-existing: true
 
       - name: Publish main toolkit package to PyPI (sanchousf-ai-toolkit)

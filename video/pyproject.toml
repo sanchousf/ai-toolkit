@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sanchousf-ai-toolkit-video"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Fast, lossless (zero-reencode) video container & track manipulation toolkit"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -13,9 +13,26 @@ authors = [
     { name = "sanchousf" },
     { email = "sanchousf@gmail.com" },
 ]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Operating System :: OS Independent",
+    "Intended Audience :: Developers",
+    "Topic :: Multimedia :: Video",
+]
 dependencies = [
     "static-ffmpeg>=2.5",
 ]
+
+[project.urls]
+Homepage = "https://github.com/sanchousf/ai-toolkit"
+Repository = "https://github.com/sanchousf/ai-toolkit"
+Issues = "https://github.com/sanchousf/ai-toolkit/issues"
+Documentation = "https://github.com/sanchousf/ai-toolkit#readme"
 
 [project.optional-dependencies]
 test = [
@@ -44,4 +61,7 @@ packages = [
 ]
 
 [tool.setuptools.package-data]
-"video" = ["skills/**/*.md", "skills/**/*"]
+"video" = ["*.md", "*.txt", "skills/**/*.md", "skills/**/*"]
+
+[tool.setuptools.dynamic]
+version = {attr = "video.version.__version__"}
