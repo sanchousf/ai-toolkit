@@ -7,11 +7,14 @@ from pathlib import Path
 import pytest
 
 from video.core.discovery import (
+    detect_subtitle_language,
     discover_videos,
     find_sidecar_tracks,
     find_tools,
     normalize_language,
     parse_sidecar_metadata,
+    parse_sidecar_rule,
+    parse_track_flag_edit,
 )
 
 
@@ -84,3 +87,33 @@ def test_find_tools_custom_dir(tmp_path: Path) -> None:
     assert tools.has_mkvtoolnix
     assert tools.has_ffmpeg
     assert tools.mkvpropedit is not None
+
+
+def test_sidecar_rules_and_subtitle_lang_detection(tmp_path: Path) -> None:
+    vid = tmp_path / "Ep01.mkv"
+    mka = tmp_path / "Ep01.mka"
+    ass = tmp_path / "Ep01.ass"
+    vid.write_bytes(b"v")
+    mka.write_bytes(b"a")
+    ass.write_text("Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,Привет мир! Как дела?", encoding="utf-8")
+
+    assert detect_subtitle_language(ass) == "rus"
+
+    rule_mka = parse_sidecar_rule(".mka:lang=eng,name=English (AAC),default=no")
+    rule_ass = parse_sidecar_rule("ass:name=Russian (ASS),default=yes")
+    tracks = find_sidecar_tracks(vid, rules=[rule_mka, rule_ass])
+    by_ext = {t.path.suffix: t for t in tracks}
+    assert by_ext[".mka"].language == "eng"
+    assert by_ext[".mka"].name == "English (AAC)"
+    assert by_ext[".mka"].default is False
+    # .ass had no lang in rule or filename, so it auto-detected 'rus' from Cyrillic text!
+    assert by_ext[".ass"].language == "rus"
+    assert by_ext[".ass"].name == "Russian (ASS)"
+    assert by_ext[".ass"].default is True
+
+    edit = parse_track_flag_edit("2:lang=en,name=English,default=no,forced=yes")
+    assert edit.track_id == 2
+    assert edit.language == "eng"
+    assert edit.name == "English"
+    assert edit.default is False
+    assert edit.forced is True

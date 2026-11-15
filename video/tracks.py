@@ -14,7 +14,7 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from video.core.discovery import find_tools
+from video.core.discovery import find_tools, parse_sidecar_rule, parse_track_flag_edit
 from video.core.models import MediaInfo, OperationResult, ToolPaths, TrackAddition
 from video.core.operations import (
     add_tracks,
@@ -111,6 +111,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Automatically match sidecar files (<video_stem>*.srt/.ass/.mka/...) next to each video.",
     )
     p_add.add_argument("--sidecar-dir", type=Path, help="Directory to search for --auto-sidecars.")
+    p_add.add_argument(
+        "--sidecar-rule",
+        action="append",
+        dest="sidecar_rules",
+        metavar="EXT:KEY=VAL,...",
+        help="Per-extension metadata for --auto-sidecars (e.g. '.ass:lang=rus,name=Russian (ASS),default=yes').",
+    )
 
     # extract
     p_ext = sub.add_parser("extract", help="Losslessly extract audio/subtitle tracks.")
@@ -146,13 +153,20 @@ def build_parser() -> argparse.ArgumentParser:
     # set-flags
     p_flags = sub.add_parser("set-flags", help="Edit track language, name, or default/forced flags in-place (MKV).")
     _add_common_discovery_args(p_flags)
-    p_flags.add_argument("--id", type=int, required=True, help="Track ID to modify.")
+    p_flags.add_argument("--id", type=int, default=None, help="Track ID to modify.")
     p_flags.add_argument("--lang", help="Set track language (e.g. eng, spa).")
     p_flags.add_argument("--name", help="Set track name (pass empty string '' to clear).")
     p_flags.add_argument("--default", dest="default", action="store_true", default=None, help="Set default flag.")
     p_flags.add_argument("--no-default", dest="default", action="store_false", help="Clear default flag.")
     p_flags.add_argument("--forced", dest="forced", action="store_true", default=None, help="Set forced flag.")
     p_flags.add_argument("--no-forced", dest="forced", action="store_false", help="Clear forced flag.")
+    p_flags.add_argument(
+        "--spec",
+        action="append",
+        dest="specs",
+        metavar="ID:KEY=VAL,...",
+        help="Multi-track edit spec (repeatable, e.g. '1:lang=jpn,name=Japanese,default=yes').",
+    )
     p_flags.add_argument("--dry-run", action="store_true", help="Print planned commands without modifying files.")
 
     return parser
@@ -245,11 +259,13 @@ def main(argv: Optional[list[str]] = None) -> int:
             ]
             if not track_objs and not args.auto_sidecars:
                 parser.error("Provide at least one --track or pass --auto-sidecars.")
+            parsed_rules = [parse_sidecar_rule(r) for r in (args.sidecar_rules or [])]
             results = add_tracks(
                 args.target,
                 tracks=track_objs,
                 auto_sidecars=args.auto_sidecars,
                 sidecar_dir=args.sidecar_dir,
+                sidecar_rules=parsed_rules or None,
                 output=args.output,
                 output_dir=args.output_dir,
                 in_place=args.in_place,
@@ -311,6 +327,9 @@ def main(argv: Optional[list[str]] = None) -> int:
             return 0
 
         if args.command == "set-flags":
+            parsed_specs = [parse_track_flag_edit(s) for s in (args.specs or [])]
+            if args.id is None and not parsed_specs:
+                parser.error("Provide --id or at least one --spec.")
             results = set_track_flags(
                 args.target,
                 track_id=args.id,
@@ -318,6 +337,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 name=args.name,
                 default=args.default,
                 forced=args.forced,
+                edits=parsed_specs or None,
                 recursive=args.recursive,
                 extensions=extensions,
                 dry_run=args.dry_run,

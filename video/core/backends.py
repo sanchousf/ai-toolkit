@@ -12,6 +12,7 @@ from video.core.models import (
     MediaInfo,
     ToolPaths,
     TrackAddition,
+    TrackFlagEdit,
     TrackInfo,
     normalize_track_type,
 )
@@ -270,21 +271,44 @@ class MkvToolNixBackend:
         forced: Optional[bool] = None,
     ) -> list[str]:
         """Build an `mkvpropedit` command for instant in-place header/flag updates."""
+        return self.build_multi_set_flags_command(
+            source,
+            [
+                TrackFlagEdit(
+                    track_id=track_id,
+                    language=language,
+                    name=name,
+                    default=default,
+                    forced=forced,
+                )
+            ],
+        )
+
+    def build_multi_set_flags_command(
+        self,
+        source: Path,
+        edits: list[TrackFlagEdit],
+    ) -> list[str]:
+        """Build a single `mkvpropedit` command updating multiple tracks in-place."""
         if not self.tools.mkvpropedit:
             raise RuntimeError("mkvpropedit binary not found.")
-        cmd = [str(self.tools.mkvpropedit), str(source), "--edit", f"track:{track_id + 1}"]
-        if language is not None:
-            lang = normalize_language(language) or language
-            cmd.extend(["--set", f"language={lang}"])
-        if name is not None:
-            if name == "":
-                cmd.extend(["--delete", "name"])
-            else:
-                cmd.extend(["--set", f"name={name}"])
-        if default is not None:
-            cmd.extend(["--set", f"flag-default={'1' if default else '0'}"])
-        if forced is not None:
-            cmd.extend(["--set", f"flag-forced={'1' if forced else '0'}"])
+        if not edits:
+            raise ValueError("At least one track edit is required.")
+        cmd = [str(self.tools.mkvpropedit), str(source)]
+        for edit in edits:
+            cmd.extend(["--edit", f"track:{edit.track_id + 1}"])
+            if edit.language is not None:
+                lang = normalize_language(edit.language) or edit.language
+                cmd.extend(["--set", f"language={lang}"])
+            if edit.name is not None:
+                if edit.name == "":
+                    cmd.extend(["--delete", "name"])
+                else:
+                    cmd.extend(["--set", f"name={edit.name}"])
+            if edit.default is not None:
+                cmd.extend(["--set", f"flag-default={'1' if edit.default else '0'}"])
+            if edit.forced is not None:
+                cmd.extend(["--set", f"flag-forced={'1' if edit.forced else '0'}"])
         return cmd
 
 

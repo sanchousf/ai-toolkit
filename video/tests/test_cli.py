@@ -58,9 +58,11 @@ def test_cli_add_extract_remove_set_flags_dry_run(tmp_path: Path, capsys) -> Non
         patch("video.core.backends.MkvToolNixBackend.inspect", return_value=info),
     ):
         assert main(["add", str(vid), "--track", str(sub), "--lang", "eng", "--dry-run"]) == 0
+        assert main(["add", str(vid), "--auto-sidecars", "--sidecar-rule", ".srt:lang=eng,name=Subs,default=yes", "--dry-run"]) == 0
         assert main(["extract", str(vid), "--type", "subtitles", "--dry-run"]) == 0
         assert main(["remove", str(vid), "--no-subtitles", "--dry-run"]) == 0
         assert main(["set-flags", str(vid), "--id", "1", "--lang", "eng", "--default", "--dry-run"]) == 0
+        assert main(["set-flags", str(vid), "--spec", "1:lang=eng,default=yes", "--spec", "2:lang=rus,name=Russian", "--dry-run"]) == 0
 
     out = capsys.readouterr().out
     assert "[DRY-RUN]" in out

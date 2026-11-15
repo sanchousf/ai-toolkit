@@ -7,7 +7,7 @@ import shutil
 from pathlib import Path
 from typing import Iterable, Optional
 
-from video.core.models import ToolPaths, TrackAddition
+from video.core.models import SidecarRule, ToolPaths, TrackAddition, TrackFlagEdit
 
 DEFAULT_VIDEO_EXTENSIONS: tuple[str, ...] = (
     ".mkv",
@@ -195,31 +195,150 @@ def parse_sidecar_metadata(
     return language, forced, track_name
 
 
+TEXT_SUBTITLE_EXTENSIONS: frozenset[str] = frozenset({".srt", ".ass", ".ssa", ".vtt"})
+
+
+def _parse_bool(val: str) -> bool:
+    low = val.strip().lower()
+    if low in {"1", "true", "yes", "y", "on"}:
+        return True
+    if low in {"0", "false", "no", "n", "off"}:
+        return False
+    raise ValueError(f"Invalid boolean value: {val!r}")
+
+
+def _parse_kv_fields(raw_fields: str) -> dict[str, str]:
+    """Parse comma-separated `key=value` pairs."""
+    result: dict[str, str] = {}
+    for part in raw_fields.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "=" not in part:
+            raise ValueError(f"Expected key=value in {part!r}")
+        key, val = part.split("=", 1)
+        result[key.strip().lower()] = val.strip()
+    return result
+
+
+def parse_sidecar_rule(raw: str) -> SidecarRule:
+    """Parse `<ext>:lang=...,name=...,default=yes|no,forced=yes|no,delay=0`."""
+    if ":" not in raw:
+        raise ValueError(f"Sidecar rule must be '<ext>:<key=val,...>', got: {raw!r}")
+    ext_part, kv_part = raw.split(":", 1)
+    ext = ext_part.strip().lower()
+    if not ext.startswith("."):
+        ext = f".{ext}"
+    fields = _parse_kv_fields(kv_part)
+    return SidecarRule(
+        extension=ext,
+        language=normalize_language(fields.get("lang")),
+        name=fields.get("name"),
+        default=_parse_bool(fields["default"]) if "default" in fields else None,
+        forced=_parse_bool(fields["forced"]) if "forced" in fields else None,
+        delay_ms=int(fields["delay"]) if "delay" in fields else 0,
+    )
+
+
+def parse_track_flag_edit(raw: str) -> TrackFlagEdit:
+    """Parse `<track_id>:lang=...,name=...,default=yes|no,forced=yes|no`."""
+    if ":" not in raw:
+        raise ValueError(f"Track spec must be '<id>:<key=val,...>', got: {raw!r}")
+    id_part, kv_part = raw.split(":", 1)
+    track_id = int(id_part.strip())
+    fields = _parse_kv_fields(kv_part)
+    return TrackFlagEdit(
+        track_id=track_id,
+        language=normalize_language(fields.get("lang")) if "lang" in fields else None,
+        name=fields.get("name"),
+        default=_parse_bool(fields["default"]) if "default" in fields else None,
+        forced=_parse_bool(fields["forced"]) if "forced" in fields else None,
+    )
+
+
+def detect_subtitle_language(path: Path, max_bytes: int = 16384) -> Optional[str]:
+    """Heuristically detect non-Latin subtitle language from UTF-8 text content."""
+    if path.suffix.lower() not in TEXT_SUBTITLE_EXTENSIONS or not path.is_file():
+        return None
+    try:
+        sample = path.read_bytes()[:max_bytes].decode("utf-8", errors="ignore")
+    except OSError:
+        return None
+
+    counts = {"rus": 0, "jpn": 0, "kor": 0, "chi": 0, "ara": 0, "heb": 0, "gre": 0}
+    for ch in sample:
+        code = ord(ch)
+        if 0x0400 <= code <= 0x04FF:
+            counts["rus"] += 1
+        elif (0x3040 <= code <= 0x309F) or (0x30A0 <= code <= 0x30FF):
+            counts["jpn"] += 1
+        elif 0xAC00 <= code <= 0xD7AF:
+            counts["kor"] += 1
+        elif 0x4E00 <= code <= 0x9FFF:
+            counts["chi"] += 1
+        elif 0x0600 <= code <= 0x06FF:
+            counts["ara"] += 1
+        elif 0x0590 <= code <= 0x05FF:
+            counts["heb"] += 1
+        elif 0x0370 <= code <= 0x03FF:
+            counts["gre"] += 1
+
+    best_lang, best_count = max(counts.items(), key=lambda item: item[1])
+    # Japanese uses Kanji (0x4E00..0x9FFF) alongside Kana; prefer jpn if Kana is present
+    if counts["jpn"] >= 5:
+        return "jpn"
+    return best_lang if best_count >= 10 else None
+
+
 def find_sidecar_tracks(
     video_path: Path,
     search_dir: Optional[Path] = None,
+    rules: Optional[Iterable[SidecarRule]] = None,
 ) -> list[TrackAddition]:
     """Find sidecar audio/subtitle files matching `<video_stem>.*` in `search_dir`."""
     directory = Path(search_dir) if search_dir else video_path.parent
     if not directory.is_dir():
         return []
 
+    rule_map: dict[str, SidecarRule] = {}
+    for rule in rules or ():
+        ext = rule.extension.lower() if rule.extension.startswith(".") else f".{rule.extension.lower()}"
+        rule_map[ext] = rule
+
     stem = video_path.stem
     matches: list[TrackAddition] = []
     for candidate in sorted(directory.iterdir()):
         if not candidate.is_file() or candidate == video_path:
             continue
-        if candidate.suffix.lower() not in SIDECAR_EXTENSIONS:
+        ext = candidate.suffix.lower()
+        if ext not in SIDECAR_EXTENSIONS:
             continue
         c_stem = candidate.stem
         if c_stem == stem or c_stem.startswith(f"{stem}."):
             lang, forced, name = parse_sidecar_metadata(video_path, candidate)
+            rule = rule_map.get(ext)
+            if rule:
+                lang = rule.language or lang
+                name = rule.name if rule.name is not None else name
+                forced_val = rule.forced if rule.forced is not None else (True if forced else None)
+                default_val = rule.default
+                delay_ms = rule.delay_ms
+            else:
+                forced_val = True if forced else None
+                default_val = None
+                delay_ms = 0
+
+            if lang is None:
+                lang = detect_subtitle_language(candidate)
+
             matches.append(
                 TrackAddition(
                     path=candidate,
                     language=lang,
                     name=name,
-                    forced=True if forced else None,
+                    default=default_val,
+                    forced=forced_val,
+                    delay_ms=delay_ms,
                 )
             )
     return matches

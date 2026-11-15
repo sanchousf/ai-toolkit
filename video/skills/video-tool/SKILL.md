@@ -52,8 +52,11 @@ video tracks info ./library --recursive --json
 video tracks add movie.mkv --track movie.en.srt --lang eng --default
 
 # Batch folder using sidecar naming (<stem>.<lang>[.forced][.<name>].<ext>)
-video tracks add ./library --auto-sidecars --dry-run
-video tracks add ./library --auto-sidecars --in-place --jobs 4
+# + per-extension rules when sidecar filenames don't contain language tags
+video tracks add ./library --auto-sidecars \
+  --sidecar-rule ".mka:lang=eng,name=English (AAC),default=no" \
+  --sidecar-rule ".ass:lang=rus,name=Russian (ASS),default=yes" \
+  --output-dir ./merged --jobs 4
 ```
 
 ### 3. Extract Tracks
@@ -74,6 +77,12 @@ video tracks remove ./library --keep-lang eng --in-place
 ### 5. Edit Track Flags In-Place (Instant MKV Header Update)
 ```bash
 video tracks set-flags movie.mkv --id 1 --lang eng --name "English 5.1" --default
+
+# Update multiple tracks in one pass
+video tracks set-flags ./library \
+  --spec "1:lang=jpn,name=Japanese (FLAC),default=yes" \
+  --spec "2:lang=eng,name=English (AAC),default=no" \
+  --spec "3:lang=rus,name=Russian (ASS),default=yes"
 ```
 
 ---

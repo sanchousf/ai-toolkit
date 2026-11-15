@@ -24,8 +24,10 @@ from video.core.discovery import (
 from video.core.models import (
     MediaInfo,
     OperationResult,
+    SidecarRule,
     ToolPaths,
     TrackAddition,
+    TrackFlagEdit,
     TrackInfo,
     normalize_track_type,
 )
@@ -177,6 +179,7 @@ def add_tracks(
     tracks: Optional[list[TrackAddition]] = None,
     auto_sidecars: bool = False,
     sidecar_dir: Optional[Path] = None,
+    sidecar_rules: Optional[list[SidecarRule]] = None,
     output: Optional[Path] = None,
     output_dir: Optional[Path] = None,
     in_place: bool = False,
@@ -196,7 +199,9 @@ def add_tracks(
     def _process(video: Path) -> OperationResult:
         additions = list(tracks or [])
         if auto_sidecars:
-            additions.extend(find_sidecar_tracks(video, search_dir=sidecar_dir))
+            additions.extend(
+                find_sidecar_tracks(video, search_dir=sidecar_dir, rules=sidecar_rules)
+            )
         if not additions:
             return OperationResult(
                 source=video,
@@ -388,11 +393,12 @@ def remove_tracks(
 
 def set_track_flags(
     target: Path,
-    track_id: int,
+    track_id: Optional[int] = None,
     language: Optional[str] = None,
     name: Optional[str] = None,
     default: Optional[bool] = None,
     forced: Optional[bool] = None,
+    edits: Optional[list[TrackFlagEdit]] = None,
     recursive: bool = False,
     extensions: Optional[Iterable[str]] = None,
     dry_run: bool = False,
@@ -402,8 +408,22 @@ def set_track_flags(
     resolved_tools = tools or find_tools()
     if not resolved_tools.mkvpropedit:
         raise RuntimeError("`mkvpropedit` (MKVToolNix) is required for in-place track flag edits.")
-    if language is None and name is None and default is None and forced is None:
-        raise ValueError("Specify at least one of language, name, default, or forced.")
+
+    effective_edits: list[TrackFlagEdit] = list(edits or [])
+    if track_id is not None:
+        if language is None and name is None and default is None and forced is None:
+            raise ValueError("Specify at least one of language, name, default, or forced.")
+        effective_edits.append(
+            TrackFlagEdit(
+                track_id=track_id,
+                language=language,
+                name=name,
+                default=default,
+                forced=forced,
+            )
+        )
+    if not effective_edits:
+        raise ValueError("Specify --id with flags or at least one --spec.")
 
     be = MkvToolNixBackend(resolved_tools)
     files = discover_videos(target, recursive=recursive, extensions=extensions)
@@ -411,16 +431,10 @@ def set_track_flags(
     for video in files:
         if video.suffix.lower() not in MKV_EXTENSIONS:
             raise ValueError(f"In-place mkvpropedit only supports Matroska files, got: {video.name}")
-        cmd = be.build_set_flags_command(
-            source=video,
-            track_id=track_id,
-            language=language,
-            name=name,
-            default=default,
-            forced=forced,
-        )
+        cmd = be.build_multi_set_flags_command(source=video, edits=effective_edits)
         if not dry_run:
             run_subprocess(cmd)
+        ids_str = ",".join(str(e.track_id) for e in effective_edits)
         results.append(
             OperationResult(
                 source=video,
@@ -429,7 +443,7 @@ def set_track_flags(
                 command=cmd,
                 success=True,
                 dry_run=dry_run,
-                message=f"Updated track {track_id} flags in-place.",
+                message=f"Updated track(s) {ids_str} flags in-place.",
             )
         )
     return results

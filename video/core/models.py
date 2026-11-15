@@ -72,6 +72,29 @@ class TrackAddition:
     delay_ms: int = 0
 
 
+@dataclass(frozen=True)
+class SidecarRule:
+    """Default metadata overrides applied to auto-discovered sidecars by extension."""
+
+    extension: str  # e.g. ".ass", ".mka"
+    language: Optional[str] = None
+    name: Optional[str] = None
+    default: Optional[bool] = None
+    forced: Optional[bool] = None
+    delay_ms: int = 0
+
+
+@dataclass(frozen=True)
+class TrackFlagEdit:
+    """Metadata/flag update specification for a single track ID."""
+
+    track_id: int
+    language: Optional[str] = None
+    name: Optional[str] = None
+    default: Optional[bool] = None
+    forced: Optional[bool] = None
+
+
 @dataclass
 class OperationResult:
     """Outcome of a single file operation (or dry-run preview)."""
