@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sanchousf-ai-toolkit-video"
+version = "0.1.0"
+description = "Fast, lossless (zero-reencode) video container & track manipulation toolkit"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+authors = [
+    { name = "sanchousf" },
+    { email = "sanchousf@gmail.com" },
+]
+dependencies = []
+
+[project.optional-dependencies]
+test = [
+    "pytest>=8.0.0",
+    "pytest-cov>=7.0.0",
+]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-cov>=7.0.0",
+    "setuptools>=61.0",
+    "wheel",
+]
+
+[project.scripts]
+video-tracks = "video.tracks:main"
+
+[tool.setuptools.package-dir]
+"video" = "."
+
+[tool.setuptools]
+packages = [
+    "video",
+    "video.core",
+]
