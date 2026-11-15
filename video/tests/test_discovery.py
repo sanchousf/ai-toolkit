@@ -11,6 +11,7 @@ from video.core.discovery import (
     discover_videos,
     find_sidecar_tracks,
     find_tools,
+    get_mkvtoolnix_install_command,
     normalize_language,
     parse_sidecar_metadata,
     parse_sidecar_rule,
@@ -117,3 +118,27 @@ def test_sidecar_rules_and_subtitle_lang_detection(tmp_path: Path) -> None:
     assert edit.name == "English"
     assert edit.default is False
     assert edit.forced is True
+
+
+def test_get_mkvtoolnix_install_command_sudo_handling(monkeypatch) -> None:
+    from types import SimpleNamespace
+    import video.core.discovery as disc
+
+    fake_os = SimpleNamespace(name="posix", geteuid=lambda: 0)
+    monkeypatch.setattr(disc, "os", fake_os)
+    monkeypatch.setattr(
+        disc.shutil,
+        "which",
+        lambda name: f"/usr/bin/{name}" if name in {"apt-get", "sudo"} else None,
+    )
+    assert get_mkvtoolnix_install_command() == ["apt-get", "install", "-y", "mkvtoolnix"]
+
+    fake_os.geteuid = lambda: 1000
+    assert get_mkvtoolnix_install_command() == ["sudo", "apt-get", "install", "-y", "mkvtoolnix"]
+
+    monkeypatch.setattr(
+        disc.shutil,
+        "which",
+        lambda name: "/usr/bin/apt-get" if name == "apt-get" else None,
+    )
+    assert get_mkvtoolnix_install_command() == ["apt-get", "install", "-y", "mkvtoolnix"]

@@ -75,3 +75,4 @@ def test_unified_video_cli_install_skills_and_tracks(tmp_path: Path, capsys) -> 
         assert video_main(["tracks", "info", str(vid)]) == 0
     assert "HEVC" in capsys.readouterr().out
     assert install_main(["print"]) == 0
+    assert video_main(["setup", "--check"]) == 0

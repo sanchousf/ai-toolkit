@@ -13,7 +13,9 @@ authors = [
     { name = "sanchousf" },
     { email = "sanchousf@gmail.com" },
 ]
-dependencies = []
+dependencies = [
+    "static-ffmpeg>=2.5",
+]
 
 [project.optional-dependencies]
 test = [

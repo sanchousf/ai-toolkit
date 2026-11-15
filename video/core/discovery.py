@@ -113,13 +113,52 @@ def find_tools(
     else:
         ff_dirs.extend([Path("/usr/bin"), Path("/usr/local/bin"), Path("/opt/homebrew/bin")])
 
+    ff_bin = _find_binary("ffmpeg", ff_dirs)
+    fp_bin = _find_binary("ffprobe", ff_dirs)
+    if ff_bin is None or fp_bin is None:
+        try:
+            from static_ffmpeg import run as _static_ffmpeg_run  # type: ignore[import-not-found]
+
+            s_ff, s_fp = _static_ffmpeg_run.get_or_fetch_platform_executables_else_raise()
+            if ff_bin is None and s_ff:
+                ff_bin = Path(s_ff)
+            if fp_bin is None and s_fp:
+                fp_bin = Path(s_fp)
+        except Exception:
+            pass
+
     return ToolPaths(
         mkvmerge=_find_binary("mkvmerge", mkv_dirs),
         mkvextract=_find_binary("mkvextract", mkv_dirs),
         mkvpropedit=_find_binary("mkvpropedit", mkv_dirs),
-        ffmpeg=_find_binary("ffmpeg", ff_dirs),
-        ffprobe=_find_binary("ffprobe", ff_dirs),
+        ffmpeg=ff_bin,
+        ffprobe=fp_bin,
     )
+
+
+def get_mkvtoolnix_install_command() -> Optional[list[str]]:
+    """Return the native OS package manager command to install MKVToolNix, if available."""
+    if os.name == "nt":
+        if shutil.which("winget"):
+            return ["winget", "install", "--id", "MoritzBunkus.MKVToolNix", "-e"]
+        if shutil.which("scoop"):
+            return ["scoop", "install", "mkvtoolnix"]
+        if shutil.which("choco"):
+            return ["choco", "install", "mkvtoolnix", "-y"]
+        return None
+    if shutil.which("brew"):
+        return ["brew", "install", "mkvtoolnix"]
+
+    is_root = getattr(os, "geteuid", lambda: 1)() == 0
+    prefix = [] if (is_root or not shutil.which("sudo")) else ["sudo"]
+
+    if shutil.which("apt-get"):
+        return [*prefix, "apt-get", "install", "-y", "mkvtoolnix"]
+    if shutil.which("dnf"):
+        return [*prefix, "dnf", "install", "-y", "mkvtoolnix"]
+    if shutil.which("pacman"):
+        return [*prefix, "pacman", "-S", "--noconfirm", "mkvtoolnix-cli"]
+    return None
 
 
 def normalize_language(lang: Optional[str]) -> Optional[str]:

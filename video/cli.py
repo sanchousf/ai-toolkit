@@ -33,6 +33,7 @@ def _build_parser() -> argparse.ArgumentParser:
         epilog="""\
 subcommands:
   tracks            Inspect, add, extract, remove, or edit audio/subtitle tracks
+  setup             Check or install native backends (MKVToolNix, FFmpeg)
   install-skills    Install bundled video-* agent skills
 
 examples:
@@ -115,6 +116,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         subcmd = args_list[0]
         if subcmd == "tracks":
             return tracks_main(args_list[1:])
+        if subcmd == "setup":
+            return _run_setup(args_list[1:])
         if subcmd in ("install-skills", "install-skill"):
             from video.skills.install import main as install_main
 
@@ -149,6 +152,54 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 0
 
     parser.print_help()
+    return 0
+
+
+def _run_setup(argv: list[str]) -> int:
+    """Check and optionally install native video backends (MKVToolNix / FFmpeg)."""
+    import subprocess
+    from video.core.discovery import find_tools, get_mkvtoolnix_install_command
+
+    p = argparse.ArgumentParser(
+        prog="video setup",
+        description="Check or install native video backends (MKVToolNix and FFmpeg).",
+    )
+    p.add_argument("--check", action="store_true", help="Only report detected backend paths.")
+    p.add_argument(
+        "--install-mkvtoolnix",
+        action="store_true",
+        help="Install MKVToolNix via the system package manager (winget/brew/apt/etc.) if missing.",
+    )
+    args = p.parse_args(argv)
+
+    tools = find_tools()
+    print(f"MKVToolNix : {'OK' if tools.has_mkvtoolnix else 'MISSING'}")
+    if tools.mkvmerge:
+        print(f"  mkvmerge   : {tools.mkvmerge}")
+    if tools.mkvextract:
+        print(f"  mkvextract : {tools.mkvextract}")
+    if tools.mkvpropedit:
+        print(f"  mkvpropedit: {tools.mkvpropedit}")
+    print(f"FFmpeg     : {'OK' if tools.has_ffmpeg else 'MISSING'}")
+    if tools.ffmpeg:
+        print(f"  ffmpeg     : {tools.ffmpeg}")
+    if tools.ffprobe:
+        print(f"  ffprobe    : {tools.ffprobe}")
+
+    if args.check or tools.has_mkvtoolnix:
+        return 0
+
+    install_cmd = get_mkvtoolnix_install_command()
+    if args.install_mkvtoolnix:
+        if not install_cmd:
+            print("No supported package manager (winget/scoop/choco/brew/apt/dnf/pacman) found.")
+            return 1
+        print(f"Running: {' '.join(install_cmd)}")
+        return subprocess.run(install_cmd, check=False).returncode
+
+    if install_cmd:
+        print(f"\nTo install MKVToolNix, run: {' '.join(install_cmd)}")
+        print("Or run: video setup --install-mkvtoolnix")
     return 0
 
 
