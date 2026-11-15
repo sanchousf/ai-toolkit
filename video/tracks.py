@@ -61,6 +61,7 @@ def _add_common_discovery_args(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--mkvtoolnix-dir", type=Path, help="Custom path to MKVToolNix binaries.")
     parser.add_argument("--ffmpeg-dir", type=Path, help="Custom path to FFmpeg binaries.")
+    parser.add_argument("--no-progress", action="store_true", help="Disable the terminal progress bar.")
 
 
 def _add_output_args(parser: argparse.ArgumentParser) -> None:
@@ -285,6 +286,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 backend=args.backend,
                 dry_run=args.dry_run,
                 jobs=args.jobs,
+                progress=not args.no_progress,
                 tools=tools,
             )
             _print_results(results)
@@ -302,6 +304,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 backend=args.backend,
                 dry_run=args.dry_run,
                 jobs=args.jobs,
+                progress=not args.no_progress,
                 tools=tools,
             )
             _print_results(results)
@@ -332,6 +335,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 backend=args.backend,
                 dry_run=args.dry_run,
                 jobs=args.jobs,
+                progress=not args.no_progress,
                 tools=tools,
             )
             _print_results(results)
@@ -352,6 +356,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 recursive=args.recursive,
                 extensions=extensions,
                 dry_run=args.dry_run,
+                progress=not args.no_progress,
                 tools=tools,
             )
             _print_results(results)

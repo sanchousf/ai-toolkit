@@ -31,6 +31,7 @@ from video.core.models import (
     TrackInfo,
     normalize_track_type,
 )
+from video.core.progress import BatchProgress
 
 T = TypeVar("T")
 
@@ -123,6 +124,8 @@ def _execute_mux(
     backend_name: str,
     dry_run: bool,
     message: str,
+    on_progress: Optional[Callable[[int], None]] = None,
+    duration_seconds: Optional[float] = None,
 ) -> OperationResult:
     """Execute a mux/remux command, handling dry-run and atomic in-place replacement."""
     if dry_run:
@@ -139,7 +142,10 @@ def _execute_mux(
     write_target = temp_output if temp_output is not None else final_output
     write_target.parent.mkdir(parents=True, exist_ok=True)
     try:
-        run_subprocess(cmd)
+        if on_progress is not None:
+            run_subprocess(cmd, on_progress=on_progress, duration_seconds=duration_seconds)
+        else:
+            run_subprocess(cmd)
         if temp_output is not None:
             os.replace(temp_output, final_output)
         return OperationResult(
@@ -188,6 +194,7 @@ def add_tracks(
     backend: str = "auto",
     dry_run: bool = False,
     jobs: int = 1,
+    progress: bool = False,
     tools: Optional[ToolPaths] = None,
 ) -> list[OperationResult]:
     """Losslessly add audio/subtitle tracks (explicit or auto-discovered sidecars)."""
@@ -196,44 +203,58 @@ def add_tracks(
     if output is not None and len(files) > 1:
         raise ValueError("--output can only be used with a single input file; use --output-dir for folders.")
 
+    bar = BatchProgress(len(files), enabled=progress and not dry_run)
+
     def _process(video: Path) -> OperationResult:
-        additions = list(tracks or [])
-        if auto_sidecars:
-            additions.extend(
-                find_sidecar_tracks(video, search_dir=sidecar_dir, rules=sidecar_rules)
-            )
-        if not additions:
-            return OperationResult(
+        bar.start_file(video)
+        try:
+            additions = list(tracks or [])
+            if auto_sidecars:
+                additions.extend(
+                    find_sidecar_tracks(video, search_dir=sidecar_dir, rules=sidecar_rules)
+                )
+            if not additions:
+                return OperationResult(
+                    source=video,
+                    output=None,
+                    backend="none",
+                    command=[],
+                    success=True,
+                    dry_run=dry_run,
+                    message="No matching tracks to add; skipped.",
+                )
+
+            be = _select_backend(resolved_tools, backend, video, for_inspect=False)
+            final_out, temp_out = _resolve_output_path(video, output, output_dir, in_place, be.name)
+            write_target = temp_out if temp_out is not None else final_out
+
+            duration_s: Optional[float] = None
+            if isinstance(be, MkvToolNixBackend):
+                cmd = be.build_add_command(video, write_target, additions)
+            else:
+                info = be.inspect(video)
+                duration_s = info.duration_seconds
+                cmd = be.build_add_command(video, write_target, additions, existing_info=info)
+
+            cb = (lambda pct: bar.update_file(video, pct)) if bar.enabled else None
+            return _execute_mux(
                 source=video,
-                output=None,
-                backend="none",
-                command=[],
-                success=True,
+                final_output=final_out,
+                temp_output=temp_out,
+                cmd=cmd,
+                backend_name=be.name,
                 dry_run=dry_run,
-                message="No matching tracks to add; skipped.",
+                message=f"Added {len(additions)} track(s).",
+                on_progress=cb,
+                duration_seconds=duration_s,
             )
+        finally:
+            bar.finish_file(video)
 
-        be = _select_backend(resolved_tools, backend, video, for_inspect=False)
-        final_out, temp_out = _resolve_output_path(video, output, output_dir, in_place, be.name)
-        write_target = temp_out if temp_out is not None else final_out
-
-        if isinstance(be, MkvToolNixBackend):
-            cmd = be.build_add_command(video, write_target, additions)
-        else:
-            info = be.inspect(video)
-            cmd = be.build_add_command(video, write_target, additions, existing_info=info)
-
-        return _execute_mux(
-            source=video,
-            final_output=final_out,
-            temp_output=temp_out,
-            cmd=cmd,
-            backend_name=be.name,
-            dry_run=dry_run,
-            message=f"Added {len(additions)} track(s).",
-        )
-
-    return _run_batch(files, _process, jobs=jobs)
+    try:
+        return _run_batch(files, _process, jobs=jobs)
+    finally:
+        bar.finish()
 
 
 def _select_tracks_for_extract(
@@ -274,53 +295,69 @@ def extract_tracks(
     backend: str = "auto",
     dry_run: bool = False,
     jobs: int = 1,
+    progress: bool = False,
     tools: Optional[ToolPaths] = None,
 ) -> list[OperationResult]:
     """Losslessly extract audio, subtitle, or selected tracks from video file(s)."""
     resolved_tools = tools or find_tools()
     files = discover_videos(target, recursive=recursive, extensions=extensions)
+    bar = BatchProgress(len(files), enabled=progress and not dry_run)
 
     def _process(video: Path) -> OperationResult:
-        inspect_be = _select_backend(resolved_tools, backend, video, for_inspect=True)
-        info = inspect_be.inspect(video)
-        selected = _select_tracks_for_extract(info, track_ids, track_types, languages)
-        if not selected:
+        bar.start_file(video)
+        try:
+            inspect_be = _select_backend(resolved_tools, backend, video, for_inspect=True)
+            info = inspect_be.inspect(video)
+            selected = _select_tracks_for_extract(info, track_ids, track_types, languages)
+            if not selected:
+                return OperationResult(
+                    source=video,
+                    output=None,
+                    backend=inspect_be.name,
+                    command=[],
+                    success=True,
+                    dry_run=dry_run,
+                    message="No matching tracks to extract; skipped.",
+                )
+
+            out_root = Path(output_dir) if output_dir else video.parent
+            track_outputs: list[tuple[TrackInfo, Path]] = []
+            for track in selected:
+                lang_part = f".{track.language}" if track.language else ""
+                ext = extension_for_track(track)
+                out_file = out_root / f"{video.stem}.track{track.id}{lang_part}{ext}"
+                track_outputs.append((track, out_file))
+
+            be = _select_backend(resolved_tools, backend, video, for_inspect=False)
+            cmd = be.build_extract_command(video, track_outputs)
+            if not dry_run:
+                out_root.mkdir(parents=True, exist_ok=True)
+                if bar.enabled:
+                    run_subprocess(
+                        cmd,
+                        on_progress=lambda pct: bar.update_file(video, pct),
+                        duration_seconds=info.duration_seconds,
+                    )
+                else:
+                    run_subprocess(cmd)
+
             return OperationResult(
                 source=video,
-                output=None,
-                backend=inspect_be.name,
-                command=[],
+                output=out_root,
+                backend=be.name,
+                command=cmd,
                 success=True,
                 dry_run=dry_run,
-                message="No matching tracks to extract; skipped.",
+                message=f"Extracted {len(track_outputs)} track(s).",
+                extracted_files=[p for _, p in track_outputs],
             )
+        finally:
+            bar.finish_file(video)
 
-        out_root = Path(output_dir) if output_dir else video.parent
-        track_outputs: list[tuple[TrackInfo, Path]] = []
-        for track in selected:
-            lang_part = f".{track.language}" if track.language else ""
-            ext = extension_for_track(track)
-            out_file = out_root / f"{video.stem}.track{track.id}{lang_part}{ext}"
-            track_outputs.append((track, out_file))
-
-        be = _select_backend(resolved_tools, backend, video, for_inspect=False)
-        cmd = be.build_extract_command(video, track_outputs)
-        if not dry_run:
-            out_root.mkdir(parents=True, exist_ok=True)
-            run_subprocess(cmd)
-
-        return OperationResult(
-            source=video,
-            output=out_root,
-            backend=be.name,
-            command=cmd,
-            success=True,
-            dry_run=dry_run,
-            message=f"Extracted {len(track_outputs)} track(s).",
-            extracted_files=[p for _, p in track_outputs],
-        )
-
-    return _run_batch(files, _process, jobs=jobs)
+    try:
+        return _run_batch(files, _process, jobs=jobs)
+    finally:
+        bar.finish()
 
 
 def remove_tracks(
@@ -337,6 +374,7 @@ def remove_tracks(
     backend: str = "auto",
     dry_run: bool = False,
     jobs: int = 1,
+    progress: bool = False,
     tools: Optional[ToolPaths] = None,
 ) -> list[OperationResult]:
     """Losslessly remove tracks by ID, type, or language without re-encoding."""
@@ -345,50 +383,62 @@ def remove_tracks(
     if output is not None and len(files) > 1:
         raise ValueError("--output can only be used with a single input file; use --output-dir for folders.")
 
+    bar = BatchProgress(len(files), enabled=progress and not dry_run)
+
     def _process(video: Path) -> OperationResult:
-        inspect_be = _select_backend(resolved_tools, backend, video, for_inspect=True)
-        info = inspect_be.inspect(video)
-        kept = compute_kept_tracks(
-            info,
-            remove_ids=remove_ids,
-            remove_types=remove_types,
-            remove_langs=remove_langs,
-            keep_langs=keep_langs,
-        )
-        if len(kept) == len(info.tracks):
-            return OperationResult(
-                source=video,
-                output=None,
-                backend=inspect_be.name,
-                command=[],
-                success=True,
-                dry_run=dry_run,
-                message="No matching tracks to remove; skipped.",
+        bar.start_file(video)
+        try:
+            inspect_be = _select_backend(resolved_tools, backend, video, for_inspect=True)
+            info = inspect_be.inspect(video)
+            kept = compute_kept_tracks(
+                info,
+                remove_ids=remove_ids,
+                remove_types=remove_types,
+                remove_langs=remove_langs,
+                keep_langs=keep_langs,
             )
-        if not kept:
-            raise RuntimeError(f"Refusing to remove all tracks from {video.name}.")
+            if len(kept) == len(info.tracks):
+                return OperationResult(
+                    source=video,
+                    output=None,
+                    backend=inspect_be.name,
+                    command=[],
+                    success=True,
+                    dry_run=dry_run,
+                    message="No matching tracks to remove; skipped.",
+                )
+            if not kept:
+                raise RuntimeError(f"Refusing to remove all tracks from {video.name}.")
 
-        be = _select_backend(resolved_tools, backend, video, for_inspect=False)
-        final_out, temp_out = _resolve_output_path(video, output, output_dir, in_place, be.name)
-        write_target = temp_out if temp_out is not None else final_out
+            be = _select_backend(resolved_tools, backend, video, for_inspect=False)
+            final_out, temp_out = _resolve_output_path(video, output, output_dir, in_place, be.name)
+            write_target = temp_out if temp_out is not None else final_out
 
-        if isinstance(be, MkvToolNixBackend):
-            cmd = be.build_remove_command(video, write_target, info, kept)
-        else:
-            cmd = be.build_remove_command(video, write_target, kept)
+            if isinstance(be, MkvToolNixBackend):
+                cmd = be.build_remove_command(video, write_target, info, kept)
+            else:
+                cmd = be.build_remove_command(video, write_target, kept)
 
-        removed_count = len(info.tracks) - len(kept)
-        return _execute_mux(
-            source=video,
-            final_output=final_out,
-            temp_output=temp_out,
-            cmd=cmd,
-            backend_name=be.name,
-            dry_run=dry_run,
-            message=f"Removed {removed_count} track(s).",
-        )
+            removed_count = len(info.tracks) - len(kept)
+            cb = (lambda pct: bar.update_file(video, pct)) if bar.enabled else None
+            return _execute_mux(
+                source=video,
+                final_output=final_out,
+                temp_output=temp_out,
+                cmd=cmd,
+                backend_name=be.name,
+                dry_run=dry_run,
+                message=f"Removed {removed_count} track(s).",
+                on_progress=cb,
+                duration_seconds=info.duration_seconds,
+            )
+        finally:
+            bar.finish_file(video)
 
-    return _run_batch(files, _process, jobs=jobs)
+    try:
+        return _run_batch(files, _process, jobs=jobs)
+    finally:
+        bar.finish()
 
 
 def set_track_flags(
@@ -402,6 +452,7 @@ def set_track_flags(
     recursive: bool = False,
     extensions: Optional[Iterable[str]] = None,
     dry_run: bool = False,
+    progress: bool = False,
     tools: Optional[ToolPaths] = None,
 ) -> list[OperationResult]:
     """Update track metadata/flags in-place on Matroska files using `mkvpropedit`."""
@@ -427,25 +478,33 @@ def set_track_flags(
 
     be = MkvToolNixBackend(resolved_tools)
     files = discover_videos(target, recursive=recursive, extensions=extensions)
+    bar = BatchProgress(len(files), enabled=progress and not dry_run)
     results: list[OperationResult] = []
-    for video in files:
-        if video.suffix.lower() not in MKV_EXTENSIONS:
-            raise ValueError(f"In-place mkvpropedit only supports Matroska files, got: {video.name}")
-        cmd = be.build_multi_set_flags_command(source=video, edits=effective_edits)
-        if not dry_run:
-            run_subprocess(cmd)
-        ids_str = ",".join(str(e.track_id) for e in effective_edits)
-        results.append(
-            OperationResult(
-                source=video,
-                output=video,
-                backend=be.name,
-                command=cmd,
-                success=True,
-                dry_run=dry_run,
-                message=f"Updated track(s) {ids_str} flags in-place.",
-            )
-        )
+    try:
+        for video in files:
+            bar.start_file(video)
+            try:
+                if video.suffix.lower() not in MKV_EXTENSIONS:
+                    raise ValueError(f"In-place mkvpropedit only supports Matroska files, got: {video.name}")
+                cmd = be.build_multi_set_flags_command(source=video, edits=effective_edits)
+                if not dry_run:
+                    run_subprocess(cmd)
+                ids_str = ",".join(str(e.track_id) for e in effective_edits)
+                results.append(
+                    OperationResult(
+                        source=video,
+                        output=video,
+                        backend=be.name,
+                        command=cmd,
+                        success=True,
+                        dry_run=dry_run,
+                        message=f"Updated track(s) {ids_str} flags in-place.",
+                    )
+                )
+            finally:
+                bar.finish_file(video)
+    finally:
+        bar.finish()
     return results
 
 

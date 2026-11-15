@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from video.core.discovery import normalize_language
 from video.core.models import (
@@ -16,6 +16,7 @@ from video.core.models import (
     TrackInfo,
     normalize_track_type,
 )
+from video.core.progress import parse_progress_line
 
 MKV_EXTENSIONS: frozenset[str] = frozenset({".mkv", ".mka", ".mks", ".mk3d", ".webm"})
 
@@ -81,20 +82,73 @@ def extension_for_track(track: TrackInfo) -> str:
     return ".mkv"
 
 
-def run_subprocess(cmd: list[str]) -> subprocess.CompletedProcess[str]:
-    """Run an external tool command and raise RuntimeError on non-zero exit."""
-    proc = subprocess.run(
+def run_subprocess(
+    cmd: list[str],
+    on_progress: Optional[Callable[[int], None]] = None,
+    duration_seconds: Optional[float] = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run an external tool command and raise RuntimeError on non-zero exit.
+
+    When `on_progress` is provided, streams stdout/stderr in real time and invokes
+    `on_progress(percent)` whenever a 0..100 progress update is parsed.
+    """
+    if on_progress is None:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip()
+            raise RuntimeError(f"Command failed (exit {proc.returncode}): {' '.join(cmd)}\n{detail}")
+        return proc
+
+    popen = subprocess.Popen(
         cmd,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
         text=True,
         encoding="utf-8",
         errors="replace",
-        check=False,
+        bufsize=1,
     )
-    if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout or "").strip()
-        raise RuntimeError(f"Command failed (exit {proc.returncode}): {' '.join(cmd)}\n{detail}")
-    return proc
+    collected: list[str] = []
+    last_pct = -1
+    buf: list[str] = []
+    assert popen.stdout is not None
+    while True:
+        ch = popen.stdout.read(1)
+        if ch == "":
+            break
+        if ch in ("\r", "\n"):
+            line = "".join(buf)
+            buf.clear()
+            if line:
+                collected.append(line)
+                pct = parse_progress_line(line, duration_seconds=duration_seconds)
+                if pct is not None and pct > last_pct:
+                    last_pct = pct
+                    on_progress(pct)
+        else:
+            buf.append(ch)
+    if buf:
+        line = "".join(buf)
+        collected.append(line)
+        pct = parse_progress_line(line, duration_seconds=duration_seconds)
+        if pct is not None and pct > last_pct:
+            last_pct = pct
+            on_progress(pct)
+
+    rc = popen.wait()
+    output_text = "\n".join(collected)
+    if rc != 0:
+        raise RuntimeError(f"Command failed (exit {rc}): {' '.join(cmd)}\n{output_text.strip()}")
+    if last_pct < 100:
+        on_progress(100)
+    return subprocess.CompletedProcess(cmd, rc, stdout=output_text, stderr="")
 
 
 def compute_kept_tracks(
