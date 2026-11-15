@@ -33,7 +33,8 @@ This skill teaches agents how to inspect and edit video containers (`.mkv`, `.mp
 | `video tracks add <target>` | Losslessly mux audio/subtitle tracks (`--track`, `--auto-sidecars`, `--lang`, `--name`, `--default`, `--forced`, `--delay-ms`). |
 | `video tracks extract <target>` | Demux/extract audio or subtitle tracks (`--id`, `--type`, `--lang`, `--output-dir`). |
 | `video tracks remove <target>` | Strip tracks (`--id`, `--type`, `--no-audio`, `--no-subtitles`, `--lang`, `--keep-lang`). |
-| `video tracks set-flags <target>` | Instant in-place MKV header edits via `mkvpropedit` (`--id`, `--lang`, `--name`, `--default`/`--no-default`, `--forced`/`--no-forced`). |
+| `video tracks set-flags <target>` | Instant in-place MKV header edits via `mkvpropedit` (`--id`, `--lang`, `--name`, `--default`/`--no-default`, `--forced`/`--no-forced`, `--spec`). |
+| `video tracks sample <file>` | Cut a short lossless audio-only `.mka` clip (`--id`, `--start`, `--duration`, `--output`) to verify spoken audio language. |
 | `video --install-skills [dest]` | Install bundled `video-*` agent skills (`workspace`, `global`, `print`, or custom path). |
 
 ---
@@ -84,6 +85,15 @@ video tracks set-flags ./library \
   --spec "2:lang=eng,name=English (AAC),default=no" \
   --spec "3:lang=rus,name=Russian (ASS),default=yes"
 ```
+
+### 6. Auto-Detecting Unknown Audio or Subtitle Language
+When the user does not specify a language and metadata is missing (`lang=und`) or untrusted:
+1. **Text subtitles (`.srt`, `.ass`, `.ssa`, `.vtt`)**: `add --auto-sidecars` automatically detects non-Latin scripts (Russian/Cyrillic, Japanese, Korean, Chinese, etc.). For Latin-script subtitles, read the first ~30 dialogue lines.
+2. **Audio tracks / `.mka` sidecars**: Cut a short 45-second `.mka` sample (into a scratch/temp directory) and inspect it with `read_file` to listen to the spoken language before tagging:
+   ```bash
+   video tracks sample movie.mkv --id 2 --start 00:01:00 --duration 45 --output /tmp/sample.mka
+   ```
+   Then read `/tmp/sample.mka` with your file-reading tool to verify the spoken language, and apply it via `--sidecar-rule` or `video tracks set-flags`.
 
 ---
 

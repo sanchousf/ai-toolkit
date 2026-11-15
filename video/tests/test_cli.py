@@ -63,6 +63,7 @@ def test_cli_add_extract_remove_set_flags_dry_run(tmp_path: Path, capsys) -> Non
         assert main(["remove", str(vid), "--no-subtitles", "--dry-run"]) == 0
         assert main(["set-flags", str(vid), "--id", "1", "--lang", "eng", "--default", "--dry-run"]) == 0
         assert main(["set-flags", str(vid), "--spec", "1:lang=eng,default=yes", "--spec", "2:lang=rus,name=Russian", "--dry-run"]) == 0
+        assert main(["sample", str(vid), "--id", "1", "--start", "00:00:30", "--duration", "20", "--dry-run"]) == 0
 
     out = capsys.readouterr().out
     assert "[DRY-RUN]" in out

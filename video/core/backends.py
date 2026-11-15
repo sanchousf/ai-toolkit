@@ -311,6 +311,23 @@ class MkvToolNixBackend:
                 cmd.extend(["--set", f"flag-forced={'1' if edit.forced else '0'}"])
         return cmd
 
+    def build_sample_audio_command(
+        self,
+        source: Path,
+        output: Path,
+        track_id: Optional[int] = None,
+        start: str = "00:01:00",
+        end: str = "00:01:45",
+    ) -> list[str]:
+        """Build an `mkvmerge` command to cut a short audio-only `.mka` sample."""
+        if not self.tools.mkvmerge:
+            raise RuntimeError("mkvmerge binary not found.")
+        cmd = [str(self.tools.mkvmerge), "-o", str(output), "--no-video", "--no-subtitles"]
+        if track_id is not None:
+            cmd.extend(["--audio-tracks", str(track_id)])
+        cmd.extend(["--split", f"parts:{start}-{end}", str(source)])
+        return cmd
+
 
 class FFmpegBackend:
     """Lossless universal container backend using `ffmpeg -c copy` and `ffprobe`."""
@@ -441,4 +458,23 @@ class FFmpegBackend:
         for track in kept_tracks:
             cmd.extend(["-map", f"0:{track.id}"])
         cmd.extend(["-c", "copy", str(output)])
+        return cmd
+
+    def build_sample_audio_command(
+        self,
+        source: Path,
+        output: Path,
+        track_id: Optional[int] = None,
+        start: str = "00:01:00",
+        duration_seconds: int = 45,
+    ) -> list[str]:
+        """Build an `ffmpeg -c copy` command to cut a short audio-only sample."""
+        if not self.tools.ffmpeg:
+            raise RuntimeError("ffmpeg binary not found.")
+        cmd = [str(self.tools.ffmpeg), "-y", "-ss", start, "-t", str(duration_seconds), "-i", str(source)]
+        if track_id is not None:
+            cmd.extend(["-map", f"0:{track_id}"])
+        else:
+            cmd.extend(["-map", "0:a:0"])
+        cmd.extend(["-vn", "-sn", "-c", "copy", str(output)])
         return cmd

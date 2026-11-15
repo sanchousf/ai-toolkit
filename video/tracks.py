@@ -21,6 +21,7 @@ from video.core.operations import (
     extract_tracks,
     inspect_target,
     remove_tracks,
+    sample_audio,
     set_track_flags,
 )
 
@@ -168,6 +169,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Multi-track edit spec (repeatable, e.g. '1:lang=jpn,name=Japanese,default=yes').",
     )
     p_flags.add_argument("--dry-run", action="store_true", help="Print planned commands without modifying files.")
+
+    # sample
+    p_sample = sub.add_parser("sample", help="Cut a short audio-only .mka sample for language verification.")
+    _add_common_discovery_args(p_sample)
+    p_sample.add_argument("--id", type=int, default=None, help="Audio track ID to sample (optional).")
+    p_sample.add_argument("--start", default="00:01:00", help="Start timestamp HH:MM:SS (default: 00:01:00).")
+    p_sample.add_argument("--duration", type=int, default=45, help="Sample length in seconds (default: 45).")
+    p_sample.add_argument("-o", "--output", type=Path, help="Output sample .mka file path.")
+    p_sample.add_argument("--output-dir", type=Path, help="Directory for output sample file.")
+    p_sample.add_argument("--dry-run", action="store_true", help="Print planned command without writing file.")
 
     return parser
 
@@ -344,6 +355,21 @@ def main(argv: Optional[list[str]] = None) -> int:
                 tools=tools,
             )
             _print_results(results)
+            return 0
+
+        if args.command == "sample":
+            res = sample_audio(
+                args.target,
+                track_id=args.id,
+                start=args.start,
+                duration_seconds=args.duration,
+                output=args.output,
+                output_dir=args.output_dir,
+                backend=args.backend,
+                dry_run=args.dry_run,
+                tools=tools,
+            )
+            _print_results([res])
             return 0
 
     except Exception as exc:

@@ -447,3 +447,73 @@ def set_track_flags(
             )
         )
     return results
+
+
+def _seconds_to_hms(total_seconds: int) -> str:
+    h, rem = divmod(total_seconds, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h:02d}:{m:02d}:{s:02d}"
+
+
+def _parse_hms_to_seconds(ts: str) -> int:
+    parts = [int(p) for p in ts.strip().split(":")]
+    if len(parts) == 3:
+        return parts[0] * 3600 + parts[1] * 60 + parts[2]
+    if len(parts) == 2:
+        return parts[0] * 60 + parts[1]
+    return parts[0]
+
+
+def sample_audio(
+    target: Path,
+    track_id: Optional[int] = None,
+    start: str = "00:01:00",
+    duration_seconds: int = 45,
+    output: Optional[Path] = None,
+    output_dir: Optional[Path] = None,
+    backend: str = "auto",
+    dry_run: bool = False,
+    tools: Optional[ToolPaths] = None,
+) -> OperationResult:
+    """Cut a short lossless audio-only sample (`.mka`) for language verification."""
+    resolved_tools = tools or find_tools()
+    source = Path(target)
+    if not source.is_file():
+        raise FileNotFoundError(f"Audio sampling requires a single file, got: {source}")
+
+    be = _select_backend(resolved_tools, backend, source, for_inspect=False)
+    if output is not None:
+        out_path = Path(output)
+    else:
+        out_root = Path(output_dir) if output_dir else source.parent
+        track_part = f".track{track_id}" if track_id is not None else ""
+        ext = ".mka" if isinstance(be, MkvToolNixBackend) else ".mka"
+        out_path = out_root / f"{source.stem}{track_part}.sample{ext}"
+
+    if isinstance(be, MkvToolNixBackend):
+        end_ts = _seconds_to_hms(_parse_hms_to_seconds(start) + duration_seconds)
+        cmd = be.build_sample_audio_command(
+            source=source,
+            output=out_path,
+            track_id=track_id,
+            start=start,
+            end=end_ts,
+        )
+    else:
+        cmd = be.build_sample_audio_command(
+            source=source,
+            output=out_path,
+            track_id=track_id,
+            start=start,
+            duration_seconds=duration_seconds,
+        )
+
+    return _execute_mux(
+        source=source,
+        final_output=out_path,
+        temp_output=None,
+        cmd=cmd,
+        backend_name=be.name,
+        dry_run=dry_run,
+        message=f"Created {duration_seconds}s audio sample starting at {start}.",
+    )

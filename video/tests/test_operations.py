@@ -13,6 +13,7 @@ from video.core.operations import (
     extract_tracks,
     inspect_target,
     remove_tracks,
+    sample_audio,
     set_track_flags,
 )
 
@@ -127,3 +128,16 @@ def test_inspect_and_set_flags_dry_run(tmp_path: Path) -> None:
     res = set_track_flags(vid, track_id=1, language="eng", default=True, dry_run=True, tools=_mock_tools())
     assert len(res) == 1
     assert "track:2" in res[0].command
+
+    sample_res = sample_audio(
+        vid,
+        track_id=1,
+        start="00:01:00",
+        duration_seconds=30,
+        output=tmp_path / "clip.mka",
+        dry_run=True,
+        tools=_mock_tools(),
+    )
+    assert sample_res.output == tmp_path / "clip.mka"
+    assert "--split" in sample_res.command
+    assert "parts:00:01:00-00:01:30" in sample_res.command
