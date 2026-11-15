@@ -13,29 +13,34 @@ Fast, lossless (**zero-reencode**) video container and track manipulation toolki
 
 ## Quick Start
 
-Run directly with Python (or `video-tracks` after `pip install -e video/`):
+Run directly with Python (`python -m video ...`) or via the `video` / `video-tracks` console scripts after `pip install -e video/`:
 
 ```bash
 # Inspect tracks in a file or a whole folder
-python video/tracks.py info movie.mkv
-python video/tracks.py info ./movies --recursive
+video tracks info movie.mkv
+video tracks info ./movies --recursive
 
 # Add a subtitle or audio track without re-encoding
-python video/tracks.py add movie.mkv --track movie.en.srt --lang eng --default
+video tracks add movie.mkv --track movie.en.srt --lang eng --default
 
 # Batch-add matching sidecar files (Movie.en.srt, Movie.spa.forced.ass, Movie.ac3, etc.)
-python video/tracks.py add ./movies --auto-sidecars --in-place --jobs 4
+video tracks add ./movies --auto-sidecars --in-place --jobs 4
 
 # Extract all audio & subtitle tracks (or filter by type/language/id)
-python video/tracks.py extract movie.mkv
-python video/tracks.py extract ./movies --type subtitles --lang eng,spa --output-dir ./subs
+video tracks extract movie.mkv
+video tracks extract ./movies --type subtitles --lang eng,spa --output-dir ./subs
 
 # Remove tracks without re-encoding
-python video/tracks.py remove movie.mkv --no-subtitles --output movie.clean.mkv
-python video/tracks.py remove ./movies --keep-lang eng --in-place
+video tracks remove movie.mkv --no-subtitles --output movie.clean.mkv
+video tracks remove ./movies --keep-lang eng --in-place
 
 # Update track language/name/flags in-place (instant header edit via mkvpropedit)
-python video/tracks.py set-flags movie.mkv --id 1 --lang eng --name "English 5.1" --default
+video tracks set-flags movie.mkv --id 1 --lang eng --name "English 5.1" --default
+
+# Install bundled AI agent skills (e.g. video-tool)
+video --install-skills
+video --install-skills global --agent claude
+video install-skills --list-skills
 ```
 
 Add `--dry-run` to any modifying command to preview the exact `mkvmerge`/`mkvextract`/`mkvpropedit`/`ffmpeg` commands without touching any files.

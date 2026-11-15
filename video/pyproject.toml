@@ -28,6 +28,7 @@ dev = [
 ]
 
 [project.scripts]
+video = "video.cli:main"
 video-tracks = "video.tracks:main"
 
 [tool.setuptools.package-dir]
@@ -37,4 +38,8 @@ video-tracks = "video.tracks:main"
 packages = [
     "video",
     "video.core",
+    "video.skills",
 ]
+
+[tool.setuptools.package-data]
+"video" = ["skills/**/*.md", "skills/**/*"]
