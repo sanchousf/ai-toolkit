@@ -2160,3 +2160,115 @@ def test_bridge_post_endpoints_and_cavity_handling():
     bridge.stop()
 
 
+def test_bridge_push_project_cli_and_endpoint(tmp_path):
+    """Verify /project/load HTTP endpoint, push-project CLI, and bridge action dispatch."""
+    import io
+    import json
+    from cad.core.bridge.bridge import _BridgeRequestHandler, main as bridge_main
+
+    scenes_dir = tmp_path / "scenes"
+    scenes_dir.mkdir()
+    (scenes_dir / "part_a.py").write_text(
+        "from cad.scene import BaseScene, BoxModel\nclass PartA(BaseScene):\n    name = 'Part A'\n    def __init__(self):\n        super().__init__()\n        self.model = BoxModel(10, 10, 10)\n    def construct_model(self):\n        return self.model\n",
+        encoding="utf-8",
+    )
+
+    app = MagicMock()
+    app.load_project.return_value = ["Part A (part_a)"]
+    bridge = CollabBridge(app=app, port=0)
+
+    # 1. REST handler validation: missing path and scenes -> 400
+    handler = _BridgeRequestHandler.__new__(_BridgeRequestHandler)
+    handler.server = MagicMock()
+    handler.server.bridge = bridge
+    handler._send_json_response = MagicMock()
+    handler.path = "/project/load"
+    handler.rfile = io.BytesIO(b"{}")
+    handler.headers = {"Content-Length": "2"}
+    handler.do_POST()
+    handler._send_json_response.assert_called_with(400, {"error": "Missing 'path' or 'scenes' parameter in JSON payload"})
+
+    # 2. REST handler valid payload -> 200 and queued action
+    payload = json.dumps({"path": str(tmp_path), "default_scene": "part_a", "replace": True}).encode("utf-8")
+    handler._send_json_response.reset_mock()
+    handler.rfile = io.BytesIO(payload)
+    handler.headers = {"Content-Length": str(len(payload))}
+    handler.do_POST()
+    assert handler._send_json_response.call_args[0][0] == 200
+    bridge.process_pending_actions()
+    app.load_project.assert_called_once_with(
+        project_dir=str(tmp_path),
+        scenes=None,
+        default_scene="part_a",
+        replace=True,
+    )
+
+    # 3. Live HTTP + CLI push-project
+    app.load_project.reset_mock()
+    live_bridge = CollabBridge(app=app, port=18771)
+    live_bridge.start()
+    try:
+        bridge_main(["--port", "18771", "push-project", str(tmp_path), "part_a", "--replace"])
+        live_bridge.process_pending_actions()
+        app.load_project.assert_called_once_with(
+            project_dir=str(tmp_path.resolve()),
+            scenes=None,
+            default_scene="part_a",
+            replace=True,
+        )
+    finally:
+        live_bridge.stop()
+
+
+def test_viewer_load_project_discovers_and_switches(tmp_path):
+    """Verify SceneViewerApp.load_project discovers scenes, drops Empty Scene, and switches once."""
+    from cad.view import SceneViewerApp
+    from cad.scene.loader import SceneEntry, EmptyScene
+
+    scenes_dir = tmp_path / "scenes"
+    scenes_dir.mkdir()
+    (scenes_dir / "part_a.py").write_text(
+        "from cad.scene import BaseScene, BoxModel\nclass PartA(BaseScene):\n    name = 'Part A'\n    def __init__(self):\n        super().__init__()\n        self.model = BoxModel(10, 10, 10)\n    def construct_model(self):\n        return self.model\n",
+        encoding="utf-8",
+    )
+    (scenes_dir / "part_b.py").write_text(
+        "from cad.scene import BaseScene, CylinderModel\nclass PartB(BaseScene):\n    name = 'Part B'\n    def __init__(self):\n        super().__init__()\n        self.model = CylinderModel(5, 10)\n    def construct_model(self):\n        return self.model\n",
+        encoding="utf-8",
+    )
+
+    app = SceneViewerApp.__new__(SceneViewerApp)
+    empty_entry = SceneEntry(
+        key="Empty Scene (empty)",
+        display_name="Empty Scene",
+        stem="empty",
+        module_name="empty",
+        file_path=None,
+        factory=EmptyScene,
+        scene_cls=EmptyScene,
+    )
+    app.scene_entries = {"Empty Scene (empty)": empty_entry}
+    app.scene_names = ["Empty Scene (empty)"]
+    app.scene_factories = {"Empty Scene (empty)": EmptyScene}
+    app.on_scene_changed = MagicMock()
+
+    with patch("cad.view.dpg.does_item_exist", return_value=False):
+        loaded = app.load_project(project_dir=str(tmp_path), default_scene="part_b")
+
+    assert len(loaded) == 2
+    assert "Empty Scene (empty)" not in app.scene_entries
+    assert "Part A (part_a)" in app.scene_entries
+    assert "Part B (part_b)" in app.scene_entries
+    app.on_scene_changed.assert_called_once_with(None, "Part B (part_b)", None)
+
+    # Also verify in-memory scenes payload with replace=True
+    app.on_scene_changed.reset_mock()
+    mem_code = "from cad.scene import BoxModel\nmodel = BoxModel(5, 5, 5)\n"
+    with patch("cad.view.dpg.does_item_exist", return_value=False):
+        mem_loaded = app.load_project(scenes=[{"name": "mem_box", "code": mem_code}], replace=True)
+
+    assert len(mem_loaded) == 1
+    assert len(app.scene_entries) == 1
+    app.on_scene_changed.assert_called_once_with(None, mem_loaded[0], None)
+
+
+

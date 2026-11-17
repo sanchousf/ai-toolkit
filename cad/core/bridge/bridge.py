@@ -479,6 +479,28 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 "action": "load_scene_code",
                 "name": name,
             })
+        elif path in ("/project/load", "/project/push", "/load_project"):
+            proj_path = post_data.get("path") or post_data.get("project_dir")
+            scenes_payload = post_data.get("scenes")
+            if not proj_path and not scenes_payload:
+                self._send_json_response(400, {"error": "Missing 'path' or 'scenes' parameter in JSON payload"})
+                return
+            default_scene = post_data.get("default_scene") or post_data.get("scene")
+            replace = bool(post_data.get("replace", False))
+            bridge.queue_action({
+                "type": "load_project",
+                "path": proj_path,
+                "scenes": scenes_payload,
+                "default_scene": default_scene,
+                "replace": replace,
+            })
+            self._send_json_response(200, {
+                "status": "queued",
+                "action": "load_project",
+                "path": proj_path,
+                "default_scene": default_scene,
+                "replace": replace,
+            })
         elif path in ("/scene/new", "/scene/create", "/new_scene"):
             name = post_data.get("name") or "New In-Memory Scene"
             code_str = post_data.get("code")
@@ -1116,6 +1138,28 @@ class CollabBridge:
                         print(f"[CollabBridge] Error loading in-memory scene: {e}\n{tb}")
                         self.set_last_error(f"Error loading in-memory scene: {e}")
 
+                elif atype == "load_project":
+                    proj_path = action.get("path")
+                    scenes_payload = action.get("scenes")
+                    default_scene = action.get("default_scene")
+                    replace = bool(action.get("replace", False))
+                    try:
+                        if hasattr(self.app, "load_project"):
+                            loaded_keys = self.app.load_project(
+                                project_dir=proj_path,
+                                scenes=scenes_payload,
+                                default_scene=default_scene,
+                                replace=replace,
+                            )
+                            print(f"[CollabBridge] Loaded project ({len(loaded_keys)} scenes): {loaded_keys}")
+                        else:
+                            self.set_last_error("Viewer app does not support load_project")
+                    except Exception as e:
+                        import traceback
+                        tb = traceback.format_exc()
+                        print(f"[CollabBridge] Error loading project: {e}\n{tb}")
+                        self.set_last_error(f"Error loading project: {e}")
+
                 elif atype == "switch_scene":
                     target_scene = action.get("scene", "").strip().lower()
                     matched_key = None
@@ -1509,6 +1553,7 @@ commands:
   # Scene & In-Memory Code Management
   code, get-code            Fetch Python source code of the active scene
   push-code, load-code      Inject / update in-memory scene code in running viewer (or '-' for stdin)
+  push-project, load-project Push a project directory (cad.config.json / scenes/) to running viewer
   new-scene, create-scene   Create a new isolated in-memory scene without modifying on-disk scenes
   scene <name>              Switch to a specific scene (on-disk or in-memory)
   scenes                    List active scene and all available scenes
@@ -1589,6 +1634,7 @@ examples:
             "solidify", "plug",
             "schema", "tree", "last-error", "diagnostics", "validate",
             "code", "get-code", "push-code", "load-code",
+            "push-project", "load-project",
             "new-scene", "create-scene"
         ],
         help="Action to perform"
@@ -1599,6 +1645,7 @@ examples:
     parser.add_argument("--ascii", "--ascii-stl", dest="ascii_stl", action="store_true", help="Export STL in ASCII format")
     parser.add_argument("--flip", action="store_true", help="Invert section clipping plane normal")
     parser.add_argument("--clear", action="store_true", help="Clear section clipping plane")
+    parser.add_argument("--replace", action="store_true", help="Replace existing scenes when pushing a project")
     parser.add_argument("--close-holes", action="store_true", default=True, help="Close internal hub holes when filling cavity")
     parser.add_argument("--plug-only", action="store_true", help="Return cavity plug only rather than solid merge")
     parser.add_argument("--algorithm", "--cavity-algo", dest="algorithm", default=None, choices=["manifold", "linear_slice", "step_slice"], help="Cavity detection algorithm ('manifold', 'linear_slice', 'step_slice')")
@@ -1993,6 +2040,18 @@ examples:
                 code_str = sys.stdin.read()
             name_val = args.value or "in_memory_scene"
             res = send_command("scene/code", {"code": code_str, "name": name_val}, port=args.port)
+            print(f"Result: {res}")
+        elif args.command in ("push-project", "load-project"):
+            proj_dir = Path(args.target or ".").expanduser().resolve()
+            if not proj_dir.is_dir():
+                print(f"[CollabBridge Client Error] Project directory not found: {proj_dir}")
+                sys.exit(1)
+            payload = {
+                "path": str(proj_dir),
+                "default_scene": args.value,
+                "replace": bool(getattr(args, "replace", False)),
+            }
+            res = send_command("project/load", payload, port=args.port)
             print(f"Result: {res}")
         elif args.command in ("new-scene", "create-scene"):
             name_val = args.target or "New In-Memory Scene"

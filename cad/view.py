@@ -561,10 +561,76 @@ class SceneViewerApp:
         self.scene_entries[entry.key] = entry
         if entry.key not in self.scene_names:
             self.scene_names.insert(0, entry.key)
+        self.scene_factories[entry.key] = entry.factory
         for tag in ("combo_scene_select", "combo_scenes"):
             if dpg.does_item_exist(tag):
                 dpg.configure_item(tag, items=self.scene_names, default_value=entry.key)
         self.on_scene_changed(None, entry.key, None)
+
+    def load_project(
+        self,
+        project_dir: Optional[str] = None,
+        scenes: Optional[List[Dict[str, str]]] = None,
+        default_scene: Optional[str] = None,
+        replace: bool = False,
+    ) -> List[str]:
+        """Load an entire CAD project (on-disk directory or in-memory scene list) into the running viewer."""
+        new_entries: Dict[str, SceneEntry] = {}
+
+        if project_dir:
+            proj_path = Path(project_dir).expanduser().resolve()
+            if proj_path.is_dir():
+                from cad.core.config import resolve_scene_and_dir
+                resolved_dir, cfg_default = resolve_scene_and_dir(
+                    config_dir=proj_path,
+                    default_dir=proj_path,
+                )
+                if not default_scene:
+                    default_scene = cfg_default
+                search_dirs = [resolved_dir] if resolved_dir.is_dir() else [proj_path]
+                discovered = discover_scenes(directories=search_dirs)
+                new_entries.update(discovered)
+                self.scenes_dir = resolved_dir
+                self._config_dir = str(proj_path)
+
+        if scenes:
+            for idx, item in enumerate(scenes):
+                code_str = item.get("code", "")
+                if not code_str:
+                    continue
+                sc_name = item.get("name") or f"project_scene_{idx + 1}"
+                entry = load_scene_from_code(code_str, name=sc_name)
+                new_entries[entry.key] = entry
+
+        if not new_entries:
+            return []
+
+        if replace:
+            self.scene_entries.clear()
+            self.scene_names.clear()
+            self.scene_factories.clear()
+        elif "Empty Scene (empty)" in self.scene_entries and len(self.scene_entries) == 1:
+            self.scene_entries.pop("Empty Scene (empty)", None)
+            if "Empty Scene (empty)" in self.scene_names:
+                self.scene_names.remove("Empty Scene (empty)")
+            self.scene_factories.pop("Empty Scene (empty)", None)
+
+        for key, entry in new_entries.items():
+            self.scene_entries[key] = entry
+            self.scene_factories[key] = entry.factory
+            if key not in self.scene_names:
+                self.scene_names.append(key)
+
+        try:
+            active_key, _ = resolve_scene(new_entries, str(default_scene) if default_scene else None)
+        except Exception:
+            active_key = next(iter(new_entries.keys()))
+
+        for tag in ("combo_scene_select", "combo_scenes"):
+            if dpg.does_item_exist(tag):
+                dpg.configure_item(tag, items=self.scene_names, default_value=active_key)
+        self.on_scene_changed(None, active_key, None)
+        return list(new_entries.keys())
 
     def _on_create_new_in_memory_scene(self) -> None:
         """Create and switch to a new blank in-memory CAD scene without creating any files on disk."""
