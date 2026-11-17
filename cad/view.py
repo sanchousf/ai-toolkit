@@ -585,6 +585,8 @@ class SceneViewerApp:
                     config_dir=proj_path,
                     default_dir=proj_path,
                 )
+                if resolved_dir == proj_path and (proj_path / "scenes").is_dir():
+                    resolved_dir = proj_path / "scenes"
                 if not default_scene:
                     default_scene = cfg_default
                 search_dirs = [resolved_dir] if resolved_dir.is_dir() else [proj_path]
@@ -658,6 +660,41 @@ class InMemScene(CadScene):
         entry = load_scene_from_code(code, name=f"memory_{idx}")
         self.register_in_memory_scene(entry)
 
+    def _check_project_folder_changes(self, now: float) -> None:
+        """Auto-discover newly created cad.config.json or scene files in scenes_dir."""
+        last_proj_check = getattr(self, "_last_project_check_time", 0.0)
+        if (now - last_proj_check) < 1.0:
+            return
+        self._last_project_check_time = now
+
+        try:
+            watch_root = Path(self._config_dir).expanduser().resolve() if getattr(self, "_config_dir", None) else WORKSPACE_ROOT
+            # 1. If started in an empty workspace and cad.config.json / .cadrc / scenes/ appears, load project
+            if list(self.scene_entries.keys()) == ["Empty Scene (empty)"]:
+                has_cfg = (watch_root / "cad.config.json").is_file() or (watch_root / ".cadrc").is_file()
+                has_scenes = (watch_root / "scenes").is_dir() and any((watch_root / "scenes").glob("*.py"))
+                if has_cfg or has_scenes:
+                    self.load_project(project_dir=str(watch_root))
+                    return
+
+            # 2. Check for newly added .py files in scenes_dir
+            scenes_dir = getattr(self, "scenes_dir", None)
+            if scenes_dir and Path(scenes_dir).is_dir():
+                known = {
+                    str(e.file_path.resolve())
+                    for e in self.scene_entries.values()
+                    if getattr(e, "file_path", None) is not None
+                }
+                disk_files = {
+                    str(p.resolve())
+                    for p in Path(scenes_dir).glob("*.py")
+                    if not p.name.startswith("_")
+                }
+                if disk_files - known:
+                    self.load_project(project_dir=str(watch_root))
+        except Exception:
+            pass
+
     def check_active_scene_file_changes(self) -> None:
         """Auto hot-reload geometry when the active scene file on disk is modified."""
         if not self.auto_reload_enabled:
@@ -667,6 +704,8 @@ class InMemScene(CadScene):
         if (now - self._last_file_check_time) < 0.25:
             return
         self._last_file_check_time = now
+
+        self._check_project_folder_changes(now)
 
         entry = self.scene_entries.get(self.active_scene_name)
         if entry is None or not entry.file_path or not entry.file_path.exists():

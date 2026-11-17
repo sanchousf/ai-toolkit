@@ -1201,6 +1201,18 @@ class ObjectGroup(MeshObject):
             for obj in list(objects):
                 self.add(obj)
 
+    @classmethod
+    def from_objects(
+        cls,
+        objects: List[MeshObject],
+        name: str = "ObjectGroup",
+        color: Tuple[int, int, int, int] = (64, 150, 240, 255),
+        user_data: Any = None,
+        visible: bool = True,
+    ) -> "ObjectGroup":
+        """Construct an ObjectGroup from a list of objects with keyword-friendly ordering."""
+        return cls(name=name, objects=objects, color=color, user_data=user_data, visible=visible)
+
     def invalidate_transform_cache(self) -> None:
         """Invalidate world-space transformed geometry and bounding box caches."""
         if getattr(self, "_is_invalidating_transform", False):

@@ -34,6 +34,24 @@ PRIMITIVES_SCHEMA: Dict[str, Dict[str, Any]] = {
             "name": {"type": "str", "default": "Box", "description": "Object identifier name"},
         },
     },
+    "RoundedBoxModel": {
+        "class": "RoundedBoxModel",
+        "category": "3D Primitive",
+        "description": "Solid rectangular cuboid with rounded vertical corners in XY.",
+        "units": "mm",
+        "origin_modes": ["center", "ground"],
+        "default_origin_mode": "ground",
+        "parameters": {
+            "length": {"type": "float", "default": 50.0, "min": 0.001, "description": "Size along X axis in mm"},
+            "width": {"type": "float", "default": 35.0, "min": 0.001, "description": "Size along Y axis in mm"},
+            "height": {"type": "float", "default": 25.0, "min": 0.001, "description": "Size along Z axis in mm"},
+            "radius": {"type": "float", "default": 5.0, "min": 0.0, "description": "Corner rounding radius in mm"},
+            "segments": {"type": "int", "default": 12, "min": 2, "description": "Segments per rounded corner"},
+            "origin_mode": {"type": "str", "default": "ground", "allowed": ["center", "ground"], "description": "Placement origin"},
+            "color": {"type": "tuple[int,int,int,int]", "default": [64, 150, 240, 255], "description": "RGBA color tuple (0-255)"},
+            "name": {"type": "str", "default": "RoundedBox", "description": "Object identifier name"},
+        },
+    },
     "SphereModel": {
         "class": "SphereModel",
         "category": "3D Primitive",
@@ -682,6 +700,85 @@ def generate_scene_template(template_type: str = "parametric", scene_name: Optio
 # 5. CLI Handler
 # ==============================================================================
 
+def inspect_mesh_file(file_path: Union[str, Path]) -> Dict[str, Any]:
+    """Inspect a 3D mesh or 3MF assembly file without requiring optional lxml/rtree deps."""
+    import zipfile
+    import xml.etree.ElementTree as ET
+    import numpy as np
+
+    path = Path(file_path).expanduser().resolve()
+    if not path.is_file():
+        raise FileNotFoundError(f"Mesh file not found: {path}")
+
+    ext = path.suffix.lower()
+    if ext == ".3mf":
+        ns = {"m": "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"}
+        objects: List[Dict[str, Any]] = []
+        build_items: List[Dict[str, Any]] = []
+        with zipfile.ZipFile(path, "r") as z:
+            for entry_name in z.namelist():
+                if not entry_name.endswith(".model"):
+                    continue
+                root = ET.fromstring(z.read(entry_name))
+                for obj in root.findall(".//m:object", ns):
+                    mesh_el = obj.find("m:mesh", ns)
+                    if mesh_el is None:
+                        continue
+                    verts = [
+                        [float(v.attrib["x"]), float(v.attrib["y"]), float(v.attrib["z"])]
+                        for v in mesh_el.findall(".//m:vertex", ns)
+                    ]
+                    tris = len(mesh_el.findall(".//m:triangle", ns))
+                    arr = np.asarray(verts, dtype=np.float64) if verts else np.zeros((0, 3))
+                    bmin = arr.min(axis=0).round(4).tolist() if len(arr) else [0.0, 0.0, 0.0]
+                    bmax = arr.max(axis=0).round(4).tolist() if len(arr) else [0.0, 0.0, 0.0]
+                    bext = (arr.max(axis=0) - arr.min(axis=0)).round(4).tolist() if len(arr) else [0.0, 0.0, 0.0]
+                    objects.append({
+                        "file": entry_name,
+                        "id": obj.attrib.get("id"),
+                        "name": obj.attrib.get("name"),
+                        "vertices": len(verts),
+                        "triangles": tris,
+                        "bounds_min_mm": bmin,
+                        "bounds_max_mm": bmax,
+                        "extents_mm": bext,
+                    })
+                for item in root.findall(".//m:build/m:item", ns):
+                    tf_str = item.attrib.get("transform", "")
+                    tf_vals = [float(x) for x in tf_str.split()] if tf_str else []
+                    pos = [round(tf_vals[9], 4), round(tf_vals[10], 4), round(tf_vals[11], 4)] if len(tf_vals) == 12 else [0.0, 0.0, 0.0]
+                    build_items.append({
+                        "objectid": item.attrib.get("objectid"),
+                        "position_mm": pos,
+                        "transform": tf_vals,
+                    })
+        return {
+            "file": str(path),
+            "format": "3mf",
+            "objects": objects,
+            "build_items": build_items,
+        }
+
+    import trimesh
+    loaded = trimesh.load(str(path), force="mesh")
+    bmin = loaded.bounds[0].round(4).tolist()
+    bmax = loaded.bounds[1].round(4).tolist()
+    ext_mm = loaded.extents.round(4).tolist()
+    center_mm = ((loaded.bounds[0] + loaded.bounds[1]) * 0.5).round(4).tolist()
+    return {
+        "file": str(path),
+        "format": ext.lstrip("."),
+        "vertices": int(len(loaded.vertices)),
+        "triangles": int(len(loaded.faces)),
+        "is_watertight": bool(loaded.is_watertight),
+        "volume_mm3": round(float(loaded.volume), 4) if loaded.is_watertight else None,
+        "bounds_min_mm": bmin,
+        "bounds_max_mm": bmax,
+        "extents_mm": ext_mm,
+        "center_mm": center_mm,
+    }
+
+
 def run_introspection_cli(argv: Optional[List[str]] = None) -> int:
     """Entry point for 'cad info', 'cad schema', and 'cad new-scene' subcommands."""
     if argv is None:
@@ -699,9 +796,30 @@ def run_introspection_cli(argv: Optional[List[str]] = None) -> int:
         parser.add_argument("--primitives", "-p", action="store_true", help="Dump all 3D primitives specifications")
         parser.add_argument("--operations", "-o", action="store_true", help="Dump all modeling and CSG operations")
         parser.add_argument("--capabilities", "-c", action="store_true", help="Dump installed optional capabilities (e.g. Blender, Remesh)")
+        parser.add_argument("--mesh", "-m", type=str, default=None, help="Inspect a 3D mesh or 3MF file (bounds, extents, watertightness, 3MF parts)")
         parser.add_argument("--all", "-a", action="store_true", help="Dump full engine specifications")
         parser.add_argument("--json", action="store_true", help="Output machine-readable JSON format")
         parsed = parser.parse_args(sub_args)
+
+        if parsed.mesh:
+            try:
+                mesh_info = inspect_mesh_file(parsed.mesh)
+            except Exception as e:
+                print(f"[ERROR] Failed to inspect mesh '{parsed.mesh}': {e}", file=sys.stderr)
+                return 1
+            if parsed.json:
+                print(json.dumps(mesh_info, indent=2))
+            else:
+                print(f"=== Mesh Info: {mesh_info['file']} ({mesh_info['format'].upper()}) ===")
+                if mesh_info["format"] == "3mf":
+                    print(f"  Objects: {len(mesh_info['objects'])}, Build Items: {len(mesh_info['build_items'])}")
+                    for obj in mesh_info["objects"]:
+                        print(f"    * id={obj['id']} ({obj['file']}): verts={obj['vertices']}, tris={obj['triangles']}, extents={obj['extents_mm']}")
+                else:
+                    print(f"  Vertices: {mesh_info['vertices']}, Triangles: {mesh_info['triangles']}, Watertight: {mesh_info['is_watertight']}")
+                    print(f"  Extents (mm): {mesh_info['extents_mm']}, Center (mm): {mesh_info['center_mm']}")
+                    print(f"  Bounds: {mesh_info['bounds_min_mm']} .. {mesh_info['bounds_max_mm']}")
+            return 0
 
         # Default to dumping all if neither flag specified
         dump_all = parsed.all or (not parsed.primitives and not parsed.operations and not parsed.capabilities)

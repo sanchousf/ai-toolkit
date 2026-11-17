@@ -248,7 +248,7 @@ def test_empty_scene_fallback_in_empty_dir(tmp_path):
     empty_dir = tmp_path / "empty_scenes_dir"
     empty_dir.mkdir()
 
-    app = SceneViewerApp(scenes_dir=empty_dir)
+    app = SceneViewerApp(scenes_dir=empty_dir, use_opengl=False, start_bridge=False)
     try:
         assert len(app.scene_entries) == 1
         entry = list(app.scene_entries.values())[0]
@@ -256,7 +256,7 @@ def test_empty_scene_fallback_in_empty_dir(tmp_path):
         assert isinstance(app.active_scene, EmptyScene)
         assert app.get_model_safe() is not None
     finally:
-        if hasattr(app, "bridge"):
+        if getattr(app, "bridge", None) is not None:
             app.bridge.stop()
 
 
@@ -515,3 +515,17 @@ def test_vector3_and_axis_operations():
 
     assert np.allclose(Axis.to_np_array("X"), [1, 0, 0])
     assert np.allclose(Axis.to_numpy("Y"), [0, 1, 0])
+
+
+def test_cad_part_and_object_group_keyword_helpers():
+    """Verify CADPart.from_mesh and ObjectGroup.from_objects keyword-friendly constructors."""
+    from cad.scene import BoxModel, CADPart, ObjectGroup
+
+    box = BoxModel(10.0, 10.0, 10.0)
+    part = CADPart.from_mesh(box.vertices.copy(), box.faces.copy(), name="BoxPart")
+    assert part.name == "BoxPart"
+    assert len(part.vertices) == len(box.vertices)
+
+    grp = ObjectGroup.from_objects([part], name="BoxGroup")
+    assert grp.name == "BoxGroup"
+    assert len(grp.children) == 1

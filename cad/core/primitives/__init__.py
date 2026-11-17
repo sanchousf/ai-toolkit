@@ -14,6 +14,7 @@ from .text import (
 )
 from .primitives import (
     BoxModel,
+    RoundedBoxModel,
     SphereModel,
     CylinderModel,
     CapsuleModel,
@@ -38,6 +39,7 @@ from ..geometry.file_model import (
 
 __all__ = [
     "BoxModel",
+    "RoundedBoxModel",
     "SphereModel",
     "CylinderModel",
     "CapsuleModel",

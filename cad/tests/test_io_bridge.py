@@ -2271,4 +2271,46 @@ def test_viewer_load_project_discovers_and_switches(tmp_path):
     app.on_scene_changed.assert_called_once_with(None, mem_loaded[0], None)
 
 
+def test_viewer_project_folder_watch(tmp_path):
+    """Verify SceneViewerApp._check_project_folder_changes picks up new scenes/ and files."""
+    from cad.view import SceneViewerApp
+    from cad.scene.loader import SceneEntry, EmptyScene
+
+    scenes_dir = tmp_path / "scenes"
+    scenes_dir.mkdir()
+    (scenes_dir / "new_part.py").write_text(
+        "from cad.scene import BaseScene, BoxModel\nclass NewPart(BaseScene):\n    name = 'New Part'\n    def __init__(self):\n        super().__init__()\n        self.model = BoxModel(10, 10, 10)\n    def construct_model(self):\n        return self.model\n",
+        encoding="utf-8",
+    )
+    app = SceneViewerApp.__new__(SceneViewerApp)
+    empty_entry = SceneEntry(
+        key="Empty Scene (empty)",
+        display_name="Empty Scene",
+        stem="empty",
+        module_name="empty",
+        file_path=None,
+        factory=EmptyScene,
+        scene_cls=EmptyScene,
+    )
+    app.scene_entries = {"Empty Scene (empty)": empty_entry}
+    app.scene_names = ["Empty Scene (empty)"]
+    app.scene_factories = {"Empty Scene (empty)": EmptyScene}
+    app._config_dir = str(tmp_path)
+    app.scenes_dir = scenes_dir
+    app.on_scene_changed = MagicMock()
+
+    with patch("cad.view.dpg.does_item_exist", return_value=False):
+        app._check_project_folder_changes(now=10.0)
+        assert "New Part (new_part)" in app.scene_entries
+
+        # Add a second scene file later and verify auto-discovery picks it up
+        (scenes_dir / "second_part.py").write_text(
+            "from cad.scene import BaseScene, CylinderModel\nclass SecondPart(BaseScene):\n    name = 'Second Part'\n    def __init__(self):\n        super().__init__()\n        self.model = CylinderModel(5, 10)\n    def construct_model(self):\n        return self.model\n",
+            encoding="utf-8",
+        )
+        app._check_project_folder_changes(now=12.0)
+        assert "Second Part (second_part)" in app.scene_entries
+
+
+
 

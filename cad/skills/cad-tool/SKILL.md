@@ -37,7 +37,7 @@ This skill teaches agents how to design 3D parts, write parametric scenes, perfo
 
 | Capability | Primary Class / Function | Module |
 | :--- | :--- | :--- |
-| **Standard 3D Primitives** | `BoxModel`, `CylinderModel`, `SphereModel`, `ConeModel`, `TorusModel`, `WedgeModel`, `RegularPrismModel`, `TextModel`, `PolylineModel` | `cad.scene` or `cad.core.primitives` |
+| **Standard 3D Primitives** | `BoxModel`, `RoundedBoxModel`, `CylinderModel`, `SphereModel`, `ConeModel`, `TorusModel`, `WedgeModel`, `RegularPrismModel`, `TextModel`, `PolylineModel` | `cad.scene` or `cad.core.primitives` |
 | **2D Sketching** | `Sketch2D` (`rectangle`, `circle`, `polygon`, `fillet`, `chamfer`, `offset`, booleans) | `cad.scene` or `cad.core.modeling.sketch` |
 | **3D Modeling Operations** | `ExtrusionModel`, `RevolveModel`, `SweepModel`, `LoftModel` | `cad.scene` or `cad.core.modeling.operations` |
 | **Solid Modifiers & Patterns** | `linear_pattern`, `circular_pattern`, `mirror_object`, `align_objects` | `cad.scene` or `cad.core.modeling.modifiers` |
@@ -85,8 +85,11 @@ cad schema config --json
 ### 2. Introspection & Template Generator (`cad info`, `cad schema`, `cad new-scene`)
 Discover API parameters, primitive capabilities, or scaffold starter scenes:
 ```bash
-# List all 10 primitives and their required/optional parameters
+# List all primitives and their required/optional parameters
 cad info --primitives
+
+# Inspect an STL/OBJ/GLB/3MF file (bounds, extents, watertightness, 3MF parts & transforms)
+cad info --mesh model.3mf --json
 
 # List all CAD modeling operations (Extrusion, Revolve, Loft, Sweep, CSG, SDF)
 cad info --operations
@@ -240,6 +243,8 @@ cad save -s my_scene -e output/model.stl --debug
 > - **Merging Strategy**:
 >   - Use `--merge` (or `-m`, `--boolean-merge`) for mechanical assemblies and solid CAD models. It performs an exact 2-manifold CSG boolean union using `manifold3d` with **zero voxelization**, zero precision loss, crisp edges, and near-instant execution.
 >   - Use `--sdf-merge [op]` (aliases: `--merge-sdf`, `--sdf-op`) for organic shapes or procedural smooth blending (e.g. `smooth_union`, `smooth_difference`) with `--sdf-k` blend radius. Set `--voxel-size` (e.g. `0.2` or `0.08`) for fine features.
+> - **Headless Snapshot Rendering**:
+>   - Use `-i <path.png>` / `--image <path.png>` (e.g. `cad save -s my_scene -i preview.png --resolution 1280x720`) to render PNG/JPEG previews headlessly without opening the GUI. Supports `--camera-position`, `--camera-orientation`, `--camera-target`, `--render-mode`, `--show-bbox`, `--show-grid`, `--show-axes`, and `--code -`.
 
 
 ### 5. Collab Bridge (`cad-bridge`)
@@ -263,6 +268,10 @@ cad-bridge push-code "from cad.scene import CylinderModel; model = CylinderModel
 
 # Pipe Python scene code directly from stdin into running viewer
 cat scene.py | cad-bridge push-code - my_part
+
+# Push an entire CAD project directory (cad.config.json / scenes/) to running viewer
+cad-bridge push-project .
+cad-bridge push-project /path/to/project default_scene --replace
 
 # Fetch and inspect the active scene's Python source code
 cad-bridge code
@@ -406,10 +415,10 @@ When writing scenes that inherit from `BaseScene`, adhere to the 3 distinct engi
 Unless instructed otherwise, follow these engineering conventions when authoring parts and multi-part assemblies:
 
 1. **Multi-Scene Projects (`scenes/` + `cad init`)**:
-   - When a project has multiple parts or scenes, place each part in its own module inside the `scenes/` folder and initialize the project with `cad init [dir] --json` (creating `cad.config.json` / `.cadrc`) so the CAD viewer auto-discovers all scenes.
-   - If a viewer instance is already running, push updated or newly created scenes via `cad-bridge push-code - <scene_name>` so the user can test them without restarting the viewer.
+   - When a project has multiple parts or scenes, place each part in its own module inside the `scenes/` folder and initialize the project with `cad init [dir] --json` (creating `cad.config.json` / `.cadrc`) so the CAD viewer auto-discovers all scenes (the running viewer also watches for newly created `cad.config.json` / `scenes/*.py` files).
+   - If a viewer instance is already running, push an entire project with `cad-bridge push-project [dir]` or hot-reload individual scenes with `cad-bridge push-code - <scene_name>` without restarting the viewer.
 2. **Prefer Primitives & SDF Operations**:
-   - Prefer 3D primitives (`BoxModel`, `CylinderModel`, `ConeModel`, `SphereModel`, `TorusModel`) combined with `SDFGroup` (`UnionOp`, `DifferenceOp`) over raw polygon point lists where possible — this produces cleaner, higher-quality, watertight manifold geometry.
+   - Prefer 3D primitives (`BoxModel`, `RoundedBoxModel`, `CylinderModel`, `ConeModel`, `SphereModel`, `TorusModel`) combined with `SDFGroup` (`UnionOp`, `DifferenceOp`) over raw polygon point lists where possible — this produces cleaner, higher-quality, watertight manifold geometry.
    - Use `ObjectGroup` and `SDFGroup` with **proper descriptive names** for every part and sub-assembly (e.g. `SDFGroup("Base_Tub", ...)`, `ObjectGroup("Pots", [...])`).
 3. **Local Origin First, Transform Last**:
    - Build every part at its own **local origin** `(0, 0, 0)` (centered in XY, `Z = 0` at its bottom plane).
@@ -437,7 +446,7 @@ Unless instructed otherwise, follow these engineering conventions when authoring
    * *Fix*: Enforce minimum feature size: `height = max(0.1, requested_height)`.
 5. **`ObjectGroup` & `CADPart` Constructor Signature**:
    * *Anti-pattern*: Calling `ObjectGroup(body, head, name="Fox")` or `CADPart(verts, faces, name="Part")`. The first positional parameter of both `ObjectGroup` and `CADPart` is `name`, so passing `name=...` as a keyword argument alongside positional arguments raises `TypeError: ... got multiple values for argument 'name'`.
-   * *Fix*: Always pass `name` first or use keyword arguments: `ObjectGroup("Fox", [body, head])` and `CADPart(name="Part", vertices=verts, faces=faces)`.
+   * *Fix*: Always pass `name` first (`ObjectGroup("Fox", [body, head])`), use keyword arguments (`CADPart(name="Part", vertices=verts, faces=faces)`), or use `CADPart.from_mesh(verts, faces, name="Part")` and `ObjectGroup.from_objects([body, head], name="Fox")`.
 6. **Animated Scenes Without `is_animated` Flag**:
    * *Anti-pattern*: Updating child transforms in a loop without setting `is_animated = True`. The CAD viewer caches OpenGL VBO vertex buffers for stationary scenes and will not re-upload geometry.
    * *Fix*: Declare `is_animated: bool = True` on the `BaseScene` class. The viewer then queries `get_model()` every frame and forces GPU VBO buffer recreation (`reload_geometry=True`).

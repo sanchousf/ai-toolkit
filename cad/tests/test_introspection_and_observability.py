@@ -713,6 +713,33 @@ def test_introspection_full_coverage(capsys):
     assert get_schema_for_type("cad.config") is not None
     assert get_schema_for_type("workspace") is not None
     assert get_schema_for_type(".cadrc") is not None
+    assert get_schema_for_type("RoundedBoxModel") is not None
+
+
+def test_introspection_inspect_mesh_file(tmp_path):
+    """Verify cad info --mesh CLI and inspect_mesh_file for STL and 3MF."""
+    from cad.core.introspection import inspect_mesh_file, run_introspection_cli
+    from cad.core.io import CADExporter
+    from cad.scene import BoxModel
+
+    stl_path = tmp_path / "box.stl"
+    tmf_path = tmp_path / "box.3mf"
+    box = BoxModel(20.0, 10.0, 5.0)
+    CADExporter.export(box, stl_path, file_format="stl")
+    CADExporter.export(box, tmf_path, file_format="3mf")
+
+    stl_info = inspect_mesh_file(stl_path)
+    assert stl_info["format"] == "stl"
+    assert stl_info["is_watertight"] is True
+    assert stl_info["extents_mm"] == [20.0, 10.0, 5.0]
+
+    tmf_info = inspect_mesh_file(tmf_path)
+    assert tmf_info["format"] == "3mf"
+    assert len(tmf_info["objects"]) >= 1
+
+    assert run_introspection_cli(["info", "--mesh", str(stl_path), "--json"]) == 0
+    assert run_introspection_cli(["info", "--mesh", str(tmf_path)]) == 0
+    assert run_introspection_cli(["info", "--mesh", str(tmp_path / "missing.stl")]) == 1
 
 
 # ==============================================================================

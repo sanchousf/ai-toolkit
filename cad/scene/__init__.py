@@ -45,6 +45,7 @@ from cad.core.geometry import (
 )
 from cad.core.primitives import (
     BoxModel,
+    RoundedBoxModel,
     SphereModel,
     CylinderModel,
     CapsuleModel,

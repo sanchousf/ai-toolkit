@@ -560,3 +560,27 @@ def test_primitive_dimension_clamping_and_constants():
     micro_cyl = CylinderModel(radius=0.01, height=0.05)
     assert micro_cyl.radius == 0.01
     assert micro_cyl.height == 0.05
+
+
+def test_rounded_box_model_mesh_and_sdf():
+    """Verify RoundedBoxModel watertight mesh, origin modes, update_parameters, and analytical SDF."""
+    from cad.scene import RoundedBoxModel, OriginMode
+
+    rb = RoundedBoxModel(length=60.0, width=40.0, height=12.0, radius=8.0, segments=12, origin_mode=OriginMode.GROUND)
+    assert rb.is_watertight
+    bmin, bmax = rb.vertices.min(axis=0), rb.vertices.max(axis=0)
+    assert np.allclose(bmin, [-30.0, -20.0, 0.0], atol=1e-4)
+    assert np.allclose(bmax, [30.0, 20.0, 12.0], atol=1e-4)
+
+    # Analytical SDF: single point and batch (N, 3)
+    assert rb.signed_distance_local(np.array([0.0, 0.0, 6.0])) < 0.0
+    assert rb.signed_distance_local(np.array([50.0, 0.0, 6.0])) > 0.0
+    batch_sdf = rb.signed_distance_local(np.array([[0.0, 0.0, 6.0], [50.0, 0.0, 6.0]]))
+    assert batch_sdf.shape == (2,) and batch_sdf[0] < 0.0 and batch_sdf[1] > 0.0
+
+    # OriginMode.CENTER & update_parameters
+    rb.update_parameters(length=40.0, width=20.0, height=10.0, radius=4.0, segments=8, origin_mode=OriginMode.CENTER)
+    assert rb.is_watertight
+    bmin_c, bmax_c = rb.vertices.min(axis=0), rb.vertices.max(axis=0)
+    assert np.allclose(bmin_c, [-20.0, -10.0, -5.0], atol=1e-4)
+    assert np.allclose(bmax_c, [20.0, 10.0, 5.0], atol=1e-4)

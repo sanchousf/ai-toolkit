@@ -59,6 +59,32 @@ class CADPart(MeshObject):
             user_data=user_data,
             visible=visible,
         )
+
+    @classmethod
+    def from_mesh(
+        cls,
+        vertices: np.ndarray,
+        faces: np.ndarray,
+        name: str = "CADPart",
+        material: str = "Generic",
+        color: Tuple[int, int, int, int] = DEFAULT_CAD_COLOR,
+        mesh_resolution: Union[int, Tuple[int, int, int]] = (32, 32, 32),
+        user_data: Any = None,
+        fixed: bool = False,
+        visible: bool = True,
+    ) -> "CADPart":
+        """Construct a CADPart directly from vertices and faces with keyword-friendly ordering."""
+        return cls(
+            name=name,
+            material=material,
+            vertices=vertices,
+            faces=faces,
+            color=color,
+            mesh_resolution=mesh_resolution,
+            user_data=user_data,
+            fixed=fixed,
+            visible=visible,
+        )
         if self._base_object is not None:
             from ..modeling.features import BaseBodyFeature
             self.feature_tree.add(BaseBodyFeature(name="BaseBody", body=self._base_object))
