@@ -401,6 +401,26 @@ When writing scenes that inherit from `BaseScene`, adhere to the 3 distinct engi
 
 ---
 
+## 🧩 Scene Design, Multi-Scene Projects & Assembly Best Practices
+
+Unless instructed otherwise, follow these engineering conventions when authoring parts and multi-part assemblies:
+
+1. **Multi-Scene Projects (`scenes/` + `cad init`)**:
+   - When a project has multiple parts or scenes, place each part in its own module inside the `scenes/` folder and initialize the project with `cad init [dir] --json` (creating `cad.config.json` / `.cadrc`) so the CAD viewer auto-discovers all scenes.
+   - If a viewer instance is already running, push updated or newly created scenes via `cad-bridge push-code - <scene_name>` so the user can test them without restarting the viewer.
+2. **Prefer Primitives & SDF Operations**:
+   - Prefer 3D primitives (`BoxModel`, `CylinderModel`, `ConeModel`, `SphereModel`, `TorusModel`) combined with `SDFGroup` (`UnionOp`, `DifferenceOp`) over raw polygon point lists where possible — this produces cleaner, higher-quality, watertight manifold geometry.
+   - Use `ObjectGroup` and `SDFGroup` with **proper descriptive names** for every part and sub-assembly (e.g. `SDFGroup("Base_Tub", ...)`, `ObjectGroup("Pots", [...])`).
+3. **Local Origin First, Transform Last**:
+   - Build every part at its own **local origin** `(0, 0, 0)` (centered in XY, `Z = 0` at its bottom plane).
+   - Never bake assembly or print-bed coordinates into a part's internal geometry; position parts in assembled or slicer views solely via transforms (`.translate(...)`, `.rotate_x(...)`, etc.).
+4. **Optimize for Fast Interactive Editing**:
+   - Cache evaluated part meshes (e.g. `CADPart(name=..., vertices=..., faces=...)` keyed by geometry parameters, or `@memoize_geometry()`) so view-only toggles (such as **Assembled View** vs **On Slicer View**) only update transforms without re-running CSG booleans.
+   - For repeated identical parts (e.g. grids of pots, fasteners, ribs), evaluate the prototype mesh **once** and `.copy()` + `.translate()` each instance instead of repeating CSG booleans $N$ times.
+   - Use practical tessellation (`segments=10..16` for small ribs/details, `32..48` for primary cylinders/cones) to keep interactive updates snappy.
+
+---
+
 ## ⚠️ Known Anti-Patterns & Pitfalls
 
 1. **Mutating `ObjectGroup.objects` during iteration**:
@@ -415,9 +435,9 @@ When writing scenes that inherit from `BaseScene`, adhere to the 3 distinct engi
 4. **Zero-Thickness / Infinitesimal Geometry**:
    * *Anti-pattern*: Extrusions with height <= 0 or sketch offsets that collapse geometry to zero area.
    * *Fix*: Enforce minimum feature size: `height = max(0.1, requested_height)`.
-5. **`ObjectGroup` Constructor Signature**:
-   * *Anti-pattern*: Calling `ObjectGroup(body, head, name="Fox")`. The first positional parameter of `ObjectGroup` is `name`, so passing `body` positionally and `name="Fox"` as a keyword argument causes Python to raise `TypeError: ObjectGroup.__init__() got multiple values for argument 'name'`.
-   * *Fix*: Always initialize with `ObjectGroup("Fox", [body, head])` or `group = ObjectGroup("Fox")` followed by `group.add(child)`.
+5. **`ObjectGroup` & `CADPart` Constructor Signature**:
+   * *Anti-pattern*: Calling `ObjectGroup(body, head, name="Fox")` or `CADPart(verts, faces, name="Part")`. The first positional parameter of both `ObjectGroup` and `CADPart` is `name`, so passing `name=...` as a keyword argument alongside positional arguments raises `TypeError: ... got multiple values for argument 'name'`.
+   * *Fix*: Always pass `name` first or use keyword arguments: `ObjectGroup("Fox", [body, head])` and `CADPart(name="Part", vertices=verts, faces=faces)`.
 6. **Animated Scenes Without `is_animated` Flag**:
    * *Anti-pattern*: Updating child transforms in a loop without setting `is_animated = True`. The CAD viewer caches OpenGL VBO vertex buffers for stationary scenes and will not re-upload geometry.
    * *Fix*: Declare `is_animated: bool = True` on the `BaseScene` class. The viewer then queries `get_model()` every frame and forces GPU VBO buffer recreation (`reload_geometry=True`).

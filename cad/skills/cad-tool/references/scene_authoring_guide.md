@@ -394,6 +394,30 @@ python skills/cad-slicer-sandbox/scripts/audit_printability.py --input output/so
 - If `interior_hole_loops == 0`, the cavity is 100% filled and the slice is fully solid.
 - If holes are detected, inspect the SVG or slice layers to adjust the hole seal buffer and height.
 
+---
+
+## 8. Multi-Scene Projects, Primitives, Local Origins & Assembly Optimization
+
+When building multi-part parametric projects:
+
+1. **Project Structure & Initialization**:
+   - Place each standalone part scene and the assembled scene in `scenes/*.py`.
+   - Run `cad init [dir] --json` so `cad.config.json` / `.cadrc` are created and the viewer discovers all scenes automatically.
+   - Use `cad-bridge push-code - <scene_name>` to hot-reload scenes into an already-running viewer without restarting it.
+
+2. **Primitives + Named `SDFGroup` / `ObjectGroup` Hierarchy**:
+   - Prefer composing parts from 3D primitives (`BoxModel`, `CylinderModel`, `ConeModel`, `SphereModel`, `TorusModel`) via `SDFGroup(name=..., objects=[...], op=UnionOp() | DifferenceOp())`.
+   - Group assembled parts with `ObjectGroup(name=..., objects=[...])` using clear, descriptive names for every part and sub-assembly.
+   - Note: `name` is the **first** positional parameter of both `ObjectGroup` and `CADPart` (`CADPart(name="Part", vertices=v, faces=f)`).
+
+3. **Local Origin & View Switching (Assembled vs. Slicer View)**:
+   - Construct each part at its own local origin `(0, 0, 0)` (centered in XY, `Z = 0` at bottom).
+   - Position parts in the assembly or on a flat `Z = 0` print bed (slicer view) purely through `.translate(...)` and `.rotate_*()` transforms.
+
+4. **Caching & Performance**:
+   - Materialize and cache each part's `CADPart` keyed by geometry-affecting parameters so toggling view-only checkboxes (e.g. `slicer_view`) or cloning repeated parts (`pot_proto.copy().translate(...)`) avoids re-running CSG booleans.
+   - Add `CADExporter.export(part, path, file_format="stl" | "3mf")` callbacks to UI buttons when per-part export is needed.
+
 
 
 
