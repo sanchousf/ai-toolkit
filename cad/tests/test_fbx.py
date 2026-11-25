@@ -17,6 +17,8 @@ from cad.core import (
     MeshObject,
     ObjectGroup,
     CADPart,
+    Bone,
+    SkinBinding,
     FileModel,
 )
 from cad.core.io import (
@@ -125,6 +127,8 @@ def test_nested_object_group_hierarchy_roundtrip(tmp_path: Path):
 
     root_group = ObjectGroup(name="RobotRoot", objects=[sub_group])
     root_group.position = (100.0, 0.0, 0.0)
+    # Trigger world-space vertex caching (as the 3D viewer does) before exporting
+    _ = root_group.get_vertices()
 
     out_file = tmp_path / "nested_hierarchy.fbx"
     export_fbx(root_group, out_file)
@@ -242,6 +246,84 @@ def test_fbx_error_handling_and_detection(tmp_path: Path):
     bad_file.write_text("hello world", encoding="utf-8")
     assert is_fbx_file(bad_file) is False
     assert is_fbx_file(b"hello world") is False
+
+
+def test_bones_and_skinning_roundtrip(tmp_path: Path):
+    root_bone = Bone(name="RootBone", length=20.0)
+    tip_bone = Bone(name="TipBone", length=15.0)
+    tip_bone.position = (0.0, 0.0, 20.0)
+    root_bone.add(tip_bone)
+
+    box = BoxModel(10, 10, 30, name="ArmMesh")
+    skinned = MeshObject(
+        name="ArmMesh",
+        vertices=box.vertices.copy(),
+        faces=box.faces.copy(),
+        color=(200, 160, 120, 255),
+    )
+    n_verts = len(skinned.vertices)
+    weights = np.zeros((n_verts, 2), dtype=np.float32)
+    for i, v in enumerate(skinned.vertices):
+        if v[2] < 15.0:
+            weights[i] = [1.0, 0.0]
+        else:
+            weights[i] = [0.25, 0.75]
+    skinned.skin_binding = SkinBinding(
+        bones=[root_bone, tip_bone],
+        target_mesh=skinned,
+        weights=weights,
+        skin_method="classic_linear",
+    )
+
+    rig_group = ObjectGroup(name="CharacterRig", objects=[root_bone, skinned])
+
+    for ascii_mode in (False, True):
+        out_file = tmp_path / f"rig_{'ascii' if ascii_mode else 'bin'}.fbx"
+        export_fbx(rig_group, out_file, ascii=ascii_mode)
+
+        loaded = load_fbx(out_file)
+        assert isinstance(loaded, ObjectGroup)
+        assert loaded.name == "CharacterRig"
+        assert len(loaded.children) == 2
+
+        loaded_root_bone, loaded_mesh = loaded.children
+        assert isinstance(loaded_root_bone, Bone)
+        assert loaded_root_bone.name == "RootBone"
+        assert np.isclose(loaded_root_bone.length, 20.0, atol=1e-3)
+        assert len(loaded_root_bone.child_bones) == 1
+
+        loaded_tip_bone = loaded_root_bone.child_bones[0]
+        assert loaded_tip_bone.name == "TipBone"
+        assert np.isclose(loaded_tip_bone.length, 15.0, atol=1e-3)
+        np.testing.assert_allclose(loaded_tip_bone.position, [0.0, 0.0, 20.0], atol=1e-3)
+
+        assert isinstance(loaded_mesh, MeshObject)
+        assert loaded_mesh.skin_binding is not None
+        assert loaded_mesh.skin_binding.num_bones == 2
+        assert [b.name for b in loaded_mesh.skin_binding.bones] == ["RootBone", "TipBone"]
+        np.testing.assert_allclose(loaded_mesh.skin_binding.weights, weights, atol=1e-4)
+
+    from cad.core.io.blender import has_bpy
+    if has_bpy():
+        import bpy
+        bin_file = tmp_path / "rig_bin.fbx"
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        bpy.ops.import_scene.fbx(filepath=str(bin_file))
+        armatures = [o for o in bpy.data.objects if o.type == "ARMATURE"]
+        meshes = [o for o in bpy.data.objects if o.type == "MESH"]
+        assert len(armatures) == 1
+        bone_names = {b.name for b in armatures[0].data.bones}
+        assert {"RootBone", "TipBone"}.issubset(bone_names)
+        # Bones must point along +Z in Blender/FBX (not perpendicular along +Y)
+        b_map = {b.name: b for b in armatures[0].data.bones}
+        np.testing.assert_allclose(list(b_map["RootBone"].head_local), [0.0, 0.0, 0.0], atol=1e-3)
+        np.testing.assert_allclose(list(b_map["RootBone"].tail_local), [0.0, 0.0, 20.0], atol=1e-3)
+        np.testing.assert_allclose(list(b_map["TipBone"].head_local), [0.0, 0.0, 20.0], atol=1e-3)
+        tip_dir = np.array(b_map["TipBone"].tail_local) - np.array(b_map["TipBone"].head_local)
+        assert np.allclose(tip_dir[:2], [0.0, 0.0], atol=1e-3) and tip_dir[2] > 0.0
+        assert len(meshes) == 1
+        vg_names = {vg.name for vg in meshes[0].vertex_groups}
+        assert {"RootBone", "TipBone"}.issubset(vg_names)
 
 
 def test_bpy_fbx_interoperability(tmp_path: Path):

@@ -19,6 +19,8 @@ import numpy as np
 
 from ..geometry.object import MeshObject, ObjectGroup
 from ..geometry.part import CADPart
+from ..geometry.bone import Bone
+from ..geometry.skinning import SkinBinding, SkinMethod
 from ..geometry.transform import (
     combine_transforms,
     compose_transform_matrix,
@@ -65,6 +67,15 @@ FBX_NODE_CONNECTION = "C"
 FBX_CONNECTION_OBJECT_TO_OBJECT = "OO"
 FBX_MODEL_SUBCLASS_MESH = "Mesh"
 FBX_MODEL_SUBCLASS_NULL = "Null"
+FBX_MODEL_SUBCLASS_LIMB = "LimbNode"
+FBX_DEFORMER_SKIN = "Skin"
+FBX_DEFORMER_CLUSTER = "Cluster"
+FBX_DEFORMER_SKIN_VERSION = 101
+FBX_DEFORMER_CLUSTER_VERSION = 100
+FBX_POSE_VERSION = 100
+FBX_SKIN_DEFORM_ACCURACY = 50.0
+FBX_DEFAULT_BONE_LENGTH = 10.0
+FBX_SKIN_WEIGHT_EPSILON = 1e-6
 
 FBX_NATIVE_UNIT_MM = 10.0  # 1 FBX unit = 1 cm = 10 mm
 FBX_MM_UNIT_SCALE = 1.0 / FBX_NATIVE_UNIT_MM  # 0.1
@@ -259,10 +270,12 @@ def _append_scene_item(
     vertices: Any = None,
     faces: Any = None,
     color: Any = None,
+    item_type: str = "mesh",
+    bone_length: float = FBX_DEFAULT_BONE_LENGTH,
+    skin_binding: Optional[Any] = None,
 ) -> None:
-    """Append a mesh or group (Null) node entry to items."""
-    is_group = vertices is None or faces is None
-    if not is_group:
+    """Append a mesh, group (Null), or bone (LimbNode) entry to items."""
+    if item_type == "mesh":
         verts = np.asarray(vertices, dtype=np.float64)
         tris = np.asarray(faces, dtype=np.int32)
         if len(verts) == 0 or len(tris) == 0:
@@ -275,12 +288,20 @@ def _append_scene_item(
         "id": item_id,
         "parent_id": parent_id,
         "name": str(name or "Mesh"),
-        "is_group": is_group,
+        "item_type": item_type,
+        "is_group": item_type != "mesh",
         "vertices": verts,
         "faces": tris,
         "transform": tf,
         "color": color,
+        "bone_length": float(bone_length),
+        "skin_binding": skin_binding,
     })
+
+
+# CAD bones point along +Z while FBX/Blender LimbNodes point along +Y (+90 deg around X)
+_BONE_CAD_TO_FBX = compose_transform_matrix(rotation=(90.0, 0.0, 0.0))
+_BONE_FBX_TO_CAD = compose_transform_matrix(rotation=(-90.0, 0.0, 0.0))
 
 
 def _collect_fbx_hierarchy(
@@ -288,13 +309,17 @@ def _collect_fbx_hierarchy(
     parent_id: int = FBX_ROOT_NODE_ID,
     name_prefix: str = "",
     next_id_state: Optional[List[int]] = None,
+    obj_to_model_id: Optional[Dict[int, int]] = None,
+    parent_is_bone: bool = False,
 ) -> List[Dict[str, Any]]:
     """
-    Collect hierarchical mesh and group (Null) items from a MeshObject, CADPart,
-    ObjectGroup, or trimesh object while preserving parent-child relationships.
+    Collect hierarchical mesh, group (Null), and bone (LimbNode) items from a
+    MeshObject, CADPart, ObjectGroup, Bone, or trimesh object.
     """
     if next_id_state is None:
         next_id_state = [FBX_OBJECT_ID_BASE]
+    if obj_to_model_id is None:
+        obj_to_model_id = {}
     items: List[Dict[str, Any]] = []
     if model is None:
         return items
@@ -303,6 +328,12 @@ def _collect_fbx_hierarchy(
         val = next_id_state[0]
         next_id_state[0] += FBX_OBJECT_ID_STRIDE
         return val
+
+    def _to_fbx_local(mat: np.ndarray, is_bone: bool) -> np.ndarray:
+        res = combine_transforms(_BONE_FBX_TO_CAD, mat) if parent_is_bone else np.asarray(mat, dtype=np.float64)
+        if is_bone:
+            res = combine_transforms(res, _BONE_CAD_TO_FBX)
+        return res
 
     # Handle trimesh.Scene
     if hasattr(model, "geometry") and hasattr(model, "graph") and isinstance(getattr(model, "geometry", None), dict):
@@ -319,7 +350,7 @@ def _collect_fbx_hierarchy(
                 item_id=_alloc_id(),
                 parent_id=parent_id,
                 name=str(geom_name),
-                transform=tf,
+                transform=_to_fbx_local(tf, is_bone=False),
                 vertices=getattr(geom, "vertices", ()),
                 faces=getattr(geom, "faces", ()),
                 color=_extract_trimesh_color(geom),
@@ -333,22 +364,53 @@ def _collect_fbx_hierarchy(
             item_id=_alloc_id(),
             parent_id=parent_id,
             name=name_prefix or "Mesh",
+            transform=_to_fbx_local(np.eye(4, dtype=np.float64), is_bone=False),
             vertices=model.vertices,
             faces=model.faces,
             color=_extract_trimesh_color(model),
         )
         return items
 
-    # Handle ObjectGroup / CADAssembly unless it is an SDFGroup or has a cached merged mesh
-    is_cached_or_sdf = hasattr(model, "_op") or (
-        hasattr(model, "_mesh_cached")
-        and getattr(model, "_vertices", None) is not None
-        and len(getattr(model, "_vertices", [])) > 0
-    )
-    if not is_cached_or_sdf and (
+    # Handle Bone (LimbNode)
+    if isinstance(model, Bone):
+        bone_id = _alloc_id()
+        obj_to_model_id[id(model)] = bone_id
+        bone_name = getattr(model, "name", None) or name_prefix or "Bone"
+        bone_tf = getattr(model, "transform_matrix", None)
+        if bone_tf is None:
+            bone_tf = np.eye(4, dtype=np.float64)
+        _append_scene_item(
+            items,
+            item_id=bone_id,
+            parent_id=parent_id,
+            name=bone_name,
+            transform=_to_fbx_local(bone_tf, is_bone=True),
+            item_type="bone",
+            bone_length=float(getattr(model, "length", FBX_DEFAULT_BONE_LENGTH)),
+        )
+        for idx, child in enumerate(getattr(model, "children", [])):
+            if child is None:
+                continue
+            c_name = getattr(child, "name", None) or f"{bone_name}_{idx + 1}"
+            items.extend(
+                _collect_fbx_hierarchy(
+                    child,
+                    parent_id=bone_id,
+                    name_prefix=c_name,
+                    next_id_state=next_id_state,
+                    obj_to_model_id=obj_to_model_id,
+                    parent_is_bone=True,
+                )
+            )
+        return items
+
+    # Handle ObjectGroup / CADAssembly (unless it is an SDFGroup with a CSG _op)
+    is_sdf_group = hasattr(model, "_op")
+    if not is_sdf_group and (
         isinstance(model, ObjectGroup) or (hasattr(model, "children") and len(getattr(model, "children", [])) > 0)
     ):
         grp_id = _alloc_id()
+        obj_to_model_id[id(model)] = grp_id
         grp_name = getattr(model, "name", None) or name_prefix or "ObjectGroup"
         grp_tf = getattr(model, "transform_matrix", None)
         if grp_tf is None:
@@ -358,7 +420,8 @@ def _collect_fbx_hierarchy(
             item_id=grp_id,
             parent_id=parent_id,
             name=grp_name,
-            transform=grp_tf,
+            transform=_to_fbx_local(grp_tf, is_bone=False),
+            item_type="group",
         )
         for idx, child in enumerate(getattr(model, "children", [])):
             if child is None:
@@ -370,14 +433,27 @@ def _collect_fbx_hierarchy(
                     parent_id=grp_id,
                     name_prefix=c_name,
                     next_id_state=next_id_state,
+                    obj_to_model_id=obj_to_model_id,
+                    parent_is_bone=False,
                 )
             )
         return items
 
-    # Handle single MeshObject / CADPart / SDFGroup / cached group
-    raw_verts = getattr(model, "vertices", None)
-    raw_faces = getattr(model, "faces", None)
-    if not is_cached_or_sdf and raw_verts is not None and raw_faces is not None and len(raw_verts) > 0 and len(raw_faces) > 0:
+    # Handle single MeshObject / CADPart / SkinnedMesh / SDFGroup
+    mesh_id = _alloc_id()
+    obj_to_model_id[id(model)] = mesh_id
+    skin_binding = getattr(model, "skin_binding", None)
+    if getattr(model, "_vertices", None) is None and hasattr(model, "construct_mesh"):
+        model.construct_mesh()
+    raw_verts = getattr(model, "_vertices", None)
+    raw_faces = getattr(model, "_faces", None)
+    if skin_binding is not None and getattr(skin_binding, "rest_vertices", None) is not None and len(skin_binding.rest_vertices) > 0:
+        local_tf = getattr(model, "transform_matrix", None)
+        if local_tf is None:
+            local_tf = np.eye(4, dtype=np.float64)
+        verts_out = skin_binding.rest_vertices
+        faces_out = raw_faces if raw_faces is not None else model.get_faces()
+    elif not is_sdf_group and raw_verts is not None and raw_faces is not None and len(raw_verts) > 0 and len(raw_faces) > 0:
         local_tf = getattr(model, "transform_matrix", None)
         if local_tf is None:
             local_tf = np.eye(4, dtype=np.float64)
@@ -389,13 +465,15 @@ def _collect_fbx_hierarchy(
         faces_out = model.get_faces()
     _append_scene_item(
         items,
-        item_id=_alloc_id(),
+        item_id=mesh_id,
         parent_id=parent_id,
         name=getattr(model, "name", None) or name_prefix or "Mesh",
-        transform=local_tf,
+        transform=_to_fbx_local(local_tf, is_bone=False),
         vertices=verts_out,
         faces=faces_out,
         color=getattr(model, "color", None),
+        item_type="mesh",
+        skin_binding=skin_binding,
     )
     return items
 
@@ -424,6 +502,22 @@ def _add_p70(
     )
 
 
+def _matrix_to_fbx_array(M: np.ndarray) -> np.ndarray:
+    """Flatten a 4x4 affine matrix to a 16-element FBX float64 array (row-vector convention)."""
+    mat = np.asarray(M, dtype=np.float64)
+    if mat.shape != (4, 4):
+        mat = np.eye(4, dtype=np.float64)
+    return mat.T.reshape(-1)
+
+
+def _fbx_array_to_matrix(arr: Any) -> np.ndarray:
+    """Convert a 16-element FBX float64 array back to a 4x4 affine matrix."""
+    vals = np.asarray(arr, dtype=np.float64).reshape(-1)
+    if len(vals) != 16:
+        return np.eye(4, dtype=np.float64)
+    return vals.reshape(4, 4).T
+
+
 def _build_fbx_document(
     model: Any,
     unit: str = "mm",
@@ -433,8 +527,30 @@ def _build_fbx_document(
     """Build top-level FBX node tree for a CAD model or assembly."""
     T = FBXPropType
     now = timestamp if timestamp is not None else datetime.now()
-    scene_items = _collect_fbx_hierarchy(model)
-    mesh_items = [it for it in scene_items if not it["is_group"]]
+    next_id_state = [FBX_OBJECT_ID_BASE]
+    obj_to_model_id: Dict[int, int] = {}
+    scene_items = _collect_fbx_hierarchy(
+        model,
+        next_id_state=next_id_state,
+        obj_to_model_id=obj_to_model_id,
+    )
+    # Ensure any bones referenced by a SkinBinding outside the exported subtree are also emitted
+    for item in list(scene_items):
+        sb = item.get("skin_binding")
+        if sb is None:
+            continue
+        for b in getattr(sb, "bones", []):
+            if id(b) not in obj_to_model_id:
+                scene_items.extend(
+                    _collect_fbx_hierarchy(
+                        b,
+                        next_id_state=next_id_state,
+                        obj_to_model_id=obj_to_model_id,
+                    )
+                )
+
+    mesh_items = [it for it in scene_items if it["item_type"] == "mesh"]
+    bone_items = [it for it in scene_items if it["item_type"] == "bone"]
     unit_scale = _unit_scale_factor_for_unit(unit)
 
     # 1. FBXHeaderExtension
@@ -481,41 +597,40 @@ def _build_fbx_document(
 
     refs = _FBXNode("References", force_block=True)
 
-    # 4. Definitions
-    n_models = len(scene_items)
-    n_meshes = len(mesh_items)
-    defs = _FBXNode("Definitions", force_block=True)
-    defs.add("Version", (T.INT32, FBX_DEFINITIONS_VERSION))
-    defs.add("Count", (T.INT32, 1 + n_models + 2 * n_meshes))
-
-    ot_gs = defs.add("ObjectType", (T.STRING, "GlobalSettings"), force_block=True)
-    ot_gs.add("Count", (T.INT32, 1))
-
-    if n_models > 0:
-        ot_model = defs.add("ObjectType", (T.STRING, "Model"), force_block=True)
-        ot_model.add("Count", (T.INT32, n_models))
-    if n_meshes > 0:
-        for obj_type in ("Geometry", "Material"):
-            ot = defs.add("ObjectType", (T.STRING, obj_type), force_block=True)
-            ot.add("Count", (T.INT32, n_meshes))
-
-    # 5. Objects & Connections
+    # 4. Objects & Connections (built before Definitions so deformer/pose counts are exact)
     objs = _FBXNode("Objects", force_block=True)
     conns = _FBXNode("Connections", force_block=True)
+
+    subclass_map = {
+        "mesh": FBX_MODEL_SUBCLASS_MESH,
+        "group": FBX_MODEL_SUBCLASS_NULL,
+        "bone": FBX_MODEL_SUBCLASS_LIMB,
+    }
+
+    n_node_attrs = 0
+    n_deformers = 0
+    n_poses = 0
+    bind_pose_entries: List[Tuple[int, np.ndarray]] = []
+
+    def _alloc_extra_id() -> int:
+        val = next_id_state[0]
+        next_id_state[0] += FBX_OBJECT_ID_STRIDE
+        return val
 
     for idx, item in enumerate(scene_items):
         base_id = int(item["id"])
         model_id = base_id
         geom_id = base_id + 1
         mat_id = base_id + 2
+        attr_id = base_id + 3
         parent_id = int(item["parent_id"])
-        is_group = bool(item["is_group"])
+        item_type = item["item_type"]
 
         obj_name = str(item.get("name") or f"Mesh_{idx + 1}")
         tf = np.asarray(item["transform"], dtype=np.float64)
-        subclass = FBX_MODEL_SUBCLASS_NULL if is_group else FBX_MODEL_SUBCLASS_MESH
+        subclass = subclass_map[item_type]
 
-        # Model node (Null for ObjectGroup, Mesh for Geometry leaf)
+        # Model node (Null for ObjectGroup, LimbNode for Bone, Mesh for Geometry leaf)
         trans, rot_deg, scl = _decompose_matrix(tf)
         model_node = objs.add(
             "Model",
@@ -553,7 +668,45 @@ def _build_fbx_document(
             (T.INT64, parent_id),
         )
 
-        if is_group:
+        if item_type == "group":
+            n_node_attrs += 1
+            na_node = objs.add(
+                "NodeAttribute",
+                (T.INT64, attr_id),
+                (T.STRING, f"{obj_name}{FBX_BINARY_NAME_SEP}NodeAttribute"),
+                (T.STRING, FBX_MODEL_SUBCLASS_NULL),
+                force_block=True,
+            )
+            na_node.add("TypeFlags", (T.STRING, FBX_MODEL_SUBCLASS_NULL))
+            conns.add(
+                FBX_NODE_CONNECTION,
+                (T.STRING, FBX_CONNECTION_OBJECT_TO_OBJECT),
+                (T.INT64, attr_id),
+                (T.INT64, model_id),
+            )
+            continue
+
+        if item_type == "bone":
+            n_node_attrs += 1
+            na_node = objs.add(
+                "NodeAttribute",
+                (T.INT64, attr_id),
+                (T.STRING, f"{obj_name}{FBX_BINARY_NAME_SEP}NodeAttribute"),
+                (T.STRING, FBX_MODEL_SUBCLASS_LIMB),
+                force_block=True,
+            )
+            na_props = na_node.add("Properties70", force_block=True)
+            _add_p70(na_props, "Size", "double", "Number", "", (T.FLOAT64, item["bone_length"]))
+            na_node.add("TypeFlags", (T.STRING, "Skeleton"))
+            conns.add(
+                FBX_NODE_CONNECTION,
+                (T.STRING, FBX_CONNECTION_OBJECT_TO_OBJECT),
+                (T.INT64, attr_id),
+                (T.INT64, model_id),
+            )
+            continue
+
+        if item_type != "mesh":
             continue
 
         verts = np.asarray(item["vertices"], dtype=np.float64)
@@ -641,6 +794,127 @@ def _build_fbx_document(
                 (T.INT64, child_id),
                 (T.INT64, target_id),
             )
+
+        # Skinning Deformer + Clusters
+        sb = item.get("skin_binding")
+        if sb is not None and getattr(sb, "num_bones", 0) > 0:
+            skin_id = _alloc_extra_id()
+            n_deformers += 1
+            skin_type_str = (
+                "DualQuaternion"
+                if getattr(sb, "skin_method", SkinMethod.DUAL_QUATERNION) == SkinMethod.DUAL_QUATERNION
+                else "Linear"
+            )
+            skin_node = objs.add(
+                "Deformer",
+                (T.INT64, skin_id),
+                (T.STRING, f"{obj_name}_Skin{FBX_BINARY_NAME_SEP}Deformer"),
+                (T.STRING, FBX_DEFORMER_SKIN),
+                force_block=True,
+            )
+            skin_node.add("Version", (T.INT32, FBX_DEFORMER_SKIN_VERSION))
+            skin_node.add("Link_DeformAcuracy", (T.FLOAT64, FBX_SKIN_DEFORM_ACCURACY))
+            skin_node.add("SkinningType", (T.STRING, skin_type_str))
+            conns.add(
+                FBX_NODE_CONNECTION,
+                (T.STRING, FBX_CONNECTION_OBJECT_TO_OBJECT),
+                (T.INT64, skin_id),
+                (T.INT64, geom_id),
+            )
+
+            mesh_bind_mat = sb.mesh_bind_transform.matrix
+            bind_pose_entries.append((model_id, mesh_bind_mat))
+            weights = np.asarray(sb.weights, dtype=np.float64)
+
+            for b_idx, bone in enumerate(sb.bones):
+                bone_model_id = obj_to_model_id.get(id(bone))
+                if bone_model_id is None:
+                    continue
+                cluster_id = _alloc_extra_id()
+                n_deformers += 1
+                bone_name = getattr(bone, "name", f"Bone_{b_idx}")
+                bone_bind_mat = combine_transforms(sb.bind_transforms[b_idx].matrix, _BONE_CAD_TO_FBX)
+                bind_pose_entries.append((bone_model_id, bone_bind_mat))
+
+                cluster_node = objs.add(
+                    "Deformer",
+                    (T.INT64, cluster_id),
+                    (T.STRING, f"{bone_name}_Cluster{FBX_BINARY_NAME_SEP}Deformer"),
+                    (T.STRING, FBX_DEFORMER_CLUSTER),
+                    force_block=True,
+                )
+                cluster_node.add("Version", (T.INT32, FBX_DEFORMER_CLUSTER_VERSION))
+                cluster_node.add("UserData", (T.STRING, ""), (T.STRING, ""))
+
+                if weights.ndim == 2 and b_idx < weights.shape[1]:
+                    w_col = weights[:, b_idx]
+                    nz = np.nonzero(w_col > FBX_SKIN_WEIGHT_EPSILON)[0].astype(np.int32)
+                    if len(nz) > 0:
+                        cluster_node.add("Indexes", (T.ARRAY_INT32, (nz, compress)))
+                        cluster_node.add("Weights", (T.ARRAY_FLOAT64, (w_col[nz], compress)))
+
+                cluster_node.add("Transform", (T.ARRAY_FLOAT64, (_matrix_to_fbx_array(mesh_bind_mat), compress)))
+                cluster_node.add("TransformLink", (T.ARRAY_FLOAT64, (_matrix_to_fbx_array(bone_bind_mat), compress)))
+
+                conns.add(
+                    FBX_NODE_CONNECTION,
+                    (T.STRING, FBX_CONNECTION_OBJECT_TO_OBJECT),
+                    (T.INT64, cluster_id),
+                    (T.INT64, skin_id),
+                )
+                conns.add(
+                    FBX_NODE_CONNECTION,
+                    (T.STRING, FBX_CONNECTION_OBJECT_TO_OBJECT),
+                    (T.INT64, bone_model_id),
+                    (T.INT64, cluster_id),
+                )
+
+    if bind_pose_entries:
+        # Deduplicate pose entries preserving order
+        seen_pose_ids: set = set()
+        unique_pose_entries: List[Tuple[int, np.ndarray]] = []
+        for pid, pmat in bind_pose_entries:
+            if pid not in seen_pose_ids:
+                seen_pose_ids.add(pid)
+                unique_pose_entries.append((pid, pmat))
+
+        n_poses = 1
+        pose_node = objs.add(
+            "Pose",
+            (T.INT64, _alloc_extra_id()),
+            (T.STRING, f"BindPose{FBX_BINARY_NAME_SEP}Pose"),
+            (T.STRING, "BindPose"),
+            force_block=True,
+        )
+        pose_node.add("Type", (T.STRING, "BindPose"))
+        pose_node.add("Version", (T.INT32, FBX_POSE_VERSION))
+        pose_node.add("NbPoseNodes", (T.INT32, len(unique_pose_entries)))
+        for pid, pmat in unique_pose_entries:
+            pn = pose_node.add("PoseNode", force_block=True)
+            pn.add("Node", (T.INT64, pid))
+            pn.add("Matrix", (T.ARRAY_FLOAT64, (_matrix_to_fbx_array(pmat), compress)))
+
+    # 5. Definitions
+    n_models = len(scene_items)
+    n_meshes = len(mesh_items)
+    defs = _FBXNode("Definitions", force_block=True)
+    defs.add("Version", (T.INT32, FBX_DEFINITIONS_VERSION))
+    defs.add("Count", (T.INT32, 1 + n_models + 2 * n_meshes + n_node_attrs + n_deformers + n_poses))
+
+    ot_gs = defs.add("ObjectType", (T.STRING, "GlobalSettings"), force_block=True)
+    ot_gs.add("Count", (T.INT32, 1))
+
+    for obj_type, count in (
+        ("Model", n_models),
+        ("Geometry", n_meshes),
+        ("Material", n_meshes),
+        ("NodeAttribute", n_node_attrs),
+        ("Deformer", n_deformers),
+        ("Pose", n_poses),
+    ):
+        if count > 0:
+            ot = defs.add("ObjectType", (T.STRING, obj_type), force_block=True)
+            ot.add("Count", (T.INT32, count))
 
     return [header, gs, docs, refs, defs, objs, conns]
 
@@ -1076,6 +1350,7 @@ def _parse_geometry_node(obj: _FBXNode, unit_to_mm_scale: float) -> Optional[Tup
 def _parse_model_node(obj: _FBXNode, unit_to_mm_scale: float) -> Tuple[Any, Dict[str, Any]]:
     mid = obj.properties[0][1] if obj.properties else None
     mname = _clean_fbx_name(obj.properties[1][1] if len(obj.properties) > 1 else "", "Model")
+    subclass = str(obj.properties[2][1]) if len(obj.properties) > 2 else FBX_MODEL_SUBCLASS_MESH
     mprops = _extract_properties70(obj)
     pos = (
         [float(mprops["Lcl Translation"][i]) * unit_to_mm_scale for i in range(3)]
@@ -1092,7 +1367,51 @@ def _parse_model_node(obj: _FBXNode, unit_to_mm_scale: float) -> Tuple[Any, Dict
         if len(mprops.get("Lcl Scaling", ())) >= 3
         else [1.0, 1.0, 1.0]
     )
-    return mid, {"name": mname, "position": pos, "rotation": rot, "scale": scl}
+    return mid, {
+        "name": mname,
+        "subclass": subclass,
+        "position": pos,
+        "rotation": rot,
+        "scale": scl,
+    }
+
+
+def _parse_node_attribute(obj: _FBXNode, unit_to_mm_scale: float) -> Tuple[Any, Dict[str, Any]]:
+    attr_id = obj.properties[0][1] if obj.properties else None
+    subclass = str(obj.properties[2][1]) if len(obj.properties) > 2 else ""
+    props = _extract_properties70(obj)
+    length = FBX_DEFAULT_BONE_LENGTH
+    if len(props.get("Size", ())) >= 1:
+        length = float(props["Size"][0]) * unit_to_mm_scale
+    return attr_id, {"subclass": subclass, "length": max(1e-4, length)}
+
+
+def _parse_deformer_node(obj: _FBXNode, unit_to_mm_scale: float) -> Tuple[Any, Dict[str, Any]]:
+    did = obj.properties[0][1] if obj.properties else None
+    subclass = str(obj.properties[2][1]) if len(obj.properties) > 2 else ""
+    if subclass == FBX_DEFORMER_SKIN:
+        st_node = obj.find_first("SkinningType")
+        skin_type = str(st_node.properties[0][1]) if st_node is not None and st_node.properties else "DualQuaternion"
+        return did, {"subclass": FBX_DEFORMER_SKIN, "skin_type": skin_type}
+
+    idx_node = obj.find_first("Indexes")
+    w_node = obj.find_first("Weights")
+    tf_node = obj.find_first("Transform")
+    tfl_node = obj.find_first("TransformLink")
+    indexes = np.asarray(idx_node.properties[0][1], dtype=np.int32).reshape(-1) if idx_node is not None and idx_node.properties else np.empty(0, dtype=np.int32)
+    weights = np.asarray(w_node.properties[0][1], dtype=np.float64).reshape(-1) if w_node is not None and w_node.properties else np.empty(0, dtype=np.float64)
+    tf_mat = _fbx_array_to_matrix(tf_node.properties[0][1]) if tf_node is not None and tf_node.properties else np.eye(4, dtype=np.float64)
+    tfl_mat = _fbx_array_to_matrix(tfl_node.properties[0][1]) if tfl_node is not None and tfl_node.properties else np.eye(4, dtype=np.float64)
+    if abs(unit_to_mm_scale - 1.0) > UNIT_SCALE_TOLERANCE:
+        tf_mat[:3, 3] *= unit_to_mm_scale
+        tfl_mat[:3, 3] *= unit_to_mm_scale
+    return did, {
+        "subclass": FBX_DEFORMER_CLUSTER,
+        "indexes": indexes,
+        "weights": weights,
+        "transform": tf_mat,
+        "transform_link": tfl_mat,
+    }
 
 
 def _parse_material_node(obj: _FBXNode, _unit_to_mm_scale: float) -> Tuple[Any, Tuple[int, int, int, int]]:
@@ -1118,10 +1437,14 @@ def _nodes_to_cad(
     geometries: Dict[Any, Dict[str, Any]] = {}
     models: Dict[Any, Dict[str, Any]] = {}
     materials: Dict[Any, Tuple[int, int, int, int]] = {}
+    node_attrs: Dict[Any, Dict[str, Any]] = {}
+    deformers: Dict[Any, Dict[str, Any]] = {}
     object_parsers = {
         "Geometry": (geometries, _parse_geometry_node),
         "Model": (models, _parse_model_node),
         "Material": (materials, _parse_material_node),
+        "NodeAttribute": (node_attrs, _parse_node_attribute),
+        "Deformer": (deformers, _parse_deformer_node),
     }
 
     objects_node = next((n for n in nodes if n.name == "Objects"), None)
@@ -1139,7 +1462,11 @@ def _nodes_to_cad(
     # Parse Connections
     model_to_geom: Dict[Any, Any] = {}
     model_to_mat: Dict[Any, Any] = {}
+    model_to_attr: Dict[Any, Any] = {}
     model_parent: Dict[Any, Any] = {}
+    geom_to_skin: Dict[Any, Any] = {}
+    skin_to_clusters: Dict[Any, List[Any]] = {}
+    cluster_to_bone: Dict[Any, Any] = {}
 
     conns_node = next((n for n in nodes if n.name == "Connections"), None)
     if conns_node is not None:
@@ -1152,8 +1479,19 @@ def _nodes_to_cad(
                 model_to_geom[parent_id] = child_id
             elif child_id in materials and parent_id in models:
                 model_to_mat.setdefault(parent_id, child_id)
+            elif child_id in node_attrs and parent_id in models:
+                model_to_attr[parent_id] = child_id
             elif child_id in models and (parent_id in models or parent_id == FBX_ROOT_NODE_ID):
                 model_parent[child_id] = parent_id
+            elif child_id in deformers and parent_id in geometries:
+                if deformers[child_id]["subclass"] == FBX_DEFORMER_SKIN:
+                    geom_to_skin[parent_id] = child_id
+            elif child_id in deformers and parent_id in deformers:
+                if deformers[child_id]["subclass"] == FBX_DEFORMER_CLUSTER:
+                    skin_to_clusters.setdefault(parent_id, []).append(child_id)
+            elif child_id in models and parent_id in deformers:
+                if deformers[parent_id]["subclass"] == FBX_DEFORMER_CLUSTER:
+                    cluster_to_bone[parent_id] = child_id
 
     children_by_parent: Dict[Any, List[Any]] = {}
     for mid in models:
@@ -1164,11 +1502,33 @@ def _nodes_to_cad(
 
     used_geoms: set = set()
     visited_models: set = set()
+    created_bones: Dict[Any, Bone] = {}
+    pending_skins: List[Tuple[MeshObject, Any]] = []
 
-    def _apply_local_transform(cad_obj: MeshObject, mdata: Dict[str, Any]) -> None:
+    def _is_bone_model(mid: Any) -> bool:
+        if mid not in models:
+            return False
+        mdata = models[mid]
+        attr_id = model_to_attr.get(mid)
+        return mdata.get("subclass") == FBX_MODEL_SUBCLASS_LIMB or (
+            attr_id is not None and node_attrs.get(attr_id, {}).get("subclass") == FBX_MODEL_SUBCLASS_LIMB
+        )
+
+    def _apply_local_transform(
+        cad_obj: MeshObject,
+        mdata: Dict[str, Any],
+        is_bone: bool = False,
+        parent_is_bone: bool = False,
+    ) -> None:
         pos = mdata["position"]
         rot = mdata["rotation"]
         scl = mdata["scale"]
+        if is_bone or parent_is_bone:
+            fbx_mat = compose_transform_matrix(position=pos, rotation=rot, scale=scl)
+            cad_mat = combine_transforms(_BONE_CAD_TO_FBX, fbx_mat) if parent_is_bone else fbx_mat
+            if is_bone:
+                cad_mat = combine_transforms(cad_mat, _BONE_FBX_TO_CAD)
+            pos, rot, scl = _decompose_matrix(cad_mat)
         if any(abs(v) > IDENTITY_ATOL for v in pos):
             cad_obj.position = pos
         if any(abs(v) > IDENTITY_ATOL for v in rot):
@@ -1176,11 +1536,12 @@ def _nodes_to_cad(
         if any(abs(v - 1.0) > IDENTITY_ATOL for v in scl):
             cad_obj.scale = scl
 
-    def _build_cad_subtree(mid: Any) -> Optional[Union[MeshObject, ObjectGroup]]:
+    def _build_cad_subtree(mid: Any, parent_is_bone: bool = False) -> Optional[Union[MeshObject, ObjectGroup]]:
         if mid in visited_models or mid not in models:
             return None
         visited_models.add(mid)
         mdata = models[mid]
+        is_bone = _is_bone_model(mid)
 
         leaf_mesh: Optional[MeshObject] = None
         gid = model_to_geom.get(mid)
@@ -1194,22 +1555,32 @@ def _nodes_to_cad(
                 color = materials.get(mat_id) if mat_id is not None else None
                 obj_name = mdata["name"] or gdata["name"] or "Mesh"
                 leaf_mesh = MeshObject(name=obj_name, vertices=verts, faces=faces, color=color)
+                if gid in geom_to_skin:
+                    pending_skins.append((leaf_mesh, geom_to_skin[gid]))
 
         child_objs: List[MeshObject] = []
         for child_mid in children_by_parent.get(mid, []):
-            child_cad = _build_cad_subtree(child_mid)
+            child_cad = _build_cad_subtree(child_mid, parent_is_bone=is_bone)
             if child_cad is not None:
                 child_objs.append(child_cad)
+
+        attr_id = model_to_attr.get(mid)
+        if is_bone:
+            bone_len = node_attrs[attr_id]["length"] if attr_id is not None and attr_id in node_attrs else FBX_DEFAULT_BONE_LENGTH
+            bone_obj = Bone(name=mdata["name"] or "Bone", length=bone_len, objects=child_objs or None)
+            _apply_local_transform(bone_obj, mdata, is_bone=True, parent_is_bone=parent_is_bone)
+            created_bones[mid] = bone_obj
+            return bone_obj
 
         if child_objs:
             if leaf_mesh is not None:
                 child_objs.insert(0, leaf_mesh)
             grp = ObjectGroup(name=mdata["name"] or "ObjectGroup", objects=child_objs)
-            _apply_local_transform(grp, mdata)
+            _apply_local_transform(grp, mdata, is_bone=False, parent_is_bone=parent_is_bone)
             return grp
 
         if leaf_mesh is not None:
-            _apply_local_transform(leaf_mesh, mdata)
+            _apply_local_transform(leaf_mesh, mdata, is_bone=False, parent_is_bone=parent_is_bone)
             return leaf_mesh
         return None
 
@@ -1219,6 +1590,48 @@ def _nodes_to_cad(
         cad_item = _build_cad_subtree(root_mid)
         if cad_item is not None:
             built_objects.append(cad_item)
+
+    # 5. Reconstruct SkinBindings after all Bones and Meshes are instantiated
+    for target_mesh, skin_id in pending_skins:
+        cluster_ids = skin_to_clusters.get(skin_id, [])
+        bones_list: List[Bone] = []
+        bind_mats: List[np.ndarray] = []
+        mesh_bind_mat: Optional[np.ndarray] = None
+        n_verts = len(target_mesh.vertices)
+        weight_cols: List[np.ndarray] = []
+
+        for cid in cluster_ids:
+            bone_mid = cluster_to_bone.get(cid)
+            bone_obj = created_bones.get(bone_mid) if bone_mid is not None else None
+            if bone_obj is None:
+                continue
+            cdata = deformers[cid]
+            col = np.zeros(n_verts, dtype=np.float32)
+            idx_arr = cdata["indexes"]
+            w_arr = cdata["weights"]
+            if len(idx_arr) > 0 and len(idx_arr) == len(w_arr):
+                valid = (idx_arr >= 0) & (idx_arr < n_verts)
+                col[idx_arr[valid]] = w_arr[valid].astype(np.float32)
+            bones_list.append(bone_obj)
+            bind_mats.append(combine_transforms(cdata["transform_link"], _BONE_FBX_TO_CAD))
+            weight_cols.append(col)
+            if mesh_bind_mat is None:
+                mesh_bind_mat = cdata["transform"]
+
+        if bones_list:
+            weights_mat = np.column_stack(weight_cols)
+            skin_type = deformers[skin_id].get("skin_type", "DualQuaternion")
+            skin_method = SkinMethod.CLASSIC_LINEAR if skin_type == "Linear" else SkinMethod.DUAL_QUATERNION
+            binding = SkinBinding(
+                bones=bones_list,
+                rest_vertices=target_mesh.vertices,
+                target_mesh=target_mesh,
+                weights=weights_mat,
+                bind_matrices=bind_mats,
+                mesh_bind_matrix=mesh_bind_mat,
+                skin_method=skin_method,
+            )
+            target_mesh.skin_binding = binding
 
     # Fallback: any orphan Geometry not linked to a Model
     for gid, gdata in geometries.items():
