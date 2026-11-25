@@ -1006,6 +1006,12 @@ def test_import_and_export_file_selector_dialog_filters(tmp_path):
         mock_set.assert_any_call("input_file_path", str(Path(test_file).resolve()))
         mock_set.assert_any_call("combo_file_format", "3MF")
 
+        mock_set.reset_mock()
+        fbx_file = str(tmp_path / "model.fbx")
+        viewer._file_selected("cad_file_dialog", {"file_path_name": fbx_file})
+        mock_set.assert_any_call("input_file_path", str(Path(fbx_file).resolve()))
+        mock_set.assert_any_call("combo_file_format", "FBX")
+
 
 def test_live_slicing_inspector_controls():
     """Verify live slicing inspector plane positioning, stepping, flipping, and renderer updates."""

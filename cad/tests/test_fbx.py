@@ -100,6 +100,7 @@ def test_assembly_hierarchy_transforms_and_colors(tmp_path: Path):
         export_fbx(grp, out_file, ascii=ascii_mode)
         loaded = load_fbx(out_file)
         assert isinstance(loaded, ObjectGroup)
+        assert loaded.name == "DualAssembly"
         assert len(loaded.children) == 2
 
         c1, c2 = loaded.children[0], loaded.children[1]
@@ -108,9 +109,56 @@ def test_assembly_hierarchy_transforms_and_colors(tmp_path: Path):
         assert c1.color == (255, 0, 0, 255)
         assert c2.color == (0, 255, 0, 200)
 
-        # Verify world-space bounding boxes reflect transforms
-        np.testing.assert_allclose(c1.vertices.mean(axis=0), [-20.0, 0.0, 5.0], atol=1e-3)
-        np.testing.assert_allclose(c2.vertices.mean(axis=0), [20.0, 5.0, 5.0], atol=1e-3)
+        # Verify world-space bounding centers reflect transforms
+        np.testing.assert_allclose(c1.get_vertices().mean(axis=0), [-20.0, 0.0, 5.0], atol=1e-3)
+        np.testing.assert_allclose(c2.get_vertices().mean(axis=0), [20.0, 5.0, 5.0], atol=1e-3)
+
+
+def test_nested_object_group_hierarchy_roundtrip(tmp_path: Path):
+    leaf_a = BoxModel(10, 10, 10, name="LeafA", color=(255, 50, 50, 255))
+    leaf_a.position = (5.0, 0.0, 0.0)
+    leaf_b = BoxModel(10, 10, 10, name="LeafB", color=(50, 50, 255, 255))
+    leaf_b.position = (-5.0, 0.0, 0.0)
+
+    sub_group = ObjectGroup(name="SubArm", objects=[leaf_a, leaf_b])
+    sub_group.position = (0.0, 10.0, 0.0)
+
+    root_group = ObjectGroup(name="RobotRoot", objects=[sub_group])
+    root_group.position = (100.0, 0.0, 0.0)
+
+    out_file = tmp_path / "nested_hierarchy.fbx"
+    export_fbx(root_group, out_file)
+
+    loaded = load_fbx(out_file)
+    assert isinstance(loaded, ObjectGroup)
+    assert loaded.name == "RobotRoot"
+    np.testing.assert_allclose(loaded.position, [100.0, 0.0, 0.0], atol=1e-4)
+    assert len(loaded.children) == 1
+
+    loaded_sub = loaded.children[0]
+    assert isinstance(loaded_sub, ObjectGroup)
+    assert loaded_sub.name == "SubArm"
+    np.testing.assert_allclose(loaded_sub.position, [0.0, 10.0, 0.0], atol=1e-4)
+    assert len(loaded_sub.children) == 2
+
+    la, lb = loaded_sub.children
+    assert la.name == "LeafA"
+    assert lb.name == "LeafB"
+    # World-space centers propagate RobotRoot (100,0,0) + SubArm (0,10,0) + Leaf (+/-5,0,5)
+    sub_world_tf = loaded_sub.get_child_transform(loaded.transform_matrix)
+    np.testing.assert_allclose(la.get_vertices(sub_world_tf).mean(axis=0), [105.0, 10.0, 5.0], atol=1e-3)
+    np.testing.assert_allclose(lb.get_vertices(sub_world_tf).mean(axis=0), [95.0, 10.0, 5.0], atol=1e-3)
+
+    from cad.core.io.blender import has_bpy
+    if has_bpy():
+        import bpy
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        bpy.ops.import_scene.fbx(filepath=str(out_file))
+        obj_map = {o.name: o for o in bpy.data.objects}
+        assert "RobotRoot" in obj_map and obj_map["RobotRoot"].type == "EMPTY"
+        assert "SubArm" in obj_map and obj_map["SubArm"].parent == obj_map["RobotRoot"]
+        assert "LeafA" in obj_map and obj_map["LeafA"].parent == obj_map["SubArm"]
+        assert "LeafB" in obj_map and obj_map["LeafB"].parent == obj_map["SubArm"]
 
 
 def test_in_memory_bytes_roundtrip():

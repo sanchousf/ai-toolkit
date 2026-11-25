@@ -63,6 +63,8 @@ FBX_ASCII_NAME_SEP = "::"
 FBX_NODE_PROPERTY = "P"
 FBX_NODE_CONNECTION = "C"
 FBX_CONNECTION_OBJECT_TO_OBJECT = "OO"
+FBX_MODEL_SUBCLASS_MESH = "Mesh"
+FBX_MODEL_SUBCLASS_NULL = "Null"
 
 FBX_NATIVE_UNIT_MM = 10.0  # 1 FBX unit = 1 cm = 10 mm
 FBX_MM_UNIT_SCALE = 1.0 / FBX_NATIVE_UNIT_MM  # 0.1
@@ -248,22 +250,32 @@ def _extract_trimesh_color(obj: Any) -> Optional[Tuple[int, int, int, int]]:
     return normalize_color(main_color, default=None) if main_color is not None else None
 
 
-def _append_mesh_item(
+def _append_scene_item(
     items: List[Dict[str, Any]],
+    item_id: int,
+    parent_id: int,
     name: str,
-    vertices: Any,
-    faces: Any,
     transform: Optional[np.ndarray] = None,
+    vertices: Any = None,
+    faces: Any = None,
     color: Any = None,
 ) -> None:
-    """Append a non-empty mesh item dictionary to items."""
-    verts = np.asarray(vertices, dtype=np.float64)
-    tris = np.asarray(faces, dtype=np.int32)
-    if len(verts) == 0 or len(tris) == 0:
-        return
+    """Append a mesh or group (Null) node entry to items."""
+    is_group = vertices is None or faces is None
+    if not is_group:
+        verts = np.asarray(vertices, dtype=np.float64)
+        tris = np.asarray(faces, dtype=np.int32)
+        if len(verts) == 0 or len(tris) == 0:
+            return
+    else:
+        verts = None
+        tris = None
     tf = np.asarray(transform, dtype=np.float64) if transform is not None else np.eye(4, dtype=np.float64)
     items.append({
+        "id": item_id,
+        "parent_id": parent_id,
         "name": str(name or "Mesh"),
+        "is_group": is_group,
         "vertices": verts,
         "faces": tris,
         "transform": tf,
@@ -271,18 +283,26 @@ def _append_mesh_item(
     })
 
 
-def _collect_fbx_meshes(
+def _collect_fbx_hierarchy(
     model: Any,
-    parent_transform: Optional[np.ndarray] = None,
+    parent_id: int = FBX_ROOT_NODE_ID,
     name_prefix: str = "",
+    next_id_state: Optional[List[int]] = None,
 ) -> List[Dict[str, Any]]:
     """
-    Collect leaf mesh items from a MeshObject, CADPart, ObjectGroup, or trimesh object.
-    Each item is a dict with: name, vertices (Nx3), faces (Mx3), transform (4x4), color.
+    Collect hierarchical mesh and group (Null) items from a MeshObject, CADPart,
+    ObjectGroup, or trimesh object while preserving parent-child relationships.
     """
+    if next_id_state is None:
+        next_id_state = [FBX_OBJECT_ID_BASE]
     items: List[Dict[str, Any]] = []
     if model is None:
         return items
+
+    def _alloc_id() -> int:
+        val = next_id_state[0]
+        next_id_state[0] += FBX_OBJECT_ID_STRIDE
+        return val
 
     # Handle trimesh.Scene
     if hasattr(model, "geometry") and hasattr(model, "graph") and isinstance(getattr(model, "geometry", None), dict):
@@ -294,26 +314,27 @@ def _collect_fbx_meshes(
                     tf = np.asarray(m, dtype=np.float64)
             except Exception:
                 pass
-            if parent_transform is not None:
-                tf = combine_transforms(parent_transform, tf)
-            _append_mesh_item(
+            _append_scene_item(
                 items,
-                str(geom_name),
-                getattr(geom, "vertices", ()),
-                getattr(geom, "faces", ()),
+                item_id=_alloc_id(),
+                parent_id=parent_id,
+                name=str(geom_name),
                 transform=tf,
+                vertices=getattr(geom, "vertices", ()),
+                faces=getattr(geom, "faces", ()),
                 color=_extract_trimesh_color(geom),
             )
         return items
 
     # Handle trimesh.Trimesh
     if hasattr(model, "vertices") and hasattr(model, "faces") and not hasattr(model, "get_vertices"):
-        _append_mesh_item(
+        _append_scene_item(
             items,
-            name_prefix or "Mesh",
-            model.vertices,
-            model.faces,
-            transform=parent_transform,
+            item_id=_alloc_id(),
+            parent_id=parent_id,
+            name=name_prefix or "Mesh",
+            vertices=model.vertices,
+            faces=model.faces,
             color=_extract_trimesh_color(model),
         )
         return items
@@ -327,24 +348,53 @@ def _collect_fbx_meshes(
     if not is_cached_or_sdf and (
         isinstance(model, ObjectGroup) or (hasattr(model, "children") and len(getattr(model, "children", [])) > 0)
     ):
-        child_M = model.get_child_transform(parent_transform) if hasattr(model, "get_child_transform") else parent_transform
-        grp_name = getattr(model, "name", None) or name_prefix
+        grp_id = _alloc_id()
+        grp_name = getattr(model, "name", None) or name_prefix or "ObjectGroup"
+        grp_tf = getattr(model, "transform_matrix", None)
+        if grp_tf is None:
+            grp_tf = np.eye(4, dtype=np.float64)
+        _append_scene_item(
+            items,
+            item_id=grp_id,
+            parent_id=parent_id,
+            name=grp_name,
+            transform=grp_tf,
+        )
         for idx, child in enumerate(getattr(model, "children", [])):
             if child is None:
                 continue
             c_name = getattr(child, "name", None) or f"{grp_name}_{idx + 1}"
-            items.extend(_collect_fbx_meshes(child, parent_transform=child_M, name_prefix=c_name))
+            items.extend(
+                _collect_fbx_hierarchy(
+                    child,
+                    parent_id=grp_id,
+                    name_prefix=c_name,
+                    next_id_state=next_id_state,
+                )
+            )
         return items
 
     # Handle single MeshObject / CADPart / SDFGroup / cached group
-    local_tf = model.get_transform_matrix() if hasattr(model, "get_transform_matrix") else np.eye(4, dtype=np.float64)
-    tf = combine_transforms(parent_transform, local_tf) if parent_transform is not None else local_tf
-    _append_mesh_item(
+    raw_verts = getattr(model, "vertices", None)
+    raw_faces = getattr(model, "faces", None)
+    if not is_cached_or_sdf and raw_verts is not None and raw_faces is not None and len(raw_verts) > 0 and len(raw_faces) > 0:
+        local_tf = getattr(model, "transform_matrix", None)
+        if local_tf is None:
+            local_tf = np.eye(4, dtype=np.float64)
+        verts_out = raw_verts
+        faces_out = raw_faces
+    else:
+        local_tf = np.eye(4, dtype=np.float64)
+        verts_out = model.get_vertices(None)
+        faces_out = model.get_faces()
+    _append_scene_item(
         items,
-        getattr(model, "name", None) or name_prefix or "Mesh",
-        model.get_vertices(None),
-        model.get_faces(),
-        transform=tf,
+        item_id=_alloc_id(),
+        parent_id=parent_id,
+        name=getattr(model, "name", None) or name_prefix or "Mesh",
+        transform=local_tf,
+        vertices=verts_out,
+        faces=faces_out,
         color=getattr(model, "color", None),
     )
     return items
@@ -383,7 +433,8 @@ def _build_fbx_document(
     """Build top-level FBX node tree for a CAD model or assembly."""
     T = FBXPropType
     now = timestamp if timestamp is not None else datetime.now()
-    mesh_items = _collect_fbx_meshes(model)
+    scene_items = _collect_fbx_hierarchy(model)
+    mesh_items = [it for it in scene_items if not it["is_group"]]
     unit_scale = _unit_scale_factor_for_unit(unit)
 
     # 1. FBXHeaderExtension
@@ -431,34 +482,82 @@ def _build_fbx_document(
     refs = _FBXNode("References", force_block=True)
 
     # 4. Definitions
-    n_items = len(mesh_items)
+    n_models = len(scene_items)
+    n_meshes = len(mesh_items)
     defs = _FBXNode("Definitions", force_block=True)
     defs.add("Version", (T.INT32, FBX_DEFINITIONS_VERSION))
-    defs.add("Count", (T.INT32, 1 + 3 * n_items))
+    defs.add("Count", (T.INT32, 1 + n_models + 2 * n_meshes))
 
     ot_gs = defs.add("ObjectType", (T.STRING, "GlobalSettings"), force_block=True)
     ot_gs.add("Count", (T.INT32, 1))
 
-    if n_items > 0:
-        for obj_type in ("Geometry", "Model", "Material"):
+    if n_models > 0:
+        ot_model = defs.add("ObjectType", (T.STRING, "Model"), force_block=True)
+        ot_model.add("Count", (T.INT32, n_models))
+    if n_meshes > 0:
+        for obj_type in ("Geometry", "Material"):
             ot = defs.add("ObjectType", (T.STRING, obj_type), force_block=True)
-            ot.add("Count", (T.INT32, n_items))
+            ot.add("Count", (T.INT32, n_meshes))
 
     # 5. Objects & Connections
     objs = _FBXNode("Objects", force_block=True)
     conns = _FBXNode("Connections", force_block=True)
 
-    next_id = FBX_OBJECT_ID_BASE
-    for idx, item in enumerate(mesh_items):
-        geom_id = next_id
-        model_id = next_id + 1
-        mat_id = next_id + 2
-        next_id += FBX_OBJECT_ID_STRIDE
+    for idx, item in enumerate(scene_items):
+        base_id = int(item["id"])
+        model_id = base_id
+        geom_id = base_id + 1
+        mat_id = base_id + 2
+        parent_id = int(item["parent_id"])
+        is_group = bool(item["is_group"])
 
         obj_name = str(item.get("name") or f"Mesh_{idx + 1}")
+        tf = np.asarray(item["transform"], dtype=np.float64)
+        subclass = FBX_MODEL_SUBCLASS_NULL if is_group else FBX_MODEL_SUBCLASS_MESH
+
+        # Model node (Null for ObjectGroup, Mesh for Geometry leaf)
+        trans, rot_deg, scl = _decompose_matrix(tf)
+        model_node = objs.add(
+            "Model",
+            (T.INT64, model_id),
+            (T.STRING, f"{obj_name}{FBX_BINARY_NAME_SEP}Model"),
+            (T.STRING, subclass),
+            force_block=True,
+        )
+        model_node.add("Version", (T.INT32, FBX_MODEL_VERSION))
+        m_props = model_node.add("Properties70", force_block=True)
+        _add_p70(m_props, "RotationActive", "bool", "", "", (T.INT32, 1))
+        _add_p70(m_props, "RotationOrder", "enum", "", "", (T.INT32, 0))
+        for prop_name, vec in (
+            ("Lcl Translation", trans),
+            ("Lcl Rotation", rot_deg),
+            ("Lcl Scaling", scl),
+        ):
+            _add_p70(
+                m_props,
+                prop_name,
+                prop_name,
+                "",
+                "A",
+                (T.FLOAT64, vec[0]),
+                (T.FLOAT64, vec[1]),
+                (T.FLOAT64, vec[2]),
+            )
+        model_node.add("Shading", (T.BOOL, 1))
+        model_node.add("Culling", (T.STRING, "CullingOff"))
+
+        conns.add(
+            FBX_NODE_CONNECTION,
+            (T.STRING, FBX_CONNECTION_OBJECT_TO_OBJECT),
+            (T.INT64, model_id),
+            (T.INT64, parent_id),
+        )
+
+        if is_group:
+            continue
+
         verts = np.asarray(item["vertices"], dtype=np.float64)
         faces = np.asarray(item["faces"], dtype=np.int32)
-        tf = np.asarray(item["transform"], dtype=np.float64)
         r, g, b, a = _color_to_rgba_float(item.get("color"))
 
         # Geometry node
@@ -466,7 +565,7 @@ def _build_fbx_document(
             "Geometry",
             (T.INT64, geom_id),
             (T.STRING, f"{obj_name}{FBX_BINARY_NAME_SEP}Geometry"),
-            (T.STRING, "Mesh"),
+            (T.STRING, FBX_MODEL_SUBCLASS_MESH),
             force_block=True,
         )
         geom_node.add("Vertices", (T.ARRAY_FLOAT64, (verts.reshape(-1), compress)))
@@ -518,37 +617,6 @@ def _build_fbx_document(
         le2.add("Type", (T.STRING, "LayerElementMaterial"))
         le2.add("TypedIndex", (T.INT32, 0))
 
-        # Model node
-        trans, rot_deg, scl = _decompose_matrix(tf)
-        model_node = objs.add(
-            "Model",
-            (T.INT64, model_id),
-            (T.STRING, f"{obj_name}{FBX_BINARY_NAME_SEP}Model"),
-            (T.STRING, "Mesh"),
-            force_block=True,
-        )
-        model_node.add("Version", (T.INT32, FBX_MODEL_VERSION))
-        m_props = model_node.add("Properties70", force_block=True)
-        _add_p70(m_props, "RotationActive", "bool", "", "", (T.INT32, 1))
-        _add_p70(m_props, "RotationOrder", "enum", "", "", (T.INT32, 0))
-        for prop_name, vec in (
-            ("Lcl Translation", trans),
-            ("Lcl Rotation", rot_deg),
-            ("Lcl Scaling", scl),
-        ):
-            _add_p70(
-                m_props,
-                prop_name,
-                prop_name,
-                "",
-                "A",
-                (T.FLOAT64, vec[0]),
-                (T.FLOAT64, vec[1]),
-                (T.FLOAT64, vec[2]),
-            )
-        model_node.add("Shading", (T.BOOL, 1))
-        model_node.add("Culling", (T.STRING, "CullingOff"))
-
         # Material node
         mat_node = objs.add(
             "Material",
@@ -566,17 +634,12 @@ def _build_fbx_document(
         _add_p70(mat_props, "Opacity", "Number", "", "A", (T.FLOAT64, a))
         _add_p70(mat_props, "TransparencyFactor", "Number", "", "A", (T.FLOAT64, 1.0 - a))
 
-        # Connections
-        for child_id, parent_id in (
-            (model_id, FBX_ROOT_NODE_ID),
-            (geom_id, model_id),
-            (mat_id, model_id),
-        ):
+        for child_id, target_id in ((geom_id, model_id), (mat_id, model_id)):
             conns.add(
                 FBX_NODE_CONNECTION,
                 (T.STRING, FBX_CONNECTION_OBJECT_TO_OBJECT),
                 (T.INT64, child_id),
-                (T.INT64, parent_id),
+                (T.INT64, target_id),
             )
 
     return [header, gs, docs, refs, defs, objs, conns]
@@ -1029,8 +1092,7 @@ def _parse_model_node(obj: _FBXNode, unit_to_mm_scale: float) -> Tuple[Any, Dict
         if len(mprops.get("Lcl Scaling", ())) >= 3
         else [1.0, 1.0, 1.0]
     )
-    tf = compose_transform_matrix(position=pos, rotation=rot, scale=scl)
-    return mid, {"name": mname, "transform": tf}
+    return mid, {"name": mname, "position": pos, "rotation": rot, "scale": scl}
 
 
 def _parse_material_node(obj: _FBXNode, _unit_to_mm_scale: float) -> Tuple[Any, Tuple[int, int, int, int]]:
@@ -1093,43 +1155,70 @@ def _nodes_to_cad(
             elif child_id in models and (parent_id in models or parent_id == FBX_ROOT_NODE_ID):
                 model_parent[child_id] = parent_id
 
-    def _world_transform(mid: Any, visited: Optional[set] = None) -> np.ndarray:
-        if visited is None:
-            visited = set()
-        if mid in visited or mid not in models:
-            return np.eye(4, dtype=np.float64)
-        visited.add(mid)
-        local_tf = models[mid]["transform"]
+    children_by_parent: Dict[Any, List[Any]] = {}
+    for mid in models:
         pid = model_parent.get(mid, FBX_ROOT_NODE_ID)
-        if pid in models:
-            return combine_transforms(_world_transform(pid, visited), local_tf)
-        return local_tf
+        if pid not in models:
+            pid = FBX_ROOT_NODE_ID
+        children_by_parent.setdefault(pid, []).append(mid)
 
-    # 4. Build MeshObjects
-    built_objects: List[MeshObject] = []
     used_geoms: set = set()
+    visited_models: set = set()
 
-    for mid, mdata in models.items():
+    def _apply_local_transform(cad_obj: MeshObject, mdata: Dict[str, Any]) -> None:
+        pos = mdata["position"]
+        rot = mdata["rotation"]
+        scl = mdata["scale"]
+        if any(abs(v) > IDENTITY_ATOL for v in pos):
+            cad_obj.position = pos
+        if any(abs(v) > IDENTITY_ATOL for v in rot):
+            cad_obj.rotation = rot
+        if any(abs(v - 1.0) > IDENTITY_ATOL for v in scl):
+            cad_obj.scale = scl
+
+    def _build_cad_subtree(mid: Any) -> Optional[Union[MeshObject, ObjectGroup]]:
+        if mid in visited_models or mid not in models:
+            return None
+        visited_models.add(mid)
+        mdata = models[mid]
+
+        leaf_mesh: Optional[MeshObject] = None
         gid = model_to_geom.get(mid)
-        if gid is None or gid not in geometries:
-            continue
-        used_geoms.add(gid)
-        gdata = geometries[gid]
-        verts = gdata["vertices"]
-        faces = gdata["faces"]
-        if len(verts) == 0 or len(faces) == 0:
-            continue
+        if gid is not None and gid in geometries:
+            used_geoms.add(gid)
+            gdata = geometries[gid]
+            verts = gdata["vertices"]
+            faces = gdata["faces"]
+            if len(verts) > 0 and len(faces) > 0:
+                mat_id = model_to_mat.get(mid)
+                color = materials.get(mat_id) if mat_id is not None else None
+                obj_name = mdata["name"] or gdata["name"] or "Mesh"
+                leaf_mesh = MeshObject(name=obj_name, vertices=verts, faces=faces, color=color)
 
-        tf = _world_transform(mid)
-        if not np.allclose(tf, np.eye(4), atol=IDENTITY_ATOL):
-            ones = np.ones((len(verts), 1), dtype=np.float64)
-            v_hom = np.hstack([verts.astype(np.float64), ones])
-            verts = (v_hom @ tf.T)[:, :3].astype(np.float32)
+        child_objs: List[MeshObject] = []
+        for child_mid in children_by_parent.get(mid, []):
+            child_cad = _build_cad_subtree(child_mid)
+            if child_cad is not None:
+                child_objs.append(child_cad)
 
-        mat_id = model_to_mat.get(mid)
-        color = materials.get(mat_id) if mat_id is not None else None
-        obj_name = mdata["name"] or gdata["name"] or f"Mesh_{len(built_objects) + 1}"
-        built_objects.append(MeshObject(name=obj_name, vertices=verts, faces=faces, color=color))
+        if child_objs:
+            if leaf_mesh is not None:
+                child_objs.insert(0, leaf_mesh)
+            grp = ObjectGroup(name=mdata["name"] or "ObjectGroup", objects=child_objs)
+            _apply_local_transform(grp, mdata)
+            return grp
+
+        if leaf_mesh is not None:
+            _apply_local_transform(leaf_mesh, mdata)
+            return leaf_mesh
+        return None
+
+    # 4. Build hierarchical CAD tree from root models
+    built_objects: List[MeshObject] = []
+    for root_mid in children_by_parent.get(FBX_ROOT_NODE_ID, []):
+        cad_item = _build_cad_subtree(root_mid)
+        if cad_item is not None:
+            built_objects.append(cad_item)
 
     # Fallback: any orphan Geometry not linked to a Model
     for gid, gdata in geometries.items():
@@ -1336,10 +1425,22 @@ def register_trimesh_fbx_handlers() -> None:
                 cad_obj = load_fbx_from_bytes(raw, **kwargs)
                 if isinstance(cad_obj, ObjectGroup):
                     scene = trimesh.Scene()
-                    for child in cad_obj.children:
-                        if child is not None and len(child.faces) > 0:
-                            tm_part = trimesh.Trimesh(vertices=child.vertices, faces=child.faces, process=False)
-                            scene.add_geometry(tm_part, geom_name=child.name)
+
+                    def _add_group_to_scene(grp: Any) -> None:
+                        for child in getattr(grp, "children", []):
+                            if child is None:
+                                continue
+                            if isinstance(child, ObjectGroup):
+                                _add_group_to_scene(child)
+                            elif len(child.faces) > 0:
+                                tm_part = trimesh.Trimesh(
+                                    vertices=child.get_vertices(),
+                                    faces=child.get_faces(),
+                                    process=False,
+                                )
+                                scene.add_geometry(tm_part, geom_name=child.name)
+
+                    _add_group_to_scene(cad_obj)
                     return scene
                 elif isinstance(cad_obj, MeshObject):
                     return {

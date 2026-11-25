@@ -108,6 +108,7 @@ def test_available_formats_filtering():
         assert "BLEND" in fmts
         assert "GLB" in fmts
         assert "STL" in fmts
+        assert "FBX" in fmts
 
     with patch("cad.core.common.capabilities.is_blender_installed", return_value=False):
         fmts_no_blender = get_available_formats(include_auto=True)
@@ -115,6 +116,7 @@ def test_available_formats_filtering():
         assert "AUTO" in fmts_no_blender
         assert "GLB" in fmts_no_blender
         assert "STL" in fmts_no_blender
+        assert "FBX" in fmts_no_blender
 
     fmts_no_auto = get_available_formats(include_auto=False)
     assert "AUTO" not in fmts_no_auto

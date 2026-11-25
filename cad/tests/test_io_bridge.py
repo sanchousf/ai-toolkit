@@ -62,7 +62,7 @@ from cad.core.common.progress import (
 class TestCADExporter:
     def test_supported_formats(self):
         fmts = CADExporter.supported_formats()
-        for expected in ("stl", "obj", "ply", "glb", "3mf", "dxf", "svg"):
+        for expected in ("stl", "obj", "ply", "glb", "3mf", "fbx", "dxf", "svg"):
             assert expected in fmts
 
     def test_export_3d_formats_and_bytes(self):
@@ -1032,9 +1032,11 @@ def test_cad_loader_supported_formats():
     assert "stl" in formats
     assert "obj" in formats
     assert "glb" in formats
+    assert "fbx" in formats
 
     exporter_fmts = CADExporter.supported_formats()
     assert "blend" in exporter_fmts
+    assert "fbx" in exporter_fmts
 
 
 def test_cad_loader_error_handling(tmp_path):
