@@ -824,7 +824,11 @@ def _build_fbx_document(
 
             mesh_bind_mat = sb.mesh_bind_transform.matrix
             bind_pose_entries.append((model_id, mesh_bind_mat))
-            weights = np.asarray(sb.weights, dtype=np.float64)
+            raw_weights = getattr(sb, "weights", None)
+            weights = np.asarray(raw_weights, dtype=np.float64) if raw_weights is not None else np.empty((0, 0), dtype=np.float64)
+            raw_tw = getattr(sb, "transform_weights", None)
+            transform_weights = np.asarray(raw_tw, dtype=np.float64).reshape(-1) if raw_tw is not None else np.empty(0, dtype=np.float64)
+            n_verts = len(verts)
 
             for b_idx, bone in enumerate(sb.bones):
                 bone_model_id = obj_to_model_id.get(id(bone))
@@ -846,12 +850,18 @@ def _build_fbx_document(
                 cluster_node.add("Version", (T.INT32, FBX_DEFORMER_CLUSTER_VERSION))
                 cluster_node.add("UserData", (T.STRING, ""), (T.STRING, ""))
 
-                if weights.ndim == 2 and b_idx < weights.shape[1]:
+                if weights.ndim == 2 and weights.shape[0] == n_verts and b_idx < weights.shape[1]:
                     w_col = weights[:, b_idx]
                     nz = np.nonzero(w_col > FBX_SKIN_WEIGHT_EPSILON)[0].astype(np.int32)
                     if len(nz) > 0:
                         cluster_node.add("Indexes", (T.ARRAY_INT32, (nz, compress)))
                         cluster_node.add("Weights", (T.ARRAY_FLOAT64, (w_col[nz], compress)))
+                elif b_idx < len(transform_weights) and transform_weights[b_idx] > FBX_SKIN_WEIGHT_EPSILON and n_verts > 0:
+                    w_val = float(transform_weights[b_idx])
+                    all_idx = np.arange(n_verts, dtype=np.int32)
+                    all_w = np.full(n_verts, w_val, dtype=np.float64)
+                    cluster_node.add("Indexes", (T.ARRAY_INT32, (all_idx, compress)))
+                    cluster_node.add("Weights", (T.ARRAY_FLOAT64, (all_w, compress)))
 
                 cluster_node.add("Transform", (T.ARRAY_FLOAT64, (_matrix_to_fbx_array(mesh_bind_mat), compress)))
                 cluster_node.add("TransformLink", (T.ARRAY_FLOAT64, (_matrix_to_fbx_array(bone_bind_mat), compress)))

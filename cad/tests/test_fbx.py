@@ -326,6 +326,32 @@ def test_bones_and_skinning_roundtrip(tmp_path: Path):
         assert {"RootBone", "TipBone"}.issubset(vg_names)
 
 
+def test_transform_weights_skinning_export(tmp_path: Path):
+    root_bone = Bone(name="WristBone", length=20.0)
+    tip_bone = Bone(name="HandBone", length=15.0)
+    tip_bone.position = (0.0, 0.0, 20.0)
+    root_bone.add(tip_bone)
+
+    box = BoxModel(4, 4, 4, name="WatchModule")
+    box.position = (5.0, 0.0, 20.0)
+    box.skin_binding = SkinBinding(
+        bones=[root_bone, tip_bone],
+        target_mesh=box,
+        transform_weights=[0.5, 0.5],
+        skin_method="dual_quaternion",
+    )
+    rig = ObjectGroup(name="WristRig", objects=[root_bone, box])
+    out_file = tmp_path / "transform_weights_rig.fbx"
+    export_fbx(rig, out_file)
+
+    loaded = load_fbx(out_file)
+    assert isinstance(loaded, ObjectGroup)
+    loaded_watch = loaded.children[1]
+    assert loaded_watch.skin_binding is not None
+    assert [b.name for b in loaded_watch.skin_binding.bones] == ["WristBone", "HandBone"]
+    np.testing.assert_allclose(loaded_watch.skin_binding.weights, 0.5, atol=1e-4)
+
+
 def test_bpy_fbx_interoperability(tmp_path: Path):
     from cad.core.io.blender import has_bpy
     if not has_bpy():
