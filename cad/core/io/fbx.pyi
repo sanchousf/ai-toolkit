@@ -1,7 +1,8 @@
 from __future__ import annotations
+from datetime import datetime
 import io
 from pathlib import Path
-from typing import Any, Union
+from typing import Any, Optional, Union
 from ..geometry.object import MeshObject, ObjectGroup
 from ..geometry.part import CADPart
 
@@ -10,6 +11,7 @@ def export_fbx_to_bytes(
     unit: str = ...,
     ascii: bool = ...,
     compress: bool = ...,
+    timestamp: Optional[datetime] = ...,
     **kwargs: Any,
 ) -> bytes: ...
 
@@ -19,6 +21,7 @@ def export_fbx(
     unit: str = ...,
     ascii: bool = ...,
     compress: bool = ...,
+    timestamp: Optional[datetime] = ...,
     **kwargs: Any,
 ) -> Path: ...
 

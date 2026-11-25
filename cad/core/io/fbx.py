@@ -7,6 +7,7 @@ component transforms, and RGBA materials/colors.
 """
 
 from __future__ import annotations
+from datetime import datetime
 import io
 import os
 import re
@@ -25,10 +26,93 @@ from ..geometry.transform import (
 )
 from ..common.errors import CADDomainError
 from ..common.color import normalize_color
+from ..common.constants import DEFAULT_CAD_COLOR
 
 
 FBX_BINARY_MAGIC = b"Kaydara FBX Binary  \x00\x1a\x00"
 FBX_DEFAULT_VERSION = 7400
+FBX_MIN_BINARY_VERSION = 7100
+FBX_64BIT_VERSION = 7500
+FBX_VERSION_OFFSET = len(FBX_BINARY_MAGIC)
+FBX_BINARY_HEADER_SIZE = FBX_VERSION_OFFSET + 4
+
+FBX_NODE_HEADER_32 = struct.Struct("<IIIB")
+FBX_NODE_HEADER_64 = struct.Struct("<QQQB")
+FBX_ARRAY_HEADER = struct.Struct("<III")
+FBX_UINT32_STRUCT = struct.Struct("<I")
+FBX_ARRAY_ENCODING_RAW = 0
+FBX_ARRAY_ENCODING_ZLIB = 1
+
+FBX_HEADER_VERSION = 1003
+FBX_TIMESTAMP_VERSION = 1000
+FBX_GLOBAL_SETTINGS_VERSION = 1000
+FBX_DEFINITIONS_VERSION = 100
+FBX_GEOMETRY_VERSION = 124
+FBX_LAYER_ELEMENT_VERSION = 101
+FBX_LAYER_VERSION = 100
+FBX_MODEL_VERSION = 232
+FBX_MATERIAL_VERSION = 102
+
+FBX_ROOT_NODE_ID = 0
+FBX_DOCUMENT_ID = 1000001
+FBX_OBJECT_ID_BASE = 2000000
+FBX_OBJECT_ID_STRIDE = 10
+
+FBX_BINARY_NAME_SEP = "\x00\x01"
+FBX_ASCII_NAME_SEP = "::"
+FBX_NODE_PROPERTY = "P"
+FBX_NODE_CONNECTION = "C"
+FBX_CONNECTION_OBJECT_TO_OBJECT = "OO"
+
+FBX_NATIVE_UNIT_MM = 10.0  # 1 FBX unit = 1 cm = 10 mm
+FBX_MM_UNIT_SCALE = 1.0 / FBX_NATIVE_UNIT_MM  # 0.1
+NORM_EPSILON = 1e-12
+UNIT_SCALE_TOLERANCE = 1e-6
+IDENTITY_ATOL = 1e-7
+FBX_SNIFF_BYTES = 512
+FBX_IMPORT_ERROR_CODE = 401
+FBX_GENERIC_NAMES = frozenset({"Model", "Geometry", "Mesh"})
+
+
+class FBXPropType:
+    """FBX binary and internal property type codes."""
+
+    INT16 = "Y"
+    BOOL = "C"
+    INT32 = "I"
+    FLOAT32 = "F"
+    FLOAT64 = "D"
+    INT64 = "L"
+    STRING = "S"
+    RAW_BYTES = "R"
+    ARRAY_FLOAT32 = "f"
+    ARRAY_FLOAT64 = "d"
+    ARRAY_INT64 = "l"
+    ARRAY_INT32 = "i"
+    ARRAY_BOOL = "b"
+    ARRAY_LENGTH_PREFIX = "*"
+
+
+class FBXScalarStruct:
+    """Little-endian struct codecs for FBX binary scalar properties."""
+
+    INT16 = struct.Struct("<h")
+    BOOL = struct.Struct("<B")
+    INT32 = struct.Struct("<i")
+    FLOAT32 = struct.Struct("<f")
+    FLOAT64 = struct.Struct("<d")
+    INT64 = struct.Struct("<q")
+
+
+class FBXArrayDType:
+    """Little-endian NumPy dtypes for FBX binary array properties."""
+
+    FLOAT32 = np.dtype("<f4")
+    FLOAT64 = np.dtype("<f8")
+    INT64 = np.dtype("<i8")
+    INT32 = np.dtype("<i4")
+    BOOL = np.dtype("<u1")
+
 
 # Unit conversion factors to millimeters (standard CAD internal unit).
 # Note: FBX native UnitScaleFactor=1.0 corresponds to 1 centimeter (10 mm).
@@ -59,7 +143,7 @@ def _unit_scale_factor_for_unit(unit: str) -> float:
     """Return FBX UnitScaleFactor (where 1.0 == 1 cm == 10 mm) for a unit name."""
     u = unit.lower().strip()
     mm_per_unit = UNIT_TO_MM.get(u, 1.0)
-    return mm_per_unit / 10.0
+    return mm_per_unit / FBX_NATIVE_UNIT_MM
 
 
 def _decompose_matrix(M: np.ndarray) -> Tuple[List[float], List[float], List[float]]:
@@ -72,11 +156,11 @@ def _decompose_matrix(M: np.ndarray) -> Tuple[List[float], List[float], List[flo
     sx = float(np.linalg.norm(mat[:3, 0]))
     sy = float(np.linalg.norm(mat[:3, 1]))
     sz = float(np.linalg.norm(mat[:3, 2]))
-    if sx < 1e-12:
+    if sx < NORM_EPSILON:
         sx = 1.0
-    if sy < 1e-12:
+    if sy < NORM_EPSILON:
         sy = 1.0
-    if sz < 1e-12:
+    if sz < NORM_EPSILON:
         sz = 1.0
 
     rot_mat = np.eye(3, dtype=np.float64)
@@ -93,9 +177,7 @@ def _decompose_matrix(M: np.ndarray) -> Tuple[List[float], List[float], List[flo
 
 def _color_to_rgba_float(color: Any) -> Tuple[float, float, float, float]:
     """Convert any color representation to normalized (r, g, b, a) floats in [0, 1]."""
-    if color is None:
-        return (64.0 / 255.0, 150.0 / 255.0, 240.0 / 255.0, 1.0)
-    norm = normalize_color(color, default=(64, 150, 240, 255))
+    norm = normalize_color(color, default=DEFAULT_CAD_COLOR)
     return (
         float(norm[0]) / 255.0,
         float(norm[1]) / 255.0,
@@ -159,6 +241,36 @@ class _FBXNode:
 # Scene Flattening / Collection
 # ==============================================================================
 
+def _extract_trimesh_color(obj: Any) -> Optional[Tuple[int, int, int, int]]:
+    """Extract normalized RGBA color from a trimesh visual if available."""
+    visual = getattr(obj, "visual", None)
+    main_color = getattr(visual, "main_color", None)
+    return normalize_color(main_color, default=None) if main_color is not None else None
+
+
+def _append_mesh_item(
+    items: List[Dict[str, Any]],
+    name: str,
+    vertices: Any,
+    faces: Any,
+    transform: Optional[np.ndarray] = None,
+    color: Any = None,
+) -> None:
+    """Append a non-empty mesh item dictionary to items."""
+    verts = np.asarray(vertices, dtype=np.float64)
+    tris = np.asarray(faces, dtype=np.int32)
+    if len(verts) == 0 or len(tris) == 0:
+        return
+    tf = np.asarray(transform, dtype=np.float64) if transform is not None else np.eye(4, dtype=np.float64)
+    items.append({
+        "name": str(name or "Mesh"),
+        "vertices": verts,
+        "faces": tris,
+        "transform": tf,
+        "color": color,
+    })
+
+
 def _collect_fbx_meshes(
     model: Any,
     parent_transform: Optional[np.ndarray] = None,
@@ -169,15 +281,12 @@ def _collect_fbx_meshes(
     Each item is a dict with: name, vertices (Nx3), faces (Mx3), transform (4x4), color.
     """
     items: List[Dict[str, Any]] = []
-
     if model is None:
         return items
 
     # Handle trimesh.Scene
     if hasattr(model, "geometry") and hasattr(model, "graph") and isinstance(getattr(model, "geometry", None), dict):
         for geom_name, geom in model.geometry.items():
-            if len(getattr(geom, "faces", [])) == 0:
-                continue
             tf = np.eye(4, dtype=np.float64)
             try:
                 m, _ = model.graph.get(geom_name)
@@ -187,57 +296,37 @@ def _collect_fbx_meshes(
                 pass
             if parent_transform is not None:
                 tf = combine_transforms(parent_transform, tf)
-            color = None
-            if hasattr(geom, "visual") and hasattr(geom.visual, "main_color") and geom.visual.main_color is not None:
-                color = normalize_color(geom.visual.main_color, default=None)
-            items.append({
-                "name": str(geom_name),
-                "vertices": np.asarray(geom.vertices, dtype=np.float64),
-                "faces": np.asarray(geom.faces, dtype=np.int32),
-                "transform": tf,
-                "color": color,
-            })
+            _append_mesh_item(
+                items,
+                str(geom_name),
+                getattr(geom, "vertices", ()),
+                getattr(geom, "faces", ()),
+                transform=tf,
+                color=_extract_trimesh_color(geom),
+            )
         return items
 
     # Handle trimesh.Trimesh
     if hasattr(model, "vertices") and hasattr(model, "faces") and not hasattr(model, "get_vertices"):
-        verts = np.asarray(model.vertices, dtype=np.float64)
-        faces = np.asarray(model.faces, dtype=np.int32)
-        if len(verts) > 0 and len(faces) > 0:
-            color = None
-            if hasattr(model, "visual") and hasattr(model.visual, "main_color") and model.visual.main_color is not None:
-                color = normalize_color(model.visual.main_color, default=None)
-            items.append({
-                "name": name_prefix or "Mesh",
-                "vertices": verts,
-                "faces": faces,
-                "transform": parent_transform if parent_transform is not None else np.eye(4, dtype=np.float64),
-                "color": color,
-            })
+        _append_mesh_item(
+            items,
+            name_prefix or "Mesh",
+            model.vertices,
+            model.faces,
+            transform=parent_transform,
+            color=_extract_trimesh_color(model),
+        )
         return items
 
-    # Handle SDFGroup or cached merged group
-    if hasattr(model, "_op") or (
+    # Handle ObjectGroup / CADAssembly unless it is an SDFGroup or has a cached merged mesh
+    is_cached_or_sdf = hasattr(model, "_op") or (
         hasattr(model, "_mesh_cached")
         and getattr(model, "_vertices", None) is not None
         and len(getattr(model, "_vertices", [])) > 0
+    )
+    if not is_cached_or_sdf and (
+        isinstance(model, ObjectGroup) or (hasattr(model, "children") and len(getattr(model, "children", [])) > 0)
     ):
-        verts = np.asarray(model.get_vertices(None), dtype=np.float64)
-        faces = np.asarray(model.get_faces(), dtype=np.int32)
-        if len(verts) > 0 and len(faces) > 0:
-            local_tf = model.get_transform_matrix() if hasattr(model, "get_transform_matrix") else np.eye(4, dtype=np.float64)
-            tf = combine_transforms(parent_transform, local_tf) if parent_transform is not None else local_tf
-            items.append({
-                "name": getattr(model, "name", None) or name_prefix or "Mesh",
-                "vertices": verts,
-                "faces": faces,
-                "transform": np.asarray(tf, dtype=np.float64),
-                "color": getattr(model, "color", None),
-            })
-        return items
-
-    # Handle ObjectGroup / CADAssembly / hierarchical containers
-    if isinstance(model, ObjectGroup) or (hasattr(model, "children") and len(getattr(model, "children", [])) > 0):
         child_M = model.get_child_transform(parent_transform) if hasattr(model, "get_child_transform") else parent_transform
         grp_name = getattr(model, "name", None) or name_prefix
         for idx, child in enumerate(getattr(model, "children", [])):
@@ -247,19 +336,17 @@ def _collect_fbx_meshes(
             items.extend(_collect_fbx_meshes(child, parent_transform=child_M, name_prefix=c_name))
         return items
 
-    # Handle single MeshObject / CADPart
-    verts = np.asarray(model.get_vertices(None), dtype=np.float64)
-    faces = np.asarray(model.get_faces(), dtype=np.int32)
-    if len(verts) > 0 and len(faces) > 0:
-        local_tf = model.get_transform_matrix() if hasattr(model, "get_transform_matrix") else np.eye(4, dtype=np.float64)
-        tf = combine_transforms(parent_transform, local_tf) if parent_transform is not None else local_tf
-        items.append({
-            "name": getattr(model, "name", None) or name_prefix or "Mesh",
-            "vertices": verts,
-            "faces": faces,
-            "transform": np.asarray(tf, dtype=np.float64),
-            "color": getattr(model, "color", None),
-        })
+    # Handle single MeshObject / CADPart / SDFGroup / cached group
+    local_tf = model.get_transform_matrix() if hasattr(model, "get_transform_matrix") else np.eye(4, dtype=np.float64)
+    tf = combine_transforms(parent_transform, local_tf) if parent_transform is not None else local_tf
+    _append_mesh_item(
+        items,
+        getattr(model, "name", None) or name_prefix or "Mesh",
+        model.get_vertices(None),
+        model.get_faces(),
+        transform=tf,
+        color=getattr(model, "color", None),
+    )
     return items
 
 
@@ -267,86 +354,106 @@ def _collect_fbx_meshes(
 # FBX Document Builder
 # ==============================================================================
 
+def _add_p70(
+    props_node: _FBXNode,
+    name: str,
+    type_name: str,
+    sub_type: str,
+    flags: str,
+    *values: Tuple[str, Any],
+) -> _FBXNode:
+    """Append a Properties70 `P` child node."""
+    T = FBXPropType
+    return props_node.add(
+        FBX_NODE_PROPERTY,
+        (T.STRING, name),
+        (T.STRING, type_name),
+        (T.STRING, sub_type),
+        (T.STRING, flags),
+        *values,
+    )
+
+
 def _build_fbx_document(
     model: Any,
     unit: str = "mm",
     compress: bool = True,
+    timestamp: Optional[datetime] = None,
 ) -> List[_FBXNode]:
     """Build top-level FBX node tree for a CAD model or assembly."""
+    T = FBXPropType
+    now = timestamp if timestamp is not None else datetime.now()
     mesh_items = _collect_fbx_meshes(model)
     unit_scale = _unit_scale_factor_for_unit(unit)
 
     # 1. FBXHeaderExtension
     header = _FBXNode("FBXHeaderExtension", force_block=True)
-    header.add("FBXHeaderVersion", ("I", 1003))
-    header.add("FBXVersion", ("I", FBX_DEFAULT_VERSION))
-    header.add("EncryptionType", ("I", 0))
+    header.add("FBXHeaderVersion", (T.INT32, FBX_HEADER_VERSION))
+    header.add("FBXVersion", (T.INT32, FBX_DEFAULT_VERSION))
+    header.add("EncryptionType", (T.INT32, 0))
     ts = header.add("CreationTimeStamp", force_block=True)
-    ts.add("Version", ("I", 1000))
-    ts.add("Year", ("I", 2026))
-    ts.add("Month", ("I", 1))
-    ts.add("Day", ("I", 1))
-    ts.add("Hour", ("I", 0))
-    ts.add("Minute", ("I", 0))
-    ts.add("Second", ("I", 0))
-    ts.add("Millisecond", ("I", 0))
-    header.add("Creator", ("S", "AI-Toolkit CAD Engine"))
+    ts.add("Version", (T.INT32, FBX_TIMESTAMP_VERSION))
+    for field_name, field_val in (
+        ("Year", now.year),
+        ("Month", now.month),
+        ("Day", now.day),
+        ("Hour", now.hour),
+        ("Minute", now.minute),
+        ("Second", now.second),
+        ("Millisecond", now.microsecond // 1000),
+    ):
+        ts.add(field_name, (T.INT32, field_val))
+    header.add("Creator", (T.STRING, "AI-Toolkit CAD Engine"))
 
     # 2. GlobalSettings
     gs = _FBXNode("GlobalSettings", force_block=True)
-    gs.add("Version", ("I", 1000))
+    gs.add("Version", (T.INT32, FBX_GLOBAL_SETTINGS_VERSION))
     gs_props = gs.add("Properties70", force_block=True)
-    gs_props.add("P", ("S", "UpAxis"), ("S", "int"), ("S", "Integer"), ("S", ""), ("I", 2))
-    gs_props.add("P", ("S", "UpAxisSign"), ("S", "int"), ("S", "Integer"), ("S", ""), ("I", 1))
-    gs_props.add("P", ("S", "FrontAxis"), ("S", "int"), ("S", "Integer"), ("S", ""), ("I", 1))
-    gs_props.add("P", ("S", "FrontAxisSign"), ("S", "int"), ("S", "Integer"), ("S", ""), ("I", 1))
-    gs_props.add("P", ("S", "CoordAxis"), ("S", "int"), ("S", "Integer"), ("S", ""), ("I", 0))
-    gs_props.add("P", ("S", "CoordAxisSign"), ("S", "int"), ("S", "Integer"), ("S", ""), ("I", 1))
-    gs_props.add("P", ("S", "OriginalUpAxis"), ("S", "int"), ("S", "Integer"), ("S", ""), ("I", 2))
-    gs_props.add("P", ("S", "OriginalUpAxisSign"), ("S", "int"), ("S", "Integer"), ("S", ""), ("I", 1))
-    gs_props.add("P", ("S", "UnitScaleFactor"), ("S", "double"), ("S", "Number"), ("S", ""), ("D", float(unit_scale)))
-    gs_props.add("P", ("S", "OriginalUnitScaleFactor"), ("S", "double"), ("S", "Number"), ("S", ""), ("D", float(unit_scale)))
+    for axis_name, axis_val in (
+        ("UpAxis", 2), ("UpAxisSign", 1),
+        ("FrontAxis", 1), ("FrontAxisSign", 1),
+        ("CoordAxis", 0), ("CoordAxisSign", 1),
+        ("OriginalUpAxis", 2), ("OriginalUpAxisSign", 1),
+    ):
+        _add_p70(gs_props, axis_name, "int", "Integer", "", (T.INT32, axis_val))
+    _add_p70(gs_props, "UnitScaleFactor", "double", "Number", "", (T.FLOAT64, float(unit_scale)))
+    _add_p70(gs_props, "OriginalUnitScaleFactor", "double", "Number", "", (T.FLOAT64, float(unit_scale)))
 
     # 3. Documents & References
     docs = _FBXNode("Documents", force_block=True)
-    docs.add("Count", ("I", 1))
-    doc = docs.add("Document", ("L", 1000001), ("S", ""), ("S", "Scene"), force_block=True)
+    docs.add("Count", (T.INT32, 1))
+    doc = docs.add("Document", (T.INT64, FBX_DOCUMENT_ID), (T.STRING, ""), (T.STRING, "Scene"), force_block=True)
     doc_props = doc.add("Properties70", force_block=True)
-    doc_props.add("P", ("S", "SourceObject"), ("S", "object"), ("S", ""), ("S", ""))
-    doc_props.add("P", ("S", "ActiveAnimStackName"), ("S", "KString"), ("S", ""), ("S", ""))
-    doc.add("RootNode", ("L", 0))
+    _add_p70(doc_props, "SourceObject", "object", "", "")
+    _add_p70(doc_props, "ActiveAnimStackName", "KString", "", "")
+    doc.add("RootNode", (T.INT64, FBX_ROOT_NODE_ID))
 
     refs = _FBXNode("References", force_block=True)
 
     # 4. Definitions
     n_items = len(mesh_items)
     defs = _FBXNode("Definitions", force_block=True)
-    defs.add("Version", ("I", 100))
-    defs.add("Count", ("I", 1 + 3 * n_items))
+    defs.add("Version", (T.INT32, FBX_DEFINITIONS_VERSION))
+    defs.add("Count", (T.INT32, 1 + 3 * n_items))
 
-    ot_gs = defs.add("ObjectType", ("S", "GlobalSettings"), force_block=True)
-    ot_gs.add("Count", ("I", 1))
+    ot_gs = defs.add("ObjectType", (T.STRING, "GlobalSettings"), force_block=True)
+    ot_gs.add("Count", (T.INT32, 1))
 
     if n_items > 0:
-        ot_geom = defs.add("ObjectType", ("S", "Geometry"), force_block=True)
-        ot_geom.add("Count", ("I", n_items))
-
-        ot_model = defs.add("ObjectType", ("S", "Model"), force_block=True)
-        ot_model.add("Count", ("I", n_items))
-
-        ot_mat = defs.add("ObjectType", ("S", "Material"), force_block=True)
-        ot_mat.add("Count", ("I", n_items))
+        for obj_type in ("Geometry", "Model", "Material"):
+            ot = defs.add("ObjectType", (T.STRING, obj_type), force_block=True)
+            ot.add("Count", (T.INT32, n_items))
 
     # 5. Objects & Connections
     objs = _FBXNode("Objects", force_block=True)
     conns = _FBXNode("Connections", force_block=True)
 
-    next_id = 2000000
+    next_id = FBX_OBJECT_ID_BASE
     for idx, item in enumerate(mesh_items):
         geom_id = next_id
         model_id = next_id + 1
         mat_id = next_id + 2
-        next_id += 10
+        next_id += FBX_OBJECT_ID_STRIDE
 
         obj_name = str(item.get("name") or f"Mesh_{idx + 1}")
         verts = np.asarray(item["vertices"], dtype=np.float64)
@@ -357,22 +464,23 @@ def _build_fbx_document(
         # Geometry node
         geom_node = objs.add(
             "Geometry",
-            ("L", geom_id),
-            ("S", f"{obj_name}\x00\x01Geometry"),
-            ("S", "Mesh"),
+            (T.INT64, geom_id),
+            (T.STRING, f"{obj_name}{FBX_BINARY_NAME_SEP}Geometry"),
+            (T.STRING, "Mesh"),
             force_block=True,
         )
-        geom_node.add("Vertices", ("d", (verts.reshape(-1), compress)))
+        geom_node.add("Vertices", (T.ARRAY_FLOAT64, (verts.reshape(-1), compress)))
 
         # PolygonVertexIndex: last vertex index of each triangle is bitwise-negated (~idx)
         poly_idx = faces.copy().astype(np.int32)
         if len(poly_idx) > 0:
             poly_idx[:, -1] = ~poly_idx[:, -1]
-        geom_node.add("PolygonVertexIndex", ("i", (poly_idx.reshape(-1), compress)))
-        geom_node.add("GeometryVersion", ("I", 124))
+        geom_node.add("PolygonVertexIndex", (T.ARRAY_INT32, (poly_idx.reshape(-1), compress)))
+        geom_node.add("GeometryVersion", (T.INT32, FBX_GEOMETRY_VERSION))
 
         # Compute vertex normals for clean shading in external tools
-        if len(verts) > 0 and len(faces) > 0:
+        has_mesh = len(verts) > 0 and len(faces) > 0
+        if has_mesh:
             v0 = verts[faces[:, 0]]
             v1 = verts[faces[:, 1]]
             v2 = verts[faces[:, 2]]
@@ -382,74 +490,94 @@ def _build_fbx_document(
             np.add.at(vn, faces[:, 1], fn)
             np.add.at(vn, faces[:, 2], fn)
             norms = np.linalg.norm(vn, axis=1, keepdims=True)
-            norms = np.where(norms < 1e-12, 1.0, norms)
+            norms = np.where(norms < NORM_EPSILON, 1.0, norms)
             vn = vn / norms
 
-            le_norm = geom_node.add("LayerElementNormal", ("I", 0), force_block=True)
-            le_norm.add("Version", ("I", 101))
-            le_norm.add("Name", ("S", ""))
-            le_norm.add("MappingInformationType", ("S", "ByVertice"))
-            le_norm.add("ReferenceInformationType", ("S", "Direct"))
-            le_norm.add("Normals", ("d", (vn.reshape(-1), compress)))
+            le_norm = geom_node.add("LayerElementNormal", (T.INT32, 0), force_block=True)
+            le_norm.add("Version", (T.INT32, FBX_LAYER_ELEMENT_VERSION))
+            le_norm.add("Name", (T.STRING, ""))
+            le_norm.add("MappingInformationType", (T.STRING, "ByVertice"))
+            le_norm.add("ReferenceInformationType", (T.STRING, "Direct"))
+            le_norm.add("Normals", (T.ARRAY_FLOAT64, (vn.reshape(-1), compress)))
 
         # LayerElementMaterial
-        le_mat = geom_node.add("LayerElementMaterial", ("I", 0), force_block=True)
-        le_mat.add("Version", ("I", 101))
-        le_mat.add("Name", ("S", ""))
-        le_mat.add("MappingInformationType", ("S", "AllSame"))
-        le_mat.add("ReferenceInformationType", ("S", "IndexToDirect"))
-        le_mat.add("Materials", ("i", (np.array([0], dtype=np.int32), compress)))
+        le_mat = geom_node.add("LayerElementMaterial", (T.INT32, 0), force_block=True)
+        le_mat.add("Version", (T.INT32, FBX_LAYER_ELEMENT_VERSION))
+        le_mat.add("Name", (T.STRING, ""))
+        le_mat.add("MappingInformationType", (T.STRING, "AllSame"))
+        le_mat.add("ReferenceInformationType", (T.STRING, "IndexToDirect"))
+        le_mat.add("Materials", (T.ARRAY_INT32, (np.array([0], dtype=np.int32), compress)))
 
-        layer = geom_node.add("Layer", ("I", 0), force_block=True)
-        layer.add("Version", ("I", 100))
-        if len(verts) > 0 and len(faces) > 0:
+        layer = geom_node.add("Layer", (T.INT32, 0), force_block=True)
+        layer.add("Version", (T.INT32, FBX_LAYER_VERSION))
+        if has_mesh:
             le1 = layer.add("LayerElement", force_block=True)
-            le1.add("Type", ("S", "LayerElementNormal"))
-            le1.add("TypedIndex", ("I", 0))
+            le1.add("Type", (T.STRING, "LayerElementNormal"))
+            le1.add("TypedIndex", (T.INT32, 0))
         le2 = layer.add("LayerElement", force_block=True)
-        le2.add("Type", ("S", "LayerElementMaterial"))
-        le2.add("TypedIndex", ("I", 0))
+        le2.add("Type", (T.STRING, "LayerElementMaterial"))
+        le2.add("TypedIndex", (T.INT32, 0))
 
         # Model node
         trans, rot_deg, scl = _decompose_matrix(tf)
         model_node = objs.add(
             "Model",
-            ("L", model_id),
-            ("S", f"{obj_name}\x00\x01Model"),
-            ("S", "Mesh"),
+            (T.INT64, model_id),
+            (T.STRING, f"{obj_name}{FBX_BINARY_NAME_SEP}Model"),
+            (T.STRING, "Mesh"),
             force_block=True,
         )
-        model_node.add("Version", ("I", 232))
+        model_node.add("Version", (T.INT32, FBX_MODEL_VERSION))
         m_props = model_node.add("Properties70", force_block=True)
-        m_props.add("P", ("S", "RotationActive"), ("S", "bool"), ("S", ""), ("S", ""), ("I", 1))
-        m_props.add("P", ("S", "RotationOrder"), ("S", "enum"), ("S", ""), ("S", ""), ("I", 0))
-        m_props.add("P", ("S", "Lcl Translation"), ("S", "Lcl Translation"), ("S", ""), ("S", "A"), ("D", trans[0]), ("D", trans[1]), ("D", trans[2]))
-        m_props.add("P", ("S", "Lcl Rotation"), ("S", "Lcl Rotation"), ("S", ""), ("S", "A"), ("D", rot_deg[0]), ("D", rot_deg[1]), ("D", rot_deg[2]))
-        m_props.add("P", ("S", "Lcl Scaling"), ("S", "Lcl Scaling"), ("S", ""), ("S", "A"), ("D", scl[0]), ("D", scl[1]), ("D", scl[2]))
-        model_node.add("Shading", ("C", 1))
-        model_node.add("Culling", ("S", "CullingOff"))
+        _add_p70(m_props, "RotationActive", "bool", "", "", (T.INT32, 1))
+        _add_p70(m_props, "RotationOrder", "enum", "", "", (T.INT32, 0))
+        for prop_name, vec in (
+            ("Lcl Translation", trans),
+            ("Lcl Rotation", rot_deg),
+            ("Lcl Scaling", scl),
+        ):
+            _add_p70(
+                m_props,
+                prop_name,
+                prop_name,
+                "",
+                "A",
+                (T.FLOAT64, vec[0]),
+                (T.FLOAT64, vec[1]),
+                (T.FLOAT64, vec[2]),
+            )
+        model_node.add("Shading", (T.BOOL, 1))
+        model_node.add("Culling", (T.STRING, "CullingOff"))
 
         # Material node
         mat_node = objs.add(
             "Material",
-            ("L", mat_id),
-            ("S", f"{obj_name}_Mat\x00\x01Material"),
-            ("S", ""),
+            (T.INT64, mat_id),
+            (T.STRING, f"{obj_name}_Mat{FBX_BINARY_NAME_SEP}Material"),
+            (T.STRING, ""),
             force_block=True,
         )
-        mat_node.add("Version", ("I", 102))
-        mat_node.add("ShadingModel", ("S", "phong"))
-        mat_node.add("MultiLayer", ("I", 0))
+        mat_node.add("Version", (T.INT32, FBX_MATERIAL_VERSION))
+        mat_node.add("ShadingModel", (T.STRING, "phong"))
+        mat_node.add("MultiLayer", (T.INT32, 0))
         mat_props = mat_node.add("Properties70", force_block=True)
-        mat_props.add("P", ("S", "DiffuseColor"), ("S", "Color"), ("S", ""), ("S", "A"), ("D", r), ("D", g), ("D", b))
-        mat_props.add("P", ("S", "DiffuseFactor"), ("S", "Number"), ("S", ""), ("S", "A"), ("D", 1.0))
-        mat_props.add("P", ("S", "Opacity"), ("S", "Number"), ("S", ""), ("S", "A"), ("D", a))
-        mat_props.add("P", ("S", "TransparencyFactor"), ("S", "Number"), ("S", ""), ("S", "A"), ("D", 1.0 - a))
+        _add_p70(mat_props, "DiffuseColor", "Color", "", "A", (T.FLOAT64, r), (T.FLOAT64, g), (T.FLOAT64, b))
+        _add_p70(mat_props, "DiffuseFactor", "Number", "", "A", (T.FLOAT64, 1.0))
+        _add_p70(mat_props, "Opacity", "Number", "", "A", (T.FLOAT64, a))
+        _add_p70(mat_props, "TransparencyFactor", "Number", "", "A", (T.FLOAT64, 1.0 - a))
 
         # Connections
-        conns.add("C", ("S", "OO"), ("L", model_id), ("L", 0))
-        conns.add("C", ("S", "OO"), ("L", geom_id), ("L", model_id))
-        conns.add("C", ("S", "OO"), ("L", mat_id), ("L", model_id))
+        for child_id, parent_id in (
+            (model_id, FBX_ROOT_NODE_ID),
+            (geom_id, model_id),
+            (mat_id, model_id),
+        ):
+            conns.add(
+                FBX_NODE_CONNECTION,
+                (T.STRING, FBX_CONNECTION_OBJECT_TO_OBJECT),
+                (T.INT64, child_id),
+                (T.INT64, parent_id),
+            )
 
     return [header, gs, docs, refs, defs, objs, conns]
 
@@ -458,46 +586,52 @@ def _build_fbx_document(
 # Binary FBX Serializer & Parser
 # ==============================================================================
 
+# Scalar property specs: code -> (compiled Struct, encode caster, decode caster)
+_FBX_SCALAR_SPECS: Dict[str, Tuple[struct.Struct, Any, Any]] = {
+    FBXPropType.INT16: (FBXScalarStruct.INT16, int, int),
+    FBXPropType.BOOL: (FBXScalarStruct.BOOL, lambda v: 1 if v else 0, bool),
+    FBXPropType.INT32: (FBXScalarStruct.INT32, int, int),
+    FBXPropType.FLOAT32: (FBXScalarStruct.FLOAT32, float, float),
+    FBXPropType.FLOAT64: (FBXScalarStruct.FLOAT64, float, float),
+    FBXPropType.INT64: (FBXScalarStruct.INT64, int, int),
+}
+
+_FBX_ARRAY_DTYPES: Dict[str, np.dtype] = {
+    FBXPropType.ARRAY_FLOAT32: FBXArrayDType.FLOAT32,
+    FBXPropType.ARRAY_FLOAT64: FBXArrayDType.FLOAT64,
+    FBXPropType.ARRAY_INT64: FBXArrayDType.INT64,
+    FBXPropType.ARRAY_INT32: FBXArrayDType.INT32,
+    FBXPropType.ARRAY_BOOL: FBXArrayDType.BOOL,
+}
+
+
 def _encode_binary_property(ptype: str, val: Any) -> bytes:
     """Encode a single FBX binary property."""
     code = ptype.encode("ascii")
-    if ptype == "Y":
-        return code + struct.pack("<h", int(val))
-    elif ptype == "C":
-        return code + struct.pack("<B", 1 if val else 0)
-    elif ptype == "I":
-        return code + struct.pack("<i", int(val))
-    elif ptype == "F":
-        return code + struct.pack("<f", float(val))
-    elif ptype == "D":
-        return code + struct.pack("<d", float(val))
-    elif ptype == "L":
-        return code + struct.pack("<q", int(val))
-    elif ptype == "S":
-        raw = str(val).encode("utf-8")
-        return code + struct.pack("<I", len(raw)) + raw
-    elif ptype == "R":
-        raw = bytes(val)
-        return code + struct.pack("<I", len(raw)) + raw
-    elif ptype in ("f", "d", "l", "i", "b"):
+
+    scalar_spec = _FBX_SCALAR_SPECS.get(ptype)
+    if scalar_spec is not None:
+        st, cast_fn, _ = scalar_spec
+        return code + st.pack(cast_fn(val))
+
+    if ptype in (FBXPropType.STRING, FBXPropType.RAW_BYTES):
+        raw = str(val).encode("utf-8") if ptype == FBXPropType.STRING else bytes(val)
+        return code + FBX_UINT32_STRUCT.pack(len(raw)) + raw
+
+    arr_dtype = _FBX_ARRAY_DTYPES.get(ptype)
+    if arr_dtype is not None:
         arr_data, use_compress = val
-        dtype_map = {
-            "f": "<f4",
-            "d": "<f8",
-            "l": "<i8",
-            "i": "<i4",
-            "b": "<u1",
-        }
-        np_arr = np.asarray(arr_data, dtype=dtype_map[ptype])
+        np_arr = np.asarray(arr_data, dtype=arr_dtype)
         raw = np_arr.tobytes()
         arr_len = int(np_arr.size)
         if use_compress and len(raw) > 0:
             payload = zlib.compress(raw)
-            encoding = 1
+            encoding = FBX_ARRAY_ENCODING_ZLIB
         else:
             payload = raw
-            encoding = 0
-        return code + struct.pack("<III", arr_len, encoding, len(payload)) + payload
+            encoding = FBX_ARRAY_ENCODING_RAW
+        return code + FBX_ARRAY_HEADER.pack(arr_len, encoding, len(payload)) + payload
+
     raise ValueError(f"Unsupported FBX property type: {ptype}")
 
 
@@ -507,20 +641,20 @@ def _write_binary_node(buf: io.BytesIO, node: _FBXNode) -> None:
     name_bytes = node.name.encode("utf-8")
     prop_bytes = b"".join(_encode_binary_property(pt, pv) for pt, pv in node.properties)
 
-    # Placeholder 13-byte node header (EndOffset, NumProps, PropListLen, NameLen)
-    buf.write(b"\x00" * 13)
+    # Placeholder node header (EndOffset, NumProps, PropListLen, NameLen)
+    buf.write(b"\x00" * FBX_NODE_HEADER_32.size)
     buf.write(name_bytes)
     buf.write(prop_bytes)
 
     if node.children or node.force_block:
         for child in node.children:
             _write_binary_node(buf, child)
-        # 13-byte null sentinel terminating child list
-        buf.write(b"\x00" * 13)
+        # Null sentinel terminating child list
+        buf.write(b"\x00" * FBX_NODE_HEADER_32.size)
 
     end_pos = buf.tell()
     buf.seek(start_pos)
-    buf.write(struct.pack("<IIIB", end_pos, len(node.properties), len(prop_bytes), len(name_bytes)))
+    buf.write(FBX_NODE_HEADER_32.pack(end_pos, len(node.properties), len(prop_bytes), len(name_bytes)))
     buf.seek(end_pos)
 
 
@@ -528,13 +662,13 @@ def _serialize_fbx_binary(nodes: List[_FBXNode]) -> bytes:
     """Serialize top-level FBX nodes into a complete Binary FBX 7.4 byte buffer."""
     buf = io.BytesIO()
     buf.write(FBX_BINARY_MAGIC)
-    buf.write(struct.pack("<I", FBX_DEFAULT_VERSION))
+    buf.write(FBX_UINT32_STRUCT.pack(FBX_DEFAULT_VERSION))
 
     for node in nodes:
         _write_binary_node(buf, node)
 
     # Top-level null sentinel
-    buf.write(b"\x00" * 13)
+    buf.write(b"\x00" * FBX_NODE_HEADER_32.size)
     return buf.getvalue()
 
 
@@ -543,49 +677,28 @@ def _decode_binary_property(data: bytes, offset: int) -> Tuple[Tuple[str, Any], 
     ptype = chr(data[offset])
     offset += 1
 
-    if ptype == "Y":
-        val, = struct.unpack_from("<h", data, offset)
-        return (ptype, val), offset + 2
-    elif ptype == "C":
-        val, = struct.unpack_from("<B", data, offset)
-        return (ptype, bool(val)), offset + 1
-    elif ptype == "I":
-        val, = struct.unpack_from("<i", data, offset)
-        return (ptype, val), offset + 4
-    elif ptype == "F":
-        val, = struct.unpack_from("<f", data, offset)
-        return (ptype, val), offset + 4
-    elif ptype == "D":
-        val, = struct.unpack_from("<d", data, offset)
-        return (ptype, val), offset + 8
-    elif ptype == "L":
-        val, = struct.unpack_from("<q", data, offset)
-        return (ptype, val), offset + 8
-    elif ptype == "S":
-        length, = struct.unpack_from("<I", data, offset)
-        offset += 4
-        s = data[offset : offset + length].decode("utf-8", errors="replace")
-        return (ptype, s), offset + length
-    elif ptype == "R":
-        length, = struct.unpack_from("<I", data, offset)
-        offset += 4
-        r = data[offset : offset + length]
-        return (ptype, r), offset + length
-    elif ptype in ("f", "d", "l", "i", "b"):
-        arr_len, encoding, comp_len = struct.unpack_from("<III", data, offset)
-        offset += 12
+    scalar_spec = _FBX_SCALAR_SPECS.get(ptype)
+    if scalar_spec is not None:
+        st, _, decode_fn = scalar_spec
+        val, = st.unpack_from(data, offset)
+        return (ptype, decode_fn(val)), offset + st.size
+
+    if ptype in (FBXPropType.STRING, FBXPropType.RAW_BYTES):
+        length, = FBX_UINT32_STRUCT.unpack_from(data, offset)
+        offset += FBX_UINT32_STRUCT.size
+        raw = data[offset : offset + length]
+        val = raw.decode("utf-8", errors="replace") if ptype == FBXPropType.STRING else raw
+        return (ptype, val), offset + length
+
+    arr_dtype = _FBX_ARRAY_DTYPES.get(ptype)
+    if arr_dtype is not None:
+        arr_len, encoding, comp_len = FBX_ARRAY_HEADER.unpack_from(data, offset)
+        offset += FBX_ARRAY_HEADER.size
         payload = data[offset : offset + comp_len]
         offset += comp_len
-        if encoding == 1:
+        if encoding == FBX_ARRAY_ENCODING_ZLIB:
             payload = zlib.decompress(payload)
-        dtype_map = {
-            "f": "<f4",
-            "d": "<f8",
-            "l": "<i8",
-            "i": "<i4",
-            "b": "<u1",
-        }
-        arr = np.frombuffer(payload, dtype=dtype_map[ptype], count=arr_len).copy()
+        arr = np.frombuffer(payload, dtype=arr_dtype, count=arr_len).copy()
         return (ptype, arr), offset
 
     raise ValueError(f"Unknown FBX binary property type '{ptype}' at offset {offset - 1}")
@@ -599,11 +712,11 @@ def _parse_binary_nodes(
 ) -> Tuple[List[_FBXNode], int]:
     """Parse sibling binary FBX nodes until null sentinel or end_limit."""
     nodes: List[_FBXNode] = []
-    null_size = 25 if is_64bit else 13
-    hdr_fmt = "<QQQB" if is_64bit else "<IIIB"
+    hdr = FBX_NODE_HEADER_64 if is_64bit else FBX_NODE_HEADER_32
+    null_size = hdr.size
 
     while offset + null_size <= end_limit:
-        end_offset, num_props, prop_list_len, name_len = struct.unpack_from(hdr_fmt, data, offset)
+        end_offset, num_props, prop_list_len, name_len = hdr.unpack_from(data, offset)
         offset += null_size
 
         # Null record signals end of current block
@@ -634,13 +747,13 @@ def _parse_fbx_binary(data: bytes) -> List[_FBXNode]:
     """Parse a Binary FBX buffer into top-level _FBXNode list."""
     if not data.startswith(FBX_BINARY_MAGIC):
         raise ValueError("Not a valid Binary FBX file (missing Kaydara magic header).")
-    if len(data) < 27:
+    if len(data) < FBX_BINARY_HEADER_SIZE:
         raise ValueError("Truncated Binary FBX file.")
-    version, = struct.unpack_from("<I", data, 23)
-    if version < 7100:
-        raise ValueError(f"Unsupported legacy Binary FBX version {version} (< 7100).")
-    is_64bit = version >= 7500
-    nodes, _ = _parse_binary_nodes(data, 27, len(data), is_64bit)
+    version, = FBX_UINT32_STRUCT.unpack_from(data, FBX_VERSION_OFFSET)
+    if version < FBX_MIN_BINARY_VERSION:
+        raise ValueError(f"Unsupported legacy Binary FBX version {version} (< {FBX_MIN_BINARY_VERSION}).")
+    is_64bit = version >= FBX_64BIT_VERSION
+    nodes, _ = _parse_binary_nodes(data, FBX_BINARY_HEADER_SIZE, len(data), is_64bit)
     return nodes
 
 
@@ -648,30 +761,37 @@ def _parse_fbx_binary(data: bytes) -> List[_FBXNode]:
 # ASCII FBX Serializer & Parser
 # ==============================================================================
 
+def _format_ascii_string(val: Any) -> str:
+    s = str(val)
+    if FBX_BINARY_NAME_SEP in s:
+        obj_name, cls_name = s.split(FBX_BINARY_NAME_SEP, 1)
+        s = f"{cls_name}{FBX_ASCII_NAME_SEP}{obj_name}"
+    return f'"{s.replace(chr(34), chr(92) + chr(34))}"'
+
+
+_ASCII_PROP_FORMATTERS: Dict[str, Any] = {
+    FBXPropType.STRING: _format_ascii_string,
+    FBXPropType.INT32: lambda v: str(int(v)),
+    FBXPropType.INT64: lambda v: str(int(v)),
+    FBXPropType.INT16: lambda v: str(int(v)),
+    FBXPropType.BOOL: lambda v: "1" if v else "0",
+    FBXPropType.FLOAT32: lambda v: f"{float(v):.8g}",
+    FBXPropType.FLOAT64: lambda v: f"{float(v):.8g}",
+}
+
+
 def _format_ascii_prop(ptype: str, val: Any) -> str:
-    if ptype == "S":
-        s = str(val)
-        if "\x00\x01" in s:
-            obj_name, cls_name = s.split("\x00\x01", 1)
-            s = f"{cls_name}::{obj_name}"
-        clean = s.replace('"', '\\"')
-        return f'"{clean}"'
-    elif ptype in ("I", "L", "Y"):
-        return str(int(val))
-    elif ptype == "C":
-        return "1" if val else "0"
-    elif ptype in ("F", "D"):
-        return f"{float(val):.8g}"
-    return str(val)
+    formatter = _ASCII_PROP_FORMATTERS.get(ptype)
+    return formatter(val) if formatter is not None else str(val)
 
 
 def _write_ascii_node(lines: List[str], node: _FBXNode, indent: int = 0) -> None:
     pad = "\t" * indent
     # Special handling for array properties in ASCII FBX
-    if len(node.properties) == 1 and node.properties[0][0] in ("f", "d", "l", "i", "b"):
+    if len(node.properties) == 1 and node.properties[0][0] in _FBX_ARRAY_DTYPES:
         arr_data, _ = node.properties[0][1]
         np_arr = np.asarray(arr_data).reshape(-1)
-        if node.properties[0][0] in ("f", "d"):
+        if node.properties[0][0] in (FBXPropType.ARRAY_FLOAT32, FBXPropType.ARRAY_FLOAT64):
             vals_str = ",".join(f"{float(v):.8g}" for v in np_arr)
         else:
             vals_str = ",".join(str(int(v)) for v in np_arr)
@@ -727,15 +847,15 @@ def _tokenize_ascii_fbx(text: str) -> List[str]:
 
 def _parse_ascii_scalar(tok: str) -> Tuple[str, Any]:
     if tok.startswith('"') and tok.endswith('"'):
-        return ("S", tok[1:-1].replace('\\"', '"'))
-    if tok.startswith("*"):
-        return ("*", int(tok[1:]))
+        return (FBXPropType.STRING, tok[1:-1].replace('\\"', '"'))
+    if tok.startswith(FBXPropType.ARRAY_LENGTH_PREFIX):
+        return (FBXPropType.ARRAY_LENGTH_PREFIX, int(tok[1:]))
     try:
         if "." in tok or "e" in tok.lower():
-            return ("D", float(tok))
-        return ("L", int(tok))
+            return (FBXPropType.FLOAT64, float(tok))
+        return (FBXPropType.INT64, int(tok))
     except ValueError:
-        return ("S", tok)
+        return (FBXPropType.STRING, tok)
 
 
 def _parse_ascii_block(tokens: List[str], pos: int, end: int) -> Tuple[List[_FBXNode], int]:
@@ -774,7 +894,7 @@ def _parse_ascii_block(tokens: List[str], pos: int, end: int) -> Tuple[List[_FBX
                 break
             else:
                 pt, pv = _parse_ascii_scalar(cur)
-                if pt == "*":
+                if pt == FBXPropType.ARRAY_LENGTH_PREFIX:
                     is_array_block = True
                 props.append((pt, pv))
                 pos += 1
@@ -786,7 +906,7 @@ def _parse_ascii_block(tokens: List[str], pos: int, end: int) -> Tuple[List[_FBX
                 vals = [pv for _, pv in a_node.properties]
                 is_float = any(isinstance(v, float) for v in vals)
                 arr = np.array(vals, dtype=np.float64 if is_float else np.int64)
-                props = [("d" if is_float else "i", arr)]
+                props = [(FBXPropType.ARRAY_FLOAT64 if is_float else FBXPropType.ARRAY_INT32, arr)]
                 children = []
 
         nodes.append(_FBXNode(name, props, children))
@@ -806,12 +926,12 @@ def _parse_fbx_ascii(text: str) -> List[_FBXNode]:
 # ==============================================================================
 
 def _clean_fbx_name(raw_name: str, fallback: str = "Mesh") -> str:
-    """Clean FBX object name (strip `\x00\x01Type` and `Type::` prefix)."""
+    """Clean FBX object name (strip binary/ASCII type-name separators)."""
     s = str(raw_name or "")
-    if "\x00\x01" in s:
-        s = s.split("\x00\x01", 1)[0]
-    if "::" in s:
-        s = s.split("::", 1)[1]
+    if FBX_BINARY_NAME_SEP in s:
+        s = s.split(FBX_BINARY_NAME_SEP, 1)[0]
+    if FBX_ASCII_NAME_SEP in s:
+        s = s.split(FBX_ASCII_NAME_SEP, 1)[1]
     s = s.strip()
     return s if s else fallback
 
@@ -849,7 +969,7 @@ def _extract_properties70(node: _FBXNode) -> Dict[str, Tuple[Any, ...]]:
     p70 = node.find_first("Properties70") or node.find_first("Properties60")
     if p70 is None:
         return res
-    for p in p70.find_all("P"):
+    for p in p70.find_all(FBX_NODE_PROPERTY):
         if len(p.properties) >= 5:
             pname = str(p.properties[0][1])
             vals = tuple(v for _, v in p.properties[4:])
@@ -857,96 +977,121 @@ def _extract_properties70(node: _FBXNode) -> Dict[str, Tuple[Any, ...]]:
     return res
 
 
+def _extract_unit_to_mm_scale(nodes: List[_FBXNode]) -> float:
+    """Read GlobalSettings UnitScaleFactor and return multiplier to CAD millimeters."""
+    for n in nodes:
+        if n.name != "GlobalSettings":
+            continue
+        gprops = _extract_properties70(n)
+        if "UnitScaleFactor" not in gprops:
+            continue
+        try:
+            usf = float(gprops["UnitScaleFactor"][0])
+            # 1 FBX unit = usf cm = usf * FBX_NATIVE_UNIT_MM mm; skip rescale when already mm
+            if usf > 0 and abs(usf - FBX_MM_UNIT_SCALE) > UNIT_SCALE_TOLERANCE:
+                return usf * FBX_NATIVE_UNIT_MM
+        except Exception:
+            pass
+    return 1.0
+
+
+def _parse_geometry_node(obj: _FBXNode, unit_to_mm_scale: float) -> Optional[Tuple[Any, Dict[str, Any]]]:
+    v_node = obj.find_first("Vertices")
+    i_node = obj.find_first("PolygonVertexIndex")
+    if v_node is None or i_node is None or not v_node.properties or not i_node.properties:
+        return None
+    gid = obj.properties[0][1] if obj.properties else None
+    verts = np.asarray(v_node.properties[0][1], dtype=np.float32).reshape(-1, 3)
+    if abs(unit_to_mm_scale - 1.0) > UNIT_SCALE_TOLERANCE:
+        verts = verts * np.float32(unit_to_mm_scale)
+    poly_idx = np.asarray(i_node.properties[0][1], dtype=np.int32).reshape(-1)
+    faces = _triangulate_polygon_vertex_index(poly_idx)
+    gname = _clean_fbx_name(obj.properties[1][1] if len(obj.properties) > 1 else "", "Geometry")
+    return gid, {"name": gname, "vertices": verts, "faces": faces}
+
+
+def _parse_model_node(obj: _FBXNode, unit_to_mm_scale: float) -> Tuple[Any, Dict[str, Any]]:
+    mid = obj.properties[0][1] if obj.properties else None
+    mname = _clean_fbx_name(obj.properties[1][1] if len(obj.properties) > 1 else "", "Model")
+    mprops = _extract_properties70(obj)
+    pos = (
+        [float(mprops["Lcl Translation"][i]) * unit_to_mm_scale for i in range(3)]
+        if len(mprops.get("Lcl Translation", ())) >= 3
+        else [0.0, 0.0, 0.0]
+    )
+    rot = (
+        [float(mprops["Lcl Rotation"][i]) for i in range(3)]
+        if len(mprops.get("Lcl Rotation", ())) >= 3
+        else [0.0, 0.0, 0.0]
+    )
+    scl = (
+        [float(mprops["Lcl Scaling"][i]) for i in range(3)]
+        if len(mprops.get("Lcl Scaling", ())) >= 3
+        else [1.0, 1.0, 1.0]
+    )
+    tf = compose_transform_matrix(position=pos, rotation=rot, scale=scl)
+    return mid, {"name": mname, "transform": tf}
+
+
+def _parse_material_node(obj: _FBXNode, _unit_to_mm_scale: float) -> Tuple[Any, Tuple[int, int, int, int]]:
+    mat_id = obj.properties[0][1] if obj.properties else None
+    mprops = _extract_properties70(obj)
+    r, g, b, a = _color_to_rgba_float(DEFAULT_CAD_COLOR)
+    if len(mprops.get("DiffuseColor", ())) >= 3:
+        r, g, b = (float(mprops["DiffuseColor"][i]) for i in range(3))
+    if len(mprops.get("Opacity", ())) >= 1:
+        a = float(mprops["Opacity"][0])
+    elif len(mprops.get("TransparencyFactor", ())) >= 1:
+        a = max(0.0, min(1.0, 1.0 - float(mprops["TransparencyFactor"][0])))
+    return mat_id, _rgba_float_to_int(r, g, b, a)
+
+
 def _nodes_to_cad(
     nodes: List[_FBXNode],
     name: str = "imported_fbx",
 ) -> Union[MeshObject, ObjectGroup]:
     """Convert parsed FBX node tree into CAD MeshObject or ObjectGroup."""
-    # 1. Read GlobalSettings UnitScaleFactor (FBX base unit is cm = 10 mm)
-    unit_to_mm_scale = 1.0
-    for n in nodes:
-        if n.name == "GlobalSettings":
-            gprops = _extract_properties70(n)
-            if "UnitScaleFactor" in gprops:
-                try:
-                    usf = float(gprops["UnitScaleFactor"][0])
-                    if usf > 0:
-                        # 1 FBX unit = usf cm = usf * 10 mm
-                        # Only rescale if it differs from 0.1 (already mm)
-                        if abs(usf - 0.1) > 1e-6:
-                            unit_to_mm_scale = usf * 10.0
-                except Exception:
-                    pass
+    unit_to_mm_scale = _extract_unit_to_mm_scale(nodes)
 
-    # 2. Index Objects (Geometry, Model, Material)
     geometries: Dict[Any, Dict[str, Any]] = {}
     models: Dict[Any, Dict[str, Any]] = {}
     materials: Dict[Any, Tuple[int, int, int, int]] = {}
+    object_parsers = {
+        "Geometry": (geometries, _parse_geometry_node),
+        "Model": (models, _parse_model_node),
+        "Material": (materials, _parse_material_node),
+    }
 
     objects_node = next((n for n in nodes if n.name == "Objects"), None)
     if objects_node is not None:
         for obj in objects_node.children:
-            if obj.name == "Geometry":
-                gid = obj.properties[0][1] if obj.properties else None
-                v_node = obj.find_first("Vertices")
-                i_node = obj.find_first("PolygonVertexIndex")
-                if v_node is not None and i_node is not None and v_node.properties and i_node.properties:
-                    verts = np.asarray(v_node.properties[0][1], dtype=np.float32).reshape(-1, 3)
-                    if abs(unit_to_mm_scale - 1.0) > 1e-6:
-                        verts = verts * np.float32(unit_to_mm_scale)
-                    poly_idx = np.asarray(i_node.properties[0][1], dtype=np.int32).reshape(-1)
-                    faces = _triangulate_polygon_vertex_index(poly_idx)
-                    gname = _clean_fbx_name(obj.properties[1][1] if len(obj.properties) > 1 else "", "Geometry")
-                    geometries[gid] = {"name": gname, "vertices": verts, "faces": faces}
+            entry = object_parsers.get(obj.name)
+            if entry is None:
+                continue
+            target_dict, parser_fn = entry
+            parsed = parser_fn(obj, unit_to_mm_scale)
+            if parsed is not None:
+                obj_id, obj_val = parsed
+                target_dict[obj_id] = obj_val
 
-            elif obj.name == "Model":
-                mid = obj.properties[0][1] if obj.properties else None
-                mname = _clean_fbx_name(obj.properties[1][1] if len(obj.properties) > 1 else "", "Model")
-                mprops = _extract_properties70(obj)
-                pos = [0.0, 0.0, 0.0]
-                rot = [0.0, 0.0, 0.0]
-                scl = [1.0, 1.0, 1.0]
-                if "Lcl Translation" in mprops and len(mprops["Lcl Translation"]) >= 3:
-                    pos = [float(mprops["Lcl Translation"][i]) * unit_to_mm_scale for i in range(3)]
-                if "Lcl Rotation" in mprops and len(mprops["Lcl Rotation"]) >= 3:
-                    rot = [float(mprops["Lcl Rotation"][i]) for i in range(3)]
-                if "Lcl Scaling" in mprops and len(mprops["Lcl Scaling"]) >= 3:
-                    scl = [float(mprops["Lcl Scaling"][i]) for i in range(3)]
-                tf = compose_transform_matrix(position=pos, rotation=rot, scale=scl)
-                models[mid] = {"name": mname, "transform": tf}
-
-            elif obj.name == "Material":
-                mat_id = obj.properties[0][1] if obj.properties else None
-                mprops = _extract_properties70(obj)
-                r, g, b = 64.0 / 255.0, 150.0 / 255.0, 240.0 / 255.0
-                a = 1.0
-                if "DiffuseColor" in mprops and len(mprops["DiffuseColor"]) >= 3:
-                    r = float(mprops["DiffuseColor"][0])
-                    g = float(mprops["DiffuseColor"][1])
-                    b = float(mprops["DiffuseColor"][2])
-                if "Opacity" in mprops and len(mprops["Opacity"]) >= 1:
-                    a = float(mprops["Opacity"][0])
-                elif "TransparencyFactor" in mprops and len(mprops["TransparencyFactor"]) >= 1:
-                    a = max(0.0, min(1.0, 1.0 - float(mprops["TransparencyFactor"][0])))
-                materials[mat_id] = _rgba_float_to_int(r, g, b, a)
-
-    # 3. Parse Connections
+    # Parse Connections
     model_to_geom: Dict[Any, Any] = {}
     model_to_mat: Dict[Any, Any] = {}
     model_parent: Dict[Any, Any] = {}
 
     conns_node = next((n for n in nodes if n.name == "Connections"), None)
     if conns_node is not None:
-        for c in conns_node.find_all("C"):
-            if len(c.properties) >= 3:
-                child_id = c.properties[1][1]
-                parent_id = c.properties[2][1]
-                if child_id in geometries and parent_id in models:
-                    model_to_geom[parent_id] = child_id
-                elif child_id in materials and parent_id in models:
-                    model_to_mat.setdefault(parent_id, child_id)
-                elif child_id in models and (parent_id in models or parent_id == 0):
-                    model_parent[child_id] = parent_id
+        for c in conns_node.find_all(FBX_NODE_CONNECTION):
+            if len(c.properties) < 3:
+                continue
+            child_id = c.properties[1][1]
+            parent_id = c.properties[2][1]
+            if child_id in geometries and parent_id in models:
+                model_to_geom[parent_id] = child_id
+            elif child_id in materials and parent_id in models:
+                model_to_mat.setdefault(parent_id, child_id)
+            elif child_id in models and (parent_id in models or parent_id == FBX_ROOT_NODE_ID):
+                model_parent[child_id] = parent_id
 
     def _world_transform(mid: Any, visited: Optional[set] = None) -> np.ndarray:
         if visited is None:
@@ -955,7 +1100,7 @@ def _nodes_to_cad(
             return np.eye(4, dtype=np.float64)
         visited.add(mid)
         local_tf = models[mid]["transform"]
-        pid = model_parent.get(mid, 0)
+        pid = model_parent.get(mid, FBX_ROOT_NODE_ID)
         if pid in models:
             return combine_transforms(_world_transform(pid, visited), local_tf)
         return local_tf
@@ -976,7 +1121,7 @@ def _nodes_to_cad(
             continue
 
         tf = _world_transform(mid)
-        if not np.allclose(tf, np.eye(4), atol=1e-7):
+        if not np.allclose(tf, np.eye(4), atol=IDENTITY_ATOL):
             ones = np.ones((len(verts), 1), dtype=np.float64)
             v_hom = np.hstack([verts.astype(np.float64), ones])
             verts = (v_hom @ tf.T)[:, :3].astype(np.float32)
@@ -1007,7 +1152,7 @@ def _nodes_to_cad(
         )
     if len(built_objects) == 1:
         single = built_objects[0]
-        if not single.name or single.name in ("Model", "Geometry", "Mesh"):
+        if not single.name or single.name in FBX_GENERIC_NAMES:
             single.name = name
         return single
     return ObjectGroup(name=name, objects=built_objects)
@@ -1022,6 +1167,7 @@ def export_fbx_to_bytes(
     unit: str = "mm",
     ascii: bool = False,
     compress: bool = True,
+    timestamp: Optional[datetime] = None,
     **kwargs: Any,
 ) -> bytes:
     """
@@ -1032,11 +1178,12 @@ def export_fbx_to_bytes(
         unit: Coordinate unit ('mm', 'cm', 'm', 'inch', 'ft'). Default is 'mm'.
         ascii: If True, emit ASCII FBX instead of Binary FBX 7.4.
         compress: If True (default), zlib-compress vertex/index arrays in Binary FBX.
+        timestamp: Optional creation timestamp for FBXHeaderExtension (defaults to now).
 
     Returns:
         Raw bytes of the FBX file.
     """
-    nodes = _build_fbx_document(model, unit=unit, compress=compress)
+    nodes = _build_fbx_document(model, unit=unit, compress=compress, timestamp=timestamp)
     if ascii:
         return _serialize_fbx_ascii(nodes)
     return _serialize_fbx_binary(nodes)
@@ -1048,6 +1195,7 @@ def export_fbx(
     unit: str = "mm",
     ascii: bool = False,
     compress: bool = True,
+    timestamp: Optional[datetime] = None,
     **kwargs: Any,
 ) -> Path:
     """
@@ -1059,13 +1207,14 @@ def export_fbx(
         unit: Coordinate unit ('mm', 'cm', 'm', 'inch', 'ft'). Default is 'mm'.
         ascii: If True, emit ASCII FBX instead of Binary FBX 7.4.
         compress: If True (default), zlib-compress vertex/index arrays in Binary FBX.
+        timestamp: Optional creation timestamp for FBXHeaderExtension (defaults to now).
 
     Returns:
         Resolved Path to the saved .fbx file.
     """
     p = Path(file_path).expanduser().resolve()
     p.parent.mkdir(parents=True, exist_ok=True)
-    data = export_fbx_to_bytes(model, unit=unit, ascii=ascii, compress=compress, **kwargs)
+    data = export_fbx_to_bytes(model, unit=unit, ascii=ascii, compress=compress, timestamp=timestamp, **kwargs)
     p.write_bytes(data)
     return p
 
@@ -1087,7 +1236,7 @@ def load_fbx_from_bytes(
     """
     if not data:
         raise CADDomainError(
-            code=401,
+            code=FBX_IMPORT_ERROR_CODE,
             title="FBX Import Failed",
             message="FBX byte buffer is empty.",
         )
@@ -1103,7 +1252,7 @@ def load_fbx_from_bytes(
         return _nodes_to_cad(nodes, name=name)
     except Exception as e:
         raise CADDomainError(
-            code=401,
+            code=FBX_IMPORT_ERROR_CODE,
             title="FBX Import Failed",
             message=f"Failed to parse FBX data: {e}",
         ) from e
@@ -1138,13 +1287,13 @@ def is_fbx_file(source: Union[str, Path, bytes, io.BytesIO]) -> bool:
         if p.is_file():
             try:
                 with open(p, "rb") as f:
-                    head = f.read(512)
+                    head = f.read(FBX_SNIFF_BYTES)
                 return is_fbx_file(head)
             except Exception:
                 return False
         return False
     elif isinstance(source, (bytes, bytearray)):
-        raw = bytes(source[:512])
+        raw = bytes(source[:FBX_SNIFF_BYTES])
         if raw.startswith(FBX_BINARY_MAGIC):
             return True
         text = raw.decode("utf-8", errors="ignore")
@@ -1152,7 +1301,7 @@ def is_fbx_file(source: Union[str, Path, bytes, io.BytesIO]) -> bool:
     elif hasattr(source, "read") and hasattr(source, "seek"):
         try:
             pos = source.tell()
-            head = source.read(512)
+            head = source.read(FBX_SNIFF_BYTES)
             source.seek(pos)
             if isinstance(head, str):
                 head = head.encode("utf-8", errors="ignore")
