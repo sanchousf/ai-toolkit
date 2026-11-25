@@ -20,10 +20,10 @@ from ..modeling.sketch import Sketch2D
 class CADExporter:
     """
     Universal CAD File Exporter for 3D models and 2D sketches.
-    Supported formats: STL, OBJ, PLY, GLB, GLTF, 3MF, DXF, SVG, BLEND.
+    Supported formats: STL, OBJ, PLY, GLB, GLTF, 3MF, FBX, DXF, SVG, BLEND.
     """
 
-    SUPPORTED_3D_FORMATS = ["stl", "obj", "ply", "glb", "gltf", "blend", "3mf"]
+    SUPPORTED_3D_FORMATS = ["stl", "obj", "ply", "glb", "gltf", "blend", "3mf", "fbx"]
     SUPPORTED_2D_FORMATS = ["dxf", "svg"]
 
     @classmethod
@@ -67,6 +67,13 @@ class CADExporter:
         if fmt in ("3mf", "manufacturing_format", "manufacturing"):
             from .manufacturing_format import export_manufacturing_format
             return export_manufacturing_format(model, path, **kwargs)
+
+        # 3. Autodesk FBX Export
+        if fmt in ("fbx", "fbx_ascii"):
+            from .fbx import export_fbx
+            if fmt == "fbx_ascii" and "ascii" not in kwargs:
+                kwargs["ascii"] = True
+            return export_fbx(model, path, **kwargs)
 
         # 3. 2D Sketch / DXF Export
         if fmt in ("dxf", "svg") or isinstance(model, Sketch2D):
@@ -119,6 +126,12 @@ class CADExporter:
         if fmt in ("3mf", "manufacturing_format", "manufacturing"):
             from .manufacturing_format import export_manufacturing_format_to_bytes
             return export_manufacturing_format_to_bytes(model, **kwargs)
+
+        if fmt in ("fbx", "fbx_ascii"):
+            from .fbx import export_fbx_to_bytes
+            if fmt == "fbx_ascii" and "ascii" not in kwargs:
+                kwargs["ascii"] = True
+            return export_fbx_to_bytes(model, **kwargs)
 
         if fmt in ("dxf", "svg") or isinstance(model, Sketch2D):
             data = cls._export_2d(model, fmt=fmt, **kwargs)

@@ -113,7 +113,7 @@ def get_available_formats(include_auto: bool = True) -> List[str]:
         formats.append("AUTO")
 
     # Standard formats always available
-    formats.extend(["GLB", "STL", "3MF", "OBJ", "PLY"])
+    formats.extend(["GLB", "STL", "3MF", "OBJ", "PLY", "FBX"])
 
     # Optional Blender format
     if is_blender_installed():

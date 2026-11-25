@@ -1,6 +1,6 @@
 """
 Core IO Subpackage.
-Provides multi-format CAD model exporters and loaders (STL, OBJ, PLY, GLB, BLEND, DXF).
+Provides multi-format CAD model exporters and loaders (STL, OBJ, PLY, GLB, 3MF, FBX, BLEND, DXF).
 """
 
 from .exporter import CADExporter
@@ -16,6 +16,14 @@ from .manufacturing_format import (
     load_3mf,
     load_3mf_from_bytes,
     is_3mf_file,
+)
+from .fbx import (
+    export_fbx,
+    export_fbx_to_bytes,
+    load_fbx,
+    load_fbx_from_bytes,
+    is_fbx_file,
+    register_trimesh_fbx_handlers,
 )
 from .blender import (
     has_bpy,
@@ -49,5 +57,11 @@ __all__ = [
     "export_blend_to_bytes",
     "load_blend",
     "load_blend_from_bytes",
+    "export_fbx",
+    "export_fbx_to_bytes",
+    "load_fbx",
+    "load_fbx_from_bytes",
+    "is_fbx_file",
+    "register_trimesh_fbx_handlers",
 ]
 

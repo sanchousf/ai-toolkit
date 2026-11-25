@@ -33,6 +33,12 @@ class CADLoader:
         **kwargs: Any,
     ) -> Union[MeshObject, ObjectGroup]: ...
     @classmethod
+    def load_fbx(
+        cls,
+        file_path: Union[str, Path],
+        **kwargs: Any,
+    ) -> Union[MeshObject, ObjectGroup]: ...
+    @classmethod
     def load_scene(
         cls,
         file_path: Union[str, Path],

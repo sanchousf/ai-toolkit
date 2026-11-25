@@ -499,7 +499,7 @@ examples:
         default=None,
         help=(
             "Output file path to export scene model, or '-' to stream to stdout without writing to disk.\n"
-            "Format is auto-detected from file extension (.stl, .obj, .glb, .gltf, .ply, .dxf, .svg).\n"
+            "Format is auto-detected from file extension (.stl, .obj, .glb, .gltf, .ply, .fbx, .3mf, .dxf, .svg).\n"
             "Aliases: -o, -e, --output, --export"
         )
     )
@@ -527,7 +527,7 @@ examples:
         "--format",
         type=str,
         default=None,
-        help="Target format override for export (e.g. 'obj', 'ply', 'glb', 'stl', '3mf', 'dxf', 'blend')."
+        help="Target format override for export (e.g. 'obj', 'ply', 'glb', 'stl', '3mf', 'fbx', 'dxf', 'blend')."
     )
 
     # 3. 3D Printability Analysis & Auto-Orientation

@@ -210,8 +210,8 @@ def load_scene_from_file(file_path: Union[str, Path]) -> SceneEntry:
     stem = p.stem
     ext = p.suffix.lower()
 
-    # Direct 3D mesh / Blender / 3MF model loading into a scene
-    if ext in (".blend", ".stl", ".obj", ".ply", ".glb", ".gltf", ".3mf"):
+    # Direct 3D mesh / Blender / 3MF / FBX model loading into a scene
+    if ext in (".blend", ".stl", ".obj", ".ply", ".glb", ".gltf", ".3mf", ".fbx"):
         from ..core.io.loader import CADLoader
 
         model = CADLoader.load(p)

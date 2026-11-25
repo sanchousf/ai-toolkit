@@ -760,6 +760,8 @@ def inspect_mesh_file(file_path: Union[str, Path]) -> Dict[str, Any]:
         }
 
     import trimesh
+    if ext == ".fbx":
+        from .io import fbx as _fbx_io  # noqa: F401 - ensures trimesh FBX handlers are registered
     loaded = trimesh.load(str(path), force="mesh")
     bmin = loaded.bounds[0].round(4).tolist()
     bmax = loaded.bounds[1].round(4).tolist()

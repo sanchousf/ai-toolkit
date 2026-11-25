@@ -1,0 +1,221 @@
+"""
+Comprehensive unit and integration tests for Autodesk FBX (.fbx) export and import.
+Tests Binary FBX 7.4, ASCII FBX, in-memory bytes, assemblies/transforms, colors,
+units, FileModel/SceneLoader, trimesh integration, and optional Blender bpy interop.
+"""
+
+from __future__ import annotations
+import io
+from pathlib import Path
+import numpy as np
+import pytest
+import trimesh
+
+from cad.core import (
+    BoxModel,
+    SphereModel,
+    MeshObject,
+    ObjectGroup,
+    CADPart,
+    FileModel,
+)
+from cad.core.io import (
+    CADExporter,
+    CADLoader,
+    export_fbx,
+    export_fbx_to_bytes,
+    load_fbx,
+    load_fbx_from_bytes,
+    is_fbx_file,
+)
+from cad.core.io.fbx import (
+    FBX_BINARY_MAGIC,
+    _triangulate_polygon_vertex_index,
+)
+from cad.core.common.capabilities import get_available_formats
+from cad.core.common.errors import CADDomainError
+from cad.core.introspection import inspect_mesh_file
+from cad.scene import load_scene_from_file
+
+
+def test_fbx_in_supported_formats():
+    assert "fbx" in CADExporter.supported_formats()
+    assert "fbx" in CADLoader.supported_formats()
+    assert "FBX" in get_available_formats()
+
+
+def test_single_mesh_binary_roundtrip(tmp_path: Path):
+    box = BoxModel(20, 30, 40, name="Bracket", color=(255, 100, 50, 255))
+    out_file = tmp_path / "bracket.fbx"
+
+    exported_path = CADExporter.export(box, out_file)
+    assert exported_path == out_file.resolve()
+    assert out_file.is_file()
+    assert out_file.read_bytes().startswith(FBX_BINARY_MAGIC)
+    assert is_fbx_file(out_file) is True
+
+    loaded = CADLoader.load(out_file)
+    assert isinstance(loaded, MeshObject)
+    assert loaded.name == "Bracket"
+    assert loaded.vertex_count == box.vertex_count
+    assert loaded.face_count == box.face_count
+    assert loaded.color == (255, 100, 50, 255)
+    np.testing.assert_allclose(loaded.vertices.min(axis=0), box.vertices.min(axis=0), atol=1e-4)
+    np.testing.assert_allclose(loaded.vertices.max(axis=0), box.vertices.max(axis=0), atol=1e-4)
+
+
+def test_single_mesh_ascii_roundtrip(tmp_path: Path):
+    box = BoxModel(10, 15, 25, name="AsciiBox", color=(80, 200, 120, 255))
+    out_file = tmp_path / "ascii_box.fbx"
+
+    CADExporter.export(box, out_file, file_format="fbx_ascii")
+    raw = out_file.read_bytes()
+    assert not raw.startswith(FBX_BINARY_MAGIC)
+    assert b"FBXHeaderExtension:" in raw
+    assert is_fbx_file(out_file) is True
+    assert is_fbx_file(raw) is True
+
+    loaded = CADLoader.load_fbx(out_file)
+    assert isinstance(loaded, MeshObject)
+    assert loaded.name == "AsciiBox"
+    assert loaded.vertex_count == box.vertex_count
+    assert loaded.face_count == box.face_count
+    assert loaded.color == (80, 200, 120, 255)
+    np.testing.assert_allclose(loaded.vertices.min(axis=0), box.vertices.min(axis=0), atol=1e-4)
+    np.testing.assert_allclose(loaded.vertices.max(axis=0), box.vertices.max(axis=0), atol=1e-4)
+
+
+def test_assembly_hierarchy_transforms_and_colors(tmp_path: Path):
+    b1 = BoxModel(10, 10, 10, name="LeftBlock", color=(255, 0, 0, 255))
+    b1.position = (-20.0, 0.0, 0.0)
+
+    b2 = BoxModel(10, 10, 10, name="RightBlock", color=(0, 255, 0, 200))
+    b2.position = (20.0, 5.0, 0.0)
+    b2.rotation = (0.0, 0.0, 45.0)
+
+    grp = ObjectGroup(name="DualAssembly", objects=[b1, b2])
+
+    for ascii_mode in (False, True):
+        out_file = tmp_path / f"assembly_{'ascii' if ascii_mode else 'bin'}.fbx"
+        export_fbx(grp, out_file, ascii=ascii_mode)
+        loaded = load_fbx(out_file)
+        assert isinstance(loaded, ObjectGroup)
+        assert len(loaded.children) == 2
+
+        c1, c2 = loaded.children[0], loaded.children[1]
+        assert c1.name == "LeftBlock"
+        assert c2.name == "RightBlock"
+        assert c1.color == (255, 0, 0, 255)
+        assert c2.color == (0, 255, 0, 200)
+
+        # Verify world-space bounding boxes reflect transforms
+        np.testing.assert_allclose(c1.vertices.mean(axis=0), [-20.0, 0.0, 5.0], atol=1e-3)
+        np.testing.assert_allclose(c2.vertices.mean(axis=0), [20.0, 5.0, 5.0], atol=1e-3)
+
+
+def test_in_memory_bytes_roundtrip():
+    sph = SphereModel(radius=12.0, name="Ball", color=(100, 150, 250, 255))
+    data = CADExporter.export_to_bytes(sph, file_format="fbx")
+    assert data.startswith(FBX_BINARY_MAGIC)
+    assert is_fbx_file(data) is True
+    assert is_fbx_file(io.BytesIO(data)) is True
+
+    loaded = CADLoader.load_from_bytes(data, file_format="fbx", name="Ball")
+    assert isinstance(loaded, MeshObject)
+    assert loaded.vertex_count == sph.vertex_count
+    assert loaded.face_count == sph.face_count
+
+
+def test_unit_scaling_roundtrip(tmp_path: Path):
+    box = BoxModel(20, 20, 20, name="UnitBox")
+    out_cm = tmp_path / "unit_cm.fbx"
+    export_fbx(box, out_cm, unit="cm")
+    loaded = load_fbx(out_cm)
+    assert isinstance(loaded, MeshObject)
+    # 20 units in cm -> 200 mm after unit conversion on load
+    extents = loaded.vertices.max(axis=0) - loaded.vertices.min(axis=0)
+    np.testing.assert_allclose(extents, [200.0, 200.0, 200.0], atol=1e-3)
+
+
+def test_trimesh_integration_and_introspection(tmp_path: Path):
+    tm = trimesh.creation.box(extents=[10.0, 20.0, 30.0])
+    fbx_bytes = tm.export(file_type="fbx")
+    assert isinstance(fbx_bytes, (bytes, bytearray))
+    assert bytes(fbx_bytes).startswith(FBX_BINARY_MAGIC)
+
+    loaded_tm = trimesh.load(io.BytesIO(fbx_bytes), file_type="fbx", force="mesh")
+    assert isinstance(loaded_tm, trimesh.Trimesh)
+    assert len(loaded_tm.faces) == len(tm.faces)
+    np.testing.assert_allclose(loaded_tm.extents, [10.0, 20.0, 30.0], atol=1e-3)
+
+    p = tmp_path / "inspect_box.fbx"
+    p.write_bytes(fbx_bytes)
+    info = inspect_mesh_file(p)
+    assert info["format"] == "fbx"
+    assert info["triangles"] == len(tm.faces)
+
+
+def test_file_model_and_scene_loader(tmp_path: Path):
+    box = BoxModel(15, 15, 15, name="SceneBox")
+    fbx_path = tmp_path / "scene_box.fbx"
+    export_fbx(box, fbx_path)
+
+    fm = FileModel(fbx_path)
+    assert fm.face_count == box.face_count
+
+    entry = load_scene_from_file(fbx_path)
+    assert entry.stem == "scene_box"
+    scene_inst = entry.factory()
+    model = scene_inst.get_model()
+    assert model.face_count == box.face_count
+
+
+def test_ngon_triangulation():
+    # One quad (0,1,2,~3) and one pentagon (4,5,6,7,~8)
+    poly_idx = np.array([0, 1, 2, -4, 4, 5, 6, 7, -9], dtype=np.int32)
+    tris = _triangulate_polygon_vertex_index(poly_idx)
+    assert tris.shape == (5, 3)
+    assert tris[0].tolist() == [0, 1, 2]
+    assert tris[1].tolist() == [0, 2, 3]
+    assert tris[2].tolist() == [4, 5, 6]
+    assert tris[3].tolist() == [4, 6, 7]
+    assert tris[4].tolist() == [4, 7, 8]
+
+
+def test_fbx_error_handling_and_detection(tmp_path: Path):
+    with pytest.raises(CADDomainError):
+        load_fbx_from_bytes(b"")
+    with pytest.raises(CADDomainError):
+        load_fbx_from_bytes(b"NOT_AN_FBX_FILE")
+    with pytest.raises(FileNotFoundError):
+        load_fbx(tmp_path / "missing.fbx")
+
+    bad_file = tmp_path / "not_fbx.txt"
+    bad_file.write_text("hello world", encoding="utf-8")
+    assert is_fbx_file(bad_file) is False
+    assert is_fbx_file(b"hello world") is False
+
+
+def test_bpy_fbx_interoperability(tmp_path: Path):
+    from cad.core.io.blender import has_bpy
+    if not has_bpy():
+        pytest.skip("bpy not installed in this environment")
+    import bpy
+
+    box = BoxModel(20, 30, 40, name="InteropBox")
+    cad_fbx = tmp_path / "cad_out.fbx"
+    export_fbx(box, cad_fbx)
+
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    bpy.ops.import_scene.fbx(filepath=str(cad_fbx))
+    meshes = [o for o in bpy.data.objects if o.type == "MESH"]
+    assert len(meshes) == 1
+    assert meshes[0].name == "InteropBox"
+    np.testing.assert_allclose(list(meshes[0].dimensions), [0.02, 0.03, 0.04], atol=1e-4)
+
+    blender_fbx = tmp_path / "blender_out.fbx"
+    bpy.ops.export_scene.fbx(filepath=str(blender_fbx))
+    loaded = load_fbx(blender_fbx)
+    assert isinstance(loaded, MeshObject)
+    assert loaded.vertex_count == 8
+    assert loaded.face_count == 12

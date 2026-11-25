@@ -59,10 +59,10 @@ def _trimesh_to_cad(
 class CADLoader:
     """
     Universal CAD File Loader.
-    Supported formats: BLEND, STL, OBJ, PLY, GLB, GLTF, 3MF.
+    Supported formats: BLEND, STL, OBJ, PLY, GLB, GLTF, 3MF, FBX.
     """
 
-    SUPPORTED_FORMATS = ["blend", "stl", "obj", "ply", "glb", "gltf", "3mf", "py"]
+    SUPPORTED_FORMATS = ["blend", "stl", "obj", "ply", "glb", "gltf", "3mf", "fbx", "py"]
 
     @classmethod
     def supported_formats(cls) -> List[str]:
@@ -104,6 +104,11 @@ class CADLoader:
             from .manufacturing_format import load_manufacturing_format
             return load_manufacturing_format(p, **kwargs)
 
+        # 3. Autodesk FBX (.fbx)
+        if fmt in ("fbx", "fbx_ascii"):
+            from .fbx import load_fbx
+            return load_fbx(p, **kwargs)
+
         # 3. Python scene (.py) format
         if fmt == "py":
             from ..geometry.file_model import SceneFileModel
@@ -143,6 +148,16 @@ class CADLoader:
     load_3mf = load_manufacturing_format
 
     @classmethod
+    def load_fbx(
+        cls,
+        file_path: Union[str, Path],
+        **kwargs: Any,
+    ) -> Union[MeshObject, ObjectGroup]:
+        """Convenience method to load an Autodesk FBX (.fbx) file directly."""
+        from .fbx import load_fbx
+        return load_fbx(file_path, **kwargs)
+
+    @classmethod
     def load_scene(
         cls,
         file_path: Union[str, Path],
@@ -179,6 +194,10 @@ class CADLoader:
         if fmt in ("3mf", "manufacturing_format", "manufacturing"):
             from .manufacturing_format import load_manufacturing_format_from_bytes
             return load_manufacturing_format_from_bytes(data, name=name, **kwargs)
+
+        if fmt in ("fbx", "fbx_ascii"):
+            from .fbx import load_fbx_from_bytes
+            return load_fbx_from_bytes(data, name=name, **kwargs)
 
         # Standard formats
         with io.BytesIO(data) as bio:
