@@ -40,6 +40,10 @@ from .sdf import (
     ChamferIntersectionOp,
     merge_to_sdf_group,
     extract_leaf_objects,
+    resolve_evaluation_path,
+    is_sdf_object,
+    EvaluationPath,
+    BooleanPath,
 )
 from .mesh_sdf import TriangleMeshSDF, compute_mesh_sdf
 
@@ -82,5 +86,9 @@ __all__ = [
     "ChamferIntersectionOp",
     "merge_to_sdf_group",
     "extract_leaf_objects",
+    "resolve_evaluation_path",
+    "is_sdf_object",
+    "EvaluationPath",
+    "BooleanPath",
 ]
 

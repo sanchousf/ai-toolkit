@@ -13,15 +13,12 @@ from pathlib import Path
 import sys
 
 # Support direct execution from any directory
-CAD_DIR = Path(__file__).resolve().parent.parent.parent.parent / "cad"
-if str(CAD_DIR) not in sys.path:
-    sys.path.insert(0, str(CAD_DIR))
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent.parent
+for p in (REPO_ROOT, REPO_ROOT / "cad"):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
 
-try:
-    from cad.scene import Sketch2D, ExtrusionModel, CADExporter
-except ImportError:
-    from scene import Sketch2D, ExtrusionModel
-    from core.io.exporter import CADExporter
+from cad.scene import Sketch2D, ExtrusionModel, CADExporter
 
 
 def build_parametric_bracket(

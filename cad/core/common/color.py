@@ -7,10 +7,7 @@ from __future__ import annotations
 from typing import Any, Optional, Tuple
 import numpy as np
 
-try:
-    from .constants import DEFAULT_CAD_COLOR
-except ImportError:
-    from core.common.constants import DEFAULT_CAD_COLOR
+from .constants import DEFAULT_CAD_COLOR
 
 
 def normalize_color(

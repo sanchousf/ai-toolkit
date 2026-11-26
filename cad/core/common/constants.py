@@ -11,8 +11,12 @@ from typing import Tuple
 # Default tolerance for geometric comparisons, planar coincidences, and raycasting bounds (in mm)
 GEOMETRIC_TOLERANCE: float = 1e-4
 
-# Minimum allowable dimension, radius, or thickness to prevent degenerate geometry and division-by-zero
+# Minimum allowable dimension, radius, or thickness to prevent degenerate geometry and division-by-zero (in mm)
 MIN_FEATURE_SIZE: float = 1e-4
+
+# Global minimum allowable primitive dimension, radius, or thickness
+MIN_DIMENSION: float = MIN_FEATURE_SIZE
+MIN_PRIMITIVE_DIMENSION: float = MIN_FEATURE_SIZE
 
 # Threshold above which CSG boolean operations activate smooth SDF blending rather than sharp booleans
 BLEND_EPSILON: float = 1e-4
@@ -54,6 +58,8 @@ DEFAULT_CAMERA_ZOOM_OUT_FACTOR: float = 1.14
 __all__ = [
     "GEOMETRIC_TOLERANCE",
     "MIN_FEATURE_SIZE",
+    "MIN_DIMENSION",
+    "MIN_PRIMITIVE_DIMENSION",
     "BLEND_EPSILON",
     "DEFAULT_GRADIENT_EPS",
     "EPSILON",

@@ -27,18 +27,19 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from core.geometry.object import MeshObject, ObjectGroup, CADPart
-from core.primitives.primitives import BoxModel, SphereModel
-from core.modeling.sketch import Sketch2D
-from core.io.exporter import CADExporter
-from core.analysis.printability import (
+from cad.core.geometry.object import MeshObject, ObjectGroup
+from cad.core.geometry.part import CADPart
+from cad.core.primitives.primitives import BoxModel, SphereModel
+from cad.core.modeling.sketch import Sketch2D
+from cad.core.io.exporter import CADExporter
+from cad.core.analysis.printability import (
     PrinterBedSpec,
     PrintabilityReport,
     analyze_printability,
     find_optimal_print_orientation,
     PRINTER_PRESETS,
 )
-from core.bridge.bridge import (
+from cad.core.bridge.bridge import (
     CollabBridge,
     _json_serializable,
     query_status,
@@ -46,7 +47,7 @@ from core.bridge.bridge import (
     query_object,
     main as bridge_main,
 )
-from core.common.progress import (
+from cad.core.common.progress import (
     ProgressManager,
     ItemCountColumn,
     TaskMessageColumn,
@@ -61,7 +62,7 @@ from core.common.progress import (
 class TestCADExporter:
     def test_supported_formats(self):
         fmts = CADExporter.supported_formats()
-        for expected in ("stl", "obj", "ply", "glb", "3mf", "dxf", "svg"):
+        for expected in ("stl", "obj", "ply", "glb", "3mf", "fbx", "dxf", "svg"):
             assert expected in fmts
 
     def test_export_3d_formats_and_bytes(self):
@@ -422,7 +423,7 @@ class TestCollabBridge:
 
     def test_bridge_cli_main(self):
         # Mock query_status, send_command, query_object
-        with patch("core.bridge.bridge.query_status", return_value={"active_scene": "Demo", "available_scenes": ["Demo"]}):
+        with patch("cad.core.bridge.bridge.query_status", return_value={"active_scene": "Demo", "available_scenes": ["Demo"]}):
             with patch("sys.argv", ["bridge.py", "status", "--port", "8765"]):
                 bridge_main()
             with patch("sys.argv", ["bridge.py", "scenes", "--port", "8765"]):
@@ -432,7 +433,7 @@ class TestCollabBridge:
             with patch("sys.argv", ["bridge.py", "tweaks", "--port", "8765"]):
                 bridge_main()
 
-        with patch("core.bridge.bridge.send_command", return_value={"status": "queued"}):
+        with patch("cad.core.bridge.bridge.send_command", return_value={"status": "queued"}):
             with patch("sys.argv", ["bridge.py", "select", "Box"]):
                 bridge_main()
             with patch("sys.argv", ["bridge.py", "deselect"]):
@@ -446,7 +447,7 @@ class TestCollabBridge:
             with patch("sys.argv", ["bridge.py", "drawings", "clear"]):
                 bridge_main()
 
-        with patch("core.bridge.bridge.query_object", return_value={"status": "ok", "object": {"name": "Box", "type": "BoxModel"}}):
+        with patch("cad.core.bridge.bridge.query_object", return_value={"status": "ok", "object": {"name": "Box", "type": "BoxModel"}}):
             with patch("sys.argv", ["bridge.py", "inspect", "Box"]):
                 bridge_main()
 
@@ -496,7 +497,7 @@ class TestProgressManager:
             collected.append(x)
         assert collected == items
 
-        from core.common.progress import NullProgress
+        from cad.core.common.progress import NullProgress
         null_pm = NullProgress()
         assert null_pm.start_task("test") == 0
         null_pm.update()
@@ -535,7 +536,7 @@ class TestSaveCLIMerge:
     """Test cad-save CLI merging options: exact Manifold3D boolean vs SDF merge."""
 
     def test_save_cli_exact_boolean_merge(self, tmp_path):
-        import save
+        from cad import save
         out_stl = tmp_path / "merged.stl"
         save.main(["-s", "assembly_demo", "-e", str(out_stl), "--merge", "--no-progress"])
         assert out_stl.exists()
@@ -545,7 +546,7 @@ class TestSaveCLIMerge:
         assert len(m.faces) > 0
 
     def test_save_cli_config_merge_and_voxel_size(self, tmp_path):
-        import save
+        from cad import save
         cadrc_file = tmp_path / ".cadrc"
         cadrc_file.write_text(json.dumps({
             "merge": True,
@@ -671,7 +672,7 @@ def test_bridge_full_coverage(tmp_path):
             bridge_main(["last-error", "--port", str(port)])
 
         # validate command
-        with patch("core.bridge.bridge.send_command", return_value={"status": "ok", "valid": True}):
+        with patch("cad.core.bridge.bridge.send_command", return_value={"status": "ok", "valid": True}):
             bridge_main(["validate", "scenes/test.py", "--port", str(port)])
 
         # code command
@@ -683,7 +684,7 @@ def test_bridge_full_coverage(tmp_path):
             bridge_main(["code", "--port", str(port), "--json"])
 
         # push-code command
-        with patch("core.bridge.bridge.send_command", return_value={"status": "queued"}):
+        with patch("cad.core.bridge.bridge.send_command", return_value={"status": "queued"}):
             bridge_main(["push-code", "model = BoxModel(5, 5, 5)", "my_part", "--port", str(port)])
 
             # from file
@@ -692,11 +693,11 @@ def test_bridge_full_coverage(tmp_path):
             bridge_main(["push-code", str(code_file), "cyl_part", "--port", str(port)])
 
         # new-scene command
-        with patch("core.bridge.bridge.send_command", return_value={"status": "queued"}):
+        with patch("cad.core.bridge.bridge.send_command", return_value={"status": "queued"}):
             bridge_main(["new-scene", "My In Mem", "--port", str(port)])
 
         # color command (set and query)
-        with patch("core.bridge.bridge.send_command", return_value={"status": "ok"}):
+        with patch("cad.core.bridge.bridge.send_command", return_value={"status": "ok"}):
             bridge_main(["color", "red", "0", "--port", str(port)])
         with patch("urllib.request.urlopen") as mock_open:
             mock_resp = MagicMock()
@@ -706,12 +707,12 @@ def test_bridge_full_coverage(tmp_path):
             bridge_main(["color", "--port", str(port), "--json"])
 
         # export in-memory command
-        with patch("core.bridge.bridge.send_command", return_value={"in_memory": True, "size_bytes": 100, "format": "stl", "ascii": True}):
+        with patch("cad.core.bridge.bridge.send_command", return_value={"in_memory": True, "size_bytes": 100, "format": "stl", "ascii": True}):
             bridge_main(["export", "-", "stl", "--port", str(port)])
             bridge_main(["export", "-", "stl", "--port", str(port), "--json"])
 
         # push-code from stdin
-        with patch("core.bridge.bridge.send_command", return_value={"status": "queued"}), \
+        with patch("cad.core.bridge.bridge.send_command", return_value={"status": "queued"}), \
              patch("sys.stdin.read", return_value="model = BoxModel(1, 1, 1)"):
             bridge_main(["push-code", "-", "stdin_part", "--port", str(port)])
             bridge_main(["push-code", "--port", str(port)])
@@ -725,7 +726,7 @@ def test_bridge_full_coverage(tmp_path):
         bridge_main(["get", "Box", "--port", str(port)])
         bridge_main(["get", "Box", "--port", str(port), "--json"])
 
-        with patch("core.bridge.bridge.send_command", return_value={"status": "ok"}):
+        with patch("cad.core.bridge.bridge.send_command", return_value={"status": "ok"}):
             bridge_main(["select", "Box", "--port", str(port)])
             bridge_main(["deselect", "--port", str(port)])
             bridge_main(["reload", "--port", str(port)])
@@ -748,12 +749,12 @@ def test_bridge_full_coverage(tmp_path):
             bridge_main(["schema", "box", "--port", str(port)])
 
         # Client URLError & generic Exception handling
-        with patch("core.bridge.bridge.send_command", side_effect=urllib.error.URLError("Refused")):
+        with patch("cad.core.bridge.bridge.send_command", side_effect=urllib.error.URLError("Refused")):
             with pytest.raises(SystemExit) as exc_info:
                 bridge_main(["select", "Box", "--port", str(port)])
             assert exc_info.value.code == 2
 
-        with patch("core.bridge.bridge.send_command", side_effect=RuntimeError("Generic")):
+        with patch("cad.core.bridge.bridge.send_command", side_effect=RuntimeError("Generic")):
             with pytest.raises(SystemExit) as exc_info:
                 bridge_main(["select", "Box", "--port", str(port)])
             assert exc_info.value.code == 1
@@ -840,7 +841,7 @@ def test_bridge_full_coverage(tmp_path):
 # ==============================================================================
 
 import trimesh
-from core.io.blender import (
+from cad.core.io.blender import (
     has_bpy,
     find_blender_executable,
     is_blender_available,
@@ -853,12 +854,12 @@ from core.io.blender import (
     _export_blend_via_cli,
     _load_blend_via_cli,
 )
-from core.io.loader import CADLoader, _trimesh_to_cad
-from core.io.exporter import CADExporter
-from core.geometry.object import MeshObject, ObjectGroup
-from core.primitives.primitives import BoxModel, CylinderModel
-from scene.loader import load_scene_from_file, resolve_scene
-from core.common.errors import CADDomainError
+from cad.core.io.loader import CADLoader, _trimesh_to_cad
+from cad.core.io.exporter import CADExporter
+from cad.core.geometry.object import MeshObject, ObjectGroup
+from cad.core.primitives.primitives import BoxModel, CylinderModel
+from cad.scene.loader import load_scene_from_file, resolve_scene
+from cad.core.common.errors import CADDomainError
 
 
 def test_blender_runtime_detection():
@@ -877,8 +878,8 @@ def test_blender_runtime_detection():
         assert exe is None or isinstance(exe, Path)
 
     # 3. get_blender_version when bpy is absent
-    with patch("core.io.blender.has_bpy", return_value=False):
-        with patch("core.io.blender.find_blender_executable", return_value=Path("/mock/blender")):
+    with patch("cad.core.io.blender.has_bpy", return_value=False):
+        with patch("cad.core.io.blender.find_blender_executable", return_value=Path("/mock/blender")):
             with patch("subprocess.run") as mock_run:
                 mock_run.return_value = MagicMock(returncode=0, stdout="Blender 4.2.0\n")
                 assert "Blender" in get_blender_version()
@@ -887,7 +888,7 @@ def test_blender_runtime_detection():
 def test_blender_cli_mock_and_unavailable_paths(tmp_path):
     """Verify Blender CLI export/import paths and exception handling without real Blender."""
     import re
-    from core.common.errors import CADExportError, CADDomainError
+    from cad.core.common.errors import CADExportError, CADDomainError
 
     box = BoxModel(10, 10, 10, name="CliBox")
     out_blend = tmp_path / "cli_exported.blend"
@@ -926,9 +927,9 @@ def test_blender_cli_mock_and_unavailable_paths(tmp_path):
         assert loaded.vertex_count > 0
 
     # 4. Test completely unavailable runtime raises CADExportError / CADDomainError
-    with patch("core.io.blender.has_bpy", return_value=False), \
-         patch("core.io.blender.find_blender_executable", return_value=None), \
-         patch("core.io.blender._is_bpy_mocked", return_value=False):
+    with patch("cad.core.io.blender.has_bpy", return_value=False), \
+         patch("cad.core.io.blender.find_blender_executable", return_value=None), \
+         patch("cad.core.io.blender._is_bpy_mocked", return_value=False):
         with pytest.raises(CADExportError):
             export_blend(box, tmp_path / "unavail.blend")
         with pytest.raises(CADDomainError):
@@ -1031,9 +1032,11 @@ def test_cad_loader_supported_formats():
     assert "stl" in formats
     assert "obj" in formats
     assert "glb" in formats
+    assert "fbx" in formats
 
     exporter_fmts = CADExporter.supported_formats()
     assert "blend" in exporter_fmts
+    assert "fbx" in exporter_fmts
 
 
 def test_cad_loader_error_handling(tmp_path):
@@ -1053,8 +1056,8 @@ def test_blender_missing_runtime_errors(tmp_path):
     test_target = tmp_path / "error_test.blend"
 
     # Both bpy and blender executable missing
-    with patch("core.io.blender.has_bpy", return_value=False):
-        with patch("core.io.blender.find_blender_executable", return_value=None):
+    with patch("cad.core.io.blender.has_bpy", return_value=False):
+        with patch("cad.core.io.blender.find_blender_executable", return_value=None):
             with pytest.raises(Exception) as excinfo:
                 export_blend(box, test_target)
             assert "Blender Runtime Not Available" in str(excinfo.value) or "bpy" in str(excinfo.value)
@@ -1094,8 +1097,8 @@ def test_blender_and_loader_deep_coverage(tmp_path):
     box = BoxModel(10, 10, 10, color=[1.0, 0.5, 0.2])  # 3-element RGB
 
     # 1. export_blend with has_bpy=False, using mock CLI
-    with patch("core.io.blender.has_bpy", return_value=False):
-        with patch("core.io.blender.find_blender_executable", return_value=mock_exe):
+    with patch("cad.core.io.blender.has_bpy", return_value=False):
+        with patch("cad.core.io.blender.find_blender_executable", return_value=mock_exe):
             with patch("subprocess.run") as mock_run:
                 def fake_run(cmd, **kw):
                     (tmp_path / "cli_exp.blend").write_bytes(b"DATA")
@@ -1119,9 +1122,9 @@ def test_blender_and_loader_deep_coverage(tmp_path):
             _load_blend_via_cli(tmp_path / "model.blend", mock_exe)
 
     # 4. load_blend with has_bpy=False -> calls _load_blend_via_cli
-    with patch("core.io.blender.has_bpy", return_value=False):
-        with patch("core.io.blender.find_blender_executable", return_value=mock_exe):
-            with patch("core.io.blender._load_blend_via_cli", return_value=box):
+    with patch("cad.core.io.blender.has_bpy", return_value=False):
+        with patch("cad.core.io.blender.find_blender_executable", return_value=mock_exe):
+            with patch("cad.core.io.blender._load_blend_via_cli", return_value=box):
                 dummy_f = tmp_path / "dummy.blend"
                 dummy_f.touch()
                 assert load_blend(dummy_f) is box
@@ -1270,8 +1273,8 @@ def test_blender_edge_branches(tmp_path):
         assert len(res_empty_f.faces) == 0
 
     # 5. get_blender_version subprocess exception (lines 119-121)
-    with patch("core.io.blender.has_bpy", return_value=False):
-        with patch("core.io.blender.find_blender_executable", return_value=Path("/mock/blender")):
+    with patch("cad.core.io.blender.has_bpy", return_value=False):
+        with patch("cad.core.io.blender.find_blender_executable", return_value=Path("/mock/blender")):
             with patch("subprocess.run", side_effect=Exception("Failed")):
                 assert get_blender_version() == "blender"
 
@@ -1437,7 +1440,7 @@ def test_blender_load_visibility(tmp_path: Path):
 
 def test_object_visibility_geometry_and_hierarchy():
     """Verify geometry, counts, bounds, and raycasting behavior when objects or groups are hidden."""
-    from core.spatial.raycast import collect_leaf_mesh_objects, raycast_scene_geometry
+    from cad.core.spatial.raycast import collect_leaf_mesh_objects, raycast_scene_geometry
 
     box1 = BoxModel(length=10.0, width=10.0, height=10.0)
     box1.name = "Box1"
@@ -1559,7 +1562,7 @@ def test_blender_export_preserves_hierarchy_and_visibility(tmp_path: Path):
     if not has_bpy():
         pytest.skip("bpy is not available")
 
-    from core.io.blender import export_blend, load_blend
+    from cad.core.io.blender import export_blend, load_blend
 
     # Build a model that mirrors a typical Blender scene:
     #   Root
@@ -1634,7 +1637,7 @@ def test_blender_export_nested_groups_as_empties(tmp_path: Path):
     if not has_bpy():
         pytest.skip("bpy is not available")
 
-    from core.io.blender import export_blend, load_blend
+    from cad.core.io.blender import export_blend, load_blend
 
     # Build: TopCol > ParentGroup > ChildMesh
     child_mesh = MeshObject(
@@ -1676,7 +1679,7 @@ def test_blender_export_single_mesh(tmp_path: Path):
     if not has_bpy():
         pytest.skip("bpy is not available")
 
-    from core.io.blender import export_blend, load_blend, _is_bpy_mocked
+    from cad.core.io.blender import export_blend, load_blend, _is_bpy_mocked
 
     box = BoxModel(length=10, width=10, height=10)
     box.name = "SingleBox"
@@ -1696,7 +1699,7 @@ def test_blender_in_process_roundtrip(tmp_path: Path):
     if not has_bpy():
         pytest.skip("bpy is not available")
 
-    from core.io.blender import export_blend, load_blend
+    from cad.core.io.blender import export_blend, load_blend
 
     box = BoxModel(length=8, width=8, height=8)
     box.name = "InProcBox"
@@ -1712,7 +1715,7 @@ def test_blender_in_process_roundtrip(tmp_path: Path):
 
 def test_blender_subprocess_fallback_and_mock(tmp_path: Path):
     """Test fallback when subprocess fails and detection of mock bpy."""
-    from core.io.blender import (
+    from cad.core.io.blender import (
         _is_bpy_mocked,
         _load_blend_via_subproc,
         _export_blend_via_subproc,
@@ -1738,7 +1741,7 @@ def test_blender_subprocess_fallback_and_mock(tmp_path: Path):
 
     # 4. export_blend falls back to in-process if subproc fails
     if has_bpy():
-        with mock.patch("core.io.blender._export_blend_via_subproc", side_effect=RuntimeError("Subproc error")):
+        with mock.patch("cad.core.io.blender._export_blend_via_subproc", side_effect=RuntimeError("Subproc error")):
             out_p = export_blend(box, tmp_path / "fallback_exp.blend")
             assert out_p.is_file()
 
@@ -1747,7 +1750,7 @@ def test_blender_fake_native_export_and_load(tmp_path: Path):
     """Test native Blender export and load via FakeBpy objects."""
     import types
     import unittest.mock as mock
-    from core.io.blender import (
+    from cad.core.io.blender import (
         _load_blend_via_bpy,
         _export_blend_via_bpy,
         find_blender_executable,
@@ -1941,8 +1944,8 @@ def test_blender_fake_native_export_and_load(tmp_path: Path):
         loaded_res = _load_blend_via_bpy(out_blend)
         assert loaded_res is not None
 
-        from core.io.blender import load_blend
-        with mock.patch("core.io.blender._is_bpy_mocked", return_value=True):
+        from cad.core.io.blender import load_blend
+        with mock.patch("cad.core.io.blender._is_bpy_mocked", return_value=True):
             assert load_blend(out_blend) is not None
 
 
@@ -1964,7 +1967,7 @@ def test_collab_bridge_solidify_and_slice():
         "plug_only": True,
         "auto_cap": True,
     }
-    with patch("core.analysis.topology.detect_hollow_spaces") as mock_detect:
+    with patch("cad.core.analysis.topology.detect_hollow_spaces") as mock_detect:
         cav_mock = MagicMock()
         cav_mock.part = CADPart("Plug", vertices=box.vertices, faces=box.faces)
         mock_detect.return_value = [cav_mock]
@@ -1978,7 +1981,7 @@ def test_collab_bridge_solidify_and_slice():
         "algorithm": "linear_slice",
         "plug_only": False,
     }
-    with patch("core.analysis.topology.detect_hollow_spaces") as mock_detect:
+    with patch("cad.core.analysis.topology.detect_hollow_spaces") as mock_detect:
         cav_mock = MagicMock()
         cav_mock.part = CADPart("Plug", vertices=box.vertices, faces=box.faces)
         mock_detect.return_value = [cav_mock]
@@ -2009,7 +2012,7 @@ def test_bridge_visibility_and_export_actions():
 
     # 1. fill_cavity action without algo (fallback to fill_cavity)
     action_solidify_simple = {"type": "fill_cavity", "plug_only": False}
-    with patch("core.modeling.features.fill_cavity") as mock_fill:
+    with patch("cad.core.modeling.features.fill_cavity") as mock_fill:
         mock_fill.return_value = box
         bridge._action_queue.put(action_solidify_simple)
         bridge.process_pending_actions()
@@ -2017,7 +2020,7 @@ def test_bridge_visibility_and_export_actions():
 
     # 2. fill_cavity action with plug_only=True and no algo (fallback to extract_cavity)
     action_plug_simple = {"type": "fill_cavity", "plug_only": True}
-    with patch("core.modeling.features.extract_cavity") as mock_extract:
+    with patch("cad.core.modeling.features.extract_cavity") as mock_extract:
         mock_extract.return_value = box
         bridge._action_queue.put(action_plug_simple)
         bridge.process_pending_actions()
@@ -2025,7 +2028,7 @@ def test_bridge_visibility_and_export_actions():
 
     # 3. export_cad action
     action_export = {"type": "export_cad", "file_path": "test.stl", "format": "stl"}
-    with patch("core.io.CADExporter.export") as mock_export:
+    with patch("cad.core.io.CADExporter.export") as mock_export:
         mock_export.return_value = "test.stl"
         bridge._action_queue.put(action_export)
         bridge.process_pending_actions()
@@ -2117,7 +2120,7 @@ def test_bridge_object_info_and_queued_commands():
 def test_bridge_post_endpoints_and_cavity_handling():
     """Verify HTTP REST POST handlers for select, scene, and scratchpad color."""
     import io
-    from core.bridge.bridge import _BridgeRequestHandler
+    from cad.core.bridge.bridge import _BridgeRequestHandler
 
     b1 = BoxModel(10, 10, 10)
     b1.name = "MyBox"
@@ -2129,7 +2132,7 @@ def test_bridge_post_endpoints_and_cavity_handling():
     bridge = CollabBridge(app=app, port=0)
 
     # Mock detect_hollow_spaces returning cavity plugs for both plug_only=True and plug_only=False
-    with patch("core.analysis.topology.detect_hollow_spaces") as mock_det:
+    with patch("cad.core.analysis.topology.detect_hollow_spaces") as mock_det:
         mock_cav = MagicMock()
         mock_cav.part = b1
         mock_det.return_value = [mock_cav]
@@ -2157,5 +2160,159 @@ def test_bridge_post_endpoints_and_cavity_handling():
     handler.headers = {"Content-Length": str(len(b'{"color": "green", "stroke_index": 1}'))}
     handler.do_POST()
     bridge.stop()
+
+
+def test_bridge_push_project_cli_and_endpoint(tmp_path):
+    """Verify /project/load HTTP endpoint, push-project CLI, and bridge action dispatch."""
+    import io
+    import json
+    from cad.core.bridge.bridge import _BridgeRequestHandler, main as bridge_main
+
+    scenes_dir = tmp_path / "scenes"
+    scenes_dir.mkdir()
+    (scenes_dir / "part_a.py").write_text(
+        "from cad.scene import BaseScene, BoxModel\nclass PartA(BaseScene):\n    name = 'Part A'\n    def __init__(self):\n        super().__init__()\n        self.model = BoxModel(10, 10, 10)\n    def construct_model(self):\n        return self.model\n",
+        encoding="utf-8",
+    )
+
+    app = MagicMock()
+    app.load_project.return_value = ["Part A (part_a)"]
+    bridge = CollabBridge(app=app, port=0)
+
+    # 1. REST handler validation: missing path and scenes -> 400
+    handler = _BridgeRequestHandler.__new__(_BridgeRequestHandler)
+    handler.server = MagicMock()
+    handler.server.bridge = bridge
+    handler._send_json_response = MagicMock()
+    handler.path = "/project/load"
+    handler.rfile = io.BytesIO(b"{}")
+    handler.headers = {"Content-Length": "2"}
+    handler.do_POST()
+    handler._send_json_response.assert_called_with(400, {"error": "Missing 'path' or 'scenes' parameter in JSON payload"})
+
+    # 2. REST handler valid payload -> 200 and queued action
+    payload = json.dumps({"path": str(tmp_path), "default_scene": "part_a", "replace": True}).encode("utf-8")
+    handler._send_json_response.reset_mock()
+    handler.rfile = io.BytesIO(payload)
+    handler.headers = {"Content-Length": str(len(payload))}
+    handler.do_POST()
+    assert handler._send_json_response.call_args[0][0] == 200
+    bridge.process_pending_actions()
+    app.load_project.assert_called_once_with(
+        project_dir=str(tmp_path),
+        scenes=None,
+        default_scene="part_a",
+        replace=True,
+    )
+
+    # 3. Live HTTP + CLI push-project
+    app.load_project.reset_mock()
+    live_bridge = CollabBridge(app=app, port=18771)
+    live_bridge.start()
+    try:
+        bridge_main(["--port", "18771", "push-project", str(tmp_path), "part_a", "--replace"])
+        live_bridge.process_pending_actions()
+        app.load_project.assert_called_once_with(
+            project_dir=str(tmp_path.resolve()),
+            scenes=None,
+            default_scene="part_a",
+            replace=True,
+        )
+    finally:
+        live_bridge.stop()
+
+
+def test_viewer_load_project_discovers_and_switches(tmp_path):
+    """Verify SceneViewerApp.load_project discovers scenes, drops Empty Scene, and switches once."""
+    from cad.view import SceneViewerApp
+    from cad.scene.loader import SceneEntry, EmptyScene
+
+    scenes_dir = tmp_path / "scenes"
+    scenes_dir.mkdir()
+    (scenes_dir / "part_a.py").write_text(
+        "from cad.scene import BaseScene, BoxModel\nclass PartA(BaseScene):\n    name = 'Part A'\n    def __init__(self):\n        super().__init__()\n        self.model = BoxModel(10, 10, 10)\n    def construct_model(self):\n        return self.model\n",
+        encoding="utf-8",
+    )
+    (scenes_dir / "part_b.py").write_text(
+        "from cad.scene import BaseScene, CylinderModel\nclass PartB(BaseScene):\n    name = 'Part B'\n    def __init__(self):\n        super().__init__()\n        self.model = CylinderModel(5, 10)\n    def construct_model(self):\n        return self.model\n",
+        encoding="utf-8",
+    )
+
+    app = SceneViewerApp.__new__(SceneViewerApp)
+    empty_entry = SceneEntry(
+        key="Empty Scene (empty)",
+        display_name="Empty Scene",
+        stem="empty",
+        module_name="empty",
+        file_path=None,
+        factory=EmptyScene,
+        scene_cls=EmptyScene,
+    )
+    app.scene_entries = {"Empty Scene (empty)": empty_entry}
+    app.scene_names = ["Empty Scene (empty)"]
+    app.scene_factories = {"Empty Scene (empty)": EmptyScene}
+    app.on_scene_changed = MagicMock()
+
+    with patch("cad.view.dpg.does_item_exist", return_value=False):
+        loaded = app.load_project(project_dir=str(tmp_path), default_scene="part_b")
+
+    assert len(loaded) == 2
+    assert "Empty Scene (empty)" not in app.scene_entries
+    assert "Part A (part_a)" in app.scene_entries
+    assert "Part B (part_b)" in app.scene_entries
+    app.on_scene_changed.assert_called_once_with(None, "Part B (part_b)", None)
+
+    # Also verify in-memory scenes payload with replace=True
+    app.on_scene_changed.reset_mock()
+    mem_code = "from cad.scene import BoxModel\nmodel = BoxModel(5, 5, 5)\n"
+    with patch("cad.view.dpg.does_item_exist", return_value=False):
+        mem_loaded = app.load_project(scenes=[{"name": "mem_box", "code": mem_code}], replace=True)
+
+    assert len(mem_loaded) == 1
+    assert len(app.scene_entries) == 1
+    app.on_scene_changed.assert_called_once_with(None, mem_loaded[0], None)
+
+
+def test_viewer_project_folder_watch(tmp_path):
+    """Verify SceneViewerApp._check_project_folder_changes picks up new scenes/ and files."""
+    from cad.view import SceneViewerApp
+    from cad.scene.loader import SceneEntry, EmptyScene
+
+    scenes_dir = tmp_path / "scenes"
+    scenes_dir.mkdir()
+    (scenes_dir / "new_part.py").write_text(
+        "from cad.scene import BaseScene, BoxModel\nclass NewPart(BaseScene):\n    name = 'New Part'\n    def __init__(self):\n        super().__init__()\n        self.model = BoxModel(10, 10, 10)\n    def construct_model(self):\n        return self.model\n",
+        encoding="utf-8",
+    )
+    app = SceneViewerApp.__new__(SceneViewerApp)
+    empty_entry = SceneEntry(
+        key="Empty Scene (empty)",
+        display_name="Empty Scene",
+        stem="empty",
+        module_name="empty",
+        file_path=None,
+        factory=EmptyScene,
+        scene_cls=EmptyScene,
+    )
+    app.scene_entries = {"Empty Scene (empty)": empty_entry}
+    app.scene_names = ["Empty Scene (empty)"]
+    app.scene_factories = {"Empty Scene (empty)": EmptyScene}
+    app._config_dir = str(tmp_path)
+    app.scenes_dir = scenes_dir
+    app.on_scene_changed = MagicMock()
+
+    with patch("cad.view.dpg.does_item_exist", return_value=False):
+        app._check_project_folder_changes(now=10.0)
+        assert "New Part (new_part)" in app.scene_entries
+
+        # Add a second scene file later and verify auto-discovery picks it up
+        (scenes_dir / "second_part.py").write_text(
+            "from cad.scene import BaseScene, CylinderModel\nclass SecondPart(BaseScene):\n    name = 'Second Part'\n    def __init__(self):\n        super().__init__()\n        self.model = CylinderModel(5, 10)\n    def construct_model(self):\n        return self.model\n",
+            encoding="utf-8",
+        )
+        app._check_project_folder_changes(now=12.0)
+        assert "Second Part (second_part)" in app.scene_entries
+
+
 
 

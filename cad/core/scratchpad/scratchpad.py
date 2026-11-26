@@ -8,18 +8,19 @@ semantic object intersection detection, and collaborative AI querying via Collab
 from __future__ import annotations
 import time
 import math
-from typing import List, Dict, Any, Optional, Tuple, Sequence, Union
+from typing import List, Dict, Any, Optional, Tuple, Sequence, Union, TYPE_CHECKING
 import numpy as np
+
+if TYPE_CHECKING:
+    from ..primitives.polyline import PolylineModel
+    from ..geometry.part import CADPart
 
 try:
     import dearpygui.dearpygui as dpg
 except ImportError:
     dpg = None
 
-try:
-    from ..spatial.raycast import raycast_scene_geometry, raycast_camera_plane
-except ImportError:
-    from core.spatial.raycast import raycast_scene_geometry, raycast_camera_plane
+from ..spatial.raycast import raycast_scene_geometry, raycast_camera_plane
 
 
 DEFAULT_STROKE_PALETTE: Dict[str, Tuple[int, int, int, int]] = {
@@ -143,14 +144,11 @@ class DrawStroke:
             return np.zeros(3, dtype=np.float32)
         return np.mean(np.array(self.points_3d), axis=0)
 
-    def to_polyline(self, thickness: Optional[float] = None, closed: Optional[bool] = None, name: Optional[str] = None) -> Any:
+    def to_polyline(self, thickness: Optional[float] = None, closed: Optional[bool] = None, name: Optional[str] = None) -> PolylineModel:
         """
         Convert this 3D stroke into a parametric PolylineModel.
         """
-        try:
-            from ..primitives.polyline import PolylineModel
-        except ImportError:
-            from core.primitives.polyline import PolylineModel
+        from ..primitives.polyline import PolylineModel
 
         stroke_name = name or f"Polyline_Stroke_{self.stroke_id}"
         th = float(thickness if thickness is not None else self.thickness)
@@ -169,21 +167,16 @@ class DrawStroke:
         radius: float = 2.0,
         segments: int = 16,
         name: Optional[str] = None
-    ) -> Any:
+    ) -> CADPart:
         """
         Sweep a circular cross-section along this 3D stroke into a watertight 3D CADPart.
         """
         if len(self.points_3d) < 2:
             raise ValueError(f"Stroke {self.stroke_id} has fewer than 2 points, cannot sweep solid.")
 
-        try:
-            from ..modeling.sketch import Sketch2D
-            from ..modeling.operations import SweepModel
-            from ..geometry.object import CADPart
-        except ImportError:
-            from core.modeling.sketch import Sketch2D
-            from core.modeling.operations import SweepModel
-            from core.geometry.object import CADPart
+        from ..modeling.sketch import Sketch2D
+        from ..modeling.operations import SweepModel
+        from ..geometry.part import CADPart
 
         stroke_name = name or f"SweptSolid_Stroke_{self.stroke_id}"
         profile = Sketch2D.circle(radius=float(radius), segments=int(segments))
@@ -193,7 +186,7 @@ class DrawStroke:
             vertices=sweep.vertices,
             faces=sweep.faces,
             color=self.color,
-            base_mesh=sweep,
+            base_object=sweep,
         )
 
 

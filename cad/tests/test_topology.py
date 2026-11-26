@@ -17,13 +17,14 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from core.geometry.vector import Axis
-from core.geometry.enums import CSGOperation
-from core.geometry.object import MeshObject, CADPart, ObjectGroup
-from core.primitives.primitives import BoxModel, CylinderModel, TorusModel
-from core.modeling.features import exact_mesh_merge
-from core.analysis import safe_trimesh_volume
-from core.analysis.topology import (
+from cad.core.geometry.vector import Axis
+from cad.core.geometry.enums import CSGOperation
+from cad.core.geometry.object import MeshObject, ObjectGroup
+from cad.core.geometry.part import CADPart
+from cad.core.primitives.primitives import BoxModel, CylinderModel, TorusModel
+from cad.core.modeling.features import exact_mesh_merge
+from cad.core.analysis import safe_trimesh_volume
+from cad.core.analysis.topology import (
     analyze_topology,
     TopologyReport,
     _safe_trimesh_volume,
@@ -468,7 +469,7 @@ def test_topology_sliced_edge_cases_and_fallbacks():
         assert rep_es.open_boundary_edges_count == 0
 
     # analyze_topology when coplanar seams detection raises
-    with patch("core.analysis.topology.np.round", side_effect=Exception("round err")):
+    with patch("cad.core.analysis.topology.np.round", side_effect=Exception("round err")):
         rep_cp = analyze_topology(fake_tm)
         assert rep_cp.coplanar_seam_faces_count == 0
 
@@ -486,7 +487,7 @@ def test_topology_sliced_edge_cases_and_fallbacks():
         assert mani_step_fallback is not None
 
     # _detect_hollow_spaces_sliced edge cases
-    with patch("core.io.exporter.CADExporter._to_trimesh_leaves", return_value=[]):
+    with patch("cad.core.io.exporter.CADExporter._to_trimesh_leaves", return_value=[]):
         assert _detect_hollow_spaces_sliced(b1) == []
     assert _detect_hollow_spaces_sliced(trimesh.Trimesh()) == []
     assert _detect_hollow_spaces_sliced(b1, min_coord=50.0, max_coord=-50.0) == []

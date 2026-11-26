@@ -13,14 +13,10 @@ import manifold3d
 import trimesh
 from scipy.spatial.transform import Rotation
 
-try:
-    from ..geometry.object import MeshObject, CADPart
-    from ..common.constants import GEOMETRIC_TOLERANCE, MIN_FEATURE_SIZE
-    from .features import Feature, to_manifold
-except ImportError:
-    from core.geometry.object import MeshObject, CADPart
-    from core.common.constants import GEOMETRIC_TOLERANCE, MIN_FEATURE_SIZE
-    from core.modeling.features import Feature, to_manifold
+from ..geometry.object import MeshObject
+from ..geometry.part import CADPart
+from ..common.constants import GEOMETRIC_TOLERANCE, MIN_FEATURE_SIZE
+from .features import Feature, to_manifold
 
 
 class HoleType(str, Enum):
@@ -430,7 +426,7 @@ def create_shell(
     out_verts = np.asarray(res.vert_properties[:, :3], dtype=np.float32)
     out_faces = np.asarray(res.tri_verts, dtype=np.int32)
     
-    part = CADPart(name=part_name, vertices=out_verts, faces=out_faces, base_mesh=body)
+    part = CADPart(name=part_name, vertices=out_verts, faces=out_faces, base_object=body)
     part.user_data = {
         "type": "ShelledBody",
         "thickness": thickness,

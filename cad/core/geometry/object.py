@@ -6,17 +6,30 @@ and the ObjectGroup container.
 
 from __future__ import annotations
 from abc import ABC, abstractmethod
-from typing import Tuple, Optional, List, Union, Iterator, Callable, Sequence, Any
+from typing import (
+    Tuple,
+    Optional,
+    List,
+    Union,
+    Iterator,
+    Callable,
+    Sequence,
+    Any,
+    TYPE_CHECKING,
+)
 import math
 import numpy as np
 
-try:
-    from ..common.constants import DEFAULT_GRADIENT_EPS, DEFAULT_CAD_COLOR
-except ImportError:
-    from core.common.constants import DEFAULT_GRADIENT_EPS, DEFAULT_CAD_COLOR
+if TYPE_CHECKING:
+    import manifold3d
+    from ..analysis.topology import TopologyReport
+
+from ..common.constants import DEFAULT_GRADIENT_EPS, DEFAULT_CAD_COLOR
 
 
+from .enums import EulerOrder, EvaluationPath, BooleanPath
 from .transform import (
+    Transform,
     quat_to_matrix,
     matrix_to_quat,
     euler_to_matrix,
@@ -51,13 +64,20 @@ class MeshObject(ABC):
         mesh_resolution: Union[int, Tuple[int, int, int]] = (32, 32, 32),
         user_data: Any = None,
         visible: bool = True,
+        bones: Optional[Sequence[Any]] = None,
+        weights: Optional[np.ndarray] = None,
+        weight_fn: Optional[Any] = None,
+        transform_fn: Optional[Any] = None,
+        transform_weights: Optional[Sequence[float]] = None,
+        base_mesh: Optional[MeshObject] = None,
+        show_weights: bool = False,
+        weight_bone_index: Optional[int] = None,
+        **kwargs: Any,
     ):
         self.name: str = name
         self._color: Any = color if color is not None else DEFAULT_CAD_COLOR
         self._visible: bool = bool(visible)
-        self._position: np.ndarray = np.array([0.0, 0.0, 0.0], dtype=np.float32)
-        self._rotation: np.ndarray = np.eye(3, dtype=np.float32)
-        self._scale: np.ndarray = np.array([1.0, 1.0, 1.0], dtype=np.float32)
+        self._transform: Transform = Transform()
         self.mesh_resolution: Union[int, Tuple[int, int, int]] = mesh_resolution
         self._user_data: Any = user_data
         self._parent: Optional[ObjectGroup] = None
@@ -81,6 +101,35 @@ class MeshObject(ABC):
         if len(self._faces) > 0 and len(self._vertices) > 0:
             self._mesh_cached = True
             self.recompute_normals()
+
+        # Skinning state
+        self._skin_binding: Optional[Any] = None
+        self._rest_vertices: Optional[np.ndarray] = self._vertices.copy() if len(self._vertices) > 0 else None
+        self._rest_transform: Optional[np.ndarray] = None
+        self._show_weights: bool = bool(show_weights)
+        self._weight_bone_index: Optional[int] = weight_bone_index
+        self._cached_weight_face_colors: Optional[np.ndarray] = None
+
+        if base_mesh is not None:
+            if vertices is None and base_mesh.get_vertices() is not None:
+                self._vertices = base_mesh.get_vertices().copy()
+                self._rest_vertices = self._vertices.copy()
+            if faces is None and base_mesh.get_faces() is not None:
+                self._faces = base_mesh.get_faces().copy()
+            if len(self._faces) > 0 and len(self._vertices) > 0:
+                self._mesh_cached = True
+                self.recompute_normals()
+
+        if bones:
+            bones_list = list(bones)
+            bones_list[0].skin(
+                self,
+                bones=bones_list,
+                weights=weights,
+                weight_fn=weight_fn,
+                transform_fn=transform_fn,
+                transform_weights=transform_weights,
+            )
 
     # ---------------- Visibility Property ----------------
 
@@ -117,7 +166,7 @@ class MeshObject(ABC):
     # ---------------- Color Property ----------------
 
     @property
-    def color(self) -> Any:
+    def color(self) -> Tuple[int, int, int, int]:
         """Object diffuse color tuple (R, G, B, A). Defaults to CAD silver/steel if unspecified."""
         return getattr(self, "_color", None) or DEFAULT_CAD_COLOR
 
@@ -163,49 +212,94 @@ class MeshObject(ABC):
             self._user_data = {"data": self._user_data} if self._user_data is not None else {}
         self._user_data["type"] = str(val)
 
+    @property
+    def is_sdf_object(self) -> bool:
+        """
+        Return True if this object is a procedural Signed Distance Field (SDF) object.
+        Standard MeshObjects, primitives, CADParts, and CSG results return False.
+        """
+        return False
+
+    def get_result_type(self) -> str:
+        """
+        Quick inspection method returning the geometric representation type of this object ('csg', 'sdf', or 'mesh').
+        """
+        if getattr(self, "_evaluated_path", None) is not None:
+            return getattr(self._evaluated_path, "value", str(self._evaluated_path))
+        if self.is_sdf_object:
+            return "sdf"
+        return "mesh"
+
+
     # ---------------- 3D Spatial Transformation Properties ----------------
+
+    # ---------------- 3D Spatial Transformation Properties ----------------
+
+    @property
+    def transform(self) -> Transform:
+        """Spatial Transform entity (position, rotation quaternion, scale)."""
+        if getattr(self, "_skin_binding", None) is not None:
+            self._skin_binding.ensure_updated(self)
+        return self._transform
+
+    @transform.setter
+    def transform(self, val: Union[Transform, np.ndarray]) -> None:
+        if isinstance(val, Transform):
+            self._transform = val.copy()
+        elif isinstance(val, np.ndarray) and val.shape == (4, 4):
+            self._transform = Transform.from_matrix(val)
+        else:
+            raise TypeError(f"Expected Transform or 4x4 matrix, got {type(val)}")
+        self.invalidate_transform_cache()
+
+    def get_transform(self) -> Transform:
+        """Get this entity's spatial Transform."""
+        return self._transform
+
+    def set_transform(self, transform: Union[Transform, np.ndarray]) -> MeshObject:
+        """Set this entity's spatial Transform and invalidate transform cache."""
+        self.transform = transform
+        return self
+
+    def apply_transform(self, transform: Union[Transform, np.ndarray]) -> MeshObject:
+        """Apply a Transform or 4x4 matrix to this object (composing with current transform)."""
+        if isinstance(transform, Transform):
+            self._transform = transform @ self._transform
+        elif isinstance(transform, np.ndarray):
+            self._transform = Transform.from_matrix(transform @ self.transform_matrix)
+        else:
+            raise TypeError(f"Expected Transform or 4x4 matrix, got {type(transform)}")
+        self.invalidate_transform_cache()
+        return self
 
     @property
     def position(self) -> np.ndarray:
         """3D Position offset vector [X, Y, Z] in millimeters."""
-        return self._position
+        return self.transform.position
 
     @position.setter
     def position(self, val: Union[float, Sequence[float], np.ndarray]) -> None:
-        if isinstance(val, (int, float, np.number)):
-            self._position = np.array([val, val, val], dtype=np.float32)
-        else:
-            arr = np.asarray(val, dtype=np.float32).flatten()
-            self._position = arr[:3] if len(arr) >= 3 else np.pad(arr, (0, 3 - len(arr)))
+        self._transform.position = val
         self.invalidate_transform_cache()
 
     @property
     def rotation(self) -> np.ndarray:
         """3x3 Rotation matrix."""
-        return self._rotation
+        return self._transform.rotation_matrix
 
     @rotation.setter
     def rotation(self, val: Union[Sequence[float], np.ndarray]) -> None:
-        arr = np.asarray(val, dtype=np.float32)
-        if arr.shape == (3, 3):
-            self._rotation = arr
-        elif arr.size == 4:
-            self._rotation = quat_to_matrix(arr)
-        elif arr.size >= 3:
-            flat = arr.flatten()
-            self._rotation = euler_to_matrix(flat[0], flat[1], flat[2], degrees=True)
-        else:
-            raise ValueError(f"Invalid rotation input of shape {arr.shape}. Expected (3,3) matrix, (4,) quaternion, or (3,) Euler angles.")
+        self._transform.rotation = val
         self.invalidate_transform_cache()
 
     @property
     def quaternion(self) -> np.ndarray:
         """Rotation as unit quaternion [w, x, y, z]."""
-        return matrix_to_quat(self._rotation)
+        return self._transform.quaternion
 
     @quaternion.setter
     def quaternion(self, val: Sequence[float]) -> None:
-        self._rotation = quat_to_matrix(val)
+        self._transform.quaternion = val
         self.invalidate_transform_cache()
 
     @property
@@ -218,14 +312,27 @@ class MeshObject(ABC):
         self.quaternion = val
 
     @property
+    def euler_order(self) -> EulerOrder:
+        """Active Euler angle rotation order for this object's transform."""
+        return self._transform.euler_order
+
+    @euler_order.setter
+    def euler_order(self, val: Union[str, EulerOrder]) -> None:
+        self._transform.euler_order = val
+        self.invalidate_transform_cache()
+
+    def get_euler_angles(self, order: Optional[Union[str, EulerOrder]] = None, degrees: bool = True) -> np.ndarray:
+        """Get Euler angles in specified or active rotation order."""
+        return self._transform.get_euler_angles(order=order, degrees=degrees)
+
+    @property
     def euler_angles(self) -> np.ndarray:
-        """Rotation as Euler angles [Roll X, Pitch Y, Yaw Z] in degrees."""
-        return matrix_to_euler(self._rotation, degrees=True)
+        """Rotation as Euler angles [Roll X, Pitch Y, Yaw Z] in degrees using active euler_order."""
+        return self._transform.euler_angles
 
     @euler_angles.setter
     def euler_angles(self, val: Sequence[float]) -> None:
-        arr = np.asarray(val, dtype=np.float32).flatten()
-        self._rotation = euler_to_matrix(arr[0], arr[1], arr[2], degrees=True)
+        self._transform.euler_angles = val
         self.invalidate_transform_cache()
 
     @property
@@ -240,52 +347,106 @@ class MeshObject(ABC):
     @property
     def scale(self) -> np.ndarray:
         """3D Scale vector [Scale X, Scale Y, Scale Z]."""
-        return self._scale
+        return self._transform.scale
 
     @scale.setter
     def scale(self, val: Union[float, Sequence[float], np.ndarray]) -> None:
-        if isinstance(val, (int, float, np.number)):
-            self._scale = np.array([val, val, val], dtype=np.float32)
-        else:
-            arr = np.asarray(val, dtype=np.float32).flatten()
-            self._scale = arr[:3] if len(arr) >= 3 else np.pad(arr, (0, 3 - len(arr)))
+        self._transform.scale = val
         self.invalidate_transform_cache()
 
     @property
     def transform_matrix(self) -> np.ndarray:
         """4x4 Homogeneous transformation matrix combining Position, Rotation, and Scale."""
-        return compose_transform_matrix(self._position, self._rotation, self._scale)
+        if getattr(self, "_skin_binding", None) is not None:
+            self._skin_binding.ensure_updated(self)
+        return self._transform.to_matrix()
 
     @transform_matrix.setter
     def transform_matrix(self, mat: np.ndarray) -> None:
-        M = np.asarray(mat, dtype=np.float32)
-        if M.shape != (4, 4):
-            raise ValueError("Expected 4x4 transformation matrix")
-        self._position = M[:3, 3].copy()
-        R_scaled = M[:3, :3]
-        sx = float(np.linalg.norm(R_scaled[:, 0]))
-        sy = float(np.linalg.norm(R_scaled[:, 1]))
-        sz = float(np.linalg.norm(R_scaled[:, 2]))
-        self._scale = np.array([sx, sy, sz], dtype=np.float32)
-        safe_s = np.where(self._scale < 1e-8, 1.0, self._scale)
-        self._rotation = R_scaled / safe_s[np.newaxis, :]
+        self._transform = Transform.from_matrix(mat)
         self.invalidate_transform_cache()
+
+    @property
+    def world_transform(self) -> Transform:
+        """Cumulative world Transform combining all ancestor transforms."""
+        cached = getattr(self, "_cached_world_transform", None)
+        if cached is not None:
+            return cached
+
+        p = getattr(self, "_parent", None)
+        if p is None:
+            res = self._transform.copy()
+            self._cached_world_transform = res
+            return res
+
+        chain = [self._transform]
+        curr = p
+        visited = {id(self)}
+        while curr is not None and id(curr) not in visited:
+            visited.add(id(curr))
+            chain.append(curr._transform)
+            curr = getattr(curr, "_parent", None)
+
+        res = chain[-1].copy()
+        for tf in reversed(chain[:-1]):
+            res = res @ tf
+        self._cached_world_transform = res
+        return res
+
+    def get_world_transform(self) -> Transform:
+        """Get cumulative world Transform."""
+        return self.world_transform
+
+    @property
+    def world_transform_matrix(self) -> np.ndarray:
+        """4x4 Cumulative world transformation matrix combining all ancestor transforms."""
+        return self.world_transform.to_matrix()
+
+    @property
+    def world_position(self) -> np.ndarray:
+        """3D Position in world coordinates."""
+        return self.world_transform.position
+
+    @property
+    def world_quaternion(self) -> np.ndarray:
+        """Rotation unit quaternion [w, x, y, z] in world coordinates."""
+        return self.world_transform.quaternion
+
+    @property
+    def world_rotation_matrix(self) -> np.ndarray:
+        """3x3 Rotation matrix in world coordinates."""
+        return self.world_transform.rotation_matrix
+
+    # Backward compatibility internal aliases
+    @property
+    def _position(self) -> np.ndarray:
+        return self._transform.position
+
+    @_position.setter
+    def _position(self, val: Any) -> None:
+        self._transform.position = val
+
+    @property
+    def _rotation(self) -> np.ndarray:
+        return self._transform.rotation_matrix
+
+    @_rotation.setter
+    def _rotation(self, val: Any) -> None:
+        self._transform.rotation = val
+
+    @property
+    def _scale(self) -> np.ndarray:
+        return self._transform.scale
+
+    @_scale.setter
+    def _scale(self, val: Any) -> None:
+        self._transform.scale = val
 
     # ---------------- Transformation Methods ----------------
 
-    def translate(self, dx: float = 0.0, dy: float = 0.0, dz: float = 0.0, **kwargs) -> MeshObject:
+    def translate(self, dx: float = 0.0, dy: float = 0.0, dz: float = 0.0, **kwargs: Any) -> MeshObject:
         """Translate object by (dx, dy, dz), vector, or x, y, z keyword arguments."""
-        if "x" in kwargs:
-            dx = kwargs["x"]
-        if "y" in kwargs:
-            dy = kwargs["y"]
-        if "z" in kwargs:
-            dz = kwargs["z"]
-        if isinstance(dx, (list, tuple, np.ndarray)):
-            d_pos = np.asarray(dx, dtype=np.float32).reshape(3)
-        else:
-            d_pos = np.array([dx, dy, dz], dtype=np.float32)
-        self._position += d_pos
+        self._transform.translate(dx=dx, dy=dy, dz=dz, **kwargs)
         self.invalidate_transform_cache()
         return self
 
@@ -300,104 +461,80 @@ class MeshObject(ABC):
 
     def set_position(self, x: float, y: float = 0.0, z: float = 0.0) -> MeshObject:
         """Set absolute position [X, Y, Z]."""
-        if isinstance(x, (list, tuple, np.ndarray)):
-            self._position = np.asarray(x, dtype=np.float32).reshape(3)
-        else:
-            self._position = np.array([x, y, z], dtype=np.float32)
+        self._transform.set_position(x, y, z)
         self.invalidate_transform_cache()
         return self
 
     def rotate_x(self, angle_degrees: float) -> MeshObject:
         """Rotate around X axis by angle in degrees."""
-        rot = euler_to_matrix(angle_degrees, 0.0, 0.0, degrees=True)
-        self._rotation = (rot @ self._rotation).astype(np.float32)
+        self._transform.rotate_x(angle_degrees)
         self.invalidate_transform_cache()
         return self
 
     def rotate_y(self, angle_degrees: float) -> MeshObject:
         """Rotate around Y axis by angle in degrees."""
-        rot = euler_to_matrix(0.0, angle_degrees, 0.0, degrees=True)
-        self._rotation = (rot @ self._rotation).astype(np.float32)
+        self._transform.rotate_y(angle_degrees)
         self.invalidate_transform_cache()
         return self
 
     def rotate_z(self, angle_degrees: float) -> MeshObject:
         """Rotate around Z axis by angle in degrees."""
-        rot = euler_to_matrix(0.0, 0.0, angle_degrees, degrees=True)
-        self._rotation = (rot @ self._rotation).astype(np.float32)
+        self._transform.rotate_z(angle_degrees)
         self.invalidate_transform_cache()
         return self
 
     def rotate_axis_angle(self, axis: Sequence[float], angle_degrees: float) -> MeshObject:
         """Rotate around an arbitrary 3D axis vector by angle in degrees."""
-        rot = axis_angle_to_matrix(axis, angle_degrees)
-        self._rotation = (rot @ self._rotation).astype(np.float32)
+        self._transform.rotate_axis_angle(axis, angle_degrees)
         self.invalidate_transform_cache()
         return self
 
     def rotate_quaternion(self, w: float, x: float = 0.0, y: float = 0.0, z: float = 0.0) -> MeshObject:
         """Rotate by unit quaternion (w, x, y, z) or sequence [w, x, y, z]."""
-        if isinstance(w, (list, tuple, np.ndarray)):
-            q = w
-        else:
-            q = [w, x, y, z]
-        rot = quat_to_matrix(q)
-        self._rotation = (rot @ self._rotation).astype(np.float32)
+        self._transform.rotate_quaternion(w, x, y, z)
         self.invalidate_transform_cache()
         return self
 
     def set_rotation(self, rotation: Union[Sequence[float], np.ndarray]) -> MeshObject:
         """Set rotation using matrix, quaternion, or Euler angles."""
-        self.rotation = rotation
+        self._transform.set_rotation(rotation)
+        self.invalidate_transform_cache()
         return self
 
     def set_quaternion(self, w: float, x: float = 0.0, y: float = 0.0, z: float = 0.0) -> MeshObject:
         """Set absolute rotation as quaternion (w, x, y, z)."""
-        if isinstance(w, (list, tuple, np.ndarray)):
-            self.quaternion = w
-        else:
-            self.quaternion = [w, x, y, z]
+        self._transform.set_quaternion(w, x, y, z)
+        self.invalidate_transform_cache()
         return self
 
-    def set_euler(self, rx: float, ry: float = 0.0, rz: float = 0.0, degrees: bool = True) -> MeshObject:
-        """Set absolute rotation as Euler angles."""
-        if isinstance(rx, (list, tuple, np.ndarray)):
-            angles = rx
-        else:
-            angles = [rx, ry, rz]
-        if not degrees:
-            angles = [math.degrees(a) for a in angles]
-        self.euler_angles = angles
+    def set_euler(
+        self,
+        rx: Union[float, Sequence[float]],
+        ry: Optional[float] = None,
+        rz: Optional[float] = None,
+        order: Optional[Union[str, EulerOrder]] = None,
+        degrees: bool = True,
+    ) -> MeshObject:
+        """Set absolute rotation as Euler angles and optional order."""
+        self._transform.set_euler(rx, ry, rz, order=order, degrees=degrees)
+        self.invalidate_transform_cache()
         return self
 
     def scale_by(self, sx: float, sy: Optional[float] = None, sz: Optional[float] = None) -> MeshObject:
         """Multiply scale by factors (sx, sy, sz)."""
-        if isinstance(sx, (list, tuple, np.ndarray)):
-            s = np.asarray(sx, dtype=np.float32).reshape(3)
-        elif sy is None and sz is None:
-            s = np.array([sx, sx, sx], dtype=np.float32)
-        else:
-            s = np.array([sx, sy if sy is not None else 1.0, sz if sz is not None else 1.0], dtype=np.float32)
-        self._scale *= s
+        self._transform.scale_by(sx, sy, sz)
         self.invalidate_transform_cache()
         return self
 
     def set_scale(self, sx: float, sy: Optional[float] = None, sz: Optional[float] = None) -> MeshObject:
         """Set absolute scale vector [Scale X, Scale Y, Scale Z]."""
-        if isinstance(sx, (list, tuple, np.ndarray)):
-            self._scale = np.asarray(sx, dtype=np.float32).reshape(3)
-        elif sy is None and sz is None:
-            self._scale = np.array([sx, sx, sx], dtype=np.float32)
-        else:
-            self._scale = np.array([sx, sy if sy is not None else sx, sz if sz is not None else sx], dtype=np.float32)
+        self._transform.set_scale(sx, sy, sz)
         self.invalidate_transform_cache()
         return self
 
     def reset_transform(self) -> MeshObject:
         """Reset translation to [0,0,0], rotation to Identity, and scale to [1,1,1]."""
-        self._position = np.array([0.0, 0.0, 0.0], dtype=np.float32)
-        self._rotation = np.eye(3, dtype=np.float32)
-        self._scale = np.array([1.0, 1.0, 1.0], dtype=np.float32)
+        self._transform.reset()
         self.invalidate_transform_cache()
         return self
 
@@ -433,6 +570,8 @@ class MeshObject(ABC):
         """
         if not getattr(self, "visible", True):
             return np.empty((0, 3), dtype=np.float32)
+        if getattr(self, "_skin_binding", None) is not None:
+            self._skin_binding.ensure_updated(self)
         if self._vertices is None or (not self._mesh_cached and len(self._vertices) == 0):
             self.construct_mesh()
         if self._vertices is None or len(self._vertices) == 0:
@@ -498,6 +637,19 @@ class MeshObject(ABC):
     @property
     def face_colors(self) -> np.ndarray:
         """Array of (N_faces, 4) colors corresponding to each face."""
+        # If weight visualization is active on a skinned mesh
+        if getattr(self, "_show_weights", False) and getattr(self, "_skin_binding", None) is not None:
+            if getattr(self, "_cached_weight_face_colors", None) is not None:
+                return self._cached_weight_face_colors.copy()
+            f = self.faces
+            if len(f) > 0:
+                v_cols = self._skin_binding.get_vertex_weight_colors(bone_idx=getattr(self, "_weight_bone_index", None))
+                if len(v_cols) > 0:
+                    f_cols = np.mean(v_cols[f, :3], axis=1).astype(np.uint8)
+                    alpha = np.full((len(f), 1), 255, dtype=np.uint8)
+                    self._cached_weight_face_colors = np.hstack([f_cols, alpha])
+                    return self._cached_weight_face_colors.copy()
+
         n_f = len(self.faces)
         if n_f == 0:
             return np.empty((0, 4), dtype=np.uint8)
@@ -630,21 +782,28 @@ class MeshObject(ABC):
         without destroying local canonical geometry cache (_mesh_cached).
         """
         MeshObject._global_transform_version = (MeshObject._global_transform_version + 1) & 0x7FFFFFFF
+        self._cached_world_transform = None
         p = getattr(self, "_parent", None)
         visited = {id(self)}
         while p is not None and id(p) not in visited:
             visited.add(id(p))
+            p._cached_world_transform = None
             if hasattr(p, "_cached_world_verts"):
                 p._cached_world_verts = None
                 p._cached_normals = None
                 p._cached_vertex_normals = None
                 p._cached_bbox = None
+            if hasattr(p, "_cached_face_colors"):
+                p._cached_face_colors = None
             p = getattr(p, "_parent", None)
 
     def invalidate_cache(self) -> None:
         """Invalidate the local canonical mesh and transformed geometry cache."""
         self._mesh_cached = False
         self._mesh_sdf = None
+        self._cached_weight_face_colors = None
+        if hasattr(self, "_cached_face_colors"):
+            self._cached_face_colors = None
         self.invalidate_transform_cache()
 
     def construct_mesh(
@@ -658,10 +817,7 @@ class MeshObject(ABC):
         simplified using MeshSimplifier (merges small edges, sliver triangles, and flat surfaces).
         """
         res = resolution if resolution is not None else self.mesh_resolution
-        try:
-            from ..sdf.sdf_mesher import SDFMesher
-        except ImportError:
-            from core.sdf.sdf_mesher import SDFMesher
+        from ..sdf.sdf_mesher import SDFMesher
         mesher = SDFMesher(default_resolution=res)
         
         bbox = None
@@ -681,10 +837,7 @@ class MeshObject(ABC):
 
         if simplify and len(verts) > 0 and len(faces) > 0:
             try:
-                try:
-                    from ..modeling.remesh import MeshSimplifier
-                except ImportError:
-                    from core.modeling.remesh import MeshSimplifier
+                from ..modeling.remesh import MeshSimplifier
                 s = simplifier if simplifier is not None else MeshSimplifier()
                 verts, faces = s.simplify(verts, faces)
             except Exception:
@@ -708,10 +861,7 @@ class MeshObject(ABC):
         """
         if getattr(self, "_faces", None) is not None and len(self._faces) > 0 and getattr(self, "_vertices", None) is not None and len(self._vertices) > 0:
             if getattr(self, "_mesh_sdf", None) is None:
-                try:
-                    from ..sdf.mesh_sdf import TriangleMeshSDF
-                except ImportError:
-                    from core.sdf.mesh_sdf import TriangleMeshSDF
+                from ..sdf.mesh_sdf import TriangleMeshSDF
                 self._mesh_sdf = TriangleMeshSDF(self._vertices, self._faces)
             return self._mesh_sdf.evaluate(point)
 
@@ -727,7 +877,7 @@ class MeshObject(ABC):
         and scales by the minimum absolute scale factor.
         """
         p_loc = self.world_to_local(point)
-        min_scale = float(np.min(np.abs(self._scale)))
+        min_scale = float(np.min(np.abs(self._transform.scale)))
         d = self.signed_distance_local(p_loc)
         if isinstance(d, np.ndarray):
             return d * min_scale
@@ -780,32 +930,33 @@ class MeshObject(ABC):
         normalized_grad = grad / safe_norms
         return normalized_grad[0] if is_single else normalized_grad
 
+
     # ---------------- Direct 3D Boolean Operations ----------------
 
-    def cut(self, other: MeshObject, blend_radius: float = 0.0) -> CADPart:
+    def cut(self, other: MeshObject, blend_radius: float = 0.0, path: Union[EvaluationPath, str] = EvaluationPath.AUTO) -> MeshObject:
         """Boolean Difference / Cut: self - other."""
         from ..modeling.features import mesh_boolean
-        return mesh_boolean("cut", self, other, blend_radius=blend_radius)
+        return mesh_boolean("cut", self, other, blend_radius=blend_radius, path=path)
 
-    def union(self, other: MeshObject, blend_radius: float = 0.0) -> CADPart:
+    def union(self, other: MeshObject, blend_radius: float = 0.0, path: Union[EvaluationPath, str] = EvaluationPath.AUTO) -> MeshObject:
         """Boolean Union / Join: self + other."""
         from ..modeling.features import mesh_boolean
-        return mesh_boolean("union", self, other, blend_radius=blend_radius)
+        return mesh_boolean("union", self, other, blend_radius=blend_radius, path=path)
 
-    def intersect(self, other: MeshObject, blend_radius: float = 0.0) -> CADPart:
+    def intersect(self, other: MeshObject, blend_radius: float = 0.0, path: Union[EvaluationPath, str] = EvaluationPath.AUTO) -> MeshObject:
         """Boolean Intersection: self & other."""
         from ..modeling.features import mesh_boolean
-        return mesh_boolean("intersect", self, other, blend_radius=blend_radius)
+        return mesh_boolean("intersect", self, other, blend_radius=blend_radius, path=path)
 
     difference = cut
     intersection = intersect
 
-    def to_manifold(self) -> Any:
+    def to_manifold(self) -> manifold3d.Manifold:
         """Convert MeshObject to manifold3d.Manifold representation."""
         from ..modeling.features import to_manifold
         return to_manifold(self)
 
-    def fuse(self, other: MeshObject, overlap: float = 0.5, tolerance: Optional[float] = None, name: Optional[str] = None) -> CADPart:
+    def fuse(self, other: MeshObject, overlap: float = 0.5, tolerance: Optional[float] = None, name: Optional[str] = None) -> MeshObject:
         """Penetrating CSG Boolean Union that resolves zero-tolerance coincident boundary seams."""
         from ..modeling.features import fuzzy_union
         if tolerance is not None:
@@ -820,8 +971,8 @@ class MeshObject(ABC):
         buffer_overlap: float = 0.5,
         min_sliver_volume: float = 1.0,
         name: Optional[str] = None,
-    ) -> CADPart:
-        """Extract underside void cavity / hollow pocket into a solid plug CADPart."""
+    ) -> MeshObject:
+        """Extract underside void cavity / hollow pocket into a solid plug object."""
         from ..modeling.features import extract_cavity
         return extract_cavity(
             model=self,
@@ -841,7 +992,7 @@ class MeshObject(ABC):
         buffer_overlap: float = 0.5,
         min_sliver_volume: float = 1.0,
         name: Optional[str] = None,
-    ) -> CADPart:
+    ) -> MeshObject:
         """Solidify hollow model by extracting its cavity plug and fusing it into a watertight solid."""
         from ..modeling.features import fill_cavity
         return fill_cavity(
@@ -854,26 +1005,164 @@ class MeshObject(ABC):
             name=name,
         )
 
-    def remove_slivers(self, min_volume: float = 1.0, min_ratio: float = 0.001, min_volume_ratio: Optional[float] = None) -> CADPart:
+    def remove_slivers(self, min_volume: float = 1.0, min_ratio: float = 0.001, min_volume_ratio: Optional[float] = None) -> MeshObject:
         """Remove detached floating slivers, small boolean debris, and stray fragments."""
         from ..modeling.features import remove_floating_slivers
         if min_volume_ratio is not None:
             min_ratio = min_volume_ratio
         return remove_floating_slivers(self, min_volume=min_volume, min_ratio=min_ratio)
 
-    def inspect_topology(self, min_debris_volume: float = 1.0) -> Any:
+    def inspect_topology(self, min_debris_volume: float = 1.0) -> TopologyReport:
         """Analyze watertightness, 2-manifold integrity, Euler number, genus, shells, and debris."""
         from ..analysis.topology import analyze_topology
         return analyze_topology(self, min_debris_volume=min_debris_volume)
 
-    def __sub__(self, other: MeshObject) -> CADPart:
+    def __sub__(self, other: MeshObject) -> MeshObject:
         return self.cut(other)
 
-    def __add__(self, other: MeshObject) -> CADPart:
+    def __add__(self, other: MeshObject) -> MeshObject:
         return self.union(other)
 
-    def __and__(self, other: MeshObject) -> CADPart:
+    def __and__(self, other: MeshObject) -> MeshObject:
         return self.intersect(other)
+
+    # ---------------- Skeletal Rigging & Linear Blend Skinning ----------------
+
+    @property
+    def skin_binding(self) -> Optional[Any]:
+        """Active SkinBinding instance if this MeshObject is rigged/skinned."""
+        return getattr(self, "_skin_binding", None)
+
+    @skin_binding.setter
+    def skin_binding(self, binding: Optional[Any]) -> None:
+        old_binding = getattr(self, "_skin_binding", None)
+        if old_binding is not None and getattr(old_binding, "bones", None):
+            for b in old_binding.bones:
+                if hasattr(b, "_unregister_skinned_target"):
+                    b._unregister_skinned_target(self)
+        self._skin_binding = binding
+        self._cached_weight_face_colors = None
+        if binding is not None and getattr(binding, "bones", None):
+            for b in binding.bones:
+                if hasattr(b, "_register_skinned_target"):
+                    b._register_skinned_target(self)
+
+    @property
+    def binding(self) -> Optional[Any]:
+        """Alias for skin_binding."""
+        return self.skin_binding
+
+    @binding.setter
+    def binding(self, binding: Optional[Any]) -> None:
+        self.skin_binding = binding
+
+    @property
+    def rest_vertices(self) -> Optional[np.ndarray]:
+        """Reference un-deformed canonical vertices in rest bind pose."""
+        return getattr(self, "_rest_vertices", None)
+
+    @rest_vertices.setter
+    def rest_vertices(self, verts: Optional[np.ndarray]) -> None:
+        self._rest_vertices = np.asarray(verts, dtype=np.float32).copy() if verts is not None else None
+
+    @property
+    def rest_transform(self) -> Optional[Transform]:
+        """Reference transform in rest bind pose for transform skinning."""
+        tf = getattr(self, "_rest_transform", None)
+        if tf is None:
+            return None
+        if isinstance(tf, Transform):
+            return tf
+        return Transform.from_matrix(tf)
+
+    @rest_transform.setter
+    def rest_transform(self, val: Optional[Union[Transform, np.ndarray]]) -> None:
+        if val is None:
+            self._rest_transform = None
+        elif isinstance(val, Transform):
+            self._rest_transform = val.copy()
+        else:
+            self._rest_transform = Transform.from_matrix(val)
+
+    @property
+    def show_weights(self) -> bool:
+        """Whether vertex bone weights are visualized as viewport face colors."""
+        return getattr(self, "_show_weights", False)
+
+    @show_weights.setter
+    def show_weights(self, val: bool) -> None:
+        self._show_weights = bool(val)
+        self._cached_weight_face_colors = None
+        self.invalidate_cache()
+
+    @property
+    def weight_bone_index(self) -> Optional[int]:
+        """Specific bone index to visualize as heatmap, or None for multi-bone blend."""
+        return getattr(self, "_weight_bone_index", None)
+
+    @weight_bone_index.setter
+    def weight_bone_index(self, val: Optional[int]) -> None:
+        self._weight_bone_index = val
+        self._cached_weight_face_colors = None
+        self.invalidate_cache()
+
+    @property
+    def weights(self) -> Optional[np.ndarray]:
+        """Per-vertex bone weight matrix of shape (num_vertices, num_bones)."""
+        if self.skin_binding is not None:
+            return self.skin_binding.weights
+        return None
+
+    @weights.setter
+    def weights(self, val: np.ndarray) -> None:
+        if self.skin_binding is not None:
+            self.skin_binding.set_weights(val)
+            self.update_skin()
+
+    def update_skin(self, world_space: bool = False) -> None:
+        """
+        Evaluate Linear Blend Skinning (LBS) on this MeshObject.
+        Updates vertices for vertex skinning and/or transform for transform skinning.
+        """
+        if getattr(self, "_skin_binding", None) is not None:
+            self._skin_binding.apply(self, world_space=world_space)
+
+    def reset_pose(self) -> None:
+        """Reset deformed vertices and/or transform back to canonical rest pose."""
+        if getattr(self, "_rest_vertices", None) is not None:
+            self._vertices = self._rest_vertices.copy()
+            if len(self._faces) > 0:
+                self.recompute_normals()
+        if getattr(self, "_rest_transform", None) is not None:
+            if isinstance(self._rest_transform, Transform):
+                self.transform = self._rest_transform.copy()
+            else:
+                self.transform_matrix = self._rest_transform.copy()
+        self._cached_weight_face_colors = None
+        self.invalidate_transform_cache()
+
+    def skin(self, bone: Any, **kwargs: Any) -> Any:
+        """Convenience method: skin this MeshObject to a Bone or skeletal hierarchy."""
+        return bone.skin(self, **kwargs)
+
+    def draw_gizmos(
+        self,
+        camera: Any,
+        view_width: float,
+        view_height: float,
+        drawlist_tag: str = "viewport_drawlist",
+        selected_object: Optional[Any] = None,
+        origin_x: float = 0.0,
+        origin_y: float = 0.0,
+        visited: Optional[Set[int]] = None,
+        **kwargs: Any,
+    ) -> None:
+        """
+        Draw 2D/3D viewport overlay gizmos for this object.
+        Virtual method to be overridden by subclasses (e.g. Bone).
+        """
+        if visited is not None:
+            visited.add(id(self))
 
 
 # ==============================================================================
@@ -912,13 +1201,34 @@ class ObjectGroup(MeshObject):
             for obj in list(objects):
                 self.add(obj)
 
+    @classmethod
+    def from_objects(
+        cls,
+        objects: List[MeshObject],
+        name: str = "ObjectGroup",
+        color: Tuple[int, int, int, int] = (64, 150, 240, 255),
+        user_data: Any = None,
+        visible: bool = True,
+    ) -> "ObjectGroup":
+        """Construct an ObjectGroup from a list of objects with keyword-friendly ordering."""
+        return cls(name=name, objects=objects, color=color, user_data=user_data, visible=visible)
+
     def invalidate_transform_cache(self) -> None:
         """Invalidate world-space transformed geometry and bounding box caches."""
-        self._cached_world_verts = None
-        self._cached_normals = None
-        self._cached_vertex_normals = None
-        self._cached_bbox = None
-        super().invalidate_transform_cache()
+        if getattr(self, "_is_invalidating_transform", False):
+            return
+        self._is_invalidating_transform = True
+        try:
+            self._cached_world_verts = None
+            self._cached_normals = None
+            self._cached_vertex_normals = None
+            self._cached_bbox = None
+            super().invalidate_transform_cache()
+            for child in list(getattr(self, "children", [])):
+                if hasattr(child, "invalidate_transform_cache"):
+                    child.invalidate_transform_cache()
+        finally:
+            self._is_invalidating_transform = False
 
     def invalidate_cache(self) -> None:
         """Invalidate the geometry cache and propagate up to parent if present."""
@@ -1270,7 +1580,7 @@ class ObjectGroup(MeshObject):
         computes minimum distance, and scales by group's scale factor.
         """
         p_loc = self.world_to_local(point)
-        min_scale = float(np.min(np.abs(self._scale)))
+        min_scale = float(np.min(np.abs(self._transform.scale)))
         d = self.signed_distance_local(p_loc)
         if isinstance(d, np.ndarray):
             return d * min_scale
@@ -1312,238 +1622,184 @@ class ObjectGroup(MeshObject):
 
         return normalized_grad[0] if is_single else normalized_grad
 
+    # ---------------- Skeletal Rigging & Linear Blend Skinning ----------------
+
+    @property
+    def skin_binding(self) -> Optional[Any]:
+        """Active SkinBinding instance if this MeshObject is rigged/skinned."""
+        return getattr(self, "_skin_binding", None)
+
+    @skin_binding.setter
+    def skin_binding(self, binding: Optional[Any]) -> None:
+        old_binding = getattr(self, "_skin_binding", None)
+        if old_binding is not None and getattr(old_binding, "bones", None):
+            for b in old_binding.bones:
+                if hasattr(b, "_unregister_skinned_target"):
+                    b._unregister_skinned_target(self)
+        self._skin_binding = binding
+        self._cached_weight_face_colors = None
+        if binding is not None and getattr(binding, "bones", None):
+            for b in binding.bones:
+                if hasattr(b, "_register_skinned_target"):
+                    b._register_skinned_target(self)
+
+    @property
+    def binding(self) -> Optional[Any]:
+        """Alias for skin_binding."""
+        return self.skin_binding
+
+    @binding.setter
+    def binding(self, binding: Optional[Any]) -> None:
+        self.skin_binding = binding
+
+    @property
+    def rest_vertices(self) -> Optional[np.ndarray]:
+        """Reference un-deformed canonical vertices in rest bind pose."""
+        return getattr(self, "_rest_vertices", None)
+
+    @rest_vertices.setter
+    def rest_vertices(self, verts: Optional[np.ndarray]) -> None:
+        self._rest_vertices = np.asarray(verts, dtype=np.float32).copy() if verts is not None else None
+
+    @property
+    def rest_transform(self) -> Optional[Transform]:
+        """Reference transform in rest bind pose for transform skinning."""
+        tf = getattr(self, "_rest_transform", None)
+        if tf is None:
+            return None
+        if isinstance(tf, Transform):
+            return tf
+        return Transform.from_matrix(tf)
+
+    @rest_transform.setter
+    def rest_transform(self, val: Optional[Union[Transform, np.ndarray]]) -> None:
+        if val is None:
+            self._rest_transform = None
+        elif isinstance(val, Transform):
+            self._rest_transform = val.copy()
+        else:
+            self._rest_transform = Transform.from_matrix(val)
+
+    @property
+    def show_weights(self) -> bool:
+        """Whether vertex bone weights are visualized as viewport face colors."""
+        return getattr(self, "_show_weights", False)
+
+    @show_weights.setter
+    def show_weights(self, val: bool) -> None:
+        self._show_weights = bool(val)
+        self._cached_weight_face_colors = None
+        self.invalidate_cache()
+
+    @property
+    def weight_bone_index(self) -> Optional[int]:
+        """Specific bone index to visualize as heatmap, or None for multi-bone blend."""
+        return getattr(self, "_weight_bone_index", None)
+
+    @weight_bone_index.setter
+    def weight_bone_index(self, val: Optional[int]) -> None:
+        self._weight_bone_index = val
+        self._cached_weight_face_colors = None
+        self.invalidate_cache()
+
+    @property
+    def weights(self) -> Optional[np.ndarray]:
+        """Per-vertex bone weight matrix of shape (num_vertices, num_bones)."""
+        if self.skin_binding is not None:
+            return self.skin_binding.weights
+        return None
+
+    @weights.setter
+    def weights(self, val: np.ndarray) -> None:
+        if self.skin_binding is not None:
+            self.skin_binding.set_weights(val)
+            self.update_skin()
+
+    def update_skin(self, world_space: bool = False) -> None:
+        """
+        Evaluate skinning deformation on this ObjectGroup and propagate down to all children.
+        """
+        if getattr(self, "_skin_binding", None) is not None:
+            self._skin_binding.apply(self, world_space=world_space)
+        for child in list(getattr(self, "children", [])):
+            if hasattr(child, "update_skin"):
+                child.update_skin(world_space=world_space)
+
+    def reset_pose(self) -> None:
+        """Reset deformed vertices and/or transform back to canonical rest pose for this group and all children."""
+        if getattr(self, "_rest_vertices", None) is not None:
+            self._vertices = self._rest_vertices.copy()
+            if len(self._faces) > 0:
+                self.recompute_normals()
+        if getattr(self, "_rest_transform", None) is not None:
+            if isinstance(self._rest_transform, Transform):
+                self.transform = self._rest_transform.copy()
+            else:
+                self.transform_matrix = self._rest_transform.copy()
+        self._cached_weight_face_colors = None
+        self.invalidate_transform_cache()
+        for child in list(getattr(self, "children", [])):
+            if hasattr(child, "reset_pose"):
+                child.reset_pose()
+
+    def skin(self, bone: Any, **kwargs: Any) -> Any:
+        """Convenience method: skin this MeshObject to a Bone or skeletal hierarchy."""
+        return bone.skin(self, **kwargs)
+
+    def draw_gizmos(
+        self,
+        camera: Any,
+        view_width: float,
+        view_height: float,
+        drawlist_tag: str = "viewport_drawlist",
+        selected_object: Optional[Any] = None,
+        origin_x: float = 0.0,
+        origin_y: float = 0.0,
+        visited: Optional[Set[int]] = None,
+        **kwargs: Any,
+    ) -> None:
+        """
+        Draw overlay gizmos for this group and propagate to all child objects.
+        """
+        if visited is None:
+            visited = set()
+        if id(self) in visited:
+            return
+        visited.add(id(self))
+
+        super().draw_gizmos(
+            camera=camera,
+            view_width=view_width,
+            view_height=view_height,
+            drawlist_tag=drawlist_tag,
+            selected_object=selected_object,
+            origin_x=origin_x,
+            origin_y=origin_y,
+            visited=visited,
+            **kwargs,
+        )
+        for child in getattr(self, "children", []):
+            if hasattr(child, "draw_gizmos") and id(child) not in visited:
+                child.draw_gizmos(
+                    camera=camera,
+                    view_width=view_width,
+                    view_height=view_height,
+                    drawlist_tag=drawlist_tag,
+                    selected_object=selected_object,
+                    origin_x=origin_x,
+                    origin_y=origin_y,
+                    visited=visited,
+                    **kwargs,
+                )
+
 
 # Alias for convenience and naming preference
 ObjectsGroup = ObjectGroup
-
-
-class CADPart(MeshObject):
-    """
-    Parametric or discrete mechanical 3D CAD part entity.
-    Provides part metadata, material tagging, and boundary representation features.
-    """
-
-    def __init__(
-        self,
-        name: str = "CADPart",
-        material: str = "Generic",
-        vertices: Optional[np.ndarray] = None,
-        faces: Optional[np.ndarray] = None,
-        base_mesh: Optional[MeshObject] = None,
-        sdf_group: Optional[Any] = None,
-        object_group: Optional[Any] = None,
-        color: Tuple[int, int, int, int] = (64, 150, 240, 255),
-        mesh_resolution: Union[int, Tuple[int, int, int]] = (32, 32, 32),
-        user_data: Any = None,
-        fixed: bool = False,
-        **kwargs: Any,
-    ):
-        self.material: str = "Generic" if isinstance(material, MeshObject) else material
-        if isinstance(material, MeshObject) and base_mesh is None:
-            base_mesh = material
-        self.fixed: bool = fixed
-        self._feature_tree = None
-        self._base_mesh: Optional[MeshObject] = base_mesh
-        self._sdf_group: Optional[Any] = sdf_group
-        self._object_group: Optional[Any] = object_group
-
-        if vertices is None:
-            if base_mesh is not None and base_mesh.vertices is not None and len(base_mesh.vertices) > 0:
-                vertices = base_mesh.vertices.copy()
-                faces = base_mesh.faces.copy() if faces is None and base_mesh.faces is not None else faces
-            elif sdf_group is not None and getattr(sdf_group, "vertices", None) is not None and len(sdf_group.vertices) > 0:
-                vertices = sdf_group.vertices.copy()
-                faces = sdf_group.faces.copy() if faces is None and getattr(sdf_group, "faces", None) is not None else faces
-            elif object_group is not None and getattr(object_group, "vertices", None) is not None and len(object_group.vertices) > 0:
-                vertices = object_group.vertices.copy()
-                faces = object_group.faces.copy() if faces is None and getattr(object_group, "faces", None) is not None else faces
-
-        super().__init__(
-            name=name,
-            vertices=vertices,
-            faces=faces,
-            color=color,
-            mesh_resolution=mesh_resolution,
-            user_data=user_data,
-        )
-        if base_mesh is not None:
-            from ..modeling.features import BaseBodyFeature
-            self.feature_tree.add(BaseBodyFeature(name="BaseBody", body=base_mesh))
-        elif vertices is not None and len(vertices) > 0 and faces is not None and len(faces) > 0:
-            from ..modeling.features import BaseBodyFeature
-            base = MeshObject(name=f"{name}_Base", vertices=vertices, faces=faces, color=color)
-            self._base_mesh = base
-            self.feature_tree.add(BaseBodyFeature(name="BaseBody", body=base))
-
-    @property
-    def base_mesh(self) -> Optional[MeshObject]:
-        """Base solid body underlying this CADPart, if any."""
-        return self._base_mesh
-
-    @base_mesh.setter
-    def base_mesh(self, val: Optional[MeshObject]) -> None:
-        self._base_mesh = val
-
-    @property
-    def sdf_group(self) -> Optional[Any]:
-        """Attached composite SDFGroup representation for procedural SDF queries."""
-        return self._sdf_group
-
-    @sdf_group.setter
-    def sdf_group(self, val: Any) -> None:
-        self._sdf_group = val
-
-    @property
-    def object_group(self) -> Optional[Any]:
-        """Attached ObjectGroup representation, if any."""
-        return self._object_group
-
-    @object_group.setter
-    def object_group(self, val: Any) -> None:
-        self._object_group = val
-
-    # ---------------- Signed Distance Function (SDF) ----------------
-
-    def signed_distance_local(self, point: np.ndarray) -> Union[float, np.ndarray]:
-        """
-        Evaluate local signed distance by querying the attached sdf_group,
-        object_group, or base_mesh.
-        """
-        if self._sdf_group is not None:
-            return self._sdf_group.signed_distance(point)
-        if self._object_group is not None:
-            return self._object_group.signed_distance(point)
-        if self._base_mesh is not None:
-            return self._base_mesh.signed_distance(point)
-        pts = np.asarray(point, dtype=np.float32)
-        if pts.ndim > 1:
-            return np.zeros(pts.shape[0], dtype=np.float32)
-        return 0.0
-
-    def signed_distance_gradient_local(self, point: np.ndarray, eps: float = DEFAULT_GRADIENT_EPS) -> np.ndarray:
-        """
-        Evaluate local signed distance gradient.
-        """
-        if self._sdf_group is not None and hasattr(self._sdf_group, "signed_distance_gradient_local"):
-            return self._sdf_group.signed_distance_gradient_local(point, eps=eps)
-        if self._object_group is not None and hasattr(self._object_group, "signed_distance_gradient_local"):
-            return self._object_group.signed_distance_gradient_local(point, eps=eps)
-        if self._base_mesh is not None and hasattr(self._base_mesh, "signed_distance_gradient_local"):
-            return self._base_mesh.signed_distance_gradient_local(point, eps=eps)
-        return super().signed_distance_gradient_local(point, eps=eps)
-
-    @property
-    def feature_tree(self):
-        """Sequential parametric feature tree for this part."""
-        if self._feature_tree is None:
-            from ..modeling.features import FeatureTree
-            self._feature_tree = FeatureTree(owner=self)
-        return self._feature_tree
-
-    def add_feature(self, feature: Any) -> CADPart:
-        """Add a modeling feature to this part's history and re-evaluate."""
-        self.feature_tree.add(feature)
-        self.rebuild()
-        return self
-
-    def add_hole(
-        self,
-        size: str = "M3",
-        hole_type: str = "clearance",
-        depth: float = 10.0,
-        position: Sequence[float] = (0.0, 0.0, 0.0),
-        direction: Sequence[float] = (0.0, 0.0, -1.0),
-        fit: str = "normal",
-        **kwargs: Any,
-    ) -> CADPart:
-        """Carve a parametric fastener hole into this CADPart."""
-        from ..modeling.engineering import HoleFeature
-        feat = HoleFeature(
-            name=f"{size}_{hole_type}_Hole",
-            size=size,
-            hole_type=hole_type,
-            depth=depth,
-            position=position,
-            direction=direction,
-            fit=fit,
-            **kwargs,
-        )
-        return self.add_feature(feat)
-
-    def shell(
-        self,
-        thickness: float = 2.0,
-        open_face_dir: Optional[Sequence[float]] = None,
-    ) -> CADPart:
-        """Hollow out this CADPart inward by thickness mm."""
-        from ..modeling.engineering import ShellFeature
-        feat = ShellFeature(
-            name="InwardShell",
-            thickness=thickness,
-            open_face_dir=open_face_dir,
-        )
-        return self.add_feature(feat)
-
-    def set_feature_param(self, feature_name: str, param_name: str, value: Any, rebuild: bool = True) -> bool:
-        """Set a parameter on a feature in this part's history."""
-        return self.feature_tree.set_param(feature_name, param_name, value, rebuild=rebuild)
-
-    def rebuild(self) -> None:
-        """Re-evaluate feature tree to update part geometry and attached SDF representation."""
-        if self._feature_tree and len(self._feature_tree) > 0:
-            result_body = self._feature_tree.evaluate()
-            if result_body is not None:
-                self._vertices = np.asarray(result_body.vertices, dtype=np.float32)
-                self._faces = np.asarray(result_body.faces, dtype=np.int32)
-                if hasattr(result_body, "sdf_group") and result_body.sdf_group is not None:
-                    self._sdf_group = result_body.sdf_group
-                elif hasattr(result_body, "object_group") and result_body.object_group is not None:
-                    self._object_group = result_body.object_group
-                elif isinstance(result_body, CADPart) and result_body.base_mesh is not None:
-                    self._base_mesh = result_body.base_mesh
-                self._mesh_cached = True
-                self.recompute_normals()
-                self.invalidate_transform_cache()
-
-
-
-class CADAssembly(ObjectGroup):
-    """
-    Hierarchical assembly of CAD parts or subassemblies with relative spatial relationships.
-    """
-
-    def __init__(
-        self,
-        name: str = "CADAssembly",
-        objects: Optional[List[MeshObject]] = None,
-        color: Tuple[int, int, int, int] = (64, 150, 240, 255),
-        user_data: Any = None,
-    ):
-        super().__init__(name=name, objects=objects, color=color, user_data=user_data)
-        self.mates: List[Any] = []
-
-    @property
-    def parts(self) -> List[MeshObject]:
-        return self.children
-
-    def add_part(
-        self,
-        part: MeshObject,
-        grounded: bool = False,
-        explode_dir: Optional[Sequence[float]] = None,
-        explode_distance: float = 50.0,
-    ) -> CADAssembly:
-        self.add(part)
-        return self
-
-    def solve(self) -> bool:
-        return True
 
 
 __all__ = [
     "MeshObject",
     "ObjectGroup",
     "ObjectsGroup",
-    "CADPart",
-    "CADAssembly",
 ]
+

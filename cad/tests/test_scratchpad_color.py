@@ -8,7 +8,7 @@ import pytest
 import numpy as np
 from unittest.mock import MagicMock, patch
 
-from core.scratchpad.scratchpad import (
+from cad.core.scratchpad.scratchpad import (
     DrawStroke,
     SceneScratchpad,
     DEFAULT_STROKE_PALETTE,
@@ -183,7 +183,7 @@ def test_stroke_conversions_preserve_color():
 
 def test_collab_bridge_color_endpoints_and_actions():
     """Verify CollabBridge handles color queries, commands, and actions."""
-    from core.bridge.bridge import CollabBridge
+    from cad.core.bridge.bridge import CollabBridge
 
     app_mock = MagicMock()
     app_mock.renderer.scratchpad = SceneScratchpad()
@@ -208,7 +208,7 @@ def test_collab_bridge_color_endpoints_and_actions():
 
 def test_viewer_color_callbacks_dpg_signatures():
     """Verify viewer scratchpad color callbacks handle DPG arguments without crashing."""
-    from view import SceneViewerApp
+    from cad.view import SceneViewerApp
 
     viewer = SceneViewerApp.__new__(SceneViewerApp)
     viewer.renderer = MagicMock()
@@ -216,10 +216,10 @@ def test_viewer_color_callbacks_dpg_signatures():
     viewer.status_message = ""
 
     # Mock DPG functions
-    with patch("view.dpg.does_item_exist", return_value=True), \
-         patch("view.dpg.set_value") as mock_set_value, \
-         patch("view.dpg.configure_item") as mock_config_item, \
-         patch("view.dpg.get_value", return_value=[0.0, 1.0, 0.0, 1.0]):
+    with patch("cad.view.dpg.does_item_exist", return_value=True), \
+         patch("cad.view.dpg.set_value") as mock_set_value, \
+         patch("cad.view.dpg.configure_item") as mock_config_item, \
+         patch("cad.view.dpg.get_value", return_value=[0.0, 1.0, 0.0, 1.0]):
 
         # 1. Test _on_scratchpad_color_selected directly and with DPG 3-arg callback
         viewer._on_scratchpad_color_selected("blue")

@@ -23,8 +23,8 @@ WORKSPACE_ROOT = Path(__file__).resolve().parent.parent
 if str(WORKSPACE_ROOT) not in sys.path:
     sys.path.insert(0, str(WORKSPACE_ROOT))
 
-from core.geometry import CADPart, MeshObject, ObjectGroup
-from core.modeling.engineering import (
+from cad.core.geometry import CADPart, MeshObject, ObjectGroup
+from cad.core.modeling.engineering import (
     METRIC_FASTENERS,
     HoleType,
     FastenerFit,
@@ -34,7 +34,7 @@ from core.modeling.engineering import (
     ShellFeature,
     create_metric_thread,
 )
-from core.modeling.assembly import (
+from cad.core.modeling.assembly import (
     Assembly,
     AssemblyMate,
     CoincidentMate,
@@ -42,16 +42,16 @@ from core.modeling.assembly import (
     ParallelMate,
     DistanceMate,
 )
-from core.analysis import (
+from cad.core.analysis import (
     PrinterBedSpec,
     PRINTER_PRESETS,
     PrintabilityReport,
     analyze_printability,
     find_optimal_print_orientation,
 )
-from core.io import CADExporter
-from core.modeling.sketch import Sketch2D
-from scenes.assembly_demo import AssemblyDemoScene
+from cad.core.io import CADExporter
+from cad.core.modeling.sketch import Sketch2D
+from cad.scenes.assembly_demo import AssemblyDemoScene
 
 
 # ==============================================================================

@@ -6,20 +6,18 @@ connected shells, floating debris/slivers, non-manifold edges, and internal copl
 
 from __future__ import annotations
 from dataclasses import dataclass, field, asdict
-from typing import List, Dict, Tuple, Optional, Union, Sequence, Any, Set
+from typing import List, Dict, Tuple, Optional, Union, Sequence, Any, Set, TYPE_CHECKING
 import warnings
 import numpy as np
 import trimesh
 import manifold3d
 
-try:
-    from ..geometry.object import MeshObject
-    from ..geometry.vector import Vector3, Axis
-    from ..geometry.enums import CavityAlgorithm
-except ImportError:
-    from core.geometry.object import MeshObject
-    from core.geometry.vector import Vector3, Axis
-    from core.geometry.enums import CavityAlgorithm
+if TYPE_CHECKING:
+    from ..geometry.part import CADPart
+
+from ..geometry.object import MeshObject
+from ..geometry.vector import Vector3, Axis
+from ..geometry.enums import CavityAlgorithm
 
 
 @dataclass
@@ -285,7 +283,7 @@ class CavityInfo:
     volume: float
     bounds: Tuple[Tuple[float, float, float], Tuple[float, float, float]]
     centroid: Tuple[float, float, float]
-    mesh: Any  # CADPart
+    mesh: CADPart
     is_watertight: bool = True
 
     @property
@@ -293,7 +291,7 @@ class CavityInfo:
         return self.volume
 
     @property
-    def part(self) -> Any:
+    def part(self) -> CADPart:
         return self.mesh
 
     def to_dict(self) -> Dict[str, Any]:
@@ -369,10 +367,7 @@ def _manifold_to_cavity_info(
     invert_normals: bool = False,
 ) -> Optional[CavityInfo]:
     """Constructs a CavityInfo descriptor from a manifold3d.Manifold solid."""
-    try:
-        from ...scene import CADPart
-    except (ImportError, ValueError):
-        from scene import CADPart
+    from ..geometry.part import CADPart
 
     vol = float(solid_m.volume())
     dm = solid_m.to_mesh()
@@ -558,16 +553,7 @@ def _construct_component_step(
         try:
             cs = manifold3d.CrossSection(rings)
             slab = manifold3d.Manifold.extrude(cs, step + eps)
-            slab_mesh = slab.to_mesh()
-            slab_verts = trimesh.transformations.transform_points(
-                slab_mesh.vert_properties[:, :3], to_3d
-            )
-            m_slab = manifold3d.Manifold(
-                manifold3d.Mesh(
-                    vert_properties=np.ascontiguousarray(slab_verts, dtype=np.float32),
-                    tri_verts=np.ascontiguousarray(slab_mesh.tri_verts, dtype=np.uint32),
-                )
-            )
+            m_slab = slab.transform(np.asarray(to_3d[:3, :], dtype=np.float64))
             comp_slabs.append(m_slab)
         except Exception:
             pass
@@ -617,10 +603,7 @@ def _detect_hollow_spaces_sliced(
     """Unified slicing pipeline: 2D sectioning, polygon hierarchy, component tracing, and solid conversion."""
     from shapely.geometry import Point, Polygon
     from shapely.ops import unary_union
-    try:
-        from ..io.exporter import CADExporter
-    except (ImportError, ValueError):
-        from core.io.exporter import CADExporter
+    from ..io.exporter import CADExporter
 
     leaf_meshes = CADExporter._to_trimesh_leaves(model) if hasattr(CADExporter, "_to_trimesh_leaves") else [CADExporter._to_trimesh(model)]
     if not leaf_meshes:
@@ -779,10 +762,7 @@ def detect_hollow_spaces_manifold(
     Finds genuine negative-volume interior shells. If auto_cap is True, tests if capping
     open boundaries at min_coord / max_coord encloses analytical voids.
     """
-    try:
-        from ..modeling.features import to_manifold
-    except (ImportError, ValueError):
-        from core.modeling.features import to_manifold
+    from ..modeling.features import to_manifold
 
     manifold_cavities: List[CavityInfo] = []
     try:

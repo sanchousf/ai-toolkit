@@ -19,9 +19,9 @@ WORKSPACE_ROOT = Path(__file__).resolve().parent.parent
 if str(WORKSPACE_ROOT) not in sys.path:
     sys.path.insert(0, str(WORKSPACE_ROOT))
 
-from core.primitives import BoxModel
-from core.geometry import ObjectGroup, CADPart
-from core.rendering import (
+from cad.core.primitives import BoxModel
+from cad.core.geometry import ObjectGroup, CADPart
+from cad.core.rendering import (
     FlyingCamera,
     TransformGizmo,
     GizmoMode,
@@ -31,8 +31,8 @@ from core.rendering import (
     MeasurementTool,
     Measurement,
 )
-from core.scratchpad.scratchpad import DrawStroke, SceneScratchpad
-from core.bridge.bridge import CollabBridge
+from cad.core.scratchpad.scratchpad import DrawStroke, SceneScratchpad
+from cad.core.bridge.bridge import CollabBridge
 
 
 def test_gizmo_modes_and_axes():
@@ -199,7 +199,7 @@ def test_gizmo_drag_rotation_and_snapping():
     assert gizmo.active_handle is None
 
     # Test CADPart entity rotation
-    part = CADPart(name="TestScrew", base_mesh=box)
+    part = CADPart(name="TestScrew", base_object=box)
     gizmo.active_handle = "rot_z"
     gizmo.snap_enabled = False
     res2 = gizmo.on_mouse_down((sx, sy), part, cam, 800, 600)
@@ -431,8 +431,8 @@ def test_bridge_cad_tools_and_transforms():
 
 def test_pick_at_screen_object_selection():
     """Verify cursor picking and selecting object in assembly does not raise NameError or crash."""
-    from scenes.assembly_demo import AssemblyDemoScene
-    from core.rendering.preview import PreviewRenderer
+    from cad.scenes.assembly_demo import AssemblyDemoScene
+    from cad.core.rendering.preview import PreviewRenderer
 
     scene = AssemblyDemoScene()
     model = scene.get_model()
@@ -452,7 +452,7 @@ def test_pick_at_screen_object_selection():
 
 def test_raycast_scene_geometry_with_clipping_and_capping():
     """Verify raycasting ignores culled mesh triangles, hits cap geometry, and penetrates interior when uncapped."""
-    from core.spatial.raycast import raycast_scene_geometry, compute_section_cap_geometry
+    from cad.core.spatial.raycast import raycast_scene_geometry, compute_section_cap_geometry
 
     box = BoxModel(20.0, 20.0, 20.0)
     box.position = np.array([0.0, 0.0, 0.0], dtype=np.float32)
@@ -534,7 +534,7 @@ def test_measurement_tool_live_slicing():
 
 def test_scratchpad_live_slicing():
     """Verify SceneScratchpad drawing raycasts to cap geometry or penetrates interior cavity when uncapped."""
-    from core.spatial.raycast import compute_section_cap_geometry
+    from cad.core.spatial.raycast import compute_section_cap_geometry
 
     scratchpad = SceneScratchpad()
     box = BoxModel(20.0, 20.0, 20.0)

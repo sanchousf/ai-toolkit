@@ -18,8 +18,8 @@ SCRIPTS_ROOT = SCRIPT_DIR.parent
 if str(SCRIPTS_ROOT) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_ROOT))
 
-from core.modeling.remesh import MeshSimplifier, PlanarPolygon
-from core.primitives import BoxModel
+from cad.core.modeling.remesh import MeshSimplifier, PlanarPolygon
+from cad.core.primitives import BoxModel
 
 
 def test_merge_small_edges_into_vertex():
@@ -141,7 +141,7 @@ def test_simplify_box_model():
 
 def test_sdf_construct_mesh_simplification():
     """Verify that construct_mesh on SDFModel simplifies mesh after SDF mesher."""
-    from core.sdf import SDFModel, SDFGroup
+    from cad.core.sdf import SDFModel, SDFGroup
 
     # SDF of a cube: max(|x|, |y|, |z|) - r
     def cube_sdf(p):
@@ -175,8 +175,8 @@ def test_csg_box_sphere_simplification():
     - Simplifier must cleanly triangulate the flat surfaces with holes without crossing faces,
       pinched vertices, or inverted normals.
     """
-    from core.primitives import BoxModel, SphereModel
-    from core.sdf import SDFGroup, SDFOps
+    from cad.core.primitives import BoxModel, SphereModel
+    from cad.core.sdf import SDFGroup, SDFOps
 
     box = BoxModel(length=30.0, width=30.0, height=30.0, origin_mode="center")
     sphere = SphereModel(radius=18.0, origin_mode="center")
@@ -188,6 +188,7 @@ def test_csg_box_sphere_simplification():
         op=SDFOps.UNION,
         resolution=28,
         simplify=False,
+        path="sdf",
     )
     raw_faces = len(group_raw.get_faces())
 
@@ -198,6 +199,7 @@ def test_csg_box_sphere_simplification():
         op=SDFOps.UNION,
         resolution=28,
         simplify=True,
+        path="sdf",
     )
     clean_verts = group_clean.get_vertices()
     clean_faces = group_clean.get_faces()
@@ -231,8 +233,8 @@ def test_reproduce_user_missing_triangles():
     Box 30, Sphere 18, Smooth Union (k=0.5), Resolution 40.
     Find any open boundary edges (edges with face count == 1).
     """
-    from core.primitives import BoxModel, SphereModel
-    from core.sdf import SDFGroup, SDFOps
+    from cad.core.primitives import BoxModel, SphereModel
+    from cad.core.sdf import SDFGroup, SDFOps
 
     print("\n--- DIAGNOSTIC: Testing Box 30 + Sphere 18, Smooth Union (k=0.5), Res 45 ---")
     box = BoxModel(length=30.0, width=30.0, height=30.0, origin_mode="center")
@@ -280,7 +282,7 @@ def test_reproduce_user_missing_triangles():
     assert h3 == 0, f"Expected 0 holes after merge_small_triangles, got {h3}"
 
     # Render verified preview snapshot
-    from core.rendering.image_renderer import render_scene_to_file, setup_camera_for_scene
+    from cad.core.rendering.image_renderer import render_scene_to_file, setup_camera_for_scene
     out_png = SCRIPTS_ROOT.parent / "output" / "csg_user_fixed.png"
     group_clean = SDFGroup(
         name="User_CSG_Clean",
@@ -307,9 +309,9 @@ def test_user_res30_and_res16():
     """
     Test user's specific problematic resolutions: Res 30 and Res 16 with k=0.5.
     """
-    from core.primitives import BoxModel, SphereModel
-    from core.sdf import SDFGroup, SDFOps
-    from core.rendering.image_renderer import render_scene_to_file, setup_camera_for_scene
+    from cad.core.primitives import BoxModel, SphereModel
+    from cad.core.sdf import SDFGroup, SDFOps
+    from cad.core.rendering.image_renderer import render_scene_to_file, setup_camera_for_scene
     from collections import Counter
 
     def count_holes(f):
@@ -394,8 +396,8 @@ def test_user_res30_and_res16():
 
 def test_simplifier_progress_tracking():
     """Verify that both PyVista and Custom mesh simplifiers update ProgressManager."""
-    from core.common.progress import ProgressManager
-    from core.geometry.enums import SimplifierBackend
+    from cad.core.common.progress import ProgressManager
+    from cad.core.geometry.enums import SimplifierBackend
 
     events = []
     def record_progress(current, total, stage, message):
@@ -476,8 +478,9 @@ if __name__ == "__main__":
 # ==============================================================================
 from unittest.mock import patch, MagicMock
 import math
-from core.geometry.object import ObjectGroup, MeshObject, CADPart
-from core.modeling.remesh_custom import CustomMeshSimplifier
+from cad.core.geometry.object import ObjectGroup, MeshObject
+from cad.core.geometry.part import CADPart
+from cad.core.modeling.remesh_custom import CustomMeshSimplifier
 
 
 
@@ -644,7 +647,7 @@ def test_remesh_custom_full_coverage():
 
 
     # 9a. _ear_clipping_with_holes_2d: patch point_in_polygon_2d to reject all bridge candidates → line 1631
-    with patch("core.modeling.remesh_custom.point_in_polygon_2d", return_value=True):
+    with patch("cad.core.modeling.remesh_custom.point_in_polygon_2d", return_value=True):
         res_no_bridge = CustomMeshSimplifier._ear_clipping_with_holes_2d(verts_loop, [outer, hole], norm)
         assert res_no_bridge == []
 

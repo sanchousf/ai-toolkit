@@ -217,11 +217,92 @@ class CavityAlgorithm(str, Enum):
         return self.value
 
 
+class EulerOrder(str, Enum):
+    """
+    Euler angle rotation sequence/order.
+
+    Supports all 12 standard Tait-Bryan and Proper Euler sequences:
+      - Tait-Bryan (Cardan): XYZ, XZY, YXZ, YZX, ZXY, ZYX
+      - Proper Euler: XYX, XZX, YXY, YZY, ZXZ, ZYZ
+
+    DEFAULT is XYZ (intrinsic roll X, pitch Y, yaw Z; matrix R = Rz * Ry * Rx).
+    """
+    XYZ = "XYZ"
+    XZY = "XZY"
+    YXZ = "YXZ"
+    YZX = "YZX"
+    ZXY = "ZXY"
+    ZYX = "ZYX"
+    XYX = "XYX"
+    XZX = "XZX"
+    YXY = "YXY"
+    YZY = "YZY"
+    ZXZ = "ZXZ"
+    ZYZ = "ZYZ"
+
+    @classmethod
+    def from_value(cls, val: Union[str, EulerOrder], default: Optional[EulerOrder] = None) -> EulerOrder:
+        """Coerce string, UI label, or enum instance to EulerOrder."""
+        if isinstance(val, cls):
+            return val
+        s = str(val).upper().strip()
+        try:
+            return cls(s)
+        except ValueError:
+            return default if default is not None else cls.XYZ
+
+    def __str__(self) -> str:
+        return self.value
+
+
+DEFAULT_EULER_ORDER = EulerOrder.XYZ
+
+class EvaluationPath(str, Enum):
+    """
+    Evaluation / execution path for geometric operations and SDFGroups.
+
+    AUTO: Automatically selects CSG for manifold meshes or SDF if an operand is an SDF object or the op requires SDF.
+    CSG:  Forces exact Manifold3D constructive solid geometry boolean evaluation.
+    SDF:  Forces signed distance field voxelization and marching cubes meshing.
+    """
+    AUTO = "auto"
+    CSG = "csg"
+    SDF = "sdf"
+
+    @classmethod
+    def from_value(cls, val: Union[str, EvaluationPath], default: Optional[EvaluationPath] = None) -> EvaluationPath:
+        """Coerce string, UI label, or enum instance to EvaluationPath."""
+        if isinstance(val, cls):
+            return val
+        s = str(val).lower().strip()
+        if "auto" in s:
+            return cls.AUTO
+        if "csg" in s or "manifold" in s or "exact" in s or "brep" in s:
+            return cls.CSG
+        if "sdf" in s or "voxel" in s or "marching" in s:
+            return cls.SDF
+        try:
+            return cls(s)
+        except ValueError:
+            return default if default is not None else cls.AUTO
+
+    def __str__(self) -> str:
+        return self.value
+
+
+BooleanPath = EvaluationPath
+
+
+
 __all__ = [
     "OriginMode",
     "SimplifierBackend",
     "DecimateMethod",
     "CSGOperation",
     "CavityAlgorithm",
+    "EulerOrder",
+    "DEFAULT_EULER_ORDER",
+    "EvaluationPath",
+    "BooleanPath",
 ]
 

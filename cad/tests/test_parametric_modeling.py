@@ -20,12 +20,13 @@ CAD_DIR = TESTS_DIR.parent
 if str(CAD_DIR) not in sys.path:
     sys.path.insert(0, str(CAD_DIR))
 
-from core.geometry.object import MeshObject, CADPart
-from core.primitives.primitives import BoxModel, CylinderModel, WedgeModel, RegularPrismModel
-from core.modeling.sketch import WorkPlane, Sketch2D
-from core.modeling.operations import ExtrusionModel, RevolveModel, SweepModel, LoftModel
-from core.modeling.modifiers import linear_pattern, circular_pattern, mirror_object, align_objects
-from core.modeling.features import (
+from cad.core.geometry.object import MeshObject
+from cad.core.geometry.part import CADPart
+from cad.core.primitives.primitives import BoxModel, CylinderModel, WedgeModel, RegularPrismModel
+from cad.core.modeling.sketch import WorkPlane, Sketch2D
+from cad.core.modeling.operations import ExtrusionModel, RevolveModel, SweepModel, LoftModel
+from cad.core.modeling.modifiers import linear_pattern, circular_pattern, mirror_object, align_objects
+from cad.core.modeling.features import (
     FeatureTree, BaseBodyFeature, ExtrudeFeature, RevolveFeature, CutFeature, AddFeature, mesh_boolean
 )
 
@@ -287,7 +288,7 @@ def test_manifold_exact_mesh_booleans():
     assert isinstance(result_part, CADPart)
     assert result_part.vertex_count > 0
     assert result_part.face_count > 0
-    assert result_part.sdf_group is not None
+    assert result_part.base_object is not None
 
     mesh = trimesh.Trimesh(vertices=result_part.vertices, faces=result_part.faces)
     assert mesh.is_watertight
@@ -323,7 +324,7 @@ def test_manifold_union_and_intersect():
     # Union: two overlapping boxes of size 20x20x20 overlapping by 10 in X
     # Total volume = 20*20*20 + 20*20*20 - 10*20*20 = 8000 + 8000 - 4000 = 12000
     union_part = b1 + b2
-    assert union_part.sdf_group is not None
+    assert union_part.base_object is not None
     mesh_u = trimesh.Trimesh(vertices=union_part.vertices, faces=union_part.faces)
     assert mesh_u.is_watertight
     assert math.isclose(mesh_u.volume, 12000.0, rel_tol=0.02)
@@ -336,7 +337,7 @@ def test_manifold_union_and_intersect():
 
     # Intersection: volume of overlapping region = 10*20*20 = 4000
     inter_part = b1 & b2
-    assert inter_part.sdf_group is not None
+    assert inter_part.base_object is not None
     mesh_i = trimesh.Trimesh(vertices=inter_part.vertices, faces=inter_part.faces)
     assert mesh_i.is_watertight
     assert math.isclose(mesh_i.volume, 4000.0, rel_tol=0.02)
@@ -356,7 +357,7 @@ def test_cadpart_feature_tree_rebuild():
     base_plate = BoxModel(dx=60.0, dy=40.0, dz=8.0, origin_mode="center")
     cutter = CylinderModel(radius=4.0, height=20.0, origin_mode="center")
 
-    part = CADPart(name="ParametricPlate", base_mesh=base_plate)
+    part = CADPart(name="ParametricPlate", base_object=base_plate)
     assert len(part.feature_tree.features) == 1  # BaseBodyFeature
     # Base part signed distance
     assert part.signed_distance(np.array([0.0, 0.0, 0.0])) < 0.0
@@ -365,7 +366,7 @@ def test_cadpart_feature_tree_rebuild():
     cut_feat = CutFeature(name="CenterHole", tool_mesh=cutter)
     part.add_feature(cut_feat)
     assert len(part.feature_tree.features) == 2
-    assert part.sdf_group is not None
+    assert part.base_object is not None
 
     # Verify mesh has hole
     m1 = trimesh.Trimesh(vertices=part.vertices, faces=part.faces)
@@ -396,20 +397,22 @@ def test_cadpart_feature_tree_rebuild():
 
 def test_cadpart_direct_sdf_group_and_object_group():
     """Verify CADPart can be initialized directly with an SDFGroup or ObjectGroup."""
-    from core.sdf.sdf import SDFGroup, DifferenceOp
-    from core.geometry.object import ObjectGroup
+    from cad.core.sdf.sdf import SDFGroup, DifferenceOp
+    from cad.core.geometry.object import ObjectGroup
 
     b = BoxModel(dx=30.0, dy=30.0, dz=10.0, origin_mode="center")
     c = CylinderModel(radius=5.0, height=20.0, origin_mode="center")
 
     sdf_grp = SDFGroup(name="DirectSDF", objects=[b, c], op=DifferenceOp())
-    part_sdf = CADPart(name="PartFromSDF", sdf_group=sdf_grp)
-    assert part_sdf.sdf_group is not None
+    part_sdf = CADPart(name="PartFromSDF", base_object=sdf_grp)
+    assert part_sdf.base_object is not None
+    assert part_sdf.cast_as(SDFGroup) is not None
     assert part_sdf.signed_distance(np.array([0.0, 0.0, 0.0])) > 0.0   # in hole
     assert part_sdf.signed_distance(np.array([10.0, 0.0, 0.0])) < 0.0  # in solid
 
     obj_grp = ObjectGroup(name="DirectObj", objects=[b, c])
-    part_obj = CADPart(name="PartFromObj", object_group=obj_grp)
-    assert part_obj.object_group is not None
+    part_obj = CADPart(name="PartFromObj", base_object=obj_grp)
+    assert part_obj.base_object is not None
+    assert part_obj.cast_as(ObjectGroup) is not None
     assert part_obj.signed_distance(np.array([0.0, 0.0, 0.0])) < 0.0   # in union
     assert part_obj.signed_distance(np.array([50.0, 50.0, 50.0])) > 0.0

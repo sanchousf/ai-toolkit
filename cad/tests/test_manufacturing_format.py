@@ -11,7 +11,8 @@ import zipfile
 from pathlib import Path
 import numpy as np
 
-from cad.core.geometry.object import MeshObject, ObjectGroup, CADPart
+from cad.core.geometry.object import MeshObject, ObjectGroup
+from cad.core.geometry.part import CADPart
 from cad.core.primitives import BoxModel, CylinderModel, SphereModel
 from cad.core.io import (
     CADExporter,

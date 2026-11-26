@@ -9,16 +9,10 @@ import math
 from typing import Tuple, Optional, List, Union, Any, Sequence
 import numpy as np
 
-try:
-    from ..geometry.object import MeshObject
-    from ..geometry.enums import OriginMode
-    from ..sdf.sdf_mesher import SDFMesher
-    from ..modeling.remesh import MeshSimplifier
-except ImportError:
-    from core.geometry.object import MeshObject
-    from core.geometry.enums import OriginMode
-    from core.sdf.sdf_mesher import SDFMesher
-    from core.modeling.remesh import MeshSimplifier
+from ..geometry.object import MeshObject
+from ..geometry.enums import OriginMode
+from ..sdf.sdf_mesher import SDFMesher
+from ..modeling.remesh import MeshSimplifier
 
 
 class PolylineModel(MeshObject):

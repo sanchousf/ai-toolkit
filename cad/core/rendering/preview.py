@@ -18,60 +18,32 @@ from .gizmo import TransformGizmo, GizmoMode, GizmoSpace
 from .grid import ViewportGrid, GridPlane
 from .measure import MeasurementTool, Measurement
 
-try:
-    from ..geometry.object import MeshObject, ObjectGroup
-    from ..geometry.vector import Vector3
-    from ..scratchpad.scratchpad import SceneScratchpad
-    from ..common.constants import (
-        GEOMETRIC_TOLERANCE,
-        DEFAULT_BUILD_PLATE_SIZE,
-        DEFAULT_GRID_STEP,
-        DEFAULT_GRID_DIVISIONS,
-        DEFAULT_AXES_LENGTH,
-        ADAPTIVE_GRID_DISTANCE_THRESHOLD,
-        ADAPTIVE_GRID_SCALE_FACTOR,
-        ADAPTIVE_AXES_SCALE_FACTOR,
-        MIN_ADAPTIVE_GRID_SIZE,
-        MIN_ADAPTIVE_AXES_LENGTH,
-        DEFAULT_CAD_COLOR,
-        VIEWPORT_BG_COLOR,
-    )
-    from ..common.color import normalize_color
-    from ..spatial.raycast import (
-        ray_triangles_intersection,
-        ray_aabb_intersection,
-        collect_leaf_mesh_objects,
-        raycast_scene_geometry,
-        raycast_camera_plane,
-        get_or_create_spatial_index,
-    )
-except ImportError:
-    from core.geometry.object import MeshObject, ObjectGroup
-    from core.geometry.vector import Vector3
-    from core.scratchpad.scratchpad import SceneScratchpad
-    from core.common.constants import (
-        GEOMETRIC_TOLERANCE,
-        DEFAULT_BUILD_PLATE_SIZE,
-        DEFAULT_GRID_STEP,
-        DEFAULT_GRID_DIVISIONS,
-        DEFAULT_AXES_LENGTH,
-        ADAPTIVE_GRID_DISTANCE_THRESHOLD,
-        ADAPTIVE_GRID_SCALE_FACTOR,
-        ADAPTIVE_AXES_SCALE_FACTOR,
-        MIN_ADAPTIVE_GRID_SIZE,
-        MIN_ADAPTIVE_AXES_LENGTH,
-        DEFAULT_CAD_COLOR,
-        VIEWPORT_BG_COLOR,
-    )
-    from core.common.color import normalize_color
-    from core.spatial.raycast import (
-        ray_triangles_intersection,
-        ray_aabb_intersection,
-        collect_leaf_mesh_objects,
-        raycast_scene_geometry,
-        raycast_camera_plane,
-        get_or_create_spatial_index,
-    )
+from ..geometry.object import MeshObject, ObjectGroup
+from ..geometry.vector import Vector3
+from ..scratchpad.scratchpad import SceneScratchpad
+from ..common.constants import (
+    GEOMETRIC_TOLERANCE,
+    DEFAULT_BUILD_PLATE_SIZE,
+    DEFAULT_GRID_STEP,
+    DEFAULT_GRID_DIVISIONS,
+    DEFAULT_AXES_LENGTH,
+    ADAPTIVE_GRID_DISTANCE_THRESHOLD,
+    ADAPTIVE_GRID_SCALE_FACTOR,
+    ADAPTIVE_AXES_SCALE_FACTOR,
+    MIN_ADAPTIVE_GRID_SIZE,
+    MIN_ADAPTIVE_AXES_LENGTH,
+    DEFAULT_CAD_COLOR,
+    VIEWPORT_BG_COLOR,
+)
+from ..common.color import normalize_color
+from ..spatial.raycast import (
+    ray_triangles_intersection,
+    ray_aabb_intersection,
+    collect_leaf_mesh_objects,
+    raycast_scene_geometry,
+    raycast_camera_plane,
+    get_or_create_spatial_index,
+)
 
 
 def get_object_name(obj: Any) -> str:
@@ -92,10 +64,7 @@ def find_object_parent_transform(
     """
     Compute cumulative world transform of a target object's parent in the scene graph.
     """
-    try:
-        from ..geometry.transform import combine_transforms
-    except ImportError:
-        from core.geometry.transform import combine_transforms
+    from ..geometry.transform import combine_transforms
     if root is target:
         return parent_transform
     if isinstance(root, ObjectGroup) or hasattr(root, "children"):
@@ -132,11 +101,12 @@ class PreviewRenderer:
         self.height: int = height
 
         # Display settings
-        self.render_mode: str = "Shaded + Wireframe"  # "Shaded", "Wireframe", "Shaded + Wireframe"
+        self.render_mode: str = "Shaded + Wireframe"  # "Shaded", "Wireframe", "Shaded + Wireframe", "Skinning Heatmap"
         self.show_grid: bool = True
         self.show_axes: bool = True
         self.show_bbox: bool = True
         self.show_hud: bool = True
+        self.show_skeleton_gizmos: bool = True
 
         # Lighting parameters
         self.light_dir: np.ndarray = np.array([0.5, -0.6, 0.8], dtype=np.float32)
@@ -462,10 +432,7 @@ class PreviewRenderer:
         target_model = model if model is not None else (getattr(self, "_current_model", None) or self._cached_model_ref)
         if target_model is None:
             return None
-        try:
-            from ..spatial.raycast import compute_section_cap_geometry
-        except (ImportError, ValueError):
-            from core.spatial.raycast import compute_section_cap_geometry
+        from ..spatial.raycast import compute_section_cap_geometry
         return compute_section_cap_geometry(target_model, self.clip_plane, selected_object=selected_object)
 
     def clear_clip_plane(self) -> None:
@@ -819,7 +786,7 @@ class PreviewRenderer:
         tag = self.drawlist_tag
         draw_tri = dpg.draw_triangle
 
-        if "Shaded" in mode and "Wireframe" in mode:
+        if ("Shaded" in mode and "Wireframe" in mode) or mode == "Skinning Heatmap":
             for k in range(len(sort_order)):
                 r, g, b = int(r_vals[k]), int(g_vals[k]), int(b_vals[k])
                 a = int(base_a[k])
@@ -840,10 +807,7 @@ class PreviewRenderer:
         # Draw crisp section contour lines along cut plane boundary if active
         if getattr(self, "clip_plane_enabled", False) and getattr(self, "clip_plane", None) is not None:
             try:
-                try:
-                    from .io.exporter import CADExporter
-                except (ImportError, ValueError):
-                    from core.io.exporter import CADExporter
+                from ..io.exporter import CADExporter
                 import trimesh
                 n_vec, d_val = self.clip_plane
                 origin = n_vec * d_val
@@ -885,11 +849,11 @@ class PreviewRenderer:
         """Return the world-space center (bounding-box centroid) of the currently selected object."""
         if self.selected_object is None:
             return None
-        if self.selected_object_info and "centroid" in self.selected_object_info:
-            c = self.selected_object_info["centroid"]
-            if c is not None and len(c) == 3:
-                return np.array(c, dtype=np.float32)
         try:
+            from ..geometry.bone import Bone
+            if isinstance(self.selected_object, Bone) or hasattr(self.selected_object, "get_gizmo_mesh"):
+                return np.asarray(self.selected_object.centroid, dtype=np.float32)
+            self.refresh_selected_object_transform()
             verts = self.selected_object.get_vertices(self.selected_object_transform)
             if len(verts) > 0:
                 min_p = np.min(verts, axis=0)
@@ -902,8 +866,14 @@ class PreviewRenderer:
                 return np.array(self.selected_object.centroid, dtype=np.float32)
             except Exception:
                 pass
+        if hasattr(self.selected_object, "world_position"):
+            return np.array(self.selected_object.world_position, dtype=np.float32)
         if hasattr(self.selected_object, "position"):
             return np.array(self.selected_object.position, dtype=np.float32)
+        if self.selected_object_info and "centroid" in self.selected_object_info:
+            c = self.selected_object_info["centroid"]
+            if c is not None and len(c) == 3:
+                return np.array(c, dtype=np.float32)
         return None
 
     def set_orbit_selected_object(self, enabled: bool) -> None:
@@ -1053,6 +1023,10 @@ class PreviewRenderer:
         """Update selected_object_transform from the current model hierarchy."""
         if self.selected_object is None:
             return
+        parent = getattr(self.selected_object, "_parent", None)
+        if parent is not None and hasattr(parent, "world_transform_matrix"):
+            self.selected_object_transform = parent.world_transform_matrix
+            return
         model = self._current_model if self._current_model is not None else self._cached_model_ref
         if model is None:
             return
@@ -1061,6 +1035,7 @@ class PreviewRenderer:
             if child is self.selected_object:
                 self.selected_object_transform = M
                 return
+        self.selected_object_transform = find_object_parent_transform(model, self.selected_object)
 
     def update_selected_object_info(self, rebuild_props: bool = False) -> None:
         """Update cached selection bounding box, dimensions, and notify UI listeners."""
@@ -1143,7 +1118,7 @@ class PreviewRenderer:
                     "class": child.__class__.__name__,
                     "parent": getattr(parent_group, "name", "None") if parent_group else "None",
                     "parent_obj": parent_group,
-                    "position": [float(c) for c in child.position],
+                    "position": [float(c) for c in (child.world_position if parent_group is not None else child.position)],
                     "centroid": [float(c) for c in centroid_p],
                     "size": [float(s) for s in size_p],
                     "min_xyz": [float(m) for m in min_p],
@@ -1178,7 +1153,7 @@ class PreviewRenderer:
             "class": target_obj.__class__.__name__,
             "parent": getattr(target_obj, "_parent", None).name if getattr(target_obj, "_parent", None) else "None",
             "parent_obj": getattr(target_obj, "_parent", None),
-            "position": [float(c) for c in target_obj.position],
+            "position": [float(c) for c in (target_obj.world_position if getattr(target_obj, "_parent", None) is not None else target_obj.position)],
             "centroid": [float(c) for c in centroid_p],
             "size": [float(s) for s in size_p],
             "min_xyz": [float(m) for m in min_p],
@@ -1199,12 +1174,18 @@ class PreviewRenderer:
         if self.selected_object is None:
             return
 
+        self.refresh_selected_object_transform()
+
         try:
-            verts = self.selected_object.get_vertices(self.selected_object_transform)
-            if len(verts) == 0:
-                return
-            min_p = np.min(verts, axis=0)
-            max_p = np.max(verts, axis=0)
+            from ..geometry.bone import Bone
+            if isinstance(self.selected_object, Bone) or hasattr(self.selected_object, "get_gizmo_mesh"):
+                min_p, max_p, _ = self.selected_object.bounding_box
+            else:
+                verts = self.selected_object.get_vertices(self.selected_object_transform)
+                if len(verts) == 0:
+                    return
+                min_p = np.min(verts, axis=0)
+                max_p = np.max(verts, axis=0)
         except Exception:
             return
 
@@ -1279,6 +1260,50 @@ class PreviewRenderer:
                 thickness=1.5,
                 parent=self.drawlist_tag
             )
+
+    def draw_gizmos(self, model: Optional[MeshObject] = None, origin_x: float = 0.0, origin_y: float = 0.0) -> None:
+        """
+        Render overlay gizmos for all objects in the scene.
+        Dispatches draw_gizmos to scene objects, letting each object determine how and when to draw.
+        """
+        if dpg is None or not dpg.does_item_exist(self.drawlist_tag):
+            return
+        if not getattr(self, "show_skeleton_gizmos", True):
+            return
+
+        visited: Set[int] = set()
+
+        if model is not None and hasattr(model, "draw_gizmos"):
+            model.draw_gizmos(
+                camera=self.camera,
+                view_width=self.width,
+                view_height=self.height,
+                drawlist_tag=self.drawlist_tag,
+                selected_object=self.selected_object,
+                origin_x=origin_x,
+                origin_y=origin_y,
+                visited=visited,
+            )
+
+        if (
+            self.selected_object is not None
+            and id(self.selected_object) not in visited
+            and hasattr(self.selected_object, "draw_gizmos")
+        ):
+            self.selected_object.draw_gizmos(
+                camera=self.camera,
+                view_width=self.width,
+                view_height=self.height,
+                drawlist_tag=self.drawlist_tag,
+                selected_object=self.selected_object,
+                origin_x=origin_x,
+                origin_y=origin_y,
+                visited=visited,
+            )
+
+    def render_skeleton_overlay(self, model: Optional[MeshObject] = None, origin_x: float = 0.0, origin_y: float = 0.0) -> None:
+        """Backward-compatible wrapper routing to draw_gizmos."""
+        self.draw_gizmos(model=model, origin_x=origin_x, origin_y=origin_y)
 
     def draw_hud(self, origin_x: float, origin_y: float, model: Optional[MeshObject] = None) -> None:
         """
@@ -1417,6 +1442,7 @@ class PreviewRenderer:
         self._current_model = model
         if hasattr(self, "scratchpad") and self.scratchpad is not None:
             self.scratchpad.set_model(model)
+        self._sync_skinning_visualization(model)
 
         # Update keyboard flight motion and mouse drag
         self.handle_flight_input(dt)
@@ -1498,6 +1524,9 @@ class PreviewRenderer:
                 drawlist_tag=self.drawlist_tag
             )
 
+        # 5b. Scene Object Gizmos (e.g. skeleton bones, drawn on top like scratchpad strokes)
+        self.draw_gizmos(model, origin_x, origin_y)
+
         # 6. Multi-Plane Viewport Grid (when plane is not default XY or during CPU fallback)
         if self.show_grid and hasattr(self, "grid") and self.grid.visible:
             if not self.use_opengl or self.grid.plane != GridPlane.XY or self.grid.elevation != 0.0:
@@ -1531,6 +1560,49 @@ class PreviewRenderer:
 
         self._current_model = model
         self.is_dirty = False
+
+    def _sync_skinning_visualization(self, model: Optional[MeshObject]) -> None:
+        """Synchronize skinning weight visualization across all skinned meshes in scene."""
+        if model is None:
+            return
+        is_heatmap_mode = (getattr(self, "render_mode", "") == "Skinning Heatmap")
+
+        # Determine if a bone is currently selected
+        sel = self.selected_object
+        from ..geometry.bone import Bone
+
+        def _traverse(node):
+            if node is None:
+                return
+            sb = getattr(node, "_skin_binding", None)
+            if sb is not None:
+                curr_show = getattr(node, "_show_weights", False)
+                if is_heatmap_mode:
+                    bone_idx = None
+                    if isinstance(sel, Bone):
+                        bones = getattr(sb, "bones", [])
+                        if sel in bones:
+                            bone_idx = bones.index(sel)
+                    curr_bone_idx = getattr(node, "_weight_bone_index", None)
+                    if not curr_show or curr_bone_idx != bone_idx:
+                        node._show_weights = True
+                        node._weight_bone_index = bone_idx
+                        node._cached_weight_face_colors = None
+                        node.invalidate_cache()
+                        self.mark_dirty(reload_geometry=True)
+                else:
+                    if curr_show and getattr(node, "_heatmap_mode_active", False):
+                        node._show_weights = False
+                        node._weight_bone_index = None
+                        node._cached_weight_face_colors = None
+                        node.invalidate_cache()
+                        self.mark_dirty(reload_geometry=True)
+                node._heatmap_mode_active = is_heatmap_mode
+
+            for child in getattr(node, "children", []):
+                _traverse(child)
+
+        _traverse(model)
 
     def handle_flight_input(self, dt: float) -> None:
         """Poll keyboard for flying camera movement (active when holding right mouse button)."""
@@ -1570,10 +1642,13 @@ class PreviewRenderer:
 
     def handle_mouse_input(self) -> None:
         """Process mouse input each frame for smooth 60fps orbit, pan, and cursor object selection."""
-        mouse_pos = dpg.get_mouse_pos(local=False)
-        left_down = dpg.is_mouse_button_down(0)
-        right_down = dpg.is_mouse_button_down(1)
-        middle_down = dpg.is_mouse_button_down(2)
+        try:
+            mouse_pos = dpg.get_mouse_pos(local=False)
+            left_down = dpg.is_mouse_button_down(0)
+            right_down = dpg.is_mouse_button_down(1)
+            middle_down = dpg.is_mouse_button_down(2)
+        except Exception:
+            return
         any_down = left_down or right_down or middle_down
 
         # Get exact viewport container screen coordinates

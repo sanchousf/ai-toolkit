@@ -13,7 +13,7 @@ CAD_DIR = Path(__file__).resolve().parent.parent
 if str(CAD_DIR) not in sys.path:
     sys.path.insert(0, str(CAD_DIR))
 
-from scene import (
+from cad.scene import (
     BaseScene,
     EmptyScene,
     ErrorScene,
@@ -21,8 +21,8 @@ from scene import (
     discover_scenes,
     resolve_scene,
 )
-from core.geometry import MeshObject
-from view import SceneViewerApp
+from cad.core.geometry import MeshObject
+from cad.view import SceneViewerApp
 
 
 class CrashingInitScene(BaseScene):
@@ -155,8 +155,8 @@ def test_broken_scene_hot_reload_recovery(tmp_path):
 
         # Now fix the file
         working_code = """
-from scene import BaseScene
-from core.geometry import MeshObject
+from cad.scene import BaseScene
+from cad.core.geometry import MeshObject
 
 class LiveWorkingScene(BaseScene):
     name = "Live Working Scene"
@@ -182,8 +182,8 @@ def test_cad_skills_installer(tmp_path):
         from cad.skills import install_skill, get_skill_dir
         from cad.skills.install import find_workspace_root
     except (ImportError, ModuleNotFoundError):
-        from skills import install_skill, get_skill_dir
-        from skills.install import find_workspace_root
+        from cad.skills import install_skill, get_skill_dir
+        from cad.skills.install import find_workspace_root
 
     skill_dir = get_skill_dir()
     assert skill_dir.exists()
@@ -207,6 +207,6 @@ def test_cad_skills_installer(tmp_path):
     assert ws.exists()
 
     # Test view.py main with --install-skill print
-    from view import main as view_main
+    from cad.view import main as view_main
     with patch("sys.argv", ["view.py", "--install-skill", "print"]):
         view_main()

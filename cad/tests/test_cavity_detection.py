@@ -33,15 +33,16 @@ except ImportError:
 import trimesh
 from shapely.geometry import Polygon
 
-from core.geometry.object import CADPart, ObjectGroup
-from core.geometry.enums import CSGOperation
-from core.analysis.topology import (
+from cad.core.geometry.object import ObjectGroup
+from cad.core.geometry.part import CADPart
+from cad.core.geometry.enums import CSGOperation
+from cad.core.analysis.topology import (
     CavityInfo,
     resolve_planar_solid_polygons,
     detect_hollow_spaces,
 )
-from check import validate_scene
-from save import save_to_memory
+from cad.check import validate_scene
+from cad.save import save_to_memory
 
 
 def test_resolve_planar_solid_polygons_nested_holes():
@@ -144,7 +145,7 @@ def test_validate_scene_and_save_with_cavity_options():
 
 def test_vector3_and_axis_helpers():
     """Verify Vector3 operations, unit constants, and Axis coercion routines."""
-    from core.geometry.vector import Vector3, Axis
+    from cad.core.geometry.vector import Vector3, Axis
 
     # 1. Base unit constants
     assert Axis.X == (1.0, 0.0, 0.0)
@@ -193,8 +194,8 @@ def test_vector3_and_axis_helpers():
 
 def test_detect_hollow_spaces_with_vector_axes():
     """Verify detect_hollow_spaces accepts Vector3, tuple, and Axis constants."""
-    from core.geometry.vector import Vector3, Axis
-    from core.sdf.sdf import CavitiesOp, SolidifyOp
+    from cad.core.geometry.vector import Vector3, Axis
+    from cad.core.sdf.sdf import CavitiesOp, SolidifyOp
 
     # Create box with enclosed internal cavity (40x40x40 hollow shell with 20x20x20 void)
     outer = trimesh.creation.box(extents=(40.0, 40.0, 40.0))
@@ -229,8 +230,8 @@ def test_detect_hollow_spaces_with_vector_axes():
 
 def test_detect_hollow_spaces_algorithms_exclusive():
     """Verify that manifold, linear_slice, and step_slice are 3 separate algorithms and strictly exclusive."""
-    from core.geometry.enums import CavityAlgorithm
-    from core.sdf.sdf import CavitiesOp, SolidifyOp
+    from cad.core.geometry.enums import CavityAlgorithm
+    from cad.core.sdf.sdf import CavitiesOp, SolidifyOp
 
     # 1. Open cup sealed with bottom plate (has trapped void detectable by slicing)
     outer_tm = trimesh.creation.box(extents=(40.0, 40.0, 30.0))
@@ -291,7 +292,7 @@ def test_detect_hollow_spaces_algorithms_exclusive():
 
 def test_direct_algorithm_functions():
     """Verify that detect_hollow_spaces_manifold, _linear_slice, and _step_slice can be invoked directly."""
-    from core.analysis.topology import (
+    from cad.core.analysis.topology import (
         detect_hollow_spaces_manifold,
         detect_hollow_spaces_linear_slice,
         detect_hollow_spaces_step_slice,

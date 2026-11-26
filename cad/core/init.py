@@ -13,28 +13,16 @@ from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Dict, Any, Optional, List, Union, Sequence
 
-try:
-    from .config import (
-        WORKSPACE_CONFIG_SCHEMA,
-        load_workspace_config,
-        find_workspace_config_file,
-        get_printer_bed,
-        resolve_scenes_dir,
-        get_default_scene,
-        CONFIG_FILENAMES,
-    )
-    from .introspection import generate_scene_template
-except (ImportError, ValueError):
-    from cad.core.config import (
-        WORKSPACE_CONFIG_SCHEMA,
-        load_workspace_config,
-        find_workspace_config_file,
-        get_printer_bed,
-        resolve_scenes_dir,
-        get_default_scene,
-        CONFIG_FILENAMES,
-    )
-    from cad.core.introspection import generate_scene_template
+from .config import (
+    WORKSPACE_CONFIG_SCHEMA,
+    load_workspace_config,
+    find_workspace_config_file,
+    get_printer_bed,
+    resolve_scenes_dir,
+    get_default_scene,
+    CONFIG_FILENAMES,
+)
+from .introspection import generate_scene_template
 
 
 @dataclass
@@ -388,13 +376,7 @@ def init_project(
     # 6. Install Agent Skill if requested
     skill_installed: Optional[str] = None
     if install_skill:
-        try:
-            from .skills import install_skill as do_install_skill
-        except (ImportError, ValueError):
-            try:
-                from cad.skills import install_skill as do_install_skill
-            except ImportError:
-                do_install_skill = None
+        from ..skills import install_skill as do_install_skill
 
         if do_install_skill:
             try:
@@ -534,10 +516,7 @@ def run_config_cli(argv: Optional[Sequence[str]] = None) -> int:
         # Check printer bed
         bed = cfg.get("printer_bed")
         if bed:
-            try:
-                from .analysis import PrinterBedSpec
-            except ImportError:
-                from cad.core.analysis import PrinterBedSpec
+            from .analysis import PrinterBedSpec
             spec = PrinterBedSpec.from_name_or_dimensions(bed)
             print(f"  * Resolved Printer Bed: {spec.name} ({spec.size_x:g}x{spec.size_y:g}x{spec.size_z:g} mm)")
 

@@ -14,10 +14,8 @@ from pathlib import Path
 from typing import Callable, Any, Optional, Union, Dict, Tuple
 import numpy as np
 
-try:
-    from ..core.geometry.object import MeshObject, CADPart
-except ImportError:
-    from core.geometry.object import MeshObject, CADPart
+from cad.core.geometry.object import MeshObject
+from cad.core.geometry.part import CADPart
 
 
 def _hash_argument(val: Any) -> str:

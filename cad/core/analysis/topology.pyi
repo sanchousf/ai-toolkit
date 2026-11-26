@@ -1,7 +1,10 @@
 from dataclasses import dataclass
-from typing import List, Dict, Optional, Union, Any, Tuple, Sequence
+from typing import List, Dict, Optional, Union, Any, Tuple, Sequence, TYPE_CHECKING
 import numpy as np
 from ..geometry.vector import Vector3
+
+if TYPE_CHECKING:
+    from ..geometry.part import CADPart
 
 @dataclass
 class TopologyReport:
@@ -52,12 +55,12 @@ class CavityInfo:
     volume: float
     bounds: Tuple[Tuple[float, float, float], Tuple[float, float, float]]
     centroid: Tuple[float, float, float]
-    mesh: Any
+    mesh: CADPart
     is_watertight: bool = ...
     @property
     def volume_mm3(self) -> float: ...
     @property
-    def part(self) -> Any: ...
+    def part(self) -> CADPart: ...
     def to_dict(self) -> Dict[str, Any]: ...
 
 def resolve_planar_solid_polygons(polygons_closed: Any) -> List[Any]: ...

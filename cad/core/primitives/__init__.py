@@ -14,6 +14,7 @@ from .text import (
 )
 from .primitives import (
     BoxModel,
+    RoundedBoxModel,
     SphereModel,
     CylinderModel,
     CapsuleModel,
@@ -21,34 +22,24 @@ from .primitives import (
     TorusModel,
     WedgeModel,
     RegularPrismModel,
+    MIN_DIMENSION,
+    MIN_PRIMITIVE_DIMENSION,
 )
-try:
-    from ..geometry.file_model import (
-        FileModel,
-        MeshFileModel,
-        SceneFileModel,
-        FileGroupModel,
-        FileObject,
-        MeshFileObject,
-        SceneModel,
-        SceneObject,
-        FileGroup,
-    )
-except ImportError:
-    from core.geometry.file_model import (
-        FileModel,
-        MeshFileModel,
-        SceneFileModel,
-        FileGroupModel,
-        FileObject,
-        MeshFileObject,
-        SceneModel,
-        SceneObject,
-        FileGroup,
-    )
+from ..geometry.file_model import (
+    FileModel,
+    MeshFileModel,
+    SceneFileModel,
+    FileGroupModel,
+    FileObject,
+    MeshFileObject,
+    SceneModel,
+    SceneObject,
+    FileGroup,
+)
 
 __all__ = [
     "BoxModel",
+    "RoundedBoxModel",
     "SphereModel",
     "CylinderModel",
     "CapsuleModel",
@@ -56,6 +47,8 @@ __all__ = [
     "TorusModel",
     "WedgeModel",
     "RegularPrismModel",
+    "MIN_DIMENSION",
+    "MIN_PRIMITIVE_DIMENSION",
     "PolylineModel",
     "PolylineObject",
     "TextModel",

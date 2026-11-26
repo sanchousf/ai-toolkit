@@ -26,46 +26,25 @@ parent_root = WORKSPACE_ROOT.parent
 if str(parent_root) not in sys.path:
     sys.path.insert(0, str(parent_root))
 
-try:
-    from .scene import (
-        BaseScene,
-        SceneEntry,
-        discover_scenes,
-        load_scene_from_file,
-        load_scene_from_code,
-        headless_ui,
-        MockDearPyGui,
-    )
-    from .core.config import resolve_scenes_dir, get_printer_bed, load_workspace_config, resolve_scene_and_dir
-    from .core.analysis import analyze_printability, PrinterBedSpec
-    from .core.geometry import MeshObject, ObjectGroup
-    from .core.common import (
-        CADDomainError,
-        CADSceneError,
-        CADGeometryError,
-        CADUIError,
-        extract_location_from_exc,
-    )
-except (ImportError, ValueError):
-    from scene import (
-        BaseScene,
-        SceneEntry,
-        discover_scenes,
-        load_scene_from_file,
-        load_scene_from_code,
-        headless_ui,
-        MockDearPyGui,
-    )
-    from core.config import resolve_scenes_dir, get_printer_bed, load_workspace_config, resolve_scene_and_dir
-    from core.analysis import analyze_printability, PrinterBedSpec
-    from core.geometry import MeshObject, ObjectGroup
-    from core.common import (
-        CADDomainError,
-        CADSceneError,
-        CADGeometryError,
-        CADUIError,
-        extract_location_from_exc,
-    )
+from cad.scene import (
+    BaseScene,
+    SceneEntry,
+    discover_scenes,
+    load_scene_from_file,
+    load_scene_from_code,
+    headless_ui,
+    MockDearPyGui,
+)
+from cad.core.config import resolve_scenes_dir, get_printer_bed, load_workspace_config, resolve_scene_and_dir
+from cad.core.analysis import analyze_printability, PrinterBedSpec
+from cad.core.geometry import MeshObject, ObjectGroup
+from cad.core.common import (
+    CADDomainError,
+    CADSceneError,
+    CADGeometryError,
+    CADUIError,
+    extract_location_from_exc,
+)
 
 
 @dataclass
@@ -162,10 +141,7 @@ def validate_scene(
             import_ok = True
             instantiation_ok = True
         elif isinstance(scene_source, (MeshObject, ObjectGroup)):
-            try:
-                from .scene.base import ModelWrapperScene
-            except (ImportError, ValueError):
-                from scene.base import ModelWrapperScene
+            from cad.scene.base import ModelWrapperScene
             scene = ModelWrapperScene(scene_source, name=getattr(scene_source, "name", "Model"))
             scene_name = scene.name
             import_ok = True
@@ -337,10 +313,7 @@ def validate_scene(
                     )
 
                     if check_cavities:
-                        try:
-                            from .core.analysis.topology import detect_hollow_spaces
-                        except (ImportError, ValueError):
-                            from core.analysis.topology import detect_hollow_spaces
+                        from cad.core.analysis.topology import detect_hollow_spaces
                         try:
                             cav_infos = detect_hollow_spaces(
                                 model,
@@ -485,16 +458,8 @@ def format_human_summary(result: SceneValidationResult) -> str:
     return "\n".join(lines)
 
 
-try:
-    from .version import __version__
-except (ImportError, ValueError):
-    try:
-        from cad.version import __version__
-    except (ImportError, ModuleNotFoundError):
-        try:
-            from version import __version__
-        except (ImportError, ModuleNotFoundError):
-            __version__ = "invalid"
+from cad.version import __version__
+
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -674,12 +639,8 @@ examples:
     args = parser.parse_args(argv)
 
     if getattr(args, "capabilities", False):
-        try:
-            from .core.common import get_installed_capabilities
-            caps = get_installed_capabilities()
-        except (ImportError, ValueError):
-            from core.common import get_installed_capabilities
-            caps = get_installed_capabilities()
+        from cad.core.common import get_installed_capabilities
+        caps = get_installed_capabilities()
 
         if args.json:
             print(json.dumps(caps, indent=2))

@@ -7,10 +7,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable, Optional, Tuple, Any, Union
 import numpy as np
-try:
-    from ..core.geometry.object import MeshObject
-except (ImportError, ValueError):
-    from core.geometry.object import MeshObject
+from cad.core.geometry.object import MeshObject
 
 
 
@@ -201,12 +198,8 @@ class ErrorScene(BaseScene):
         # Lightweight wireframe or subtle red/orange box to indicate error location in 3D viewport
         self.model = MeshObject(f"ErrorIndicator_{scene_name}")
         try:
-            try:
-                from ..core.primitives import BoxModel
-                from ..core.geometry.enums import OriginMode
-            except (ImportError, ValueError):
-                from core.primitives import BoxModel
-                from core.geometry.enums import OriginMode
+            from ..core.primitives import BoxModel
+            from ..core.geometry.enums import OriginMode
             box = BoxModel(length=30.0, width=30.0, height=30.0, origin_mode=OriginMode.CENTER)
             self.model.vertices = box.vertices
             self.model.faces = box.faces
@@ -262,12 +255,12 @@ class ModelWrapperScene(BaseScene):
         else:
             self.model = model_or_factory
 
-    def get_model(self) -> Any:
+    def get_model(self) -> MeshObject:
         if callable(self._model_or_factory) and not hasattr(self._model_or_factory, "vertices"):
             return self._model_or_factory()
         return self.model
 
-    def construct_model(self) -> Any:
+    def construct_model(self) -> MeshObject:
         return self.get_model()
 
 

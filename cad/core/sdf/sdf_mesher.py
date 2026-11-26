@@ -17,12 +17,8 @@ try:
 except ImportError:
     HAS_SKIMAGE = False
 
-try:
-    from ..common.progress import ProgressManager
-    from ..common.constants import DEFAULT_GRADIENT_EPS, GEOMETRIC_TOLERANCE
-except ImportError:
-    from core.common.progress import ProgressManager
-    from core.common.constants import DEFAULT_GRADIENT_EPS, GEOMETRIC_TOLERANCE
+from ..common.progress import ProgressManager
+from ..common.constants import DEFAULT_GRADIENT_EPS, GEOMETRIC_TOLERANCE
 
 
 

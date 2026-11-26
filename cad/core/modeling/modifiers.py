@@ -9,12 +9,9 @@ import math
 from typing import Sequence, Optional, Union, Tuple, List, Any
 import numpy as np
 
-try:
-    from ..geometry.object import MeshObject, CADPart, CADAssembly
-    from ..geometry.enums import OriginMode
-except ImportError:
-    from core.geometry.object import MeshObject, CADPart, CADAssembly
-    from core.geometry.enums import OriginMode
+from ..geometry.object import MeshObject
+from ..geometry.part import CADPart, CADAssembly
+from ..geometry.enums import OriginMode
 
 
 def linear_pattern(

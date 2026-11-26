@@ -16,23 +16,14 @@ from pathlib import Path
 from typing import Tuple, Optional, List, Union, Sequence, Dict, Any, Callable
 import numpy as np
 
-try:
-    from .object import MeshObject, ObjectGroup
-    from ..common.color import normalize_color
-    from ..sdf.mesh_sdf import TriangleMeshSDF
-    from ..common.constants import DEFAULT_CAD_COLOR
-except ImportError:
-    from core.geometry.object import MeshObject, ObjectGroup
-    from core.common.color import normalize_color
-    from core.sdf.mesh_sdf import TriangleMeshSDF
-    from core.common.constants import DEFAULT_CAD_COLOR
+from .object import MeshObject, ObjectGroup
+from ..common.color import normalize_color
+from ..sdf.mesh_sdf import TriangleMeshSDF
+from ..common.constants import DEFAULT_CAD_COLOR
 
 
 def _load_cad_file(path: Path, **kwargs: Any) -> Any:
-    try:
-        from ..io.loader import CADLoader
-    except ImportError:
-        from core.io.loader import CADLoader
+    from ..io.loader import CADLoader
     return CADLoader.load(path, **kwargs)
 
 

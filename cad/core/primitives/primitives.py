@@ -10,14 +10,14 @@ import math
 from typing import Tuple, Optional, List, Union, Any
 import numpy as np
 
-try:
-    from ..geometry.object import MeshObject
-    from ..geometry.enums import OriginMode
-    from ..common.constants import GEOMETRIC_TOLERANCE
-except ImportError:
-    from core.geometry.object import MeshObject
-    from core.geometry.enums import OriginMode
-    from core.common.constants import GEOMETRIC_TOLERANCE
+from ..geometry.object import MeshObject
+from ..geometry.enums import OriginMode
+from ..common.constants import (
+    GEOMETRIC_TOLERANCE,
+    MIN_FEATURE_SIZE,
+    MIN_DIMENSION,
+    MIN_PRIMITIVE_DIMENSION,
+)
 
 from .polyline import PolylineModel, PolylineObject
 
@@ -48,9 +48,9 @@ class BoxModel(MeshObject):
             width = dy
         if dz is not None:
             height = dz
-        self._length: float = float(max(0.1, length))
-        self._width: float = float(max(0.1, width))
-        self._height: float = float(max(0.1, height))
+        self._length: float = float(max(MIN_DIMENSION, length))
+        self._width: float = float(max(MIN_DIMENSION, width))
+        self._height: float = float(max(MIN_DIMENSION, height))
         self._origin_mode: OriginMode = OriginMode.from_value(origin_mode)
         self._subdivide: bool = subdivide
         self._mesh_resolution: Union[int, Tuple[int, int, int]] = mesh_resolution
@@ -111,11 +111,11 @@ class BoxModel(MeshObject):
         mesh_resolution: Optional[Union[int, Tuple[int, int, int]]] = None,
     ) -> None:
         if length is not None:
-            self._length = float(max(0.1, length))
+            self._length = float(max(MIN_DIMENSION, length))
         if width is not None:
-            self._width = float(max(0.1, width))
+            self._width = float(max(MIN_DIMENSION, width))
         if height is not None:
-            self._height = float(max(0.1, height))
+            self._height = float(max(MIN_DIMENSION, height))
         if origin_mode is not None:
             self._origin_mode = OriginMode.from_value(origin_mode)
         if subdivide is not None:
@@ -260,7 +260,7 @@ class SphereModel(MeshObject):
         user_data: Any = None,
     ):
         super().__init__(name=name or "Sphere", color=color, user_data=user_data)
-        self._radius: float = float(max(0.1, radius))
+        self._radius: float = float(max(MIN_DIMENSION, radius))
         self._rings: int = int(max(4, rings))
         self._sectors: int = int(max(4, sectors))
         self._origin_mode: OriginMode = OriginMode.from_value(origin_mode)
@@ -295,7 +295,7 @@ class SphereModel(MeshObject):
         origin_mode: Optional[Union[OriginMode, str]] = None
     ) -> None:
         if radius is not None:
-            self._radius = float(max(0.1, radius))
+            self._radius = float(max(MIN_DIMENSION, radius))
         if rings is not None:
             self._rings = int(max(4, rings))
         if sectors is not None:
@@ -413,8 +413,8 @@ class CylinderModel(MeshObject):
         user_data: Any = None,
     ):
         super().__init__(name=name or "Cylinder", color=color, user_data=user_data)
-        self._radius: float = float(max(0.1, radius))
-        self._height: float = float(max(0.1, height))
+        self._radius: float = float(max(MIN_DIMENSION, radius))
+        self._height: float = float(max(MIN_DIMENSION, height))
         self._segments: int = int(max(3, segments))
         self._origin_mode: OriginMode = OriginMode.from_value(origin_mode)
         self.construct_mesh()
@@ -425,7 +425,7 @@ class CylinderModel(MeshObject):
 
     @radius.setter
     def radius(self, val: float) -> None:
-        self._radius = float(max(0.1, val))
+        self._radius = float(max(MIN_DIMENSION, val))
         self.construct_mesh()
 
     @property
@@ -434,7 +434,7 @@ class CylinderModel(MeshObject):
 
     @height.setter
     def height(self, val: float) -> None:
-        self._height = float(max(0.1, val))
+        self._height = float(max(MIN_DIMENSION, val))
         self.construct_mesh()
 
     @property
@@ -463,9 +463,9 @@ class CylinderModel(MeshObject):
         origin_mode: Optional[Union[OriginMode, str]] = None
     ) -> None:
         if radius is not None:
-            self._radius = float(max(0.1, radius))
+            self._radius = float(max(MIN_DIMENSION, radius))
         if height is not None:
-            self._height = float(max(0.1, height))
+            self._height = float(max(MIN_DIMENSION, height))
         if segments is not None:
             self._segments = int(max(3, segments))
         if origin_mode is not None:
@@ -556,8 +556,8 @@ class CapsuleModel(MeshObject):
         color: Tuple[int, int, int, int] = (100, 210, 160, 255)
     ):
         super().__init__(name="Capsule", color=color)
-        self._radius: float = float(max(0.1, radius))
-        self._height: float = float(max(0.1, height))
+        self._radius: float = float(max(MIN_DIMENSION, radius))
+        self._height: float = float(max(MIN_DIMENSION, height))
         self._cap_rings: int = int(max(3, cap_rings))
         self._radial_segments: int = int(max(4, radial_segments))
         self._origin_mode: OriginMode = OriginMode.from_value(origin_mode)
@@ -597,9 +597,9 @@ class CapsuleModel(MeshObject):
         origin_mode: Optional[Union[OriginMode, str]] = None
     ) -> None:
         if radius is not None:
-            self._radius = float(max(0.1, radius))
+            self._radius = float(max(MIN_DIMENSION, radius))
         if height is not None:
-            self._height = float(max(0.1, height))
+            self._height = float(max(MIN_DIMENSION, height))
         if cap_rings is not None:
             self._cap_rings = int(max(3, cap_rings))
         if radial_segments is not None:
@@ -766,9 +766,9 @@ class ConeModel(MeshObject):
         color: Tuple[int, int, int, int] = (240, 160, 90, 255)
     ):
         super().__init__(name="Cone", color=color)
-        self._base_radius: float = float(max(0.1, base_radius))
+        self._base_radius: float = float(max(MIN_DIMENSION, base_radius))
         self._top_radius: float = float(max(0.0, top_radius))
-        self._height: float = float(max(0.1, height))
+        self._height: float = float(max(MIN_DIMENSION, height))
         self._segments: int = int(max(3, segments))
         self._origin_mode: OriginMode = OriginMode.from_value(origin_mode)
         self.construct_mesh()
@@ -807,11 +807,11 @@ class ConeModel(MeshObject):
         origin_mode: Optional[Union[OriginMode, str]] = None
     ) -> None:
         if base_radius is not None:
-            self._base_radius = float(max(0.1, base_radius))
+            self._base_radius = float(max(MIN_DIMENSION, base_radius))
         if top_radius is not None:
             self._top_radius = float(max(0.0, top_radius))
         if height is not None:
-            self._height = float(max(0.1, height))
+            self._height = float(max(MIN_DIMENSION, height))
         if segments is not None:
             self._segments = int(max(3, segments))
         if origin_mode is not None:
@@ -926,15 +926,19 @@ class TorusModel(MeshObject):
     def __init__(
         self,
         major_radius: float = 25.0,  # Ring radius (R)
-        tube_radius: float = 8.0,    # Tube cross-section radius (r)
+        tube_radius: Optional[float] = None,    # Tube cross-section radius (r)
         radial_segments: int = 24,   # Segments around the main ring
         tubular_segments: int = 16,  # Segments around the tube
         origin_mode: Union[OriginMode, str] = OriginMode.GROUND,
-        color: Tuple[int, int, int, int] = (220, 120, 220, 255)
+        color: Tuple[int, int, int, int] = (220, 120, 220, 255),
+        name: Optional[str] = None,
+        minor_radius: Optional[float] = None,
+        user_data: Any = None,
     ):
-        super().__init__(name="Torus", color=color)
-        self._major_radius: float = float(max(0.1, major_radius))
-        self._tube_radius: float = float(max(0.1, tube_radius))
+        actual_tube_radius = minor_radius if tube_radius is None and minor_radius is not None else (tube_radius if tube_radius is not None else 8.0)
+        super().__init__(name=name or "Torus", color=color, user_data=user_data)
+        self._major_radius: float = float(max(MIN_DIMENSION, major_radius))
+        self._tube_radius: float = float(max(MIN_DIMENSION, actual_tube_radius))
         self._radial_segments: int = int(max(4, radial_segments))
         self._tubular_segments: int = int(max(3, tubular_segments))
         self._origin_mode: OriginMode = OriginMode.from_value(origin_mode)
@@ -944,9 +948,28 @@ class TorusModel(MeshObject):
     def major_radius(self) -> float:
         return self._major_radius
 
+    @major_radius.setter
+    def major_radius(self, val: float) -> None:
+        self._major_radius = float(max(MIN_DIMENSION, val))
+        self.construct_mesh()
+
     @property
     def tube_radius(self) -> float:
         return self._tube_radius
+
+    @tube_radius.setter
+    def tube_radius(self, val: float) -> None:
+        self._tube_radius = float(max(MIN_DIMENSION, val))
+        self.construct_mesh()
+
+    @property
+    def minor_radius(self) -> float:
+        # Alias for tube_radius (minor radius of torus).
+        return self._tube_radius
+
+    @minor_radius.setter
+    def minor_radius(self, val: float) -> None:
+        self.tube_radius = val
 
     @property
     def radial_segments(self) -> int:
@@ -971,12 +994,15 @@ class TorusModel(MeshObject):
         tube_radius: Optional[float] = None,
         radial_segments: Optional[int] = None,
         tubular_segments: Optional[int] = None,
-        origin_mode: Optional[Union[OriginMode, str]] = None
+        origin_mode: Optional[Union[OriginMode, str]] = None,
+        minor_radius: Optional[float] = None,
     ) -> None:
+        if minor_radius is not None and tube_radius is None:
+            tube_radius = minor_radius
         if major_radius is not None:
-            self._major_radius = float(max(0.1, major_radius))
+            self._major_radius = float(max(MIN_DIMENSION, major_radius))
         if tube_radius is not None:
-            self._tube_radius = float(max(0.1, tube_radius))
+            self._tube_radius = float(max(MIN_DIMENSION, tube_radius))
         if radial_segments is not None:
             self._radial_segments = int(max(4, radial_segments))
         if tubular_segments is not None:
@@ -1088,9 +1114,9 @@ class WedgeModel(MeshObject):
         name: Optional[str] = None,
         user_data: Any = None,
     ):
-        self._dx: float = float(max(0.1, dx))
-        self._dy: float = float(max(0.1, dy))
-        self._dz: float = float(max(0.1, dz))
+        self._dx: float = float(max(MIN_DIMENSION, dx))
+        self._dy: float = float(max(MIN_DIMENSION, dy))
+        self._dz: float = float(max(MIN_DIMENSION, dz))
         self._ltx: float = float(max(0.0, min(self._dx, ltx)))
         self._origin_mode: OriginMode = OriginMode.from_value(origin_mode)
         super().__init__(
@@ -1134,11 +1160,11 @@ class WedgeModel(MeshObject):
         origin_mode: Optional[Union[OriginMode, str]] = None,
     ) -> None:
         if dx is not None:
-            self._dx = float(max(0.1, dx))
+            self._dx = float(max(MIN_DIMENSION, dx))
         if dy is not None:
-            self._dy = float(max(0.1, dy))
+            self._dy = float(max(MIN_DIMENSION, dy))
         if dz is not None:
-            self._dz = float(max(0.1, dz))
+            self._dz = float(max(MIN_DIMENSION, dz))
         if ltx is not None:
             self._ltx = float(max(0.0, min(self._dx, ltx)))
         if origin_mode is not None:
@@ -1263,8 +1289,8 @@ class RegularPrismModel(MeshObject):
         if circumradius is not None:
             radius = circumradius
         self._sides: int = int(max(3, sides))
-        self._radius: float = float(max(0.1, radius))
-        self._height: float = float(max(0.1, height))
+        self._radius: float = float(max(MIN_DIMENSION, radius))
+        self._height: float = float(max(MIN_DIMENSION, height))
         self._origin_mode: OriginMode = OriginMode.from_value(origin_mode)
         super().__init__(
             name=name or f"Prism_{self._sides}Gon",
@@ -1304,9 +1330,9 @@ class RegularPrismModel(MeshObject):
         if sides is not None:
             self._sides = int(max(3, sides))
         if radius is not None:
-            self._radius = float(max(0.1, radius))
+            self._radius = float(max(MIN_DIMENSION, radius))
         if height is not None:
-            self._height = float(max(0.1, height))
+            self._height = float(max(MIN_DIMENSION, height))
         if origin_mode is not None:
             self._origin_mode = OriginMode.from_value(origin_mode)
         self.construct_mesh()
@@ -1403,8 +1429,159 @@ class RegularPrismModel(MeshObject):
         return float(d_3d[0]) if is_single else d_3d
 
 
+class RoundedBoxModel(MeshObject):
+    """
+    Parametric 3D Box with rounded vertical corners in XY.
+    """
+
+    def __init__(
+        self,
+        length: float = 50.0,
+        width: float = 35.0,
+        height: float = 25.0,
+        radius: float = 5.0,
+        segments: int = 12,
+        origin_mode: Union[OriginMode, str] = OriginMode.GROUND,
+        color: Tuple[int, int, int, int] = (64, 150, 240, 255),
+        name: Optional[str] = None,
+        user_data: Any = None,
+    ):
+        self._length: float = float(max(MIN_DIMENSION, length))
+        self._width: float = float(max(MIN_DIMENSION, width))
+        self._height: float = float(max(MIN_DIMENSION, height))
+        self._radius: float = float(max(0.0, radius))
+        self._segments: int = max(2, int(segments))
+        self._origin_mode: OriginMode = OriginMode.from_value(origin_mode)
+        self._init_done: bool = False
+        super().__init__(name=name or "RoundedBox", color=color, user_data=user_data)
+        self._init_done = True
+        self.construct_mesh()
+
+    @property
+    def length(self) -> float:
+        return self._length
+
+    @property
+    def width(self) -> float:
+        return self._width
+
+    @property
+    def height(self) -> float:
+        return self._height
+
+    @property
+    def radius(self) -> float:
+        return self._radius
+
+    @property
+    def segments(self) -> int:
+        return self._segments
+
+    @property
+    def origin_mode(self) -> OriginMode:
+        return self._origin_mode
+
+    @origin_mode.setter
+    def origin_mode(self, mode: Union[OriginMode, str]) -> None:
+        self._origin_mode = OriginMode.from_value(mode)
+        if getattr(self, "_init_done", False):
+            self.construct_mesh()
+
+    def update_parameters(
+        self,
+        length: Optional[float] = None,
+        width: Optional[float] = None,
+        height: Optional[float] = None,
+        radius: Optional[float] = None,
+        segments: Optional[int] = None,
+        origin_mode: Optional[Union[OriginMode, str]] = None,
+    ) -> None:
+        if length is not None:
+            self._length = float(max(MIN_DIMENSION, length))
+        if width is not None:
+            self._width = float(max(MIN_DIMENSION, width))
+        if height is not None:
+            self._height = float(max(MIN_DIMENSION, height))
+        if radius is not None:
+            self._radius = float(max(0.0, radius))
+        if segments is not None:
+            self._segments = max(2, int(segments))
+        if origin_mode is not None:
+            self._origin_mode = OriginMode.from_value(origin_mode)
+        self.construct_mesh()
+
+    def construct_mesh(self) -> None:
+        """Construct watertight rounded-rectangle prism with outward normals."""
+        l, w, h = self._length, self._width, self._height
+        r = max(1e-4, min(self._radius, l * 0.499, w * 0.499))
+        s = self._segments
+        dx = max(0.0, l * 0.5 - r)
+        dy = max(0.0, w * 0.5 - r)
+        z0, z1 = (0.0, h) if self._origin_mode == "ground" else (-h * 0.5, h * 0.5)
+
+        # Sample 4 corner arcs CCW in XY
+        corners = [
+            (dx, -dy, -math.pi * 0.5, 0.0),
+            (dx, dy, 0.0, math.pi * 0.5),
+            (-dx, dy, math.pi * 0.5, math.pi),
+            (-dx, -dy, math.pi, 1.5 * math.pi),
+        ]
+        ring_xy: List[Tuple[float, float]] = []
+        for cx, cy, a0, a1 in corners:
+            for i in range(s + 1):
+                ang = a0 + (a1 - a0) * (i / s)
+                ring_xy.append((cx + r * math.cos(ang), cy + r * math.sin(ang)))
+
+        n = len(ring_xy)
+        verts: List[List[float]] = []
+        for x, y in ring_xy:
+            verts.append([x, y, z0])
+        for x, y in ring_xy:
+            verts.append([x, y, z1])
+        bot_center_idx = len(verts)
+        verts.append([0.0, 0.0, z0])
+        top_center_idx = len(verts)
+        verts.append([0.0, 0.0, z1])
+
+        faces: List[List[int]] = []
+        for i in range(n):
+            j = (i + 1) % n
+            # Side quad
+            faces.append([i, j, n + j])
+            faces.append([i, n + j, n + i])
+            # Bottom cap (-Z)
+            faces.append([bot_center_idx, j, i])
+            # Top cap (+Z)
+            faces.append([top_center_idx, n + i, n + j])
+
+        self._vertices = np.array(verts, dtype=np.float32)
+        self._faces = np.array(faces, dtype=np.int32)
+        self._mesh_cached = True
+        self.recompute_normals()
+
+    def signed_distance_local(self, points: np.ndarray) -> Union[float, np.ndarray]:
+        pts = np.asarray(points, dtype=np.float64)
+        is_single = pts.ndim == 1
+        if is_single:
+            pts = pts[None, :]
+
+        r = min(self._radius, self._length * 0.499, self._width * 0.499)
+        hx = self._length * 0.5 - r
+        hy = self._width * 0.5 - r
+        hz = self._height * 0.5
+        z_mid = hz if self._origin_mode == "ground" else 0.0
+
+        qx = np.abs(pts[:, 0]) - hx
+        qy = np.abs(pts[:, 1]) - hy
+        d_xy = np.hypot(np.maximum(qx, 0.0), np.maximum(qy, 0.0)) + np.minimum(np.maximum(qx, qy), 0.0) - r
+        d_z = np.abs(pts[:, 2] - z_mid) - hz
+        d = np.hypot(np.maximum(d_xy, 0.0), np.maximum(d_z, 0.0)) + np.minimum(np.maximum(d_xy, d_z), 0.0)
+        return float(d[0]) if is_single else d
+
+
 __all__ = [
     "BoxModel",
+    "RoundedBoxModel",
     "SphereModel",
     "CylinderModel",
     "CapsuleModel",

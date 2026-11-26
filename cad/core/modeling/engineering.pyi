@@ -1,7 +1,8 @@
 from __future__ import annotations
 from enum import Enum
 from typing import Any, Dict, Optional, Sequence, Tuple, Union
-from ..geometry.object import MeshObject, CADPart
+from ..geometry.object import MeshObject
+from ..geometry.part import CADPart
 from .features import Feature
 
 class HoleType(str, Enum):

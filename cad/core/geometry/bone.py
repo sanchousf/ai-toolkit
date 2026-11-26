@@ -1,0 +1,889 @@
+"""
+Rigging and Skinning Bone Entity Module.
+Provides the Bone class, an ObjectGroup subclass for hierarchical skeletal rigging.
+"""
+
+from __future__ import annotations
+import math
+import weakref
+from typing import Optional, List, Tuple, Union, Sequence, Any, Set, Iterator
+import numpy as np
+
+try:
+    import dearpygui.dearpygui as dpg
+    import dearpygui._dearpygui as _internal_dpg
+
+    if not getattr(_internal_dpg, "_context_guard_installed", False):
+        _dpg_orig_create_context = _internal_dpg.create_context
+        _dpg_orig_destroy_context = _internal_dpg.destroy_context
+        _dpg_orig_does_item_exist = _internal_dpg.does_item_exist
+        _dpg_context_active = False
+
+        def _safe_create_context(*args, **kwargs):
+            global _dpg_context_active
+            res = _dpg_orig_create_context(*args, **kwargs)
+            _dpg_context_active = True
+            return res
+
+        def _safe_destroy_context(*args, **kwargs):
+            global _dpg_context_active
+            _dpg_context_active = False
+            return _dpg_orig_destroy_context(*args, **kwargs)
+
+        def _safe_does_item_exist(item, **kwargs):
+            global _dpg_context_active
+            if not _dpg_context_active:
+                return False
+            try:
+                return _dpg_orig_does_item_exist(item, **kwargs)
+            except Exception:
+                return False
+
+        _internal_dpg.create_context = _safe_create_context
+        _internal_dpg.destroy_context = _safe_destroy_context
+        _internal_dpg.does_item_exist = _safe_does_item_exist
+        dpg.create_context = _safe_create_context
+        dpg.destroy_context = _safe_destroy_context
+        dpg.does_item_exist = _safe_does_item_exist
+        _internal_dpg._context_guard_installed = True
+except (ImportError, Exception):
+    dpg = None
+
+from .object import MeshObject, ObjectGroup
+from .transform import combine_transforms
+
+
+# Default Maya-style color palette for bones and skeleton rigs
+DEFAULT_BONE_COLOR: Tuple[int, int, int, int] = (235, 215, 175, 255)      # Warm bone / ivory
+DEFAULT_SELECTED_BONE_COLOR: Tuple[int, int, int, int] = (50, 215, 75, 255)  # Maya bright green selection
+DEFAULT_JOINT_COLOR: Tuple[int, int, int, int] = (80, 160, 240, 255)       # Cyan/blue joint pivot
+DEFAULT_SHADOW_COLOR: Tuple[int, int, int, int] = (15, 15, 20, 200)        # Contrast drop-shadow
+
+
+class Bone(ObjectGroup):
+    """
+    Hierarchical Bone entity for character and mechanical rigging.
+
+    Subclasses ObjectGroup to support child bones and attached mesh objects.
+    Acts purely as a parent spatial transformation node for downstream objects,
+    while keeping its own visual gizmo representation strictly isolated from
+    scene geometry (vertices, faces, normals, SDF evaluation, and boolean CSG).
+    """
+
+    def __init__(
+        self,
+        name: str = "Bone",
+        length: float = 10.0,
+        radius: float = 2.0,
+        color: Tuple[int, int, int, int] = DEFAULT_BONE_COLOR,
+        selected_color: Tuple[int, int, int, int] = DEFAULT_SELECTED_BONE_COLOR,
+        joint_color: Tuple[int, int, int, int] = DEFAULT_JOINT_COLOR,
+        show_gizmo: bool = True,
+        objects: Optional[List[MeshObject]] = None,
+        user_data: Any = None,
+        visible: bool = True,
+    ):
+        super().__init__(name=name, objects=objects, color=color, user_data=user_data, visible=visible)
+        self.length: float = float(max(1e-4, length))
+        self.radius: float = float(max(1e-4, radius))
+        self.selected_color: Tuple[int, int, int, int] = selected_color
+        self.joint_color: Tuple[int, int, int, int] = joint_color
+        self._show_gizmo: bool = bool(show_gizmo)
+
+    # ---------------- Visual Representation (Gizmo) Toggle ----------------
+
+    @property
+    def show_gizmo(self) -> bool:
+        """Whether this bone's visual gizmo (and its skeleton overlay) is displayed."""
+        return self._show_gizmo
+
+    @show_gizmo.setter
+    def show_gizmo(self, val: bool) -> None:
+        self._show_gizmo = bool(val)
+
+    @property
+    def gizmo_visible(self) -> bool:
+        """Alias for show_gizmo."""
+        return self._show_gizmo
+
+    @gizmo_visible.setter
+    def gizmo_visible(self, val: bool) -> None:
+        self._show_gizmo = bool(val)
+
+    # ---------------- Skeletal Hierarchy Navigation ----------------
+
+    @property
+    def child_bones(self) -> List[Bone]:
+        """Direct child Bone instances parented under this bone."""
+        return [c for c in self.children if isinstance(c, Bone)]
+
+    @property
+    def child_meshes(self) -> List[MeshObject]:
+        """Direct non-bone child objects (geometry) parented under this bone."""
+        return [c for c in self.children if not isinstance(c, Bone)]
+
+    @property
+    def is_leaf(self) -> bool:
+        """Whether this bone is a terminal/leaf bone in the skeleton (has no child bones)."""
+        return len(self.child_bones) == 0
+
+    @property
+    def parent_bone(self) -> Optional[Bone]:
+        """Immediate ancestor Bone in the hierarchy, or None if root."""
+        curr = getattr(self, "_parent", None)
+        while curr is not None:
+            if isinstance(curr, Bone):
+                return curr
+            curr = getattr(curr, "_parent", None)
+        return None
+
+    @property
+    def root_bone(self) -> Bone:
+        """The root/topmost Bone of this skeleton hierarchy."""
+        curr = self
+        while curr.parent_bone is not None:
+            curr = curr.parent_bone
+        return curr
+
+    @property
+    def skeleton_bones(self) -> List[Bone]:
+        """All Bone instances belonging to this entire skeleton."""
+        return self.root_bone.get_all_bones()
+
+    @property
+    def leaf_bones(self) -> List[Bone]:
+        """
+        Recursively find and return all leaf bones in this bone's hierarchy.
+        Filters out any non-bone objects.
+        """
+        return self.get_leaf_bones()
+
+    def get_leaf_bones(self) -> List[Bone]:
+        """
+        Recursively find and return all leaf bones under this bone (inclusive).
+        A leaf bone is a Bone with no child bones.
+        Non-bone child objects (meshes, groups) are completely filtered out.
+        """
+        children = self.child_bones
+        if not children:
+            return [self]
+        leaves: List[Bone] = []
+        for cb in children:
+            leaves.extend(cb.get_leaf_bones())
+        return leaves
+
+    def get_all_bones(self) -> List[Bone]:
+        """Recursively collect all Bone instances in this sub-hierarchy (inclusive)."""
+        bones = [self]
+        for cb in self.child_bones:
+            bones.extend(cb.get_all_bones())
+        return bones
+
+    def get_descendant_bones(self) -> List[Bone]:
+        """Recursively collect all descendant Bone instances under this bone (exclusive)."""
+        bones: List[Bone] = []
+        for cb in self.child_bones:
+            bones.extend(cb.get_all_bones())
+        return bones
+
+    def belongs_to_skeleton(self, obj: Any) -> bool:
+        """
+        Check if obj belongs to this bone's skeleton (either as a bone or
+        as a dependent object parented under any bone in the skeleton).
+        """
+        if obj is None:
+            return False
+        skeleton = set(self.skeleton_bones)
+        curr = obj
+        while curr is not None:
+            if curr in skeleton:
+                return True
+            curr = getattr(curr, "_parent", None)
+        return False
+
+    def add_child_bone(self, bone: Bone, position: Optional[Sequence[float]] = None) -> Bone:
+        """Add a child bone, optionally setting its local translation."""
+        if position is not None:
+            bone.position = np.asarray(position, dtype=np.float32)
+        self.add(bone)
+        return bone
+
+    def attach_mesh(self, mesh: MeshObject) -> Bone:
+        """Parent a geometric MeshObject to this bone."""
+        self.add(mesh)
+        return self
+
+    # ---------------- Skinning & Barycentric Coordinates ----------------
+
+    def get_barycentric_coordinate(self, point: np.ndarray, world_space: bool = True) -> float:
+        """
+        Calculate 1D barycentric projection parameter t of a 3D point onto this bone's segment [head, tail].
+        t = 0.0 at the bone's head pivot, t = 1.0 at its tail.
+        """
+        pt = np.asarray(point, dtype=np.float32)
+        head = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+        tails = self.get_bone_tails_local()
+        tail = tails[0] if len(tails) > 0 else np.array([0.0, 0.0, float(self.length)], dtype=np.float32)
+
+        if world_space:
+            M = self.world_transform_matrix
+            head_w = M[:3, 3]
+            tail_w = (M @ np.append(tail, 1.0))[:3]
+        else:
+            head_w = head
+            tail_w = tail
+
+        seg = tail_w - head_w
+        seg_len_sq = float(np.dot(seg, seg))
+        if seg_len_sq < 1e-8:
+            return 0.0
+        return float(np.dot(pt - head_w, seg) / seg_len_sq)
+
+    def get_skeleton_barycentric_coordinate(self, point: np.ndarray, world_space: bool = True) -> float:
+        """
+        Calculate global normalized barycentric coordinate u in [0, 1] of a 3D point
+        projected onto the entire skeleton chain containing this bone.
+        u = 0.0 at the root bone head, u = 1.0 at the furthest leaf bone tail.
+        """
+        pt = np.asarray(point, dtype=np.float32)
+        skel_bones = self.skeleton_bones
+        if not skel_bones:
+            return 0.0
+
+        lengths = []
+        segments = []
+        for b in skel_bones:
+            head = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+            tails = b.get_bone_tails_local()
+            tail = tails[0] if len(tails) > 0 else np.array([0.0, 0.0, float(b.length)], dtype=np.float32)
+            if world_space:
+                M = b.world_transform_matrix
+                h_w = M[:3, 3]
+                t_w = (M @ np.append(tail, 1.0))[:3]
+            else:
+                h_w = head
+                t_w = tail
+            seg = t_w - h_w
+            l = float(np.linalg.norm(seg))
+            lengths.append(l)
+            segments.append((h_w, t_w))
+
+        total_length = sum(lengths)
+        if total_length < 1e-8:
+            return 0.0
+
+        cum_lengths = [0.0]
+        for l in lengths:
+            cum_lengths.append(cum_lengths[-1] + l)
+
+        best_dist = float("inf")
+        best_u = 0.0
+
+        for j, (h_w, t_w) in enumerate(segments):
+            seg = t_w - h_w
+            l_sq = float(np.dot(seg, seg))
+            if l_sq < 1e-8:
+                t = 0.0
+                proj = h_w
+            else:
+                t = float(np.clip(np.dot(pt - h_w, seg) / l_sq, 0.0, 1.0))
+                proj = h_w + t * seg
+            dist = float(np.linalg.norm(pt - proj))
+            if dist < best_dist:
+                best_dist = dist
+                best_u = (cum_lengths[j] + t * lengths[j]) / total_length
+
+        return float(np.clip(best_u, 0.0, 1.0))
+
+    def skin(
+        self,
+        target: MeshObject,
+        weight_fn: Optional[Any] = None,
+        transform_fn: Optional[Any] = None,
+        bones: Optional[Sequence[Bone]] = None,
+        weights: Optional[np.ndarray] = None,
+        transform_weights: Optional[Sequence[float]] = None,
+        bind_matrices: Optional[Sequence[np.ndarray]] = None,
+        auto_update: bool = True,
+        skin_method: str = "dual_quaternion",
+    ) -> Any:
+        """
+        Skin any MeshObject to this bone or its skeletal hierarchy.
+
+        Args:
+            target: MeshObject to skin (standard mesh, CAD solid primitive, or composite group).
+            weight_fn: Optional lambda or callable computing per-vertex bone weights.
+                       Can take (index, pos, bone), (index, pos, bone, barycentric), kwargs, etc.
+            transform_fn: Optional lambda or callable computing transform/rigid skinning weights for the object.
+                          Can take (bone), (bone, object_pos), (bone, object_pos, barycentric), etc.
+            bones: Optional list of influencing bones. Defaults to self.skeleton_bones.
+            weights: Explicit (num_vertices, num_bones) weight matrix.
+            transform_weights: Explicit (num_bones,) weight vector for transform skinning.
+            bind_matrices: Optional reference bind matrices for each bone.
+            auto_update: Whether to evaluate initial skinning deformation immediately.
+
+        Returns:
+            SkinBinding instance attached to target.
+        """
+        from .skinning import SkinBinding
+
+        target_bones = list(bones) if bones is not None else self.skeleton_bones
+
+        binding = SkinBinding(
+            bones=target_bones,
+            target_mesh=target,
+            weights=weights,
+            weight_fn=weight_fn,
+            transform_weights=transform_weights,
+            transform_fn=transform_fn,
+            bind_matrices=bind_matrices,
+            skin_method=skin_method,
+        )
+        target.skin_binding = binding
+        for b in target_bones:
+            if hasattr(b, "_register_skinned_target"):
+                b._register_skinned_target(target)
+        if auto_update:
+            target.update_skin()
+        return binding
+
+    # ---------------- Automatic Reactive Skinning on Bone Movement ----------------
+
+    def _register_skinned_target(self, target: Any) -> None:
+        """Register a MeshObject whose skinning deformation depends on this bone."""
+        if not hasattr(self, "_skinned_targets"):
+            self._skinned_targets = weakref.WeakSet()
+        self._skinned_targets.add(target)
+
+    def _unregister_skinned_target(self, target: Any) -> None:
+        """Unregister a previously skinned MeshObject."""
+        if hasattr(self, "_skinned_targets"):
+            self._skinned_targets.discard(target)
+
+    def _notify_skinned_targets(self) -> None:
+        """
+        Mark all skinned targets bound to this bone or any of its descendant bones
+        as needing a skinning update upon next access.
+        """
+        targets = set()
+        for bone in self.get_all_bones():
+            if hasattr(bone, "_skinned_targets"):
+                for target in bone._skinned_targets:
+                    targets.add(target)
+        for target in targets:
+            binding = getattr(target, "_skin_binding", None)
+            if binding is not None:
+                binding.mark_dirty()
+            elif hasattr(target, "update_skin"):
+                # If target has a custom update_skin without standard SkinBinding
+                target.update_skin()
+
+    def invalidate_transform_cache(self) -> None:
+        """Invalidate spatial transform caches and automatically update all skinned targets."""
+        super().invalidate_transform_cache()
+        self._notify_skinned_targets()
+
+    # ---------------- Geometry & SDF Isolation Overrides ----------------
+    # A Bone's own visual gizmo must NEVER leak into parent vertices, faces,
+    # or signed distance field queries. It only passes downstream mesh children.
+
+    def get_vertices(self, parent_transform: Optional[np.ndarray] = None) -> np.ndarray:
+        """
+        Collect and transform vertices only from attached non-bone children.
+        The Bone's visual gizmo geometry is completely excluded.
+        """
+        if not getattr(self, "visible", True):
+            return np.empty((0, 3), dtype=np.float32)
+
+        M = self.get_child_transform(parent_transform)
+        child_verts = []
+        for child in self.children:
+            if child is None or not getattr(child, "visible", True):
+                continue
+            cv = child.get_vertices(M)
+            if cv is not None and len(cv) > 0:
+                child_verts.append(cv)
+
+        if not child_verts:
+            return np.empty((0, 3), dtype=np.float32)
+        return np.vstack(child_verts)
+
+    def get_normals(self, parent_transform: Optional[np.ndarray] = None) -> np.ndarray:
+        """Collect normals only from attached non-bone children."""
+        if not getattr(self, "visible", True):
+            return np.empty((0, 3), dtype=np.float32)
+
+        M = self.get_child_transform(parent_transform)
+        child_norms = []
+        for child in self.children:
+            if child is None or not getattr(child, "visible", True):
+                continue
+            cn = child.get_normals(M)
+            if cn is not None and len(cn) > 0:
+                child_norms.append(cn)
+
+        if not child_norms:
+            return np.empty((0, 3), dtype=np.float32)
+        return np.vstack(child_norms)
+
+    def get_vertex_normals(self, parent_transform: Optional[np.ndarray] = None) -> np.ndarray:
+        """Collect vertex normals only from attached non-bone children."""
+        if not getattr(self, "visible", True):
+            return np.empty((0, 3), dtype=np.float32)
+
+        M = self.get_child_transform(parent_transform)
+        child_vnorms = []
+        for child in self.children:
+            if child is None or not getattr(child, "visible", True):
+                continue
+            cvn = child.get_vertex_normals(M)
+            if cvn is not None and len(cvn) > 0:
+                child_vnorms.append(cvn)
+
+        if not child_vnorms:
+            return np.empty((0, 3), dtype=np.float32)
+        return np.vstack(child_vnorms)
+
+    def get_faces(self, offset: int = 0) -> np.ndarray:
+        """Merge triangular faces only from attached non-bone children."""
+        if not getattr(self, "visible", True):
+            return np.empty((0, 3), dtype=np.int32)
+
+        all_faces = []
+        curr_offset = offset
+        for child in self.children:
+            if child is None or not getattr(child, "visible", True):
+                continue
+            cf = child.get_faces(curr_offset)
+            if cf is not None and len(cf) > 0:
+                all_faces.append(cf)
+            curr_offset += getattr(child, "vertex_count", 0)
+
+        if not all_faces:
+            return np.empty((0, 3), dtype=np.int32)
+        return np.vstack(all_faces)
+
+    @property
+    def vertex_count(self) -> int:
+        """Aggregated vertex count of attached non-bone children."""
+        if not getattr(self, "visible", True):
+            return 0
+        return sum(child.vertex_count for child in self.children if child and getattr(child, "visible", True))
+
+    @property
+    def face_count(self) -> int:
+        """Aggregated face count of attached non-bone children."""
+        if not getattr(self, "visible", True):
+            return 0
+        return sum(child.face_count for child in self.children if child and getattr(child, "visible", True))
+
+    @property
+    def face_colors(self) -> np.ndarray:
+        """Collect face colors only from attached non-bone children."""
+        if not getattr(self, "visible", True):
+            return np.empty((0, 4), dtype=np.uint8)
+        child_cols = []
+        for child in self.children:
+            if child is None or not getattr(child, "visible", True):
+                continue
+            fc = getattr(child, "face_colors", None)
+            if fc is not None and len(fc) > 0:
+                child_cols.append(fc)
+        if not child_cols:
+            return np.empty((0, 4), dtype=np.uint8)
+        return np.vstack(child_cols)
+
+    def signed_distance_local(self, point: np.ndarray) -> Union[float, np.ndarray]:
+        """
+        Signed distance queries on a Bone ONLY evaluate attached mesh children.
+        The Bone's own gizmo representation never participates in SDF or CSG booleans.
+        """
+        p_arr = np.asarray(point, dtype=np.float32)
+        active_children = [c for c in self.children if getattr(c, "vertex_count", 0) > 0]
+        if not active_children:
+            if p_arr.ndim == 1:
+                return float("inf")
+            return np.full(p_arr.shape[0], float("inf"), dtype=np.float32)
+
+        child_dists = [c.signed_distance(point) for c in active_children]
+        if p_arr.ndim == 1:
+            return float(min(child_dists))
+        return np.minimum.reduce(child_dists)
+
+    @property
+    def bounding_box(self) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """
+        Compute bone bounding box in world space, encapsulating its diamond gizmo
+        and any attached non-bone children.
+        """
+        all_verts = []
+        try:
+            gizmo_mesh = self.get_gizmo_mesh(world_space=True)
+            if len(gizmo_mesh.vertices) > 0:
+                all_verts.append(gizmo_mesh.vertices)
+        except Exception:
+            pass
+
+        try:
+            child_verts = self.get_vertices()
+            if len(child_verts) > 0:
+                all_verts.append(child_verts)
+        except Exception:
+            pass
+
+        if not all_verts:
+            zeros = np.zeros(3, dtype=np.float32)
+            return zeros, zeros, zeros
+
+        combined = np.vstack(all_verts)
+        min_xyz = np.min(combined, axis=0)
+        max_xyz = np.max(combined, axis=0)
+        size_xyz = max_xyz - min_xyz
+        return min_xyz, max_xyz, size_xyz
+
+    @property
+    def centroid(self) -> np.ndarray:
+        """Centroid of the bone in world space."""
+        min_p, max_p, _ = self.bounding_box
+        return ((min_p + max_p) / 2.0).astype(np.float32)
+
+    @property
+    def head_world_position(self) -> np.ndarray:
+        """Head (origin) of the bone in world coordinates."""
+        return self.world_position
+
+    # ---------------- Maya-Style Bone Gizmo Geometry ----------------
+
+    def get_bone_tails_local(self) -> List[np.ndarray]:
+        """
+        Compute local tail positions for this bone.
+        If child bones exist, returns their local positions.
+        If this is a leaf bone, returns a default tail along local +Z axis.
+        """
+        c_bones = self.child_bones
+        if c_bones:
+            tails = []
+            for cb in c_bones:
+                pos = np.asarray(cb.position, dtype=np.float32)
+                if np.linalg.norm(pos) < 1e-4:
+                    pos = np.array([0.0, 0.0, float(self.length)], dtype=np.float32)
+                tails.append(pos)
+            return tails
+        return [np.array([0.0, 0.0, float(self.length)], dtype=np.float32)]
+
+    @staticmethod
+    def _compute_diamond_vertices(
+        head: np.ndarray, tail: np.ndarray, radius: float
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """
+        Compute the 4 mid-cross-section vertices of a Maya-style octahedral bone.
+        Returns: (M_pos, M0, M1, M2, M3)
+        """
+        v = tail - head
+        dist = float(np.linalg.norm(v))
+        if dist < 1e-4:
+            v = np.array([0.0, 0.0, 1.0], dtype=np.float32)
+            dist = 1.0
+
+        w = v / dist
+        up = np.array([0.0, 1.0, 0.0], dtype=np.float32)
+        if abs(float(np.dot(w, up))) > 0.85:
+            up = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+
+        u = np.cross(w, up)
+        u_norm = np.linalg.norm(u)
+        u = u / (u_norm if u_norm > 1e-6 else 1.0)
+        v_ax = np.cross(w, u)
+        v_ax_norm = np.linalg.norm(v_ax)
+        v_ax = v_ax / (v_ax_norm if v_ax_norm > 1e-6 else 1.0)
+
+        # Widest point of diamond is located at 20% along the length from head
+        m_pos = head + 0.2 * v
+        r = float(radius)
+
+        m0 = m_pos + r * u
+        m1 = m_pos + r * v_ax
+        m2 = m_pos - r * u
+        m3 = m_pos - r * v_ax
+
+        return m_pos, m0, m1, m2, m3
+
+    def get_wireframe_segments(self, world_space: bool = True) -> List[Tuple[np.ndarray, np.ndarray]]:
+        """
+        Generate 3D line segments representing the Maya-style bone diamond and joint pivot.
+        Returns: List of (point_start, point_end) arrays of shape (3,).
+        """
+        segments: List[Tuple[np.ndarray, np.ndarray]] = []
+        head = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+        tails = self.get_bone_tails_local()
+
+        for tail in tails:
+            length = float(np.linalg.norm(tail - head))
+            r = min(float(self.radius), max(0.5, length * 0.2))
+            _, m0, m1, m2, m3 = self._compute_diamond_vertices(head, tail, r)
+
+            # 4 Edges from Head to Mid-Diamond
+            segments.append((head, m0))
+            segments.append((head, m1))
+            segments.append((head, m2))
+            segments.append((head, m3))
+
+            # 4 Ring Edges around Mid-Diamond
+            segments.append((m0, m1))
+            segments.append((m1, m2))
+            segments.append((m2, m3))
+            segments.append((m3, m0))
+
+            # 4 Edges from Mid-Diamond to Tail
+            segments.append((m0, tail))
+            segments.append((m1, tail))
+            segments.append((m2, tail))
+            segments.append((m3, tail))
+
+        if world_space:
+            M = self.world_transform_matrix
+            world_segs = []
+            for p0, p1 in segments:
+                p0_w = (M @ np.append(p0, 1.0))[:3].astype(np.float32)
+                p1_w = (M @ np.append(p1, 1.0))[:3].astype(np.float32)
+                world_segs.append((p0_w, p1_w))
+            return world_segs
+
+        return segments
+
+    def get_skeleton_wireframe_segments(self, world_space: bool = True) -> List[Tuple[np.ndarray, np.ndarray]]:
+        """Generate world-space line segments for all bones in the entire skeleton."""
+        all_segs: List[Tuple[np.ndarray, np.ndarray]] = []
+        for bone in self.root_bone.skeleton_bones:
+            all_segs.extend(bone.get_wireframe_segments(world_space=world_space))
+        return all_segs
+
+    def get_gizmo_mesh(self, world_space: bool = False) -> MeshObject:
+        """
+        Generate a concrete 3D MeshObject representing this bone's Maya-style octahedron.
+        Useful for mesh inspection, headless validation, or exporting visual skeleton models.
+        """
+        verts_list: List[np.ndarray] = []
+        faces_list: List[np.ndarray] = []
+        v_offset = 0
+
+        head = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+        tails = self.get_bone_tails_local()
+
+        for tail in tails:
+            length = float(np.linalg.norm(tail - head))
+            r = min(float(self.radius), max(0.5, length * 0.2))
+            _, m0, m1, m2, m3 = self._compute_diamond_vertices(head, tail, r)
+
+            # Vertices: 0: Head, 1: M0, 2: M1, 3: M2, 4: M3, 5: Tail
+            b_verts = np.array([head, m0, m1, m2, m3, tail], dtype=np.float32)
+            # 8 Triangular Faces
+            b_faces = np.array([
+                [0, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 1],
+                [5, 2, 1], [5, 3, 2], [5, 4, 3], [5, 1, 4],
+            ], dtype=np.int32) + v_offset
+
+            verts_list.append(b_verts)
+            faces_list.append(b_faces)
+            v_offset += len(b_verts)
+
+        if not verts_list:
+            all_v = np.empty((0, 3), dtype=np.float32)
+            all_f = np.empty((0, 3), dtype=np.int32)
+        else:
+            all_v = np.vstack(verts_list)
+            all_f = np.vstack(faces_list)
+
+        if world_space:
+            M = self.world_transform_matrix
+            all_v = (M[:3, :3] @ all_v.T + M[:3, 3:4]).T.astype(np.float32)
+
+        return MeshObject(
+            name=f"{self.name}_GizmoMesh",
+            vertices=all_v,
+            faces=all_f,
+            color=self._color,
+        )
+
+    def get_skeleton_mesh(self, world_space: bool = True) -> MeshObject:
+        """Generate a unified 3D MeshObject representing all bones in this skeleton."""
+        verts_list: List[np.ndarray] = []
+        faces_list: List[np.ndarray] = []
+        v_offset = 0
+
+        for bone in self.root_bone.skeleton_bones:
+            b_mesh = bone.get_gizmo_mesh(world_space=world_space)
+            if len(b_mesh.vertices) > 0 and len(b_mesh.faces) > 0:
+                verts_list.append(b_mesh.vertices)
+                faces_list.append(b_mesh.faces + v_offset)
+                v_offset += len(b_mesh.vertices)
+
+        if not verts_list:
+            all_v = np.empty((0, 3), dtype=np.float32)
+            all_f = np.empty((0, 3), dtype=np.int32)
+        else:
+            all_v = np.vstack(verts_list)
+            all_f = np.vstack(faces_list)
+
+        return MeshObject(
+            name=f"{self.root_bone.name}_SkeletonMesh",
+            vertices=all_v,
+            faces=all_f,
+            color=self._color,
+        )
+
+    # ---------------- 2D/3D Viewport Overlay Rendering (On-Top) ----------------
+
+    def draw_gizmos(
+        self,
+        camera: Any,
+        view_width: float,
+        view_height: float,
+        drawlist_tag: str = "viewport_drawlist",
+        selected_object: Optional[Any] = None,
+        origin_x: float = 0.0,
+        origin_y: float = 0.0,
+        visited: Optional[Set[int]] = None,
+        **kwargs: Any,
+    ) -> None:
+        """
+        Draw skeletal overlay gizmo for this bone hierarchy.
+        Determines whether this bone/skeleton is part of the selected hierarchy,
+        rendering the skeleton overlay once per skeleton root.
+        """
+        if visited is None:
+            visited = set()
+
+        root = self.root_bone
+        if id(root) not in visited:
+            visited.add(id(root))
+            if root.show_gizmo:
+                if selected_object is None or root.belongs_to_skeleton(selected_object):
+                    root.render_skeleton_overlay(
+                        camera=camera,
+                        view_width=view_width,
+                        view_height=view_height,
+                        drawlist_tag=drawlist_tag,
+                        selected_object=selected_object,
+                        origin_x=origin_x,
+                        origin_y=origin_y,
+                    )
+
+        super().draw_gizmos(
+            camera=camera,
+            view_width=view_width,
+            view_height=view_height,
+            drawlist_tag=drawlist_tag,
+            selected_object=selected_object,
+            origin_x=origin_x,
+            origin_y=origin_y,
+            visited=visited,
+            **kwargs,
+        )
+
+
+    def render_skeleton_overlay(
+        self,
+        camera: Any,
+        view_width: float,
+        view_height: float,
+        drawlist_tag: str = "viewport_drawlist",
+        selected_object: Optional[Any] = None,
+        origin_x: float = 0.0,
+        origin_y: float = 0.0,
+    ) -> None:
+        """
+        Render all bones in the skeleton onto the viewport drawlist.
+        Drawn on top of 3D geometry like scratchpad strokes, ensuring high visibility.
+        If bone's gizmo is on, renders the whole skeleton if any object belonging
+        to the skeleton is selected.
+        """
+        if not self.show_gizmo:
+            return
+
+        # Check if DearPyGui drawlist is available
+        if dpg is None:
+            return
+        try:
+            if not dpg.does_item_exist(drawlist_tag):
+                return
+        except Exception:
+            return
+
+        # Condition: render the whole skeleton if any object belonging to the skeleton is selected
+        if selected_object is not None and not self.belongs_to_skeleton(selected_object):
+            return
+
+        # Render each bone in the skeleton
+        for bone in self.root_bone.skeleton_bones:
+            if not bone.show_gizmo or not getattr(bone, "visible", True):
+                continue
+
+            is_selected = (selected_object is bone)
+            bone_col = bone.selected_color if is_selected else bone._color
+            joint_col = bone.selected_color if is_selected else bone.joint_color
+            line_thickness = 3.0 if is_selected else 2.0
+
+            # 1. Project joint pivot (head)
+            head_w = bone.world_position.reshape(1, 3)
+            head_screen, _, head_valid = camera.project_points(
+                head_w, view_width=view_width, view_height=view_height, origin_x=origin_x, origin_y=origin_y
+            )
+
+            # 2. Project wireframe segments
+            segs = bone.get_wireframe_segments(world_space=True)
+            if segs:
+                pts_start = np.array([s[0] for s in segs], dtype=np.float32)
+                pts_end = np.array([s[1] for s in segs], dtype=np.float32)
+
+                s_screen, _, s_valid = camera.project_points(
+                    pts_start, view_width=view_width, view_height=view_height, origin_x=origin_x, origin_y=origin_y
+                )
+                e_screen, _, e_valid = camera.project_points(
+                    pts_end, view_width=view_width, view_height=view_height, origin_x=origin_x, origin_y=origin_y
+                )
+
+                count = min(len(segs), len(s_valid), len(e_valid))
+                for i in range(count):
+                    if s_valid[i] and e_valid[i]:
+                        p0 = (float(s_screen[i][0]), float(s_screen[i][1]))
+                        p1 = (float(e_screen[i][0]), float(e_screen[i][1]))
+
+                        # Drop-shadow / contrast line (rendered first)
+                        dpg.draw_line(
+                            (p0[0] + 1.0, p0[1] + 1.0),
+                            (p1[0] + 1.0, p1[1] + 1.0),
+                            color=DEFAULT_SHADOW_COLOR,
+                            thickness=line_thickness + 2.0,
+                            parent=drawlist_tag,
+                        )
+
+                        # Primary Maya bone diamond line
+                        dpg.draw_line(
+                            p0,
+                            p1,
+                            color=bone_col,
+                            thickness=line_thickness,
+                            parent=drawlist_tag,
+                        )
+
+            # 3. Draw joint pivot sphere on top
+            if head_valid[0]:
+                hp = (float(head_screen[0][0]), float(head_screen[0][1]))
+                jr = 5.0 if is_selected else 4.0
+                # Dark joint border
+                dpg.draw_circle(
+                    hp, radius=jr + 1.5, color=DEFAULT_SHADOW_COLOR, fill=DEFAULT_SHADOW_COLOR, parent=drawlist_tag
+                )
+                # Colored joint sphere
+                dpg.draw_circle(
+                    hp, radius=jr, color=(255, 255, 255, 255), fill=joint_col, parent=drawlist_tag
+                )
+
+
+__all__ = [
+    "Bone",
+    "DEFAULT_BONE_COLOR",
+    "DEFAULT_SELECTED_BONE_COLOR",
+    "DEFAULT_JOINT_COLOR",
+]

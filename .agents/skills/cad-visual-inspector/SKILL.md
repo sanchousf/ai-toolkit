@@ -1,5 +1,5 @@
 ---
-name: visual-cad-inspector
+name: cad-visual-inspector
 description: >-
   Automated visual quality auditor for 3D CAD models. Generates headless multi-view orthographic renders, cross-section clipping planes, and contour slices to detect hidden internal walls, trapped voids, coplanar artifacts, and stray geometry without requiring human GUI supervision.
 license: MIT

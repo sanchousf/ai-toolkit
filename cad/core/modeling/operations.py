@@ -11,14 +11,9 @@ import numpy as np
 import shapely.geometry as sg
 import trimesh
 
-try:
-    from ..geometry.object import MeshObject
-    from ..geometry.enums import OriginMode
-    from .sketch import Sketch2D, WorkPlane
-except ImportError:
-    from core.geometry.object import MeshObject
-    from core.geometry.enums import OriginMode
-    from core.modeling.sketch import Sketch2D, WorkPlane
+from ..geometry.object import MeshObject
+from ..geometry.enums import OriginMode
+from .sketch import Sketch2D, WorkPlane
 
 
 class ExtrusionModel(MeshObject):

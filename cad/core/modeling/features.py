@@ -11,20 +11,13 @@ from typing import List, Dict, Any, Optional, Union, Sequence, Callable
 import numpy as np
 import manifold3d
 
-try:
-    from ..geometry.object import MeshObject, CADPart, ObjectGroup
-    from ..geometry.enums import OriginMode, CSGOperation
-    from ..geometry.vector import Vector3, Axis
-    from ..common.constants import BLEND_EPSILON
-    from .sketch import Sketch2D
-    from .operations import ExtrusionModel, RevolveModel, SweepModel
-except ImportError:
-    from core.geometry.object import MeshObject, CADPart, ObjectGroup
-    from core.geometry.enums import OriginMode, CSGOperation
-    from core.geometry.vector import Vector3, Axis
-    from core.common.constants import BLEND_EPSILON
-    from core.modeling.sketch import Sketch2D
-    from core.modeling.operations import ExtrusionModel, RevolveModel, SweepModel
+from ..geometry.object import MeshObject, ObjectGroup
+from ..geometry.part import CADPart
+from ..geometry.enums import OriginMode, CSGOperation, EvaluationPath, BooleanPath
+from ..geometry.vector import Vector3, Axis
+from ..common.constants import BLEND_EPSILON
+from .sketch import Sketch2D
+from .operations import ExtrusionModel, RevolveModel, SweepModel
 
 
 
@@ -36,7 +29,8 @@ def to_manifold(obj: MeshObject, parent_transform: Optional[np.ndarray] = None) 
     if isinstance(obj, ObjectGroup):
         # If obj is an SDFGroup with a sharp operation, construct manifold directly from operation
         if hasattr(obj, "_op") and getattr(obj._op, "is_sharp", False):
-            m = obj._op.construct_manifold(obj, parent_transform=parent_transform)
+            child_M = obj.get_child_transform(parent_transform)
+            m = obj._op.construct_manifold(obj, parent_transform=child_M)
             if m is not None and not m.is_empty():
                 return m
 
@@ -133,7 +127,8 @@ def mesh_boolean(
     b: MeshObject,
     blend_radius: float = 0.0,
     name: Optional[str] = None,
-) -> CADPart:
+    path: Union[EvaluationPath, str] = EvaluationPath.AUTO,
+) -> Union[CADPart, Any]:
     """
     Perform exact 3D boolean operation between two mesh objects.
 
@@ -150,10 +145,16 @@ def mesh_boolean(
     op_clean = str(op).lower().strip()
     part_name = name or f"{a.name}_{op_clean}_{b.name}"
 
-    try:
-        from ..sdf.sdf import SDFGroup, SDFOps, UnionOp, DifferenceOp, IntersectionOp
-    except ImportError:
-        from core.sdf.sdf import SDFGroup, SDFOps, UnionOp, DifferenceOp, IntersectionOp
+    from ..geometry.enums import EvaluationPath
+    from ..sdf.sdf import (
+        SDFGroup,
+        SDFOps,
+        UnionOp,
+        DifferenceOp,
+        IntersectionOp,
+        resolve_evaluation_path,
+        is_sdf_object,
+    )
 
     # Determine SDF combination functor
     if op_clean in ("cut", "difference", "subtract", "sub", "-"):
@@ -174,43 +175,21 @@ def mesh_boolean(
     else:
         sdf_op = UnionOp()
 
-    sdf_group = SDFGroup(
-        name=f"SDF_{part_name}",
-        objects=[a, b],
-        op=sdf_op,
-    )
+    # Universal path resolution: auto, CSG, SDF
+    active_path = resolve_evaluation_path(sdf_op, [a, b], requested_path=path)
 
-    # If smooth blend requested, use core.sdf for mesh generation
-    if blend_radius > BLEND_EPSILON:
-        try:
-            from ..sdf.sdf import merge_to_sdf_group
-        except ImportError:
-            from core.sdf.sdf import merge_to_sdf_group
-
-        csg_op = CSGOperation.from_value(op_clean, default=CSGOperation.UNION)
-        if csg_op == CSGOperation.DIFFERENCE:
-            sdf_op_enum = CSGOperation.SMOOTH_DIFFERENCE
-        elif csg_op == CSGOperation.INTERSECTION:
-            sdf_op_enum = CSGOperation.SMOOTH_INTERSECTION
-        else:
-            sdf_op_enum = CSGOperation.SMOOTH_UNION
-
-        merged = merge_to_sdf_group(
-            model=ObjectGroup("CSG_Group", [a, b]),
-            op=sdf_op_enum,
-            k=blend_radius,
-            name=part_name,
+    # If SDF path chosen or smooth blend requested, return SDF object
+    if active_path == EvaluationPath.SDF or blend_radius > BLEND_EPSILON:
+        sdf_group = SDFGroup(
+            name=f"SDF_{part_name}",
+            objects=[a, b],
+            op=sdf_op,
+            path=EvaluationPath.SDF,
         )
-        return CADPart(
-            name=merged.name,
-            vertices=merged.vertices,
-            faces=merged.faces,
-            sdf_group=merged,
-            color=a.color,
-            material=getattr(a, "material", "Generic"),
-        )
+        sdf_group.construct_mesh()
+        return sdf_group
 
-    # Exact Manifold3D Boolean
+    # Exact Manifold3D Boolean (CSG path)
     mani_a = to_manifold(a)
     mani_b = to_manifold(b)
 
@@ -231,10 +210,10 @@ def mesh_boolean(
         name=part_name,
         vertices=res_verts,
         faces=res_faces,
-        sdf_group=sdf_group,
         color=a.color,
         material=getattr(a, "material", "Generic"),
     )
+    part._evaluated_path = EvaluationPath.CSG
     return part
 
 
@@ -483,14 +462,9 @@ def extract_cavity(
 
     # If coordinates were rotated, align column back to world space before boolean
     if R is not None:
-        mesh_c = column.to_mesh()
-        c_verts = np.asarray(mesh_c.vert_properties[:, :3], dtype=np.float32) @ R
-        column = manifold3d.Manifold(
-            manifold3d.Mesh(
-                vert_properties=np.ascontiguousarray(c_verts, dtype=np.float32),
-                tri_verts=np.ascontiguousarray(mesh_c.tri_verts, dtype=np.uint32),
-            )
-        )
+        m_rot = np.zeros((3, 4), dtype=np.float64)
+        m_rot[:3, :3] = R.T
+        column = column.transform(m_rot)
 
     void = column - m_model
     parts = void.decompose()

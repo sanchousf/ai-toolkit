@@ -13,14 +13,9 @@ import numpy as np
 import dearpygui.dearpygui as dpg
 
 from .camera import FlyingCamera
-try:
-    from ..geometry.object import MeshObject
-    from ..geometry.transform import quat_to_matrix, euler_to_matrix, axis_angle_to_matrix
-    from ..common.constants import GEOMETRIC_TOLERANCE
-except ImportError:
-    from core.geometry.object import MeshObject
-    from core.geometry.transform import quat_to_matrix, euler_to_matrix, axis_angle_to_matrix
-    from core.common.constants import GEOMETRIC_TOLERANCE
+from ..geometry.object import MeshObject
+from ..geometry.transform import quat_to_matrix, euler_to_matrix, axis_angle_to_matrix
+from ..common.constants import GEOMETRIC_TOLERANCE
 
 
 class GizmoMode(str, Enum):
@@ -102,13 +97,49 @@ class TransformGizmo:
     def snap_step_rotate_deg(self, val: float) -> None:
         self.snap_step_rotate = float(val)
 
+    def get_target_world_position(self, target: Optional[MeshObject]) -> np.ndarray:
+        """Get the pivot / center position of target in world coordinates."""
+        if target is None:
+            return np.zeros(3, dtype=np.float32)
+        if hasattr(target, "head_world_position"):
+            return np.asarray(target.head_world_position, dtype=np.float32).copy()
+        if getattr(target, "_skin_binding", None) is not None:
+            try:
+                c = target.centroid
+                if c is not None and len(c) == 3:
+                    return np.asarray(c, dtype=np.float32).copy()
+            except Exception:
+                pass
+        if hasattr(target, "world_position"):
+            return np.asarray(target.world_position, dtype=np.float32).copy()
+        if hasattr(target, "world_transform_matrix"):
+            return np.asarray(target.world_transform_matrix[:3, 3], dtype=np.float32).copy()
+        return np.asarray(target.position, dtype=np.float32).copy()
+
+    def _apply_world_position(self, target: MeshObject, new_world_pos: np.ndarray) -> None:
+        """Convert new world position to target's local coordinate frame."""
+        parent = getattr(target, "_parent", None)
+        if parent is not None and hasattr(parent, "world_transform_matrix"):
+            parent_mat = parent.world_transform_matrix
+            try:
+                inv_parent_mat = np.linalg.inv(parent_mat)
+                local_pos_4 = inv_parent_mat @ np.append(new_world_pos, 1.0)
+                target.position = local_pos_4[:3].astype(np.float32)
+                return
+            except np.linalg.LinAlgError:
+                pass
+        target.position = new_world_pos.astype(np.float32)
+
     def get_axes(self, target: Optional[MeshObject] = None) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
         Return the 3 unit axis vectors (X, Y, Z) in world space based on active GizmoSpace.
         """
         if self.space == GizmoSpace.LOCAL and target is not None:
-            # Derive orientation matrix from object rotation/quaternion
-            R = target.transform_matrix[:3, :3]
+            # Derive orientation matrix from object world orientation
+            if hasattr(target, "world_transform_matrix"):
+                R = target.world_transform_matrix[:3, :3]
+            else:
+                R = target.transform_matrix[:3, :3]
             # Normalize column vectors
             ux = R[:, 0] / max(1e-6, float(np.linalg.norm(R[:, 0])))
             uy = R[:, 1] / max(1e-6, float(np.linalg.norm(R[:, 1])))
@@ -164,7 +195,7 @@ class TransformGizmo:
         if not self.enabled or self.mode == GizmoMode.NONE or target is None:
             return None
 
-        center = target.position.copy().astype(np.float32)
+        center = self.get_target_world_position(target)
         world_len = self.compute_world_scale(center, camera, view_width, view_height, origin_x, origin_y)
         ux, uy, uz = self.get_axes(target)
 
@@ -281,13 +312,14 @@ class TransformGizmo:
         self.is_dragging = True
         self.drag_start_screen = screen_pos
         self.initial_obj_pos = target.position.copy().astype(np.float32)
+        self.initial_world_pos = self.get_target_world_position(target)
         self.initial_obj_rot = target.rotation.copy().astype(np.float32)
         self.initial_obj_scale = target.scale.copy().astype(np.float32)
 
         ray_orig, ray_dir = camera.screen_point_to_ray(
             screen_pos[0], screen_pos[1], view_width, view_height, origin_x, origin_y
         )
-        center = self.initial_obj_pos
+        center = self.initial_world_pos
         ux, uy, uz = self.get_axes(target)
 
         # Record initial hit anchor
@@ -338,7 +370,10 @@ class TransformGizmo:
         ray_orig, ray_dir = camera.screen_point_to_ray(
             screen_pos[0], screen_pos[1], view_width, view_height, origin_x, origin_y
         )
-        center = self.initial_obj_pos
+        center = getattr(self, "initial_world_pos", None)
+        if center is None:
+            center = self.get_target_world_position(target)
+            self.initial_world_pos = center.copy()
         ux, uy, uz = self.get_axes(target)
         handle = self.active_handle
 
@@ -353,9 +388,9 @@ class TransformGizmo:
                     delta_scalar = float(np.dot(curr_pt - self.initial_hit_point, axis))
                     if self.snap_enabled and self.snap_step_translate > 0:
                         delta_scalar = round(delta_scalar / self.snap_step_translate) * self.snap_step_translate
-                    new_pos = self.initial_obj_pos + axis * delta_scalar
-                    target.position = new_pos
-                    feedback.update({"delta": delta_scalar, "position": [float(x) for x in new_pos]})
+                    new_world_pos = self.initial_world_pos + axis * delta_scalar
+                    self._apply_world_position(target, new_world_pos)
+                    feedback.update({"delta": delta_scalar, "position": [float(x) for x in target.position]})
 
             elif handle in ("xy", "xz", "yz"):
                 normal = uz if handle == "xy" else (uy if handle == "xz" else ux)
@@ -364,9 +399,9 @@ class TransformGizmo:
                     delta_vec = curr_pt - self.initial_hit_point
                     if self.snap_enabled and self.snap_step_translate > 0:
                         delta_vec = np.round(delta_vec / self.snap_step_translate) * self.snap_step_translate
-                    new_pos = self.initial_obj_pos + delta_vec
-                    target.position = new_pos
-                    feedback.update({"delta": delta_vec.tolist(), "position": [float(x) for x in new_pos]})
+                    new_world_pos = self.initial_world_pos + delta_vec
+                    self._apply_world_position(target, new_world_pos)
+                    feedback.update({"delta": delta_vec.tolist(), "position": [float(x) for x in target.position]})
 
         # ---------------- 2. ROTATION ----------------
         elif self.mode == GizmoMode.ROTATE:
@@ -383,7 +418,16 @@ class TransformGizmo:
                         d_angle_deg = round(d_angle_deg / self.snap_step_rotate) * self.snap_step_rotate
 
                     rot_delta = axis_angle_to_matrix(normal, d_angle_deg)
-                    new_rot = (rot_delta @ self.initial_obj_rot).astype(np.float32)
+                    parent = getattr(target, "_parent", None)
+                    if parent is not None and hasattr(parent, "world_transform_matrix"):
+                        R_p = parent.world_transform_matrix[:3, :3]
+                        try:
+                            inv_R_p = np.linalg.inv(R_p)
+                            new_rot = (inv_R_p @ rot_delta @ R_p @ self.initial_obj_rot).astype(np.float32)
+                        except np.linalg.LinAlgError:
+                            new_rot = (rot_delta @ self.initial_obj_rot).astype(np.float32)
+                    else:
+                        new_rot = (rot_delta @ self.initial_obj_rot).astype(np.float32)
                     target.rotation = new_rot
                     feedback.update({
                         "delta_deg": float(d_angle_deg),
@@ -465,7 +509,7 @@ class TransformGizmo:
         if not self.enabled or self.mode == GizmoMode.NONE or target is None:
             return
 
-        center = target.position.copy().astype(np.float32)
+        center = self.get_target_world_position(target)
         world_len = self.compute_world_scale(center, camera, view_width, view_height, origin_x, origin_y)
         ux, uy, uz = self.get_axes(target)
 

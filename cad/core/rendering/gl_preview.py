@@ -21,36 +21,20 @@ try:
 except ImportError:
     HAS_OPENGL = False
 
-try:
-    from ..geometry.vector import Vector3
-    from ..common.constants import (
-        GEOMETRIC_TOLERANCE,
-        DEFAULT_BUILD_PLATE_SIZE,
-        DEFAULT_GRID_STEP,
-        DEFAULT_GRID_DIVISIONS,
-        DEFAULT_AXES_LENGTH,
-        ADAPTIVE_GRID_DISTANCE_THRESHOLD,
-        ADAPTIVE_GRID_SCALE_FACTOR,
-        ADAPTIVE_AXES_SCALE_FACTOR,
-        MIN_ADAPTIVE_GRID_SIZE,
-        MIN_ADAPTIVE_AXES_LENGTH,
-        DEFAULT_CAD_COLOR,
-    )
-except ImportError:
-    from core.geometry.vector import Vector3
-    from core.common.constants import (
-        GEOMETRIC_TOLERANCE,
-        DEFAULT_BUILD_PLATE_SIZE,
-        DEFAULT_GRID_STEP,
-        DEFAULT_GRID_DIVISIONS,
-        DEFAULT_AXES_LENGTH,
-        ADAPTIVE_GRID_DISTANCE_THRESHOLD,
-        ADAPTIVE_GRID_SCALE_FACTOR,
-        ADAPTIVE_AXES_SCALE_FACTOR,
-        MIN_ADAPTIVE_GRID_SIZE,
-        MIN_ADAPTIVE_AXES_LENGTH,
-        DEFAULT_CAD_COLOR,
-    )
+from ..geometry.vector import Vector3
+from ..common.constants import (
+    GEOMETRIC_TOLERANCE,
+    DEFAULT_BUILD_PLATE_SIZE,
+    DEFAULT_GRID_STEP,
+    DEFAULT_GRID_DIVISIONS,
+    DEFAULT_AXES_LENGTH,
+    ADAPTIVE_GRID_DISTANCE_THRESHOLD,
+    ADAPTIVE_GRID_SCALE_FACTOR,
+    ADAPTIVE_AXES_SCALE_FACTOR,
+    MIN_ADAPTIVE_GRID_SIZE,
+    MIN_ADAPTIVE_AXES_LENGTH,
+    DEFAULT_CAD_COLOR,
+)
 
 
 def _safe_get_current_glfw_context() -> Optional[Any]:
@@ -375,10 +359,7 @@ class OpenGLOffscreenRenderer:
         self._leaf_batches = []
         if hasattr(model, "children") and len(getattr(model, "children", [])) > 0 and not hasattr(model, "_op"):
             try:
-                try:
-                    from ..spatial.raycast import collect_leaf_mesh_objects
-                except ImportError:
-                    from core.spatial.raycast import collect_leaf_mesh_objects
+                from ..spatial.raycast import collect_leaf_mesh_objects
                 leaves = collect_leaf_mesh_objects(model)
                 cur_v_idx = 0
                 for leaf_obj, _, _ in leaves:
@@ -555,10 +536,7 @@ class OpenGLOffscreenRenderer:
             return
 
         try:
-            try:
-                from .io.exporter import CADExporter
-            except (ImportError, ValueError):
-                from core.io.exporter import CADExporter
+            from ..io.exporter import CADExporter
             import trimesh
 
             n_vec, d_val = self.clip_plane
@@ -577,10 +555,7 @@ class OpenGLOffscreenRenderer:
 
             # 1. Filled cross-section cap faces (if cap enabled)
             if getattr(self, "cap_enabled", True):
-                try:
-                    from ..spatial.raycast import compute_section_cap_geometry
-                except (ImportError, ValueError):
-                    from core.spatial.raycast import compute_section_cap_geometry
+                from ..spatial.raycast import compute_section_cap_geometry
 
                 cap_data = compute_section_cap_geometry(model, self.clip_plane, selected_object=selected_object)
                 if cap_data is not None:
@@ -635,10 +610,7 @@ class OpenGLOffscreenRenderer:
             return True
         if hasattr(selected_object, "children"):
             try:
-                try:
-                    from ..spatial.raycast import collect_leaf_mesh_objects
-                except ImportError:
-                    from core.spatial.raycast import collect_leaf_mesh_objects
+                from ..spatial.raycast import collect_leaf_mesh_objects
                 sel_leaves = [obj for obj, _, _ in collect_leaf_mesh_objects(selected_object)]
                 if leaf_obj in sel_leaves:
                     return True
@@ -763,7 +735,7 @@ class OpenGLOffscreenRenderer:
                                 if has_clip:
                                     glDisable(GL_CLIP_PLANE0)
 
-                        if "Shaded" in render_mode and "Wireframe" in render_mode:
+                        if ("Shaded" in render_mode and "Wireframe" in render_mode) or render_mode == "Skinning Heatmap":
                             # Pass 1: Filled Triangles with polygon offset to prevent Z-fighting
                             if use_vbos:
                                 glBindBuffer(GL_ARRAY_BUFFER, self._vbo_fill_colors)

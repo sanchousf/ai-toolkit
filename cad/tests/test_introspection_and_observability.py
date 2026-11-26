@@ -33,14 +33,14 @@ try:
     from cad.check import validate_scene, main as check_main
     from cad.scene import BaseScene, BoxModel, ObjectGroup
 except (ImportError, ModuleNotFoundError):
-    from core.introspection import (
+    from cad.core.introspection import (
         get_primitives_schema,
         get_operations_schema,
         get_schema_for_type,
         generate_scene_template,
         run_introspection_cli,
     )
-    from core.common.errors import (
+    from cad.core.common.errors import (
         CADDomainError,
         CADSceneError,
         CADGeometryError,
@@ -49,9 +49,9 @@ except (ImportError, ModuleNotFoundError):
         CADExportError,
         extract_location_from_exc,
     )
-    from core.bridge import CollabBridge
-    from check import validate_scene, main as check_main
-    from scene import BaseScene, BoxModel, ObjectGroup
+    from cad.core.bridge import CollabBridge
+    from cad.check import validate_scene, main as check_main
+    from cad.scene import BaseScene, BoxModel, ObjectGroup
 
 
 def test_get_primitives_schema():
@@ -368,7 +368,7 @@ def test_version_module():
         from cad.version import __version__, VERSION
         import cad
     except (ImportError, ModuleNotFoundError):
-        from version import __version__, VERSION
+        from cad.version import __version__, VERSION
         import __init__ as cad
 
     assert isinstance(__version__, str)
@@ -397,10 +397,10 @@ def test_cli_commands_version_flags(capsys):
         from cad.core.bridge.bridge import main as bridge_main
         from cad import __version__
     except (ImportError, ModuleNotFoundError):
-        from view import main as view_main
-        from save import main as save_main
-        from check import main as check_main
-        from core.bridge.bridge import main as bridge_main
+        from cad.view import main as view_main
+        from cad.save import main as save_main
+        from cad.check import main as check_main
+        from cad.core.bridge.bridge import main as bridge_main
         from __init__ import __version__
 
     # 1. view.py / cad
@@ -448,7 +448,7 @@ class TestSkillInstaller:
         try:
             from cad.skills.install import install_skill, get_skill_dir, list_agents, _AGENT_PATHS
         except (ImportError, ModuleNotFoundError):
-            from skills.install import install_skill, get_skill_dir, list_agents, _AGENT_PATHS
+            from cad.skills.install import install_skill, get_skill_dir, list_agents, _AGENT_PATHS
         return install_skill, get_skill_dir, list_agents, _AGENT_PATHS
 
     # ------------------------------------------------------------------
@@ -502,7 +502,7 @@ class TestSkillInstaller:
         try:
             from cad.skills import install as install_mod
         except (ImportError, ModuleNotFoundError):
-            from skills import install as install_mod
+            from cad.skills import install as install_mod
         monkeypatch.setattr(install_mod, "find_workspace_root", lambda *a, **kw: tmp_path)
 
         result = fn(destination="workspace", agent=agent, folder_name="cad-tool")
@@ -524,7 +524,7 @@ class TestSkillInstaller:
         try:
             from cad.skills import install as install_mod
         except (ImportError, ModuleNotFoundError):
-            from skills import install as install_mod
+            from cad.skills import install as install_mod
         monkeypatch.setattr(install_mod, "find_workspace_root", lambda *a, **kw: tmp_path)
 
         result = fn(destination="workspace", agent="antigravity", folder_name="my-company-cad")
@@ -626,7 +626,7 @@ class TestSkillInstaller:
         try:
             from cad.view import main as view_main
         except (ImportError, ModuleNotFoundError):
-            from view import main as view_main
+            from cad.view import main as view_main
 
         view_main(["--install-skill", "print"])
         out = capsys.readouterr().out
@@ -638,8 +638,8 @@ class TestSkillInstaller:
             from cad.view import main as view_main
             from cad.skills import install as install_mod
         except (ImportError, ModuleNotFoundError):
-            from view import main as view_main
-            from skills import install as install_mod
+            from cad.view import main as view_main
+            from cad.skills import install as install_mod
         monkeypatch.setattr(install_mod, "find_workspace_root", lambda *a, **kw: tmp_path)
 
         view_main(["--install-skill", "workspace", "--agent", "claude", "--folder-name", "test-cad"])
@@ -654,7 +654,7 @@ class TestSkillInstaller:
             from cad.skills.install import main as install_main
             from cad import __version__
         except (ImportError, ModuleNotFoundError):
-            from skills.install import main as install_main
+            from cad.skills.install import main as install_main
             from __init__ import __version__
 
         with pytest.raises(SystemExit) as exc_info:
@@ -668,7 +668,7 @@ class TestSkillInstaller:
         try:
             from cad.skills.install import main as install_main
         except (ImportError, ModuleNotFoundError):
-            from skills.install import main as install_main
+            from cad.skills.install import main as install_main
 
         install_main(["--list-agents"])
         out = capsys.readouterr().out
@@ -713,6 +713,33 @@ def test_introspection_full_coverage(capsys):
     assert get_schema_for_type("cad.config") is not None
     assert get_schema_for_type("workspace") is not None
     assert get_schema_for_type(".cadrc") is not None
+    assert get_schema_for_type("RoundedBoxModel") is not None
+
+
+def test_introspection_inspect_mesh_file(tmp_path):
+    """Verify cad info --mesh CLI and inspect_mesh_file for STL and 3MF."""
+    from cad.core.introspection import inspect_mesh_file, run_introspection_cli
+    from cad.core.io import CADExporter
+    from cad.scene import BoxModel
+
+    stl_path = tmp_path / "box.stl"
+    tmf_path = tmp_path / "box.3mf"
+    box = BoxModel(20.0, 10.0, 5.0)
+    CADExporter.export(box, stl_path, file_format="stl")
+    CADExporter.export(box, tmf_path, file_format="3mf")
+
+    stl_info = inspect_mesh_file(stl_path)
+    assert stl_info["format"] == "stl"
+    assert stl_info["is_watertight"] is True
+    assert stl_info["extents_mm"] == [20.0, 10.0, 5.0]
+
+    tmf_info = inspect_mesh_file(tmf_path)
+    assert tmf_info["format"] == "3mf"
+    assert len(tmf_info["objects"]) >= 1
+
+    assert run_introspection_cli(["info", "--mesh", str(stl_path), "--json"]) == 0
+    assert run_introspection_cli(["info", "--mesh", str(tmf_path)]) == 0
+    assert run_introspection_cli(["info", "--mesh", str(tmp_path / "missing.stl")]) == 1
 
 
 # ==============================================================================

@@ -10,30 +10,119 @@ import math
 from typing import Tuple, Optional, List, Union, Callable, Iterator, Dict, Any, Sequence
 import numpy as np
 
-try:
-    from ..geometry.object import MeshObject, ObjectGroup, CADPart
-    from ..geometry.enums import OriginMode, CSGOperation, CavityAlgorithm
-    from ..geometry.vector import Vector3, Axis
-    from ..geometry.transform import combine_transforms, compose_transform_matrix
-    from ..modeling.remesh import MeshSimplifier
-    from ..common.progress import ProgressManager
-    from ..common.constants import MIN_FEATURE_SIZE
-    from .sdf_mesher import SDFMesher
-except ImportError:
-    from core.geometry.object import MeshObject, ObjectGroup, CADPart
-    from core.geometry.enums import OriginMode, CSGOperation, CavityAlgorithm
-    from core.geometry.vector import Vector3, Axis
-    from core.geometry.transform import combine_transforms, compose_transform_matrix
-    from core.modeling.remesh import MeshSimplifier
-    from core.common.progress import ProgressManager
-    from core.common.constants import MIN_FEATURE_SIZE
-    from core.sdf.sdf_mesher import SDFMesher
+from ..geometry.object import MeshObject, ObjectGroup
+from ..geometry.part import CADPart
+from ..geometry.enums import OriginMode, CSGOperation, CavityAlgorithm, EvaluationPath, BooleanPath
+from ..geometry.vector import Vector3, Axis
+from ..geometry.transform import combine_transforms, compose_transform_matrix
+from ..modeling.remesh import MeshSimplifier
+from ..common.progress import ProgressManager
+from ..common.constants import MIN_FEATURE_SIZE
+from .sdf_mesher import SDFMesher
 
 
 
 # ==============================================================================
 # Predefined SDF Combination Functors (CSG & Blending Operators)
 # ==============================================================================
+
+
+
+# ==============================================================================
+# Evaluation Path Resolver & Inspection Helpers
+# ==============================================================================
+
+def is_sdf_object(obj: Any) -> bool:
+    """
+    Check if an object is a procedural SDF object rather than an exact polygonal mesh.
+
+    Returns True for:
+      - SDFModel instances.
+      - SDFGroup instances that were evaluated via the SDF path.
+      - Objects lacking faces/vertices that rely on SDF callbacks.
+    Returns False for standard MeshObjects, primitives, CADParts, and SDFGroups evaluated via CSG.
+    """
+    if obj is None:
+        return False
+    if hasattr(obj, "is_sdf_object") and getattr(obj, "is_sdf_object", False):
+        return True
+    if obj.__class__.__name__ == "SDFModel":
+        return True
+    if hasattr(obj, "get_result_type") and callable(obj.get_result_type):
+        try:
+            return obj.get_result_type() == "sdf"
+        except Exception:
+            pass
+    # An object without faces/vertices that only provides an SDF callback
+    faces = getattr(obj, "faces", None)
+    if (faces is None or len(faces) == 0) and (
+        hasattr(obj, "signed_distance_local") or hasattr(obj, "sdf_func")
+    ):
+        return True
+    return False
+
+
+def resolve_evaluation_path(
+    op: Any,
+    children: Sequence[Any],
+    requested_path: Union[EvaluationPath, str, None] = None,
+) -> EvaluationPath:
+    """
+    Universal evaluation path resolver for geometric operations and SDFGroups.
+
+    Determines whether an operation should execute via exact Manifold3D CSG
+    or Signed Distance Field (SDF) voxelization mesher.
+
+    Rules:
+    1. If requested_path is explicitly EvaluationPath.CSG or EvaluationPath.SDF, enforce it.
+    2. If op specifies an explicit path (other than AUTO), use that.
+    3. If AUTO:
+       a. If any operand is an SDF object (is_sdf_object(c) == True), choose SDF.
+       b. If the operation inherently requires SDF (e.g. smooth polynomial blends,
+          chamfers, linear blend/morph, or lacks construct_manifold), choose SDF.
+       c. If all operands are polygonal meshes and operation supports CSG
+          (UnionOp, DifferenceOp, IntersectionOp, SolidifyOp, CavitiesOp, CompositeOp of CSG ops),
+          choose CSG.
+       d. Otherwise, fallback to SDF.
+    """
+    # 1. Explicit requested path override
+    if requested_path is not None:
+        p = EvaluationPath.from_value(requested_path)
+        if p != EvaluationPath.AUTO:
+            return p
+
+    # 2. Explicit op path override
+    op_path = getattr(op, "path", None)
+    if op_path is not None:
+        p = EvaluationPath.from_value(op_path)
+        if p != EvaluationPath.AUTO:
+            return p
+
+    # 3. AUTO resolution:
+    # Rule a: If any operand is an SDF object, choose SDF path
+    if any(is_sdf_object(c) for c in children):
+        return EvaluationPath.SDF
+
+    # Rule b: Check if the operation supports exact CSG boolean evaluation
+    op_supports_csg = False
+    if hasattr(op, "supports_csg"):
+        op_supports_csg = bool(op.supports_csg)
+    elif isinstance(op, CompositeOp):
+        op_supports_csg = all(
+            getattr(sub_op, "supports_csg", False)
+            for sub_op in getattr(op, "operations", [])
+        ) if getattr(op, "operations", []) else False
+    elif hasattr(op, "construct_manifold") and op.__class__.construct_manifold is not SDFOperation.construct_manifold:
+        op_supports_csg = True
+
+    if not op_supports_csg:
+        return EvaluationPath.SDF
+
+    # Rule c: If all operands are valid CSG children, choose CSG path
+    if children and all(_is_valid_csg_child(c) for c in children):
+        return EvaluationPath.CSG
+
+    return EvaluationPath.SDF
 
 class SDFOperation:
     """
@@ -50,8 +139,18 @@ class SDFOperation:
     """
     name: str = "Operation"
     is_sharp: bool = True
+    path: EvaluationPath = EvaluationPath.AUTO
     k: float = 0.0
     r: float = 0.0
+
+    @property
+    def supports_csg(self) -> bool:
+        """Return True if this operation can be evaluated exactly via Manifold3D CSG."""
+        return (self.__class__.construct_manifold is not SDFOperation.construct_manifold)
+
+    def resolve_path(self, children: Sequence[Any], requested_path: Union[EvaluationPath, str, None] = None) -> EvaluationPath:
+        """Universal check method to determine execution path for this operation and given children."""
+        return resolve_evaluation_path(self, children, requested_path)
 
     def __call__(self, dists: List[Union[float, np.ndarray]]) -> Union[float, np.ndarray]:
         """Combine child signed distance values."""
@@ -166,7 +265,7 @@ class UnionOp(SDFOperation):
     def construct_manifold(self, group: Any, parent_transform: Optional[np.ndarray] = None) -> Optional[Any]:
         import manifold3d
         from ..modeling.features import to_manifold
-        child_M = group.get_child_transform(parent_transform)
+        child_M = parent_transform
         valid_children = [c for c in group.children if _is_valid_csg_child(c)]
         if not valid_children:
             return manifold3d.Manifold()
@@ -206,7 +305,7 @@ class IntersectionOp(SDFOperation):
     def construct_manifold(self, group: Any, parent_transform: Optional[np.ndarray] = None) -> Optional[Any]:
         import manifold3d
         from ..modeling.features import to_manifold
-        child_M = group.get_child_transform(parent_transform)
+        child_M = parent_transform
         valid_children = [c for c in group.children if _is_valid_csg_child(c)]
         if not valid_children:
             return manifold3d.Manifold()
@@ -244,7 +343,7 @@ class DifferenceOp(SDFOperation):
     def construct_manifold(self, group: Any, parent_transform: Optional[np.ndarray] = None) -> Optional[Any]:
         import manifold3d
         from ..modeling.features import to_manifold
-        child_M = group.get_child_transform(parent_transform)
+        child_M = parent_transform
         valid_children = [c for c in group.children if _is_valid_csg_child(c)]
         if not valid_children:
             return manifold3d.Manifold()
@@ -266,6 +365,8 @@ DifferenceOperation = DifferenceOp
 
 class SmoothUnionOp(SDFOperation):
     """Smooth Polynomial Blend Union: Smooth min with radius k (Inigo Quilez smin)."""
+    name: str = "SmoothUnion"
+    is_sharp: bool = False
 
     def __init__(self, k: float = 4.0):
         self.k = float(max(MIN_FEATURE_SIZE, k))
@@ -282,6 +383,8 @@ class SmoothUnionOp(SDFOperation):
 
 class SmoothIntersectionOp(SDFOperation):
     """Smooth Polynomial Blend Intersection: Smooth max with radius k."""
+    name: str = "SmoothIntersection"
+    is_sharp: bool = False
 
     def __init__(self, k: float = 4.0):
         self.k = float(max(MIN_FEATURE_SIZE, k))
@@ -298,6 +401,8 @@ class SmoothIntersectionOp(SDFOperation):
 
 class SmoothDifferenceOp(SDFOperation):
     """Smooth Difference / Subtraction with blend radius k."""
+    name: str = "SmoothDifference"
+    is_sharp: bool = False
 
     def __init__(self, k: float = 4.0):
         self.k = float(max(MIN_FEATURE_SIZE, k))
@@ -317,6 +422,8 @@ class SmoothDifferenceOp(SDFOperation):
 
 class AddOp(SDFOperation):
     """Linear Field Addition: d = d0 + d1 + ..."""
+    name: str = "Add"
+    is_sharp: bool = False
 
     def __call__(self, dists: List[Union[float, np.ndarray]]) -> Union[float, np.ndarray]:
         if not dists:
@@ -326,6 +433,8 @@ class AddOp(SDFOperation):
 
 class SubtractOp(SDFOperation):
     """Linear Field Subtraction: d = d0 - d1 - d2 - ..."""
+    name: str = "Subtract"
+    is_sharp: bool = False
 
     def __call__(self, dists: List[Union[float, np.ndarray]]) -> Union[float, np.ndarray]:
         if not dists:
@@ -338,6 +447,8 @@ class SubtractOp(SDFOperation):
 
 class BlendOp(SDFOperation):
     """Linear Interpolation / Morph between primary (d0) and secondary (d1) shapes."""
+    name: str = "Blend"
+    is_sharp: bool = False
 
     def __init__(self, factor: float = 0.5):
         self.factor = float(np.clip(factor, 0.0, 1.0))
@@ -469,7 +580,7 @@ class CavitiesOp(SDFOperation):
         from ..analysis.topology import detect_hollow_spaces
         from ..modeling.features import to_manifold
 
-        child_M = group.get_child_transform(parent_transform)
+        child_M = parent_transform
         manis = [to_manifold(c, parent_transform=child_M) for c in group.children if _is_valid_csg_child(c)]
         manis = [m for m in manis if not m.is_empty()]
         if not manis:
@@ -610,7 +721,7 @@ class SolidifyOp(SDFOperation):
         import manifold3d
         from ..modeling.features import to_manifold
 
-        child_M = group.get_child_transform(parent_transform)
+        child_M = parent_transform
         manis = [to_manifold(c, parent_transform=child_M) for c in group.children if _is_valid_csg_child(c)]
         manis = [m for m in manis if not m.is_empty()]
         if not manis:
@@ -657,6 +768,12 @@ class CompositeOp(SDFOperation):
         op = UnionOp() + PlugOp(axis=Axis.Z, max_z=16.0, auto_cap=True)
         op = CompositeOp([UnionOp(), SolidifyOp(...)])
     """
+
+    @property
+    def supports_csg(self) -> bool:
+        if not getattr(self, "operations", []):
+            return False
+        return all(getattr(op, "supports_csg", False) for op in self.operations)
     name: str = "Composite"
     is_sharp: bool = True
 
@@ -866,6 +983,13 @@ class SDFModel(MeshObject):
     Uses SDFMesher (Walking / Marching Cubes) to extract its canonical mesh and normals.
     """
 
+    @property
+    def is_sdf_object(self) -> bool:
+        return True
+
+    def get_result_type(self) -> str:
+        return "sdf"
+
     def __init__(
         self,
         sdf_func: Callable[[np.ndarray], Union[float, np.ndarray]],
@@ -1002,6 +1126,7 @@ class SDFGroup(ObjectGroup):
         simplify: bool = True,
         simplifier: Optional[MeshSimplifier] = None,
         origin_mode: Union[OriginMode, str] = OriginMode.CENTER,
+        path: Union[EvaluationPath, str] = EvaluationPath.AUTO,
         **op_kwargs
     ):
         self._mesh_resolution: Union[int, Tuple[int, int, int]] = resolution
@@ -1009,6 +1134,8 @@ class SDFGroup(ObjectGroup):
         self.simplifier: Optional[MeshSimplifier] = simplifier
         self._origin_mode: OriginMode = OriginMode.from_value(origin_mode)
         self._z_ground_offset: float = 0.0
+        self._path: EvaluationPath = EvaluationPath.from_value(path)
+        self._evaluated_path: Optional[EvaluationPath] = None
         self._init_done: bool = False
         super().__init__(name=name, objects=objects, color=color)
         self.set_operation(op, **op_kwargs)
@@ -1052,9 +1179,49 @@ class SDFGroup(ObjectGroup):
     def resolution(self, val: Union[int, Tuple[int, int, int]]) -> None:
         self.mesh_resolution = val
 
+    @property
+    def path(self) -> EvaluationPath:
+        """The evaluation path configuration (AUTO, CSG, SDF)."""
+        return self._path
+
+    @path.setter
+    def path(self, val: Union[EvaluationPath, str]) -> None:
+        p = EvaluationPath.from_value(val)
+        if p != self._path:
+            self._path = p
+            if getattr(self, "_init_done", False):
+                self.invalidate_cache()
+                self.construct_mesh()
+
+    evaluation_path = path
+
+    @property
+    def is_sdf_object(self) -> bool:
+        """
+        Check if this SDFGroup evaluated as an SDF object.
+        Note: an SDFGroup evaluated via CSG path is an exact manifold mesh, NOT an SDF object.
+        """
+        if self._evaluated_path is not None:
+            return self._evaluated_path == EvaluationPath.SDF
+        return resolve_evaluation_path(self._op, self.children, self._path) == EvaluationPath.SDF
+
+    def get_result_type(self) -> str:
+        """
+        Quick inspection method returning the type of result object: 'csg' or 'sdf'.
+        """
+        if self._evaluated_path is not None:
+            return self._evaluated_path.value
+        return resolve_evaluation_path(self._op, self.children, self._path).value
+
     def update_parameters(self, **kwargs) -> None:
         """Update SDFGroup parameters and regenerate mesh."""
         modified = False
+        if "path" in kwargs:
+            self._path = EvaluationPath.from_value(kwargs["path"])
+            modified = True
+        if "evaluation_path" in kwargs:
+            self._path = EvaluationPath.from_value(kwargs["evaluation_path"])
+            modified = True
         if "resolution" in kwargs:
             self._mesh_resolution = kwargs["resolution"]
             modified = True
@@ -1133,7 +1300,7 @@ class SDFGroup(ObjectGroup):
         """
         p_loc = self.world_to_local(point)
         dist = self.signed_distance_local(p_loc)
-        min_scale = float(np.min(np.abs(self._scale)))
+        min_scale = float(np.min(np.abs(self._transform.scale)))
         if isinstance(dist, np.ndarray):
             return dist * min_scale
         return float(dist) * min_scale
@@ -1202,14 +1369,11 @@ class SDFGroup(ObjectGroup):
             return
 
 
-        # Fast-path: When combining polygonal meshes under sharp CSG operations or special operations (Solidify, Cavities/Plug, CompositeOp),
-        # use exact manifold3d boolean directly if available. This avoids evaluating
-        # marching cubes over millions of voxel queries on complex 50k+ triangle mesh geometry.
-        is_sharp_op = getattr(self._op, "is_sharp", False)
-        is_special_op = self._op.__class__.__name__ in ("SolidifyOp", "CavitiesOp", "PlugOp", "CompositeOp", "PipelineOp", "ChainOp") or isinstance(self._op, CompositeOp)
-        has_large_mesh = any(getattr(c, "vertex_count", 0) > 2000 for c in self.children) or any("FileModel" in c.__class__.__name__ for c in self.children)
+        # Determine execution path using universal resolver
+        active_path = resolve_evaluation_path(self._op, self.children, self._path)
+        self._evaluated_path = active_path
 
-        if chunk_size is None and ((is_sharp_op and has_large_mesh) or is_special_op):
+        if active_path == EvaluationPath.CSG and chunk_size is None:
             try:
                 mesh_data = self._op.construct_mesh(
                     self,
@@ -1234,19 +1398,15 @@ class SDFGroup(ObjectGroup):
                     self.recompute_normals()
                     self.invalidate_transform_cache()
                     return
-                elif is_special_op or has_large_mesh:
+                elif getattr(self._op, "supports_csg", False):
                     self._vertices = np.empty((0, 3), dtype=np.float32)
                     self._faces = np.empty((0, 3), dtype=np.int32)
                     self._mesh_cached = True
                     self.invalidate_transform_cache()
                     return
             except Exception:
-                if is_special_op or has_large_mesh:
-                    self._vertices = np.empty((0, 3), dtype=np.float32)
-                    self._faces = np.empty((0, 3), dtype=np.int32)
-                    self._mesh_cached = True
-                    self.invalidate_transform_cache()
-                    return
+                # If CSG boolean evaluation fails, fallback to SDF mesher
+                self._evaluated_path = EvaluationPath.SDF
 
         # Local bounding box covering all children in SDFGroup's local frame
         child_verts = [child.get_vertices(None) for child in self.children if child.vertex_count > 0]
@@ -1623,7 +1783,8 @@ def merge_to_sdf_group(
         print(f"[merge_to_sdf_group] Collected {len(leaves)} objects into SDFGroup.")
         print(f"                     CSG Op: {op_label}, Grid Res: {act_res}, Origin: {act_origin_mode.value}")
 
-    # 5. Create SDFGroup and construct the single merged mesh
+    # 5. Create SDFGroup and construct the single merged mesh via SDF meshing
+    path = op_kwargs.pop("path", EvaluationPath.SDF)
     group = SDFGroup(
         name=name,
         objects=leaves,
@@ -1633,6 +1794,7 @@ def merge_to_sdf_group(
         simplify=simplify,
         simplifier=simplifier,
         origin_mode=act_origin_mode,
+        path=path,
         **op_kwargs
     )
     group.construct_mesh(

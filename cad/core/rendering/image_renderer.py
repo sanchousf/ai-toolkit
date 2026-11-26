@@ -13,12 +13,8 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from .camera import FlyingCamera
-try:
-    from ..geometry.object import MeshObject
-    from ..common.constants import GEOMETRIC_TOLERANCE, EPSILON
-except ImportError:
-    from core.geometry.object import MeshObject
-    from core.common.constants import GEOMETRIC_TOLERANCE, EPSILON
+from ..geometry.object import MeshObject
+from ..common.constants import GEOMETRIC_TOLERANCE, EPSILON
 
 
 

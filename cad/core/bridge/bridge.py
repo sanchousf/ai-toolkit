@@ -127,7 +127,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             })
         elif path in ("/analysis/print_check", "/print_check", "/printability"):
             model = bridge.get_active_model()
-            from core.analysis import analyze_printability
+            from ..analysis import analyze_printability
             bed = query.get("bed", ["bambu"])[0]
             if model is not None:
                 report = analyze_printability(model, bed_spec=bed)
@@ -142,10 +142,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             if model is None:
                 model = bridge.get_active_model()
             if model is not None:
-                try:
-                    from ..analysis.topology import analyze_topology
-                except (ImportError, ValueError):
-                    from core.analysis.topology import analyze_topology
+                from ..analysis.topology import analyze_topology
                 min_deb = float(query.get("min_debris", [1.0])[0])
                 report = analyze_topology(model, min_debris_volume=min_deb)
                 self._send_json_response(200, report.to_dict())
@@ -166,15 +163,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 self._send_json_response(404, {"error": f"Object '{target_name}' not found"})
         elif path in ("/schema", "/schemas"):
             type_query = query.get("type", [None])[0]
-            try:
-                from ..introspection import get_primitives_schema, get_operations_schema, get_schema_for_type
-            except (ImportError, ValueError):
-                try:
-                    from core.introspection import get_primitives_schema, get_operations_schema, get_schema_for_type
-                except ImportError:
-                    get_primitives_schema = lambda: {}
-                    get_operations_schema = lambda: {}
-                    get_schema_for_type = lambda n: None
+            from ..introspection import get_primitives_schema, get_operations_schema, get_schema_for_type
 
             if type_query:
                 s = get_schema_for_type(type_query)
@@ -460,7 +449,7 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
             if in_mem and bridge.app and getattr(bridge.app, "active_scene", None):
                 try:
                     model = bridge.app.active_scene.get_model()
-                    from core.io import CADExporter
+                    from ..io import CADExporter
                     data_b = CADExporter.export_to_bytes(model, file_format=fmt, ascii=is_ascii)
                     import base64
                     self._send_json_response(200, {
@@ -490,6 +479,28 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                 "action": "load_scene_code",
                 "name": name,
             })
+        elif path in ("/project/load", "/project/push", "/load_project"):
+            proj_path = post_data.get("path") or post_data.get("project_dir")
+            scenes_payload = post_data.get("scenes")
+            if not proj_path and not scenes_payload:
+                self._send_json_response(400, {"error": "Missing 'path' or 'scenes' parameter in JSON payload"})
+                return
+            default_scene = post_data.get("default_scene") or post_data.get("scene")
+            replace = bool(post_data.get("replace", False))
+            bridge.queue_action({
+                "type": "load_project",
+                "path": proj_path,
+                "scenes": scenes_payload,
+                "default_scene": default_scene,
+                "replace": replace,
+            })
+            self._send_json_response(200, {
+                "status": "queued",
+                "action": "load_project",
+                "path": proj_path,
+                "default_scene": default_scene,
+                "replace": replace,
+            })
         elif path in ("/scene/new", "/scene/create", "/new_scene"):
             name = post_data.get("name") or "New In-Memory Scene"
             code_str = post_data.get("code")
@@ -504,12 +515,10 @@ class InMemScene(CadScene):
         self.box = BoxModel(30, 30, 20)
         self.box.name = "Box"
         self.box.color = (70, 160, 240, 255)
+        self.model = self.construct_model()
 
     def construct_model(self):
         return self.box
-
-    def get_model(self):
-        return self.construct_model()
 '''
             bridge.queue_action({"type": "load_scene_code", "code": code_str, "name": str(name)})
             self._send_json_response(200, {
@@ -531,13 +540,7 @@ class InMemScene(CadScene):
             val_type = post_data.get("type") or post_data.get("action")
             if val_type in ("scene", "check") or post_data.get("scene") or post_data.get("scene_file"):
                 target = post_data.get("scene_file") or post_data.get("scene")
-                try:
-                    from ...check import validate_scene
-                except (ImportError, ValueError):
-                    try:
-                        from check import validate_scene
-                    except ImportError:
-                        validate_scene = None
+                from cad.check import validate_scene
                 if validate_scene and target:
                     res = validate_scene(target, params_override=post_data.get("params"))
                     self._send_json_response(200, {
@@ -579,13 +582,7 @@ class CollabBridge:
         self.app: Optional[Any] = app
         self.host: str = host
         if port is None:
-            try:
-                from ..config import get_bridge_port
-            except (ImportError, ValueError):
-                try:
-                    from core.config import get_bridge_port
-                except ImportError:
-                    get_bridge_port = lambda p, **kw: DEFAULT_PORT
+            from ..config import get_bridge_port
             self.port: int = get_bridge_port(None, config_dir=config_dir, config_file=config_file)
         else:
             self.port: int = int(port)
@@ -928,11 +925,7 @@ class CollabBridge:
             from ..rendering.preview import find_object_parent_transform
             parent_transform = find_object_parent_transform(model, found_obj)
         except Exception:
-            try:
-                from core.rendering.preview import find_object_parent_transform
-                parent_transform = find_object_parent_transform(model, found_obj)
-            except Exception:
-                parent_transform = None
+            parent_transform = None
 
         verts = []
         if hasattr(found_obj, "get_vertices"):
@@ -1129,10 +1122,7 @@ class CollabBridge:
                                     importlib.reload(sys.modules[mod_name])
                                 except Exception:
                                     pass
-                        try:
-                            from ..scene.loader import load_scene_from_code
-                        except (ImportError, ValueError):
-                            from scene.loader import load_scene_from_code
+                        from cad.scene.loader import load_scene_from_code
                         entry = load_scene_from_code(code_str, name=scene_name)
                         if hasattr(self.app, "register_in_memory_scene"):
                             self.app.register_in_memory_scene(entry)
@@ -1147,6 +1137,28 @@ class CollabBridge:
                         tb = traceback.format_exc()
                         print(f"[CollabBridge] Error loading in-memory scene: {e}\n{tb}")
                         self.set_last_error(f"Error loading in-memory scene: {e}")
+
+                elif atype == "load_project":
+                    proj_path = action.get("path")
+                    scenes_payload = action.get("scenes")
+                    default_scene = action.get("default_scene")
+                    replace = bool(action.get("replace", False))
+                    try:
+                        if hasattr(self.app, "load_project"):
+                            loaded_keys = self.app.load_project(
+                                project_dir=proj_path,
+                                scenes=scenes_payload,
+                                default_scene=default_scene,
+                                replace=replace,
+                            )
+                            print(f"[CollabBridge] Loaded project ({len(loaded_keys)} scenes): {loaded_keys}")
+                        else:
+                            self.set_last_error("Viewer app does not support load_project")
+                    except Exception as e:
+                        import traceback
+                        tb = traceback.format_exc()
+                        print(f"[CollabBridge] Error loading project: {e}\n{tb}")
+                        self.set_last_error(f"Error loading project: {e}")
 
                 elif atype == "switch_scene":
                     target_scene = action.get("scene", "").strip().lower()
@@ -1360,7 +1372,7 @@ class CollabBridge:
                     bed = action.get("bed_spec", "bambu")
                     model = self.app.active_scene.get_model() if self.app and self.app.active_scene else None
                     if model is not None:
-                        from core.analysis import find_optimal_print_orientation
+                        from ..analysis import find_optimal_print_orientation
                         _, new_model, report = find_optimal_print_orientation(model, bed_spec=bed)
                         if self.app and self.app.active_scene:
                             self.app.active_scene.model = new_model
@@ -1393,12 +1405,8 @@ class CollabBridge:
                     target_obj = self._find_object_by_name(model, target) if target else model
                     if target_obj is not None:
                         if algo:
-                            try:
-                                from ..analysis.topology import detect_hollow_spaces
-                                from ...scene import SDFGroup, CSGOperation
-                            except (ImportError, ValueError):
-                                from core.analysis.topology import detect_hollow_spaces
-                                from cad.scene import SDFGroup, CSGOperation
+                            from ..analysis.topology import detect_hollow_spaces
+                            from cad.scene import SDFGroup, CSGOperation
                             cav_infos = detect_hollow_spaces(
                                 target_obj,
                                 axis=str(action.get("axis", "Z")),
@@ -1419,10 +1427,7 @@ class CollabBridge:
                                 print(f"[CollabBridge] No cavities detected with algorithm '{algo}'. Model unchanged.")
                                 result_part = target_obj
                         else:
-                            try:
-                                from ..modeling.features import extract_cavity, fill_cavity
-                            except (ImportError, ValueError):
-                                from core.modeling.features import extract_cavity, fill_cavity
+                            from ..modeling.features import extract_cavity, fill_cavity
                             if plug_only:
                                 result_part = extract_cavity(target_obj, close_internal_holes=close_holes, buffer_overlap=overlap)
                             else:
@@ -1440,7 +1445,7 @@ class CollabBridge:
                     fmt = action.get("format")
                     model = self.app.active_scene.get_model() if self.app and self.app.active_scene else None
                     if model is not None:
-                        from core.io import CADExporter
+                        from ..io import CADExporter
                         out_path = CADExporter.export(model, fpath, file_format=fmt, ascii=action.get("ascii", False))
                         print(f"[CollabBridge] Exported CAD file: {out_path}")
 
@@ -1533,16 +1538,8 @@ def query_object(name: str, port: int = DEFAULT_PORT) -> Dict[str, Any]:
             return {"error": f"HTTP {e.code}: {e.reason}"}
 
 
-try:
-    from ...version import __version__
-except (ImportError, ValueError):
-    try:
-        from cad.version import __version__
-    except (ImportError, ModuleNotFoundError):
-        try:
-            from version import __version__
-        except (ImportError, ModuleNotFoundError):
-            __version__ = "invalid"
+from cad.version import __version__
+
 
 
 def main(argv: Optional[List[str]] = None):
@@ -1556,6 +1553,7 @@ commands:
   # Scene & In-Memory Code Management
   code, get-code            Fetch Python source code of the active scene
   push-code, load-code      Inject / update in-memory scene code in running viewer (or '-' for stdin)
+  push-project, load-project Push a project directory (cad.config.json / scenes/) to running viewer
   new-scene, create-scene   Create a new isolated in-memory scene without modifying on-disk scenes
   scene <name>              Switch to a specific scene (on-disk or in-memory)
   scenes                    List active scene and all available scenes
@@ -1636,6 +1634,7 @@ examples:
             "solidify", "plug",
             "schema", "tree", "last-error", "diagnostics", "validate",
             "code", "get-code", "push-code", "load-code",
+            "push-project", "load-project",
             "new-scene", "create-scene"
         ],
         help="Action to perform"
@@ -1646,6 +1645,7 @@ examples:
     parser.add_argument("--ascii", "--ascii-stl", dest="ascii_stl", action="store_true", help="Export STL in ASCII format")
     parser.add_argument("--flip", action="store_true", help="Invert section clipping plane normal")
     parser.add_argument("--clear", action="store_true", help="Clear section clipping plane")
+    parser.add_argument("--replace", action="store_true", help="Replace existing scenes when pushing a project")
     parser.add_argument("--close-holes", action="store_true", default=True, help="Close internal hub holes when filling cavity")
     parser.add_argument("--plug-only", action="store_true", help="Return cavity plug only rather than solid merge")
     parser.add_argument("--algorithm", "--cavity-algo", dest="algorithm", default=None, choices=["manifold", "linear_slice", "step_slice"], help="Cavity detection algorithm ('manifold', 'linear_slice', 'step_slice')")
@@ -1661,13 +1661,7 @@ examples:
     parser.add_argument("--config", type=str, default=None, help="Path to CAD configuration file (.cadrc, .json, .toml)")
     args = parser.parse_args(argv)
 
-    try:
-        from ..config import get_bridge_port
-    except (ImportError, ValueError):
-        try:
-            from core.config import get_bridge_port
-        except ImportError:
-            get_bridge_port = lambda p, **kw: DEFAULT_PORT
+    from ..config import get_bridge_port
     args.port = get_bridge_port(args.port, config_dir=args.config_dir, config_file=args.config)
 
     try:
@@ -1868,7 +1862,7 @@ examples:
             if getattr(args, "json", False):
                 print(json.dumps(res, indent=2))
             else:
-                from core.analysis import PrintabilityReport, PrinterBedSpec
+                from ..analysis import PrintabilityReport, PrinterBedSpec
                 spec = PrinterBedSpec(name=res["bed_spec"]["name"], size_x=res["bed_spec"]["dimensions"][0], size_y=res["bed_spec"]["dimensions"][1], size_z=res["bed_spec"]["dimensions"][2])
                 rep = PrintabilityReport(
                     part_name=res["part_name"],
@@ -1907,10 +1901,7 @@ examples:
                 if summary_str:
                     print("\n" + summary_str + "\n")
                 else:
-                    try:
-                        from ..analysis.topology import TopologyReport
-                    except (ImportError, ValueError):
-                        from core.analysis.topology import TopologyReport
+                    from ..analysis.topology import TopologyReport
                     rep_fields = {k: v for k, v in res.items() if k in getattr(TopologyReport, "__dataclass_fields__", {})}
                     rep = TopologyReport(**rep_fields)
                     print("\n" + rep.summary_text() + "\n")
@@ -2049,6 +2040,18 @@ examples:
                 code_str = sys.stdin.read()
             name_val = args.value or "in_memory_scene"
             res = send_command("scene/code", {"code": code_str, "name": name_val}, port=args.port)
+            print(f"Result: {res}")
+        elif args.command in ("push-project", "load-project"):
+            proj_dir = Path(args.target or ".").expanduser().resolve()
+            if not proj_dir.is_dir():
+                print(f"[CollabBridge Client Error] Project directory not found: {proj_dir}")
+                sys.exit(1)
+            payload = {
+                "path": str(proj_dir),
+                "default_scene": args.value,
+                "replace": bool(getattr(args, "replace", False)),
+            }
+            res = send_command("project/load", payload, port=args.port)
             print(f"Result: {res}")
         elif args.command in ("new-scene", "create-scene"):
             name_val = args.target or "New In-Memory Scene"

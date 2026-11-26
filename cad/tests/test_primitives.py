@@ -15,8 +15,8 @@ if str(REPO_ROOT) not in sys.path:
 import numpy as np
 import pytest
 
-from core.geometry.enums import OriginMode
-from core.primitives.primitives import (
+from cad.core.geometry.enums import OriginMode
+from cad.core.primitives.primitives import (
     BoxModel,
     SphereModel,
     CylinderModel,
@@ -26,8 +26,8 @@ from core.primitives.primitives import (
     WedgeModel,
     RegularPrismModel,
 )
-from core.primitives.polyline import PolylineModel, PolylineObject
-from core.primitives.text import (
+from cad.core.primitives.polyline import PolylineModel, PolylineObject
+from cad.core.primitives.text import (
     TextObject,
     get_system_font_directories,
     get_system_fonts_map,
@@ -228,6 +228,15 @@ def test_torus_wedge_and_prism():
     assert torus.origin_mode == OriginMode.CENTER
     torus.update_parameters(major_radius=18.0, tube_radius=4.0)
     assert torus.major_radius == 18.0
+    assert torus.minor_radius == 4.0
+
+    # Verify minor_radius and name keyword argument alias support
+    named_torus = TorusModel(name="CustomRing", major_radius=15.0, minor_radius=2.5)
+    assert named_torus.name == "CustomRing"
+    assert named_torus.tube_radius == 2.5
+    assert named_torus.minor_radius == 2.5
+    named_torus.minor_radius = 3.0
+    assert named_torus.tube_radius == 3.0
 
     # Torus SDF: on major circle center (x=18, y=0, z=0), d is -tube_radius
     d_ring = torus.signed_distance_local(np.array([18.0, 0.0, 0.0]))
@@ -427,7 +436,7 @@ def test_text_object_and_fonts():
 
 def test_text_and_fonts_deep_coverage(monkeypatch):
     """Test platform font paths, fallback maps, direct font file paths, and TextObject options."""
-    import core.primitives.text as text_mod
+    import cad.core.primitives.text as text_mod
 
     # 1. Platform directories (darwin & linux)
     monkeypatch.setattr(sys, "platform", "darwin")
@@ -491,7 +500,7 @@ def test_text_and_fonts_deep_coverage(monkeypatch):
 
 def test_polyline_advanced_branches():
     """Test 2D coordinates input, vertical polyline parallel transport, SDF meshing, and parameter updates."""
-    from core.primitives.polyline import PolylineModel
+    from cad.core.primitives.polyline import PolylineModel
 
     # 1. Vertical Polyline along Z axis (tests tangent alignment with world_up)
     vert_pts = np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 50.0], [0.0, 0.0, 100.0]])
@@ -522,3 +531,56 @@ def test_polyline_advanced_branches():
     assert poly_sdf.mesh_mode == "sdf"
     assert len(poly_sdf.vertices) > 0
 
+
+def test_primitive_dimension_clamping_and_constants():
+    """Verify MIN_DIMENSION constant and that dimensions below 0.1 mm are accepted down to MIN_DIMENSION."""
+    from cad import MIN_DIMENSION, MIN_PRIMITIVE_DIMENSION, TorusModel, BoxModel, CylinderModel, SphereModel
+
+    assert MIN_DIMENSION <= 1e-4
+    assert MIN_PRIMITIVE_DIMENSION == MIN_DIMENSION
+
+    # Sub-0.1mm Torus
+    micro_torus = TorusModel(major_radius=0.05, tube_radius=0.005)
+    assert micro_torus.major_radius == 0.05
+    assert micro_torus.tube_radius == 0.005
+    assert len(micro_torus.vertices) > 0
+
+    # Negative or zero clamping to MIN_DIMENSION
+    clamped_torus = TorusModel(major_radius=-10.0, tube_radius=0.0)
+    assert clamped_torus.major_radius == MIN_DIMENSION
+    assert clamped_torus.tube_radius == MIN_DIMENSION
+
+    # Sub-0.1mm Box
+    micro_box = BoxModel(length=0.02, width=0.01, height=0.005)
+    assert micro_box.length == 0.02
+    assert micro_box.width == 0.01
+    assert micro_box.height == 0.005
+
+    # Sub-0.1mm Cylinder
+    micro_cyl = CylinderModel(radius=0.01, height=0.05)
+    assert micro_cyl.radius == 0.01
+    assert micro_cyl.height == 0.05
+
+
+def test_rounded_box_model_mesh_and_sdf():
+    """Verify RoundedBoxModel watertight mesh, origin modes, update_parameters, and analytical SDF."""
+    from cad.scene import RoundedBoxModel, OriginMode
+
+    rb = RoundedBoxModel(length=60.0, width=40.0, height=12.0, radius=8.0, segments=12, origin_mode=OriginMode.GROUND)
+    assert rb.is_watertight
+    bmin, bmax = rb.vertices.min(axis=0), rb.vertices.max(axis=0)
+    assert np.allclose(bmin, [-30.0, -20.0, 0.0], atol=1e-4)
+    assert np.allclose(bmax, [30.0, 20.0, 12.0], atol=1e-4)
+
+    # Analytical SDF: single point and batch (N, 3)
+    assert rb.signed_distance_local(np.array([0.0, 0.0, 6.0])) < 0.0
+    assert rb.signed_distance_local(np.array([50.0, 0.0, 6.0])) > 0.0
+    batch_sdf = rb.signed_distance_local(np.array([[0.0, 0.0, 6.0], [50.0, 0.0, 6.0]]))
+    assert batch_sdf.shape == (2,) and batch_sdf[0] < 0.0 and batch_sdf[1] > 0.0
+
+    # OriginMode.CENTER & update_parameters
+    rb.update_parameters(length=40.0, width=20.0, height=10.0, radius=4.0, segments=8, origin_mode=OriginMode.CENTER)
+    assert rb.is_watertight
+    bmin_c, bmax_c = rb.vertices.min(axis=0), rb.vertices.max(axis=0)
+    assert np.allclose(bmin_c, [-20.0, -10.0, -5.0], atol=1e-4)
+    assert np.allclose(bmax_c, [20.0, 10.0, 5.0], atol=1e-4)

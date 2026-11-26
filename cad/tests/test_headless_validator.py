@@ -33,20 +33,20 @@ try:
     from cad.core.bridge import CollabBridge
     from cad.view import SceneViewerApp
 except (ImportError, ModuleNotFoundError):
-    from scene import (
+    from cad.scene import (
         BaseScene,
         BoxModel,
         headless_ui,
         MockDearPyGui,
         discover_scenes,
     )
-    from check import (
+    from cad.check import (
         validate_scene,
         validate_all_scenes,
         SceneValidationResult,
         main as check_main,
     )
-    from core.config import (
+    from cad.core.config import (
         load_workspace_config,
         resolve_scenes_dir,
         get_default_scene,
@@ -54,8 +54,8 @@ except (ImportError, ModuleNotFoundError):
         resolve_scene_and_dir,
         get_bridge_port,
     )
-    from core.bridge import CollabBridge
-    from view import SceneViewerApp
+    from cad.core.bridge import CollabBridge
+    from cad.view import SceneViewerApp
 
 
 def test_validate_parametric_scene():

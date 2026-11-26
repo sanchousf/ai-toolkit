@@ -20,6 +20,9 @@ import numpy as np
 WORKSPACE_ROOT = Path(__file__).resolve().parent
 if str(WORKSPACE_ROOT) not in sys.path:
     sys.path.insert(0, str(WORKSPACE_ROOT))
+parent_root = WORKSPACE_ROOT.parent
+if str(parent_root) not in sys.path:
+    sys.path.insert(0, str(parent_root))
 
 # On Windows, attach to interactive Default desktop before DPG initializes any window hooks
 if sys.platform == "win32":
@@ -36,120 +39,79 @@ import dearpygui.dearpygui as dpg
 import dearpygui._dearpygui as _internal_dpg
 
 # Guard against DearPyGui C-level segfaults when does_item_exist is called before create_context()
-_dpg_orig_create_context = _internal_dpg.create_context
-_dpg_orig_destroy_context = _internal_dpg.destroy_context
-_dpg_orig_does_item_exist = _internal_dpg.does_item_exist
-_dpg_context_active = False
-
-def _safe_create_context(*args, **kwargs):
-    global _dpg_context_active
-    res = _dpg_orig_create_context(*args, **kwargs)
-    _dpg_context_active = True
-    return res
-
-def _safe_destroy_context(*args, **kwargs):
-    global _dpg_context_active
+if not getattr(_internal_dpg, "_context_guard_installed", False):
+    _dpg_orig_create_context = _internal_dpg.create_context
+    _dpg_orig_destroy_context = _internal_dpg.destroy_context
+    _dpg_orig_does_item_exist = _internal_dpg.does_item_exist
     _dpg_context_active = False
-    return _dpg_orig_destroy_context(*args, **kwargs)
 
-def _safe_does_item_exist(item, **kwargs):
-    if not _dpg_context_active:
-        return False
-    try:
-        return _dpg_orig_does_item_exist(item, **kwargs)
-    except Exception:
-        return False
+    def _safe_create_context(*args, **kwargs):
+        global _dpg_context_active
+        res = _dpg_orig_create_context(*args, **kwargs)
+        _dpg_context_active = True
+        return res
 
-_internal_dpg.create_context = _safe_create_context
-_internal_dpg.destroy_context = _safe_destroy_context
-_internal_dpg.does_item_exist = _safe_does_item_exist
-dpg.create_context = _safe_create_context
-dpg.destroy_context = _safe_destroy_context
-dpg.does_item_exist = _safe_does_item_exist
-try:
-    from .scene import (
-        BaseScene,
-        EmptyScene,
-        ErrorScene,
-        ModelWrapperScene,
-        SceneEntry,
-        discover_scenes,
-        resolve_scene,
-        load_scene_from_file,
-        load_scene_from_code,
-    )
-    from .core.geometry import MeshObject, ObjectGroup, STLHelper
-    from .core.geometry.enums import CavityAlgorithm, CSGOperation, OriginMode
-    from .core.geometry.vector import Axis
-    from .core.sdf import (
-        SDFGroup,
-        SDFOperation,
-        CompositeOp,
-        UnionOp,
-        IntersectionOp,
-        DifferenceOp,
-        SolidifyOp,
-        CavitiesOp,
-        PlugOp,
-        SmoothUnionOp,
-        SmoothIntersectionOp,
-        SmoothDifferenceOp,
-        BlendOp,
-    )
-    from .core.rendering import PreviewRenderer, GizmoMode, GizmoSpace, GridPlane, HAS_OPENGL
-    from .core.primitives import get_system_fonts_map, resolve_font_path, get_available_fonts
-    from .core.bridge import CollabBridge
-    from .core.io import CADExporter, CADLoader
-    from .core.modeling import fill_cavity
-    from .core.analysis import analyze_printability, find_optimal_print_orientation, PrinterBedSpec, PRINTER_PRESETS
-    from .core.common import (
-        is_blender_installed,
-        is_remesh_installed,
-        get_available_formats,
-        get_installed_capabilities,
-    )
-except (ImportError, ValueError):
-    from scene import (
-        BaseScene,
-        EmptyScene,
-        ErrorScene,
-        ModelWrapperScene,
-        SceneEntry,
-        discover_scenes,
-        resolve_scene,
-        load_scene_from_file,
-        load_scene_from_code,
-    )
-    from core.geometry import MeshObject, ObjectGroup, STLHelper
-    from core.geometry.enums import CavityAlgorithm, CSGOperation, OriginMode
-    from core.geometry.vector import Axis
-    from core.sdf import (
-        SDFGroup,
-        SDFOperation,
-        CompositeOp,
-        UnionOp,
-        IntersectionOp,
-        DifferenceOp,
-        SolidifyOp,
-        CavitiesOp,
-        PlugOp,
-        SmoothUnionOp,
-        SmoothIntersectionOp,
-        SmoothDifferenceOp,
-        BlendOp,
-    )
-    from core.rendering import PreviewRenderer, GizmoMode, GizmoSpace, GridPlane, HAS_OPENGL
-    from core.primitives import get_system_fonts_map, resolve_font_path, get_available_fonts
-    from core.bridge import CollabBridge
-    from core.io import CADExporter, CADLoader
-    from core.modeling import fill_cavity
-    from core.analysis import analyze_printability, find_optimal_print_orientation, PrinterBedSpec, PRINTER_PRESETS
-    from core.common import (
-        is_blender_installed,
-        is_remesh_installed,
-        get_available_formats,
-        get_installed_capabilities,
-    )
+    def _safe_destroy_context(*args, **kwargs):
+        global _dpg_context_active
+        _dpg_context_active = False
+        return _dpg_orig_destroy_context(*args, **kwargs)
+
+    def _safe_does_item_exist(item, **kwargs):
+        if not _dpg_context_active:
+            return False
+        try:
+            return _dpg_orig_does_item_exist(item, **kwargs)
+        except Exception:
+            return False
+
+    _internal_dpg.create_context = _safe_create_context
+    _internal_dpg.destroy_context = _safe_destroy_context
+    _internal_dpg.does_item_exist = _safe_does_item_exist
+    dpg.create_context = _safe_create_context
+    dpg.destroy_context = _safe_destroy_context
+    dpg.does_item_exist = _safe_does_item_exist
+    _internal_dpg._context_guard_installed = True
+from cad.scene import (
+    BaseScene,
+    EmptyScene,
+    ErrorScene,
+    ModelWrapperScene,
+    SceneEntry,
+    discover_scenes,
+    resolve_scene,
+    load_scene_from_file,
+    load_scene_from_code,
+)
+from cad.core.geometry import MeshObject, ObjectGroup, STLHelper
+from cad.core.geometry.enums import CavityAlgorithm, CSGOperation, OriginMode
+from cad.core.geometry.vector import Axis
+from cad.core.sdf import (
+    SDFGroup,
+    SDFOperation,
+    CompositeOp,
+    UnionOp,
+    IntersectionOp,
+    DifferenceOp,
+    SolidifyOp,
+    CavitiesOp,
+    PlugOp,
+    SmoothUnionOp,
+    SmoothIntersectionOp,
+    SmoothDifferenceOp,
+    BlendOp,
+)
+from cad.core.rendering import PreviewRenderer, GizmoMode, GizmoSpace, GridPlane, HAS_OPENGL
+from cad.core.primitives import get_system_fonts_map, resolve_font_path, get_available_fonts
+from cad.core.bridge import CollabBridge
+from cad.core.io import CADExporter, CADLoader
+from cad.core.modeling import fill_cavity
+from cad.core.analysis import analyze_printability, find_optimal_print_orientation, PrinterBedSpec, PRINTER_PRESETS
+from cad.core.common import (
+    is_blender_installed,
+    is_remesh_installed,
+    get_available_formats,
+    get_installed_capabilities,
+)
 
 
 
@@ -236,10 +198,7 @@ class SceneViewerApp:
         if scenes_dir and initial_scene:
             self.scenes_dir = Path(scenes_dir).expanduser().resolve()
         else:
-            try:
-                from .core.config import resolve_scene_and_dir
-            except (ImportError, ValueError):
-                from core.config import resolve_scene_and_dir
+            from cad.core.config import resolve_scene_and_dir
             self.scenes_dir, def_sc = resolve_scene_and_dir(
                 scenes_dir=scenes_dir,
                 scene=initial_scene,
@@ -250,10 +209,7 @@ class SceneViewerApp:
             if not initial_scene:
                 initial_scene = def_sc
 
-        try:
-            from .core.config import get_bridge_port
-        except (ImportError, ValueError):
-            from core.config import get_bridge_port
+        from cad.core.config import get_bridge_port
         self._bridge_port: int = get_bridge_port(bridge_port, config_dir=config_dir, config_file=config_file)
         explicit_files = [Path(scene_file).expanduser().resolve()] if scene_file else []
 
@@ -424,10 +380,7 @@ class SceneViewerApp:
                 self._last_valid_model = model
             return model
         except Exception as e:
-            try:
-                from .core.common.errors import CADSceneError, extract_location_from_exc
-            except (ImportError, ValueError):
-                from core.common.errors import CADSceneError, extract_location_from_exc
+            from cad.core.common.errors import CADSceneError, extract_location_from_exc
             loc = extract_location_from_exc(e)
             domain_err = CADSceneError(
                 code=205,
@@ -466,10 +419,7 @@ class SceneViewerApp:
         try:
             scene.setup_ui(parent_tag, self.on_model_modified)
         except Exception as e:
-            try:
-                from .core.common.errors import CADUIError, extract_location_from_exc
-            except (ImportError, ValueError):
-                from core.common.errors import CADUIError, extract_location_from_exc
+            from cad.core.common.errors import CADUIError, extract_location_from_exc
             loc = extract_location_from_exc(e)
             ui_err = CADUIError(
                 code=302,
@@ -534,6 +484,12 @@ class SceneViewerApp:
                 pass
 
         self.active_scene = new_scene
+
+        # Synchronize default scene render mode if specified
+        if hasattr(self.active_scene, "default_render_mode"):
+            self.renderer.render_mode = self.active_scene.default_render_mode
+            if dpg.does_item_exist("combo_render_mode"):
+                dpg.set_value("combo_render_mode", self.renderer.render_mode)
 
         # Re-populate dynamic scene controls safely
         if dpg.does_item_exist("group_scene_controls"):
@@ -605,10 +561,78 @@ class SceneViewerApp:
         self.scene_entries[entry.key] = entry
         if entry.key not in self.scene_names:
             self.scene_names.insert(0, entry.key)
+        self.scene_factories[entry.key] = entry.factory
         for tag in ("combo_scene_select", "combo_scenes"):
             if dpg.does_item_exist(tag):
                 dpg.configure_item(tag, items=self.scene_names, default_value=entry.key)
         self.on_scene_changed(None, entry.key, None)
+
+    def load_project(
+        self,
+        project_dir: Optional[str] = None,
+        scenes: Optional[List[Dict[str, str]]] = None,
+        default_scene: Optional[str] = None,
+        replace: bool = False,
+    ) -> List[str]:
+        """Load an entire CAD project (on-disk directory or in-memory scene list) into the running viewer."""
+        new_entries: Dict[str, SceneEntry] = {}
+
+        if project_dir:
+            proj_path = Path(project_dir).expanduser().resolve()
+            if proj_path.is_dir():
+                from cad.core.config import resolve_scene_and_dir
+                resolved_dir, cfg_default = resolve_scene_and_dir(
+                    config_dir=proj_path,
+                    default_dir=proj_path,
+                )
+                if resolved_dir == proj_path and (proj_path / "scenes").is_dir():
+                    resolved_dir = proj_path / "scenes"
+                if not default_scene:
+                    default_scene = cfg_default
+                search_dirs = [resolved_dir] if resolved_dir.is_dir() else [proj_path]
+                discovered = discover_scenes(directories=search_dirs)
+                new_entries.update(discovered)
+                self.scenes_dir = resolved_dir
+                self._config_dir = str(proj_path)
+
+        if scenes:
+            for idx, item in enumerate(scenes):
+                code_str = item.get("code", "")
+                if not code_str:
+                    continue
+                sc_name = item.get("name") or f"project_scene_{idx + 1}"
+                entry = load_scene_from_code(code_str, name=sc_name)
+                new_entries[entry.key] = entry
+
+        if not new_entries:
+            return []
+
+        if replace:
+            self.scene_entries.clear()
+            self.scene_names.clear()
+            self.scene_factories.clear()
+        elif "Empty Scene (empty)" in self.scene_entries and len(self.scene_entries) == 1:
+            self.scene_entries.pop("Empty Scene (empty)", None)
+            if "Empty Scene (empty)" in self.scene_names:
+                self.scene_names.remove("Empty Scene (empty)")
+            self.scene_factories.pop("Empty Scene (empty)", None)
+
+        for key, entry in new_entries.items():
+            self.scene_entries[key] = entry
+            self.scene_factories[key] = entry.factory
+            if key not in self.scene_names:
+                self.scene_names.append(key)
+
+        try:
+            active_key, _ = resolve_scene(new_entries, str(default_scene) if default_scene else None)
+        except Exception:
+            active_key = next(iter(new_entries.keys()))
+
+        for tag in ("combo_scene_select", "combo_scenes"):
+            if dpg.does_item_exist(tag):
+                dpg.configure_item(tag, items=self.scene_names, default_value=active_key)
+        self.on_scene_changed(None, active_key, None)
+        return list(new_entries.keys())
 
     def _on_create_new_in_memory_scene(self) -> None:
         """Create and switch to a new blank in-memory CAD scene without creating any files on disk."""
@@ -627,19 +651,49 @@ class InMemScene(CadScene):
         self.box = BoxModel(30, 30, 20)
         self.box.name = "Box"
         self.box.color = (70, 160, 240, 255)
+        self.model = self.construct_model()
 
     def construct_model(self):
         return self.box
-
-    def get_model(self):
-        return self.construct_model()
 '''
-        try:
-            from .scene.loader import load_scene_from_code
-        except (ImportError, ValueError):
-            from scene.loader import load_scene_from_code
+        from .scene.loader import load_scene_from_code
         entry = load_scene_from_code(code, name=f"memory_{idx}")
         self.register_in_memory_scene(entry)
+
+    def _check_project_folder_changes(self, now: float) -> None:
+        """Auto-discover newly created cad.config.json or scene files in scenes_dir."""
+        last_proj_check = getattr(self, "_last_project_check_time", 0.0)
+        if (now - last_proj_check) < 1.0:
+            return
+        self._last_project_check_time = now
+
+        try:
+            watch_root = Path(self._config_dir).expanduser().resolve() if getattr(self, "_config_dir", None) else WORKSPACE_ROOT
+            # 1. If started in an empty workspace and cad.config.json / .cadrc / scenes/ appears, load project
+            if list(self.scene_entries.keys()) == ["Empty Scene (empty)"]:
+                has_cfg = (watch_root / "cad.config.json").is_file() or (watch_root / ".cadrc").is_file()
+                has_scenes = (watch_root / "scenes").is_dir() and any((watch_root / "scenes").glob("*.py"))
+                if has_cfg or has_scenes:
+                    self.load_project(project_dir=str(watch_root))
+                    return
+
+            # 2. Check for newly added .py files in scenes_dir
+            scenes_dir = getattr(self, "scenes_dir", None)
+            if scenes_dir and Path(scenes_dir).is_dir():
+                known = {
+                    str(e.file_path.resolve())
+                    for e in self.scene_entries.values()
+                    if getattr(e, "file_path", None) is not None
+                }
+                disk_files = {
+                    str(p.resolve())
+                    for p in Path(scenes_dir).glob("*.py")
+                    if not p.name.startswith("_")
+                }
+                if disk_files - known:
+                    self.load_project(project_dir=str(watch_root))
+        except Exception:
+            pass
 
     def check_active_scene_file_changes(self) -> None:
         """Auto hot-reload geometry when the active scene file on disk is modified."""
@@ -650,6 +704,8 @@ class InMemScene(CadScene):
         if (now - self._last_file_check_time) < 0.25:
             return
         self._last_file_check_time = now
+
+        self._check_project_folder_changes(now)
 
         entry = self.scene_entries.get(self.active_scene_name)
         if entry is None or not entry.file_path or not entry.file_path.exists():
@@ -782,6 +838,12 @@ class InMemScene(CadScene):
                 else:
                     ud_str = "(None)"
                 dpg.set_value("prop_obj_userdata", ud_str)
+
+            if hasattr(self.active_scene, "on_object_selected"):
+                try:
+                    self.active_scene.on_object_selected(obj, name, info)
+                except Exception as e:
+                    print(f"[WARN] Error in active_scene.on_object_selected: {e}")
 
             # Check if this object is a floor zone in active scene for direct tweaking
             if hasattr(self.active_scene, "floor_zones") and name in self.active_scene.floor_zones:
@@ -1219,12 +1281,8 @@ class InMemScene(CadScene):
                 dpg.set_value("text_remesh_status", "⚠ Select a mesh to decimate")
             return
 
-        try:
-            from .core.modeling import MeshSimplifier
-            from .core.geometry import SimplifierBackend, DecimateMethod
-        except (ImportError, ValueError):
-            from core.modeling import MeshSimplifier
-            from core.geometry import SimplifierBackend, DecimateMethod
+        from cad.core.modeling import MeshSimplifier
+        from cad.core.geometry import SimplifierBackend, DecimateMethod
 
         reduction = float(dpg.get_value("slider_remesh_reduction") or 0.5) if dpg.does_item_exist("slider_remesh_reduction") else 0.5
         method_str = dpg.get_value("combo_remesh_method") if dpg.does_item_exist("combo_remesh_method") else "Decimate Pro"
@@ -1310,23 +1368,37 @@ class InMemScene(CadScene):
 
     def _update_selected_info_labels(self, obj: MeshObject) -> None:
         """Refresh read-only summary labels for the currently selected object."""
-        verts = obj.get_vertices(self.renderer.selected_object_transform)
-        if len(verts) > 0:
-            min_p = np.min(verts, axis=0)
-            max_p = np.max(verts, axis=0)
-            size_p = max_p - min_p
-            if dpg.does_item_exist("prop_obj_dim"):
-                dpg.set_value("prop_obj_dim", f"{size_p[0]:.1f} x {size_p[1]:.1f} x {size_p[2]:.1f} mm")
-            if dpg.does_item_exist("prop_obj_pos"):
-                dpg.set_value("prop_obj_pos", f"[{obj.position[0]:.1f}, {obj.position[1]:.1f}, {obj.position[2]:.1f}] mm")
-            if dpg.does_item_exist("prop_obj_bbox"):
-                dpg.set_value("prop_obj_bbox", f"[{min_p[0]:.1f}, {min_p[1]:.1f}, {min_p[2]:.1f}] to [{max_p[0]:.1f}, {max_p[1]:.1f}, {max_p[2]:.1f}]")
-            if dpg.does_item_exist("prop_obj_color"):
-                dpg.set_value("prop_obj_color", str(obj.color))
-            if dpg.does_item_exist("prop_obj_tris"):
-                dpg.set_value("prop_obj_tris", f"{obj.face_count} faces ({obj.vertex_count} verts)")
-            if dpg.does_item_exist("prop_obj_visible"):
-                dpg.set_value("prop_obj_visible", bool(getattr(obj, "visible", True)))
+        if obj is None:
+            return
+        from cad.core.geometry.bone import Bone
+        if isinstance(obj, Bone) or hasattr(obj, "get_gizmo_mesh"):
+            min_p, max_p, size_p = obj.bounding_box
+            pos = getattr(obj, "head_world_position", getattr(obj, "world_position", obj.position))
+        else:
+            self.renderer.refresh_selected_object_transform()
+            verts = obj.get_vertices(self.renderer.selected_object_transform)
+            if len(verts) > 0:
+                min_p = np.min(verts, axis=0)
+                max_p = np.max(verts, axis=0)
+                size_p = max_p - min_p
+            else:
+                min_p = np.zeros(3, dtype=np.float32)
+                max_p = np.zeros(3, dtype=np.float32)
+                size_p = np.zeros(3, dtype=np.float32)
+            pos = getattr(obj, "world_position", obj.position)
+
+        if dpg.does_item_exist("prop_obj_dim"):
+            dpg.set_value("prop_obj_dim", f"{size_p[0]:.1f} x {size_p[1]:.1f} x {size_p[2]:.1f} mm")
+        if dpg.does_item_exist("prop_obj_pos"):
+            dpg.set_value("prop_obj_pos", f"[{pos[0]:.1f}, {pos[1]:.1f}, {pos[2]:.1f}] mm")
+        if dpg.does_item_exist("prop_obj_bbox"):
+            dpg.set_value("prop_obj_bbox", f"[{min_p[0]:.1f}, {min_p[1]:.1f}, {min_p[2]:.1f}] to [{max_p[0]:.1f}, {max_p[1]:.1f}, {max_p[2]:.1f}]")
+        if dpg.does_item_exist("prop_obj_color"):
+            dpg.set_value("prop_obj_color", str(getattr(obj, "color", "")))
+        if dpg.does_item_exist("prop_obj_tris"):
+            dpg.set_value("prop_obj_tris", f"{getattr(obj, 'face_count', 0)} faces ({getattr(obj, 'vertex_count', 0)} verts)")
+        if dpg.does_item_exist("prop_obj_visible"):
+            dpg.set_value("prop_obj_visible", bool(getattr(obj, "visible", True)))
 
     def _build_dynamic_properties_ui(self, obj: Optional[MeshObject]) -> None:
         """Dynamically inspect and construct editable widgets for all properties of the selected object."""
@@ -1346,6 +1418,36 @@ class InMemScene(CadScene):
         dpg.add_drag_floatx(label="Position [X,Y,Z]", default_value=list(obj.position), size=3, speed=0.5, format="%.2f", min_value=-100000.0, max_value=100000.0, callback=self._on_dynamic_prop_changed, user_data=("position", "float3"), parent="group_dynamic_properties")
         dpg.add_drag_floatx(label="Rotation [R,P,Y]", default_value=list(obj.euler_angles), size=3, speed=1.0, format="%.1f°", min_value=-360.0, max_value=360.0, callback=self._on_dynamic_prop_changed, user_data=("euler_angles", "float3"), parent="group_dynamic_properties")
         dpg.add_drag_floatx(label="Scale [X,Y,Z]", default_value=list(obj.scale), size=3, speed=0.05, format="%.3f", min_value=0.001, max_value=1000.0, callback=self._on_dynamic_prop_changed, user_data=("scale", "float3"), parent="group_dynamic_properties")
+
+        if getattr(obj, "_parent", None) is not None:
+            wpos = getattr(obj, "world_position", None)
+            if wpos is not None:
+                dpg.add_text(f"World Pos: [{wpos[0]:.2f}, {wpos[1]:.2f}, {wpos[2]:.2f}] mm", color=(160, 200, 240, 255), parent="group_dynamic_properties")
+
+        # Bone & Skeleton Inspector
+        from cad.core.geometry.bone import Bone
+        if isinstance(obj, Bone):
+            dpg.add_separator(parent="group_dynamic_properties")
+            dpg.add_text("Bone Hierarchy & Dimensions:", color=(120, 220, 160, 255), parent="group_dynamic_properties")
+            dpg.add_text(f"Length: {obj.length:.2f} mm | Radius: {obj.radius:.2f} mm", color=(200, 230, 255, 255), parent="group_dynamic_properties")
+            head_p = obj.head
+            tail_p = obj.tail
+            dpg.add_text(f"Head: [{head_p[0]:.1f}, {head_p[1]:.1f}, {head_p[2]:.1f}]", color=(170, 210, 230, 255), parent="group_dynamic_properties")
+            dpg.add_text(f"Tail: [{tail_p[0]:.1f}, {tail_p[1]:.1f}, {tail_p[2]:.1f}]", color=(170, 210, 230, 255), parent="group_dynamic_properties")
+            child_bone_names = [cb.name for cb in obj.child_bones]
+            dpg.add_text(f"Child Bones: {', '.join(child_bone_names) if child_bone_names else '(leaf)'}", color=(180, 180, 200, 255), parent="group_dynamic_properties")
+
+        # Skin Binding & Weight Visualization Inspector
+        if getattr(obj, "skin_binding", None) is not None:
+            dpg.add_separator(parent="group_dynamic_properties")
+            dpg.add_text("Skin Binding & Weights:", color=(255, 180, 80, 255), parent="group_dynamic_properties")
+            sb = obj.skin_binding
+            dpg.add_text(f"Bones Influencing: {sb.num_bones} | Vertices: {sb.num_vertices}", color=(220, 220, 220, 255), parent="group_dynamic_properties")
+            def _toggle_weights(s, v):
+                obj.show_weights = bool(v)
+                if hasattr(self, "on_model_modified"):
+                    self.on_model_modified()
+            dpg.add_checkbox(label="Show Weight Heatmap", default_value=bool(getattr(obj, "show_weights", False)), callback=_toggle_weights, parent="group_dynamic_properties")
 
         # 2. SDF Container Properties & Operator Pipeline
         if hasattr(obj, "_op") or hasattr(obj, "operation"):
@@ -2307,7 +2409,7 @@ class InMemScene(CadScene):
                 if dpg.does_item_exist(tag):
                     dpg.set_value(tag, clean_path)
             ext = Path(selected).suffix.lower().lstrip(".")
-            if ext in ("glb", "stl", "obj", "ply", "blend", "gltf", "3mf", "dxf", "svg"):
+            if ext in ("glb", "stl", "obj", "ply", "blend", "gltf", "3mf", "fbx", "dxf", "svg"):
                 for combo_tag in ("combo_file_format", "combo_export_format"):
                     if dpg.does_item_exist(combo_tag):
                         dpg.set_value(combo_tag, ext.upper())
@@ -2358,7 +2460,7 @@ class InMemScene(CadScene):
                     dpg.set_value(tag, new_val)
 
     def save_file_callback(self, sender: Optional[str] = None, app_data: Optional[Any] = None, user_data: Optional[Any] = None) -> None:
-        """Save the active scene model to any supported CAD format (.stl, .obj, .ply, .glb, .gltf, .3mf, .blend, .dxf, .svg)."""
+        """Save the active scene model to any supported CAD format (.stl, .obj, .ply, .glb, .gltf, .3mf, .fbx, .blend, .dxf, .svg)."""
         try:
             raw_path = ""
             for tag in ("input_file_path", "input_stl_path", "input_cad_export_path"):
@@ -2468,7 +2570,7 @@ class InMemScene(CadScene):
     export_cad_callback = save_file_callback
 
     def load_file_callback(self, sender: Optional[str] = None, app_data: Optional[Any] = None, user_data: Optional[Any] = None) -> None:
-        """Load an existing CAD model or scene file into the 3D viewport (supports .blend, .stl, .obj, .ply, .glb, .gltf, .3mf, .py)."""
+        """Load an existing CAD model or scene file into the 3D viewport (supports .blend, .stl, .obj, .ply, .glb, .gltf, .3mf, .fbx, .py)."""
         try:
             raw_path = ""
             for tag in ("input_file_path", "input_stl_path"):
@@ -2486,7 +2588,7 @@ class InMemScene(CadScene):
                 return
 
             ext = p.suffix.lower()
-            if ext == ".py" or ext in (".blend", ".stl", ".obj", ".ply", ".glb", ".gltf", ".3mf"):
+            if ext == ".py" or ext in (".blend", ".stl", ".obj", ".ply", ".glb", ".gltf", ".3mf", ".fbx"):
                 entry = load_scene_from_file(p)
             else:
                 loaded_cad = CADLoader.load(p)
@@ -2780,10 +2882,7 @@ class InMemScene(CadScene):
         normal = normal_arr.tolist()
 
         try:
-            try:
-                from .core.io.exporter import CADExporter
-            except (ImportError, ValueError):
-                from core.io.exporter import CADExporter
+            from cad.core.io.exporter import CADExporter
 
             leaf_meshes = CADExporter._to_trimesh_leaves(target) if hasattr(CADExporter, "_to_trimesh_leaves") else [CADExporter._to_trimesh(target)]
             all_polygons = []
@@ -2811,10 +2910,7 @@ class InMemScene(CadScene):
                     dpg.set_value("text_slice_details", "0 contours | 0 mm²")
                 return
 
-            try:
-                from .core.analysis.topology import resolve_planar_solid_polygons
-            except (ImportError, ValueError):
-                from core.analysis.topology import resolve_planar_solid_polygons
+            from cad.core.analysis.topology import resolve_planar_solid_polygons
 
             solid_polys = resolve_planar_solid_polygons(all_polygons)
             num_contours = len(solid_polys)
@@ -2853,10 +2949,7 @@ class InMemScene(CadScene):
         normal = normal_arr.tolist()
 
         try:
-            try:
-                from .core.io.exporter import CADExporter
-            except (ImportError, ValueError):
-                from core.io.exporter import CADExporter
+            from cad.core.io.exporter import CADExporter
 
             import trimesh
             leaf_meshes = CADExporter._to_trimesh_leaves(target) if hasattr(CADExporter, "_to_trimesh_leaves") else [CADExporter._to_trimesh(target)]
@@ -2909,14 +3002,9 @@ class InMemScene(CadScene):
             return
 
         try:
-            try:
-                from .core.analysis.topology import detect_hollow_spaces
-                from .core.sdf import SDFGroup
-                from .core.geometry.enums import CSGOperation
-            except (ImportError, ValueError):
-                from core.analysis.topology import detect_hollow_spaces
-                from core.sdf import SDFGroup
-                from core.geometry.enums import CSGOperation
+            from cad.core.analysis.topology import detect_hollow_spaces
+            from cad.core.sdf import SDFGroup
+            from cad.core.geometry.enums import CSGOperation
 
             selected_obj = getattr(self.renderer, "selected_object", None)
             target = selected_obj if selected_obj is not None else model
@@ -3037,7 +3125,7 @@ class InMemScene(CadScene):
         """Switch shading mode."""
         if app_data:
             self.renderer.render_mode = app_data
-            self.renderer.mark_dirty(reload_geometry=False)
+            self.renderer.mark_dirty(reload_geometry=True)
 
     def _setup_fonts(self) -> None:
         """Load modern system font with full Unicode and Emoji support."""
@@ -3403,8 +3491,9 @@ class InMemScene(CadScene):
                             callback=self.reset_camera_callback
                         )
                         dpg.add_combo(
-                            items=["Shaded + Wireframe", "Shaded", "Wireframe"],
-                            default_value="Shaded + Wireframe",
+                            items=["Shaded + Wireframe", "Shaded", "Wireframe", "Skinning Heatmap"],
+                            default_value=getattr(self.renderer, "render_mode", "Shaded + Wireframe"),
+                            tag="combo_render_mode",
                             width=175,
                             callback=self.render_mode_callback
                         )
@@ -3432,6 +3521,12 @@ class InMemScene(CadScene):
                         )
 
                     with dpg.group(horizontal=True):
+                        dpg.add_checkbox(
+                            label="Skeleton Gizmos",
+                            tag="chk_show_skeleton_gizmos",
+                            default_value=getattr(self.renderer, "show_skeleton_gizmos", True),
+                            callback=lambda s, v: (setattr(self.renderer, "show_skeleton_gizmos", bool(v)), self.renderer.mark_dirty(False))
+                        )
                         dpg.add_checkbox(
                             label="OpenGL Z-Buffer",
                             default_value=self.renderer.use_opengl,
@@ -3534,10 +3629,7 @@ class InMemScene(CadScene):
                         printer_items = [spec.name for spec in PRINTER_PRESETS.values()]
                         default_printer = printer_items[0] if printer_items else "[NONE]"
                         try:
-                            try:
-                                from .core.config import get_printer_bed
-                            except (ImportError, ValueError):
-                                from core.config import get_printer_bed
+                            from cad.core.config import get_printer_bed
                             cfg_bed = get_printer_bed(config_dir=self._config_dir, config_file=self._config_file)
                             resolved_bed = PrinterBedSpec.from_name_or_dimensions(cfg_bed)
                             if resolved_bed.name not in printer_items:
@@ -3713,7 +3805,7 @@ class InMemScene(CadScene):
             default_path=current_folder_str,
         ):
             # All Supported Files filter (shows all supported 3D models, 2D drawings, and scene scripts)
-            all_supported_exts = [".3mf", ".stl", ".obj", ".glb", ".gltf", ".ply", ".dxf", ".svg", ".py"]
+            all_supported_exts = [".3mf", ".fbx", ".stl", ".obj", ".glb", ".gltf", ".ply", ".dxf", ".svg", ".py"]
             if is_blender_installed():
                 all_supported_exts.insert(0, ".blend")
             filter_exts = ",".join(all_supported_exts)
@@ -3724,7 +3816,7 @@ class InMemScene(CadScene):
             )
 
             # 3D Mesh & Manufacturing Models filter
-            mesh_exts = [".3mf", ".stl", ".obj", ".glb", ".gltf", ".ply"]
+            mesh_exts = [".3mf", ".fbx", ".stl", ".obj", ".glb", ".gltf", ".ply"]
             if is_blender_installed():
                 mesh_exts.insert(0, ".blend")
             dpg.add_file_extension(
@@ -3734,6 +3826,7 @@ class InMemScene(CadScene):
 
             # Individual formats with human-readable labels
             dpg.add_file_extension(".3mf", color=(255, 140, 80, 255), custom_text="[3MF] 3D Manufacturing Format (.3mf)")
+            dpg.add_file_extension(".fbx", color=(180, 140, 255, 255), custom_text="[FBX] Autodesk Filmbox (.fbx)")
             dpg.add_file_extension(".stl", color=(0, 255, 120, 255), custom_text="[STL] Stereolithography (.stl)")
             dpg.add_file_extension(".obj", color=(200, 120, 255, 255), custom_text="[OBJ] Wavefront OBJ (.obj)")
             dpg.add_file_extension(".glb", color=(80, 180, 255, 255), custom_text="[GLB] GL Transmission Format Binary (.glb)")
@@ -3833,6 +3926,8 @@ class InMemScene(CadScene):
                 if model is not None:
                     if getattr(self.active_scene, "is_animated", False) or getattr(model, "is_animated", False):
                         self.renderer.mark_dirty(reload_geometry=True)
+                        if self.renderer.selected_object is not None:
+                            self._update_selected_info_labels(self.renderer.selected_object)
                     self.check_scene_hierarchy_changes(model)
                     self.renderer.update_and_render(model)
                 if hasattr(self.renderer, "scratchpad"):
@@ -3867,90 +3962,36 @@ class InMemScene(CadScene):
 def main(argv: Optional[Sequence[str]] = None):
     args_list = list(sys.argv[1:] if argv is None else argv)
     if args_list and args_list[0] in ("check", "validate"):
-        try:
-            from .check import main as check_main
-        except (ImportError, ValueError):
-            try:
-                from check import main as check_main
-            except ImportError:
-                from cad.check import main as check_main
+        from cad.check import main as check_main
         sys.exit(check_main(args_list[1:]))
 
     if args_list and args_list[0] in ("save", "export"):
-        try:
-            from .save import main as save_main
-        except (ImportError, ValueError):
-            try:
-                from save import main as save_main
-            except ImportError:
-                from cad.save import main as save_main
+        from cad.save import main as save_main
         res = save_main(args_list[1:])
         sys.exit(0 if not isinstance(res, int) else res)
 
     if args_list and args_list[0] in ("bridge", "collab-bridge"):
-        try:
-            from .core.bridge.bridge import main as bridge_main
-        except (ImportError, ValueError):
-            try:
-                from core.bridge.bridge import main as bridge_main
-            except ImportError:
-                from cad.core.bridge.bridge import main as bridge_main
+        from cad.core.bridge.bridge import main as bridge_main
         sys.exit(bridge_main(args_list[1:]))
 
     if args_list and args_list[0] in ("init", "new-project", "init-project"):
-        try:
-            from .core.init import run_init_cli
-        except (ImportError, ValueError):
-            try:
-                from core.init import run_init_cli
-            except ImportError:
-                from cad.core.init import run_init_cli
+        from cad.core.init import run_init_cli
         sys.exit(run_init_cli(args_list[1:]))
 
     if args_list and args_list[0] in ("config", "configure"):
-        try:
-            from .core.init import run_config_cli
-        except (ImportError, ValueError):
-            try:
-                from core.init import run_config_cli
-            except ImportError:
-                from cad.core.init import run_config_cli
+        from cad.core.init import run_config_cli
         sys.exit(run_config_cli(args_list[1:]))
 
     if args_list and args_list[0] in ("-v", "-V", "--version", "version"):
-        try:
-            from .version import __version__
-        except (ImportError, ValueError):
-            try:
-                from cad.version import __version__
-            except ImportError:
-                try:
-                    from version import __version__
-                except ImportError:
-                    __version__ = "invalid"
+        from cad.version import __version__
         print(f"cad {__version__}")
         sys.exit(0)
 
     if args_list and args_list[0] in ("info", "schema", "new-scene", "init-scene"):
-        try:
-            from .core.introspection import run_introspection_cli
-        except (ImportError, ValueError):
-            try:
-                from core.introspection import run_introspection_cli
-            except ImportError:
-                from cad.core.introspection import run_introspection_cli
+        from cad.core.introspection import run_introspection_cli
         sys.exit(run_introspection_cli(args_list))
 
-    try:
-        from .version import __version__
-    except (ImportError, ValueError):
-        try:
-            from cad.version import __version__
-        except ImportError:
-            try:
-                from version import __version__
-            except ImportError:
-                __version__ = "invalid"
+    from cad.version import __version__
 
     parser = argparse.ArgumentParser(
         prog="cad",
@@ -4149,10 +4190,7 @@ examples:
     args = parser.parse_args(args_list)
 
     if args.install_skill is not None:
-        try:
-            from .skills import install_skill
-        except (ImportError, ValueError):
-            from cad.skills import install_skill
+        from cad.skills import install_skill
         install_skill(
             destination=args.install_skill,
             agent=args.agent,
@@ -4175,10 +4213,7 @@ examples:
             if not args.scene:
                 args.scene = target_str
     elif not args.scenes_dir and not args.scene_file and not args.scene:
-        try:
-            from .core.config import resolve_scene_and_dir
-        except (ImportError, ValueError):
-            from core.config import resolve_scene_and_dir
+        from cad.core.config import resolve_scene_and_dir
         resolved_dir, resolved_scene = resolve_scene_and_dir(
             scenes_dir=args.scenes_dir,
             scene=args.scene,

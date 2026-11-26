@@ -1,7 +1,8 @@
 from __future__ import annotations
 from typing import Any, List, Optional, Sequence, Tuple, Union
 import numpy as np
-from ..geometry.object import MeshObject, CADAssembly
+from ..geometry.object import MeshObject
+from ..geometry.part import CADAssembly
 
 def linear_pattern(
     source: MeshObject,

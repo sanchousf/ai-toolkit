@@ -15,6 +15,31 @@ class Sketch2D:
     def fillet_all(self, radius: float) -> Sketch2D: ...
     def cut(self, other_sketch: Sketch2D) -> Sketch2D: ...
     def union(self, other_sketch: Sketch2D) -> Sketch2D: ...
+    def extrude(
+        self,
+        height: float,
+        taper_angle: float = ...,
+        both_directions: bool = ...,
+        origin_mode: str = ...,
+        color: Tuple[int, int, int, int] = ...,
+        name: Optional[str] = ...,
+    ) -> ExtrusionModel: ...
+    def revolve(
+        self,
+        axis: str = ...,
+        angle_deg: float = ...,
+        sections: int = ...,
+        origin_mode: str = ...,
+        color: Tuple[int, int, int, int] = ...,
+        name: Optional[str] = ...,
+    ) -> RevolveModel: ...
+    def sweep(
+        self,
+        path: Any,
+        origin_mode: str = ...,
+        color: Tuple[int, int, int, int] = ...,
+        name: Optional[str] = ...,
+    ) -> SweepModel: ...
 
 class ExtrusionModel(MeshObject):
     sketch: Sketch2D

@@ -17,10 +17,10 @@ SCRIPTS_ROOT = SCRIPT_DIR.parent
 if str(SCRIPTS_ROOT) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_ROOT))
 
-from core.geometry.enums import CSGOperation, OriginMode, SimplifierBackend
-from core.common.progress import ProgressManager, NullProgress
-from core.geometry.object import MeshObject, ObjectGroup, ObjectsGroup
-from core.sdf.sdf import (
+from cad.core.geometry.enums import CSGOperation, OriginMode, SimplifierBackend
+from cad.core.common.progress import ProgressManager, NullProgress
+from cad.core.geometry.object import MeshObject, ObjectGroup, ObjectsGroup
+from cad.core.sdf.sdf import (
     SDFModel,
     SDFObject,
     SDFGroup,
@@ -42,8 +42,8 @@ from core.sdf.sdf import (
     merge_to_sdf_group,
     extract_leaf_objects,
 )
-from core.sdf.sdf_mesher import SDFMesher
-from core.primitives.primitives import (
+from cad.core.sdf.sdf_mesher import SDFMesher
+from cad.core.primitives.primitives import (
     BoxModel,
     SphereModel,
     CylinderModel,
@@ -53,8 +53,8 @@ from core.primitives.primitives import (
     PolylineModel,
     PolylineObject,
 )
-from core.geometry.stl_helper import STLHelper
-from core.rendering.camera import FlyingCamera
+from cad.core.geometry.stl_helper import STLHelper
+from cad.core.rendering.camera import FlyingCamera
 
 
 def test_box_model_geometry_and_sdf():
@@ -499,7 +499,7 @@ def test_flying_camera():
     
 def test_text_object_sdf_and_mesh():
     """Verify TextObject 2D EDT to 3D extruded SDF, mesh generation, parameter updates, and STL export."""
-    from core.primitives.text import TextObject
+    from cad.core.primitives.text import TextObject
 
     text_model = TextObject(
         text="3D",
@@ -578,7 +578,7 @@ def test_anisotropic_vector_resolution():
     assert len(f_norm) == len(faces)
 
     # Verify resolution normalization helper
-    from core.sdf.sdf_mesher import normalize_resolution
+    from cad.core.sdf.sdf_mesher import normalize_resolution
     assert normalize_resolution(24) == (24, 24, 24)
     assert normalize_resolution((40, 40, 8)) == (40, 40, 8)
     assert normalize_resolution([50, 30, 10]) == (50, 30, 10)
@@ -588,7 +588,7 @@ def test_anisotropic_vector_resolution():
 
 def test_spatial_transformations():
     """Verify position, quaternion, Euler angles, 3x3 rotation matrix, scale, and transform matrix."""
-    from core.geometry.transform import (
+    from cad.core.geometry.transform import (
         quat_to_matrix,
         matrix_to_quat,
         euler_to_matrix,
@@ -806,11 +806,11 @@ def test_progress_manager():
 def test_opengl_and_preview_renderer():
     """Verify OpenGLOffscreenRenderer hardware Z-buffering and PreviewRenderer integration."""
     import dearpygui.dearpygui as dpg
-    from core.rendering.gl_preview import OpenGLOffscreenRenderer, HAS_OPENGL
-    from core.rendering.preview import PreviewRenderer
-    from core.rendering.camera import FlyingCamera
-    from core.primitives import BoxModel, CylinderModel
-    from core.geometry.object import ObjectGroup
+    from cad.core.rendering.gl_preview import OpenGLOffscreenRenderer, HAS_OPENGL
+    from cad.core.rendering.preview import PreviewRenderer
+    from cad.core.rendering.camera import FlyingCamera
+    from cad.core.primitives import BoxModel, CylinderModel
+    from cad.core.geometry.object import ObjectGroup
 
     assert HAS_OPENGL is True, "PyOpenGL and glfw should be available"
 

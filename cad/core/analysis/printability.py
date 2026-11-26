@@ -12,10 +12,8 @@ import numpy as np
 import trimesh
 from scipy.spatial.transform import Rotation
 
-try:
-    from ..geometry.object import MeshObject, ObjectGroup, CADPart
-except ImportError:
-    from core.geometry.object import MeshObject, ObjectGroup, CADPart
+from ..geometry.object import MeshObject, ObjectGroup
+from ..geometry.part import CADPart
 
 
 @dataclass

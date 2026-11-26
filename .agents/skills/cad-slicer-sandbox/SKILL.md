@@ -1,5 +1,5 @@
 ---
-name: slicer-sandbox
+name: cad-slicer-sandbox
 description: >-
   Slicer-grade printability validation, cross-section slicing, and blackbox toolpath auditing skill. Headlessly slices 3D models or evaluates layer geometry to detect trapped interior cavities, zero-thickness walls, internal perimeters, overhang violations, and infill integrity. Operates either via native CAD commands or as a completely blackbox external sidecar (using Trimesh, Shapely, or Manifold3D) without needing CAD source code.
 license: MIT

@@ -17,16 +17,11 @@ from pathlib import Path
 from typing import Union, Optional, List, Dict, Tuple, Any, Sequence
 import numpy as np
 
-try:
-    from ..geometry.object import MeshObject, ObjectGroup, CADPart
-    from ..geometry.transform import combine_transforms
-    from ..common.errors import CADDomainError
-    from ..common.color import normalize_color
-except ImportError:
-    from core.geometry.object import MeshObject, ObjectGroup, CADPart
-    from core.geometry.transform import combine_transforms
-    from core.common.errors import CADDomainError
-    from core.common.color import normalize_color
+from ..geometry.object import MeshObject, ObjectGroup
+from ..geometry.part import CADPart
+from ..geometry.transform import combine_transforms
+from ..common.errors import CADDomainError
+from ..common.color import normalize_color
 
 
 # 3D Manufacturing Format (3MF) XML Namespaces

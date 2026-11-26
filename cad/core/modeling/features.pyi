@@ -1,7 +1,8 @@
 from __future__ import annotations
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Union
 import manifold3d
-from ..geometry.object import MeshObject, CADPart
+from ..geometry.object import MeshObject
+from ..geometry.part import CADPart
 from .sketch import Sketch2D
 
 def to_manifold(obj: MeshObject, parent_transform: Optional[Any] = None) -> manifold3d.Manifold: ...

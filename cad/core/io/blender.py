@@ -14,18 +14,12 @@ from pathlib import Path
 from typing import Union, Optional, List, Dict, Any, Tuple
 import numpy as np
 
-try:
-    from ..geometry.object import MeshObject, ObjectGroup, CADPart
-    from ..geometry.transform import combine_transforms, local_to_world as local_to_world_fn
-    from ..common.errors import CADExportError, CADDomainError
-    from ..common.constants import DEFAULT_CAD_COLOR
-    from ..common.color import normalize_color
-except ImportError:
-    from core.geometry.object import MeshObject, ObjectGroup, CADPart
-    from core.geometry.transform import combine_transforms, local_to_world as local_to_world_fn
-    from core.common.errors import CADDomainError, CADDomainError as CADExportError
-    from core.common.constants import DEFAULT_CAD_COLOR
-    from core.common.color import normalize_color
+from ..geometry.object import MeshObject, ObjectGroup
+from ..geometry.part import CADPart
+from ..geometry.transform import combine_transforms, local_to_world as local_to_world_fn
+from ..common.errors import CADExportError, CADDomainError
+from ..common.constants import DEFAULT_CAD_COLOR
+from ..common.color import normalize_color
 
 
 def has_bpy() -> bool:
@@ -392,13 +386,16 @@ def _export_blend_via_subproc(
         in_pkl_path = Path(in_tmp.name)
         pickle.dump(model, in_tmp)
 
+    repo_root = cad_root.parent
     worker_code = (
         "import sys, pickle\n"
         "from pathlib import Path\n"
+        f"repo_root = r'{repo_root}'\n"
         f"cad_root = r'{cad_root}'\n"
-        "if cad_root not in sys.path:\n"
-        "    sys.path.insert(0, cad_root)\n"
-        "from core.io.blender import _export_blend_via_bpy\n"
+        "for p in (repo_root, cad_root):\n"
+        "    if p not in sys.path:\n"
+        "        sys.path.insert(0, p)\n"
+        "from cad.core.io.blender import _export_blend_via_bpy\n"
         f"with open(r'{in_pkl_path}', 'rb') as f:\n"
         "    m = pickle.load(f)\n"
         f"_export_blend_via_bpy(m, Path(r'{file_path}'))\n"
@@ -750,13 +747,16 @@ def _load_blend_via_subproc(file_path: Path) -> Union[MeshObject, ObjectGroup]:
     with tempfile.NamedTemporaryFile(suffix=".pkl", delete=False) as out_tmp:
         out_pkl_path = Path(out_tmp.name)
 
+    repo_root = cad_root.parent
     worker_code = (
         "import sys, pickle\n"
         "from pathlib import Path\n"
+        f"repo_root = r'{repo_root}'\n"
         f"cad_root = r'{cad_root}'\n"
-        "if cad_root not in sys.path:\n"
-        "    sys.path.insert(0, cad_root)\n"
-        "from core.io.blender import _load_blend_via_bpy\n"
+        "for p in (repo_root, cad_root):\n"
+        "    if p not in sys.path:\n"
+        "        sys.path.insert(0, p)\n"
+        "from cad.core.io.blender import _load_blend_via_bpy\n"
         f"res = _load_blend_via_bpy(Path(r'{file_path}'))\n"
         f"with open(r'{out_pkl_path}', 'wb') as f:\n"
         "    pickle.dump(res, f)\n"

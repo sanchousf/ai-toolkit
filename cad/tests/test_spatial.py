@@ -7,7 +7,7 @@ Covers:
   - core.geometry.transform (quat_to_matrix, matrix_to_quat, euler_to_matrix, matrix_to_euler, axis_angle_to_matrix, compose_transform_matrix, combine_transforms, local_to_world, world_to_local, transform_normals, normalize_vector)
   - core.geometry.stl_helper (compute_normals, save_stl binary/ascii, save_model, load_stl binary/ascii, error handling)
   - core.geometry.enums (OriginMode, SimplifierBackend, DecimateMethod, CSGOperation)
-  - core.geometry.object (Transform properties, CADPart, CADAssembly, ObjectGroup SDF gradients)
+  - core.geometry.object & core.geometry.part (Transform properties, CADPart, CADAssembly, ObjectGroup SDF gradients)
 """
 
 from __future__ import annotations
@@ -24,8 +24,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from core.geometry.enums import OriginMode, SimplifierBackend, DecimateMethod, CSGOperation
-from core.geometry.transform import (
+from cad.core.geometry.enums import OriginMode, SimplifierBackend, DecimateMethod, CSGOperation
+from cad.core.geometry.transform import (
     normalize_vector,
     quat_to_matrix,
     matrix_to_quat,
@@ -38,9 +38,10 @@ from core.geometry.transform import (
     world_to_local,
     transform_normals,
 )
-from core.geometry.stl_helper import STLHelper
-from core.geometry.object import MeshObject, ObjectGroup, CADPart, CADAssembly
-from core.spatial.raycast import (
+from cad.core.geometry.stl_helper import STLHelper
+from cad.core.geometry.object import MeshObject, ObjectGroup
+from cad.core.geometry.part import CADPart, CADAssembly
+from cad.core.spatial.raycast import (
     ray_triangles_intersection,
     ray_aabb_intersection,
     ray_aabb_dist,
@@ -53,8 +54,8 @@ from core.spatial.raycast import (
     raycast_scene_geometry,
     raycast_camera_plane,
 )
-from core.sdf.sdf_mesher import SDFMesher, normalize_resolution
-from core.sdf.sdf import (
+from cad.core.sdf.sdf_mesher import SDFMesher, normalize_resolution
+from cad.core.sdf.sdf import (
     SDFOperation,
     UnionOp,
     IntersectionOp,
@@ -721,7 +722,7 @@ class TestSDFMesher:
     def test_chunked_mesher_handles_chunks_without_surface(self):
         """Verify chunked mesher gracefully skips chunks where no isosurface exists or where skimage raises without crashing."""
         from unittest.mock import patch
-        import core.sdf.sdf_mesher as sm_mod
+        import cad.core.sdf.sdf_mesher as sm_mod
 
         def small_sphere_sdf(p):
             return np.linalg.norm(p, axis=-1) - 2.0
@@ -751,7 +752,7 @@ class TestSDFMesher:
                 return real_mc(*args, **kwargs)
 
             # Test both single-worker and multi-worker modes handle chunk failure gracefully
-            with patch("core.sdf.sdf_mesher._skimage_marching_cubes", side_effect=flaky_mc):
+            with patch("cad.core.sdf.sdf_mesher._skimage_marching_cubes", side_effect=flaky_mc):
                 verts_flaky, faces_flaky, _, _ = mesher.mesh(sdf_func=two_spheres_sdf, bounding_box=bbox, resolution=24, chunk_size=8, workers=2)
                 assert len(verts_flaky) > 0
                 assert len(faces_flaky) > 0
@@ -812,7 +813,7 @@ class TestSDFModelAndGroup:
         assert model.signed_distance_local(np.array([0.0, 0.0, 5.0])) < 1.0
 
     def test_sdf_group_combinations(self):
-        from core.primitives.primitives import SphereModel
+        from cad.core.primitives.primitives import SphereModel
 
         s1 = SphereModel(radius=8.0, rings=8, sectors=8)
         s2 = SphereModel(radius=8.0, rings=8, sectors=8)
@@ -856,7 +857,7 @@ class TestSDFModelAndGroup:
         assert len(mesh_obj.vertices) == group.vertex_count
 
     def test_extract_leaf_objects_and_merge_to_sdf_group(self):
-        from core.primitives.primitives import SphereModel, BoxModel
+        from cad.core.primitives.primitives import SphereModel, BoxModel
 
         b = BoxModel(length=10.0, width=10.0, height=10.0)
         s = SphereModel(radius=6.0, rings=8, sectors=8)
@@ -937,9 +938,9 @@ class TestCADPartAndAssembly:
             vertices=np.array([[0,0,0],[10,0,0],[10,10,0],[0,10,0],[0,0,10],[10,0,10],[10,10,10],[0,10,10]], dtype=np.float32),
             faces=np.array([[0,1,2],[0,2,3],[4,6,5],[4,7,6],[0,5,1],[0,4,5],[2,6,7],[2,7,3],[0,7,4],[0,3,7],[1,5,6],[1,6,2]], dtype=np.int32)
         )
-        part = CADPart(name="MechanicalPart", base_mesh=base, material="Aluminum")
+        part = CADPart(name="MechanicalPart", base_object=base, material="Aluminum")
         assert part.material == "Aluminum"
-        assert part.base_mesh is not None
+        assert part.base_object is not None
         assert len(part.feature_tree) >= 1
 
         # Parametric Hole
@@ -983,7 +984,7 @@ class TestCADPartAndAssembly:
         assert empty_grp.bounding_box[0][0] == 0.0
 
         # 3. Ground mode child transform and z ground offset
-        from core.primitives.primitives import SphereModel
+        from cad.core.primitives.primitives import SphereModel
         s1 = SphereModel(radius=5.0, rings=8, sectors=8, origin_mode=OriginMode.GROUND)
         grp_ground = SDFGroup("GroundGrp", objects=[s1], origin_mode=OriginMode.GROUND, resolution=10)
         M_child = grp_ground.get_child_transform()
@@ -1028,8 +1029,9 @@ class TestCADPartAndAssembly:
 
     def test_object_group_and_cad_part_gradients_and_features(self):
         """Test ObjectGroup vertex normals, numerical gradients, and CADPart feature integration."""
-        from core.primitives.primitives import BoxModel, SphereModel
-        from core.geometry.object import ObjectGroup, CADPart
+        from cad.core.primitives.primitives import BoxModel, SphereModel
+        from cad.core.geometry.object import ObjectGroup
+        from cad.core.geometry.part import CADPart
 
         box = BoxModel(10.0, 10.0, 10.0)
         sph = SphereModel(radius=5.0, rings=8, sectors=8)
@@ -1052,12 +1054,12 @@ class TestCADPartAndAssembly:
 
         # 3. CADPart gradients with object group and base mesh
         part = CADPart("PartWithGroup")
-        part.object_group = grp
+        part.base_object = grp
         p_grad1 = part.signed_distance_gradient_local(np.array([10.0, 0.0, 0.0]))
         assert p_grad1.shape == (3,)
 
         part_base = CADPart("PartWithBase")
-        part_base.base_mesh = box
+        part_base.base_object = box
         p_grad2 = part_base.signed_distance_gradient_local(np.array([10.0, 0.0, 0.0]))
         assert p_grad2.shape == (3,)
 
@@ -1169,8 +1171,8 @@ class TestBVHAndSpatialAcceleration:
 
     def test_scene_spatial_index_lifecycle_and_invalidation(self):
         """Verify SceneSpatialIndex build, validity checks, and version invalidation."""
-        from core.primitives.primitives import BoxModel
-        from core.geometry.object import ObjectGroup, MeshObject
+        from cad.core.primitives.primitives import BoxModel
+        from cad.core.geometry.object import ObjectGroup, MeshObject
 
         # Empty group
         empty_grp = ObjectGroup("EmptyGrp")
@@ -1214,8 +1216,8 @@ class TestBVHAndSpatialAcceleration:
 
     def test_spatial_index_raycast_and_pick_all(self):
         """Verify raycast closest-hit and pick_all sorting with SceneSpatialIndex."""
-        from core.primitives.primitives import BoxModel
-        from core.geometry.object import ObjectGroup
+        from cad.core.primitives.primitives import BoxModel
+        from cad.core.geometry.object import ObjectGroup
 
         # Box A at z in [10, 20], Box B at z in [40, 50]
         box_a = BoxModel(10.0, 10.0, 10.0, name="BoxA")
@@ -1262,7 +1264,7 @@ class TestBVHAndSpatialAcceleration:
 
     def test_collect_leaf_mesh_objects_skips_group_meshing(self):
         """Verify collect_leaf_mesh_objects does NOT invoke construct_mesh on containers with children."""
-        from core.geometry.object import ObjectGroup, MeshObject
+        from cad.core.geometry.object import ObjectGroup, MeshObject
 
         # Container group with construct_mesh mocked to fail if called
         grp = ObjectGroup("ContainerGroup")

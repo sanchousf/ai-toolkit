@@ -12,17 +12,13 @@ Demonstrates:
 from pathlib import Path
 import sys
 
-CAD_DIR = Path(__file__).resolve().parent.parent.parent.parent / "cad"
-if str(CAD_DIR) not in sys.path:
-    sys.path.insert(0, str(CAD_DIR))
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent.parent
+for p in (REPO_ROOT, REPO_ROOT / "cad"):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
 
-try:
-    from cad.scene import BoxModel, CylinderModel, OriginMode, CADPart, CADExporter
-    from cad.core.modeling.assembly import Assembly, ConcentricMate, CoincidentMate
-except ImportError:
-    from scene import BoxModel, CylinderModel, OriginMode, CADPart
-    from core.modeling.assembly import Assembly, ConcentricMate, CoincidentMate
-    from core.io.exporter import CADExporter
+from cad.scene import BoxModel, CylinderModel, OriginMode, CADPart, CADExporter
+from cad.core.modeling.assembly import Assembly, ConcentricMate, CoincidentMate
 
 
 def build_pin_in_hole_assembly():
@@ -34,7 +30,7 @@ def build_pin_in_hole_assembly():
     base_mesh = plate_body.difference(plate_hole)
     base_mesh.name = "BasePlate"
 
-    base_part = CADPart(name="BasePlate", base_mesh=base_mesh)
+    base_part = CADPart(name="BasePlate", base_object=base_mesh)
 
     # 2. Pin: Stepped pin with collar
     pin_shaft = CylinderModel(radius=5.8, height=20.0, origin_mode=OriginMode.GROUND)
@@ -43,7 +39,7 @@ def build_pin_in_hole_assembly():
     pin_mesh = pin_shaft.union(pin_head)
     pin_mesh.name = "AlignmentPin"
 
-    pin_part = CADPart(name="AlignmentPin", base_mesh=pin_mesh)
+    pin_part = CADPart(name="AlignmentPin", base_object=pin_mesh)
 
     # 3. Create Assembly and define kinematic mates
     assembly = Assembly(name="PinPlateAssembly")

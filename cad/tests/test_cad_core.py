@@ -16,7 +16,7 @@ CAD_DIR = TESTS_DIR.parent
 if str(CAD_DIR) not in sys.path:
     sys.path.insert(0, str(CAD_DIR))
 
-from core.geometry import (
+from cad.core.geometry import (
     MeshObject,
     ObjectGroup,
     CADPart,
@@ -24,8 +24,8 @@ from core.geometry import (
     OriginMode,
     CSGOperation,
 )
-from core.geometry.vector import Vector3, Axis
-from core.primitives import (
+from cad.core.geometry.vector import Vector3, Axis
+from cad.core.primitives import (
     BoxModel,
     SphereModel,
     CylinderModel,
@@ -33,10 +33,10 @@ from core.primitives import (
     ConeModel,
     TorusModel,
 )
-from core.sdf import SDFModel, SDFGroup, UnionOp, DifferenceOp
-from core.scratchpad import SceneScratchpad, DrawStroke
-from core.bridge import CollabBridge
-from scene import (
+from cad.core.sdf import SDFModel, SDFGroup, UnionOp, DifferenceOp
+from cad.core.scratchpad import SceneScratchpad, DrawStroke
+from cad.core.bridge import CollabBridge
+from cad.scene import (
     BaseScene,
     SceneEntry,
     SceneLoader,
@@ -103,8 +103,8 @@ def test_scratchpad_decoupled_annotations():
 def test_scene_loader_from_arbitrary_temp_file():
     """Verify loading a scene from an arbitrary standalone file outside the repository."""
     scene_code = """
-from scene import BaseScene
-from core.primitives import CylinderModel
+from cad.scene import BaseScene
+from cad.core.primitives import CylinderModel
 
 class DynamicExternalScene(BaseScene):
     name = "External Flange Part"
@@ -154,12 +154,12 @@ def test_scene_resolver_flexible_matching():
 
 
 def test_core_and_scene_modular_imports():
-    """Verify modular imports from core and scene packages."""
-    from core.geometry.object import MeshObject, ObjectGroup
-    from core.primitives import BoxModel, SphereModel
-    from scene.base import BaseScene
-    from core.bridge import CollabBridge
-    from core.scratchpad import SceneScratchpad
+    """Verify modular imports from cad.core and scene packages."""
+    from cad.core.geometry.object import MeshObject, ObjectGroup
+    from cad.core.primitives import BoxModel, SphereModel
+    from cad.scene.base import BaseScene
+    from cad.core.bridge import CollabBridge
+    from cad.core.scratchpad import SceneScratchpad
 
     assert MeshObject is not None
     assert BoxModel is not None
@@ -170,9 +170,9 @@ def test_core_and_scene_modular_imports():
 
 def test_cad_constants():
     """Verify CAD numerical and geometric constants and import paths."""
-    import core
-    import core.common
-    from core.common.constants import (
+    import cad.core
+    import cad.core.common
+    from cad.core.common.constants import (
         GEOMETRIC_TOLERANCE,
         MIN_FEATURE_SIZE,
         BLEND_EPSILON,
@@ -186,18 +186,18 @@ def test_cad_constants():
     assert DEFAULT_GRADIENT_EPS == 1e-4
     assert EPSILON == 1e-4
 
-    # Check re-exports from core and core.common
-    assert core.GEOMETRIC_TOLERANCE == GEOMETRIC_TOLERANCE
-    assert core.MIN_FEATURE_SIZE == MIN_FEATURE_SIZE
-    assert core.BLEND_EPSILON == BLEND_EPSILON
-    assert core.DEFAULT_GRADIENT_EPS == DEFAULT_GRADIENT_EPS
-    assert core.EPSILON == EPSILON
+    # Check re-exports from cad.core and cad.core.common
+    assert cad.core.GEOMETRIC_TOLERANCE == GEOMETRIC_TOLERANCE
+    assert cad.core.MIN_FEATURE_SIZE == MIN_FEATURE_SIZE
+    assert cad.core.BLEND_EPSILON == BLEND_EPSILON
+    assert cad.core.DEFAULT_GRADIENT_EPS == DEFAULT_GRADIENT_EPS
+    assert cad.core.EPSILON == EPSILON
 
-    assert core.common.GEOMETRIC_TOLERANCE == GEOMETRIC_TOLERANCE
-    assert core.common.MIN_FEATURE_SIZE == MIN_FEATURE_SIZE
-    assert core.common.BLEND_EPSILON == BLEND_EPSILON
-    assert core.common.DEFAULT_GRADIENT_EPS == DEFAULT_GRADIENT_EPS
-    assert core.common.EPSILON == EPSILON
+    assert cad.core.common.GEOMETRIC_TOLERANCE == GEOMETRIC_TOLERANCE
+    assert cad.core.common.MIN_FEATURE_SIZE == MIN_FEATURE_SIZE
+    assert cad.core.common.BLEND_EPSILON == BLEND_EPSILON
+    assert cad.core.common.DEFAULT_GRADIENT_EPS == DEFAULT_GRADIENT_EPS
+    assert cad.core.common.EPSILON == EPSILON
 
 
 def test_scene_loader_expanduser_support(monkeypatch, tmp_path):
@@ -208,8 +208,8 @@ def test_scene_loader_expanduser_support(monkeypatch, tmp_path):
     scenes_subdir.mkdir()
 
     scene_code = """
-from scene import BaseScene
-from core.geometry import MeshObject
+from cad.scene import BaseScene
+from cad.core.geometry import MeshObject
 
 class CustomHomeScene(BaseScene):
     name = "Custom Home Scene"
@@ -243,12 +243,12 @@ class CustomHomeScene(BaseScene):
 
 def test_empty_scene_fallback_in_empty_dir(tmp_path):
     """Verify viewer handles directory with no scenes without crashing."""
-    from view import SceneViewerApp, EmptyScene
+    from cad.view import SceneViewerApp, EmptyScene
 
     empty_dir = tmp_path / "empty_scenes_dir"
     empty_dir.mkdir()
 
-    app = SceneViewerApp(scenes_dir=empty_dir)
+    app = SceneViewerApp(scenes_dir=empty_dir, use_opengl=False, start_bridge=False)
     try:
         assert len(app.scene_entries) == 1
         entry = list(app.scene_entries.values())[0]
@@ -256,18 +256,18 @@ def test_empty_scene_fallback_in_empty_dir(tmp_path):
         assert isinstance(app.active_scene, EmptyScene)
         assert app.get_model_safe() is not None
     finally:
-        if hasattr(app, "bridge"):
+        if getattr(app, "bridge", None) is not None:
             app.bridge.stop()
 
 
 def test_view_cli_argument_resolution(tmp_path):
     """Verify view.py CLI target resolution for directories, files, scene names, and cwd."""
-    from view import main
+    from cad.view import main
     from unittest.mock import patch
 
     # 1. No arguments: defaults scenes_dir to Path.cwd()
     with patch("sys.argv", ["view.py"]), \
-         patch("view.SceneViewerApp") as mock_app:
+         patch("cad.view.SceneViewerApp") as mock_app:
         main()
         mock_app.assert_called_once()
         _, kwargs = mock_app.call_args
@@ -278,7 +278,7 @@ def test_view_cli_argument_resolution(tmp_path):
     test_dir = tmp_path / "custom_dir"
     test_dir.mkdir()
     with patch("sys.argv", ["view.py", str(test_dir)]), \
-         patch("view.SceneViewerApp") as mock_app:
+         patch("cad.view.SceneViewerApp") as mock_app:
         main()
         _, kwargs = mock_app.call_args
         assert kwargs["scenes_dir"] == str(test_dir.resolve())
@@ -287,14 +287,14 @@ def test_view_cli_argument_resolution(tmp_path):
     test_file = tmp_path / "custom_scene.py"
     test_file.touch()
     with patch("sys.argv", ["view.py", str(test_file)]), \
-         patch("view.SceneViewerApp") as mock_app:
+         patch("cad.view.SceneViewerApp") as mock_app:
         main()
         _, kwargs = mock_app.call_args
         assert kwargs["scene_file"] == str(test_file.resolve())
 
     # 4. Scene name target
     with patch("sys.argv", ["view.py", "MySceneName"]), \
-         patch("view.SceneViewerApp") as mock_app:
+         patch("cad.view.SceneViewerApp") as mock_app:
         main()
         _, kwargs = mock_app.call_args
         assert kwargs["initial_scene"] == "MySceneName"
@@ -307,7 +307,7 @@ def test_view_cli_argument_resolution(tmp_path):
 # Domain Error and Traceback Extraction Coverage
 # ==============================================================================
 from unittest.mock import patch, MagicMock
-from core.common.errors import CADDomainError, extract_location_from_exc
+from cad.core.common.errors import CADDomainError, extract_location_from_exc
 
 
 def test_errors_full_coverage():
@@ -377,8 +377,8 @@ def test_errors_full_coverage():
 
 def test_normalize_color_utility():
     """Verify normalize_color utility function across all input variations."""
-    from core.common.color import normalize_color
-    from core.common.constants import DEFAULT_CAD_COLOR
+    from cad.core.common.color import normalize_color
+    from cad.core.common.constants import DEFAULT_CAD_COLOR
 
     # 1. None input
     assert normalize_color(None) == DEFAULT_CAD_COLOR
@@ -515,3 +515,17 @@ def test_vector3_and_axis_operations():
 
     assert np.allclose(Axis.to_np_array("X"), [1, 0, 0])
     assert np.allclose(Axis.to_numpy("Y"), [0, 1, 0])
+
+
+def test_cad_part_and_object_group_keyword_helpers():
+    """Verify CADPart.from_mesh and ObjectGroup.from_objects keyword-friendly constructors."""
+    from cad.scene import BoxModel, CADPart, ObjectGroup
+
+    box = BoxModel(10.0, 10.0, 10.0)
+    part = CADPart.from_mesh(box.vertices.copy(), box.faces.copy(), name="BoxPart")
+    assert part.name == "BoxPart"
+    assert len(part.vertices) == len(box.vertices)
+
+    grp = ObjectGroup.from_objects([part], name="BoxGroup")
+    assert grp.name == "BoxGroup"
+    assert len(grp.children) == 1

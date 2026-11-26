@@ -228,6 +228,7 @@ class PendulumScene(BaseScene):
         self.arm_assembly.rotate_y(angle)
         return self.model
 
+    # In animated scenes (is_animated = True), re-evaluating each frame is intended:
     def get_model(self):
         return self.construct_model()
 ```
@@ -305,16 +306,13 @@ class AssembledEnclosureScene(CadScene):
 
     def construct_model(self):
         return self.root
-
-    def get_model(self):
-        return self.construct_model()
 ```
 
 #### Key Rules for File Models:
 - **Automatic Grouping**: If the file contains multiple objects (e.g. 3MF files with multiple parts), `FileModel` returns a `FileGroupModel` with all child meshes in `.children`.
 - **Exact SDF Support**: External meshes support exact Euclidean signed distance calculation (`.signed_distance()`), watertight sign detection (negative inside), and CSG boolean combinations.
 - **Both `CadScene` and `BaseScene`**: Either name can be imported from `cad.scene`.
-- **Interchangeable `get_model` and `construct_model`**: `BaseScene` automatically provides bidirectional fallback between `get_model()` and `construct_model()`.
+- **Model Caching & `get_model()`**: `BaseScene.get_model()` automatically caches and returns `self.model`. Avoid overriding `get_model()` with `return self.construct_model()`, as that bypasses caching and runs heavy geometry evaluations on every frame. `get_model()` can be overridden if necessary, but in this case caching the model must be done manually.
 
 ---
 
@@ -386,18 +384,39 @@ class MultiPartSolidifyScene(BaseScene):
             # Solidify cavity then trim any bumps flush with socket floor via DifferenceOp
             solid_raw = SDFGroup("Solid_Raw", objects=components, op=UnionOp() + SolidifyOp(axis=Axis.Z, max_z=16.0, auto_cap=False))
             return SDFGroup("Solidified_Base", objects=[solid_raw, cutter], op=DifferenceOp())
-
-    def get_model(self):
-        return self.construct_model()
 ```
 
 ### 7. Blackbox Model Verification with Slicing Tools
 Even if the CAD tool is treated as a black box without source code, verify printability and solid filling using `audit_printability.py`:
 ```powershell
-python skills/slicer-sandbox/scripts/audit_printability.py --input output/solid_base.stl --slice-z 16.5 --export-svg section_16_5.svg
+python skills/cad-slicer-sandbox/scripts/audit_printability.py --input output/solid_base.stl --slice-z 16.5 --export-svg section_16_5.svg
 ```
 - If `interior_hole_loops == 0`, the cavity is 100% filled and the slice is fully solid.
 - If holes are detected, inspect the SVG or slice layers to adjust the hole seal buffer and height.
+
+---
+
+## 8. Multi-Scene Projects, Primitives, Local Origins & Assembly Optimization
+
+When building multi-part parametric projects:
+
+1. **Project Structure & Initialization**:
+   - Place each standalone part scene and the assembled scene in `scenes/*.py`.
+   - Run `cad init [dir] --json` so `cad.config.json` / `.cadrc` are created and the viewer discovers all scenes automatically.
+   - Use `cad-bridge push-code - <scene_name>` to hot-reload scenes into an already-running viewer without restarting it.
+
+2. **Primitives + Named `SDFGroup` / `ObjectGroup` Hierarchy**:
+   - Prefer composing parts from 3D primitives (`BoxModel`, `CylinderModel`, `ConeModel`, `SphereModel`, `TorusModel`) via `SDFGroup(name=..., objects=[...], op=UnionOp() | DifferenceOp())`.
+   - Group assembled parts with `ObjectGroup(name=..., objects=[...])` using clear, descriptive names for every part and sub-assembly.
+   - Note: `name` is the **first** positional parameter of both `ObjectGroup` and `CADPart` (`CADPart(name="Part", vertices=v, faces=f)`).
+
+3. **Local Origin & View Switching (Assembled vs. Slicer View)**:
+   - Construct each part at its own local origin `(0, 0, 0)` (centered in XY, `Z = 0` at bottom).
+   - Position parts in the assembly or on a flat `Z = 0` print bed (slicer view) purely through `.translate(...)` and `.rotate_*()` transforms.
+
+4. **Caching & Performance**:
+   - Materialize and cache each part's `CADPart` keyed by geometry-affecting parameters so toggling view-only checkboxes (e.g. `slicer_view`) or cloning repeated parts (`pot_proto.copy().translate(...)`) avoids re-running CSG booleans.
+   - Add `CADExporter.export(part, path, file_format="stl" | "3mf")` callbacks to UI buttons when per-part export is needed.
 
 
 
