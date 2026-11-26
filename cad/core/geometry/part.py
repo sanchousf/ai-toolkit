@@ -60,6 +60,15 @@ class CADPart(MeshObject):
             visible=visible,
         )
 
+        if self._base_object is not None:
+            from ..modeling.features import BaseBodyFeature
+            self.feature_tree.add(BaseBodyFeature(name="BaseBody", body=self._base_object))
+        elif vertices is not None and len(vertices) > 0 and faces is not None and len(faces) > 0:
+            from ..modeling.features import BaseBodyFeature
+            base = MeshObject(name=f"{name}_Base", vertices=vertices, faces=faces, color=color)
+            self._base_object = base
+            self.feature_tree.add(BaseBodyFeature(name="BaseBody", body=base))
+
     @classmethod
     def from_mesh(
         cls,
@@ -85,14 +94,6 @@ class CADPart(MeshObject):
             fixed=fixed,
             visible=visible,
         )
-        if self._base_object is not None:
-            from ..modeling.features import BaseBodyFeature
-            self.feature_tree.add(BaseBodyFeature(name="BaseBody", body=self._base_object))
-        elif vertices is not None and len(vertices) > 0 and faces is not None and len(faces) > 0:
-            from ..modeling.features import BaseBodyFeature
-            base = MeshObject(name=f"{name}_Base", vertices=vertices, faces=faces, color=color)
-            self._base_object = base
-            self.feature_tree.add(BaseBodyFeature(name="BaseBody", body=base))
 
     @property
     def base_object(self) -> Optional[MeshObject]:
