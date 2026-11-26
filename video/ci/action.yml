@@ -1,0 +1,25 @@
+name: 'Video CI Action'
+description: 'Installs dependencies and runs unit tests with code coverage for Video tool'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Install Python dependencies
+      shell: bash
+      working-directory: video
+      run: |
+        python -m pip install --upgrade pip setuptools wheel
+        python -m pip install -e ".[test]"
+
+    - name: Run test suite with coverage
+      shell: bash
+      working-directory: video
+      run: |
+        pytest -v --cov=core --cov-report=term-missing --cov-report=html --cov-report=xml
+
+    - name: Verify CLI entrypoint
+      shell: bash
+      run: |
+        video --help
+        video --list-skills
+        video setup --check
