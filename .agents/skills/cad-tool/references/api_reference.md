@@ -407,7 +407,7 @@ def save_to_memory(
 
 ## 9. File Objects & Asset Loading (`FileModel`, `MeshFileModel`, `SceneFileModel`, `FileGroupModel`)
 
-Universal file loading entities to import 3D meshes (STL, OBJ, 3MF, PLY, GLB, GLTF, BLEND) and external Python scenes (.py) into CAD scenes with full spatial transformations, hierarchy grouping, and Signed Distance Field (SDF) evaluation.
+Universal file loading entities to import 3D meshes (STL, OBJ, 3MF, FBX, PLY, GLB, GLTF, BLEND) and external Python scenes (.py) into CAD scenes with full spatial transformations, hierarchy grouping, skeletal rigs (`Bone`/`SkinBinding` in FBX), and Signed Distance Field (SDF) evaluation.
 
 ### Import
 ```python
@@ -415,7 +415,7 @@ from cad.scene import (
     FileModel,         # Universal polymorphic loader (MeshFileModel or FileGroupModel)
     MeshFileModel,     # Direct 3D triangle mesh file model
     SceneFileModel,    # External Python CAD scene loader
-    FileGroupModel,    # Container for multi-object files (e.g. 3MF, GLB, BLEND)
+    FileGroupModel,    # Container for multi-object files (e.g. 3MF, FBX, GLB, BLEND)
     TriangleMeshSDF,   # Exact triangle mesh signed distance evaluator
     compute_mesh_sdf,  # Function to compute SDF on any mesh
 )
@@ -591,6 +591,45 @@ When authoring custom patch plates to seal leak holes into cavities without obst
 - `fill_cavity(model, direction=(0,0,-1), height=None, close_internal_holes=True, buffer_overlap=0.0) -> CADPart` — Penetrating fusion cavity fill.
 - `fuzzy_union(a, b, overlap=0.0, name=None) -> CADPart` — Boundary-buffered boolean fusion.
 - `remove_floating_slivers(model, min_volume=1.0) -> CADPart` — Prunes disconnected debris.
+
+---
+
+## 11. Autodesk FBX Export & Import (`cad.core.io.fbx`)
+
+Pure-Python, zero-dependency Binary FBX (7.1–7.7, default 7.4) and ASCII FBX exporter/importer supporting single meshes, multi-body assemblies, unit scaling (`"mm"`, `"cm"`, `"m"`, `"inch"`, `"ft"`), RGBA materials, `Bone` (`LimbNode`) hierarchies, and `SkinBinding` (`Skin` / `Cluster`) deformers:
+
+```python
+from cad.scene import CADExporter, FileModel
+from cad.core.io.fbx import export_fbx, load_fbx, export_fbx_to_bytes, load_fbx_from_bytes
+
+# Export via CADExporter (or export_fbx)
+CADExporter.export(model, "output/model.fbx", unit="mm", ascii=False, compress=True)
+CADExporter.export(model, "output/model_ascii.fbx", file_format="fbx_ascii")
+
+# Import via FileModel (or load_fbx)
+loaded = FileModel("output/model.fbx")
+```
+
+---
+
+## 12. Skeletal Rigging & Skinning (`Bone`, `SkinBinding`, `SkinnedMesh`)
+
+Hierarchical bone chains and Dual Quaternion / Linear Blend Skinning (see the `cad-rigging` skill for full details):
+
+```python
+from cad.scene import Bone, SkinBinding, SkinnedMesh
+
+root = Bone("Shoulder", length=25.0, radius=2.5)
+elbow = Bone("Elbow", length=25.0, radius=2.0)
+root.add_child_bone(elbow, position=[0.0, 0.0, 25.0])
+
+# Bind deformable mesh or rigid accessory (transform_weights / transform_fn)
+root.skin(arm_mesh, skin_method="dual_quaternion")
+root.skin(watch_mesh, transform_weights=[0.3, 0.7])
+
+# Pose bones; skinning evaluates lazily on get_vertices() / transform / position access
+elbow.rotation_euler = [45.0, 0.0, 0.0]
+```
 
 
 

@@ -1,7 +1,7 @@
 ---
 name: cad-tool
 description: >-
-  Expert guide for using the AI-Toolkit 3D CAD modeling engine, parametric scene authoring, CSG booleans, 2D sketch-to-extrusion pipelines, procedural synthesis, and CLI commands (cad-view, cad-save, cad-bridge, cad-check). Activate this skill whenever the user asks to create 3D models, write CAD scenes, generate 3D assets (STL, OBJ, GLB, 3MF, DXF, SVG), perform mesh decimation/analysis, or launch/control the interactive CAD viewer. CRITICAL DIRECTIVE: Unless instructed otherwise, you must do all changes in memory and then ask if you should store latest changes to the file.
+  Expert guide for using the AI-Toolkit 3D CAD modeling engine, parametric scene authoring, CSG booleans, 2D sketch-to-extrusion pipelines, procedural synthesis, skeletal rigging/skinning, and CLI commands (cad-view, cad-save, cad-bridge, cad-check). Activate this skill whenever the user asks to create 3D models, write CAD scenes, generate 3D assets (STL, OBJ, GLB, 3MF, FBX, DXF, SVG), perform mesh decimation/analysis, or launch/control the interactive CAD viewer. CRITICAL DIRECTIVE: Unless instructed otherwise, you must do all changes in memory and then ask if you should store latest changes to the file.
 license: MIT
 metadata:
   version: v2
@@ -52,12 +52,13 @@ This skill teaches agents how to design 3D parts, write parametric scenes, perfo
 | **Geometry Memoization & Caching**| `@memoize_geometry()`, `self.memoize()`, `GeometryCache` | `cad.scene.cache` |
 | **Assemblies & Constraints** | `CADAssembly`, `CADPart`, mate constraints | `cad.scene` or `cad.core.modeling.assembly` |
 | **Procedural SDF Meshing** | `SDFModel`, `SDFGroup`, `SDFOps`, `SDFMesher` | `cad.scene` or `cad.core.sdf` |
+| **Skeletal Rigging & Skinning** | `Bone`, `SkinBinding`, `SkinnedMesh`, `SkinMethod` (`cad-rigging` skill) | `cad.scene` or `cad.core.geometry` |
 | **In-Memory Scene Evaluation** | `load_scene_from_code(code, name)` | `cad.scene` or `cad.scene.loader` |
 | **Live 60 FPS Animation** | `is_animated = True`, dynamic VBO invalidation | `cad.scene.BaseScene` |
 | **Multi-Scene Management** | `register_in_memory_scene`, `switch_scene` | `cad.view` / `CollabBridge` |
-| **File Export** | `CADExporter.export(model, path, format="stl"\|"obj"\|"glb"\|"blend"...)` | `cad.core.io.exporter` |
-| **Model & Scene Loading** | `FileModel(path)`, `MeshFileModel`, `SceneFileModel`, `CADLoader.load(path)` | `cad.scene` / `cad.core.geometry` / `cad.core.io` |
-| **In-Memory CAD Export** | `save_to_memory(scene=..., code=..., format="stl"\|"blend")`, `cad save --memory` | `cad.save` or `cad` / `cad.scene` |
+| **File Export** | `CADExporter.export(model, path, format="stl"\|"obj"\|"glb"\|"3mf"\|"fbx"\|"blend"...)` | `cad.core.io.exporter` / `cad.core.io.fbx` |
+| **Model & Scene Loading** | `FileModel(path)`, `MeshFileModel`, `SceneFileModel`, `CADLoader.load(path)` (supports STL, OBJ, PLY, GLB, GLTF, 3MF, FBX, BLEND) | `cad.scene` / `cad.core.geometry` / `cad.core.io` |
+| **In-Memory CAD Export** | `save_to_memory(scene=..., code=..., format="stl"\|"fbx"\|"blend"...)`, `cad save --memory` | `cad.save` or `cad` / `cad.scene` |
 | **Mesh Simplification** | `MeshSimplifier` (PyVista VTK & Custom fallback) | `cad.core.modeling.remesh` |
 | **Printability Inspection** | `PrintabilityAnalyzer.analyze(mesh, max_overhang=45.0)` | `cad.core.analysis.printability` |
 | **Runtime Introspection** | `get_primitives_schema()`, `get_operations_schema()`, `get_schema_for_type()` | `cad.core.introspection` |
@@ -88,7 +89,7 @@ Discover API parameters, primitive capabilities, or scaffold starter scenes:
 # List all primitives and their required/optional parameters
 cad info --primitives
 
-# Inspect an STL/OBJ/GLB/3MF file (bounds, extents, watertightness, 3MF parts & transforms)
+# Inspect an STL/OBJ/GLB/3MF/FBX file (bounds, extents, watertightness, 3MF parts & transforms)
 cad info --mesh model.3mf --json
 
 # List all CAD modeling operations (Extrusion, Revolve, Loft, Sweep, CSG, SDF)
@@ -202,8 +203,9 @@ cad save -s assembly_demo -e output/model.stl --merge
 # Volumetric SDF Mesh Merge (for smooth organic fillets / blends via Marching Cubes)
 cad save -s assembly_demo -e output/model.stl --sdf-merge smooth_union --sdf-k 2.0 --voxel-size 0.2
 
-# Universal Export (auto-detects .stl, .obj, .glb, .ply, .dxf, .svg)
+# Universal Export (auto-detects .stl, .obj, .glb, .3mf, .fbx, .ply, .dxf, .svg)
 cad save -s my_scene -e output/model.glb --progress
+cad save -s my_scene -e output/model.fbx
 
 # Export STL in human-readable ASCII format instead of default binary
 cad save -s my_scene -e output/model.stl --ascii
@@ -229,7 +231,7 @@ cad save -s my_scene -e output/model.stl --debug
 > - **In-Memory Scene**: `--code "<code>"` or `--code -` (stdin).
 > - **In-Memory & Stdout Export**: `--memory` / `--bytes` / `--to-bytes` (serializes geometry to memory without disk write; returns raw bytes programmatically or base64 in `--json`); `-o -` / `--stdout` (pipes raw bytes to stdout).
 > - **ASCII STL Output**: `--ascii` / `--ascii-stl` (or format `stl_ascii` / `stla`) exports STL as human-readable ASCII text (`solid ... facet normal ... vertex ... endfacet ... endsolid`) instead of default binary.
-> - **Unified Export Target**: `-e`, `-o`, `--export`, `--output` (auto-detects format from `.stl`, `.obj`, `.glb`, `.ply`, `.dxf`, `.svg`).
+> - **Unified Export Target**: `-e`, `-o`, `--export`, `--output` (auto-detects format from `.stl`, `.obj`, `.glb`, `.3mf`, `.fbx`, `.ply`, `.dxf`, `.svg`).
 > - **Solidify / Cavity Plugging**:
 >   - `--solidify` (aliases: `--fill-cavity`, `--plug-cavity`): Scans for enclosed cavities and plugs them with boolean union before export.
 >   - `--cavity-algorithm` / `--cavity-algo`: Algorithm to use: `manifold` (exact 2-manifold B-Rep negative shell decomposition), `linear_slice` (1st-order smooth ruled lofts), or `step_slice` (staircase step extrusions). Default: `manifold`.

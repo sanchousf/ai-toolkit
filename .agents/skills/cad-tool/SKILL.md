@@ -1,7 +1,7 @@
 ---
 name: cad-tool
 description: >-
-  Expert guide for using the AI-Toolkit 3D CAD modeling engine, parametric scene authoring, CSG booleans, 2D sketch-to-extrusion pipelines, procedural synthesis, and CLI commands (cad-view, cad-save, cad-bridge, cad-check). Activate this skill whenever the user asks to create 3D models, write CAD scenes, generate 3D assets (STL, OBJ, GLB, 3MF, DXF, SVG), perform mesh decimation/analysis, or launch/control the interactive CAD viewer. CRITICAL DIRECTIVE: Unless instructed otherwise, you must do all changes in memory and then ask if you should store latest changes to the file.
+  Expert guide for using the AI-Toolkit 3D CAD modeling engine, parametric scene authoring, CSG booleans, 2D sketch-to-extrusion pipelines, procedural synthesis, skeletal rigging/skinning, and CLI commands (cad-view, cad-save, cad-bridge, cad-check). Activate this skill whenever the user asks to create 3D models, write CAD scenes, generate 3D assets (STL, OBJ, GLB, 3MF, FBX, DXF, SVG), perform mesh decimation/analysis, or launch/control the interactive CAD viewer. CRITICAL DIRECTIVE: Unless instructed otherwise, you must do all changes in memory and then ask if you should store latest changes to the file.
 license: MIT
 metadata:
   version: v2
@@ -37,7 +37,7 @@ This skill teaches agents how to design 3D parts, write parametric scenes, perfo
 
 | Capability | Primary Class / Function | Module |
 | :--- | :--- | :--- |
-| **Standard 3D Primitives** | `BoxModel`, `CylinderModel`, `SphereModel`, `ConeModel`, `TorusModel`, `WedgeModel`, `RegularPrismModel`, `TextModel`, `PolylineModel` | `cad.scene` or `cad.core.primitives` |
+| **Standard 3D Primitives** | `BoxModel`, `RoundedBoxModel`, `CylinderModel`, `SphereModel`, `ConeModel`, `TorusModel`, `WedgeModel`, `RegularPrismModel`, `TextModel`, `PolylineModel` | `cad.scene` or `cad.core.primitives` |
 | **2D Sketching** | `Sketch2D` (`rectangle`, `circle`, `polygon`, `fillet`, `chamfer`, `offset`, booleans) | `cad.scene` or `cad.core.modeling.sketch` |
 | **3D Modeling Operations** | `ExtrusionModel`, `RevolveModel`, `SweepModel`, `LoftModel` | `cad.scene` or `cad.core.modeling.operations` |
 | **Solid Modifiers & Patterns** | `linear_pattern`, `circular_pattern`, `mirror_object`, `align_objects` | `cad.scene` or `cad.core.modeling.modifiers` |
@@ -52,12 +52,13 @@ This skill teaches agents how to design 3D parts, write parametric scenes, perfo
 | **Geometry Memoization & Caching**| `@memoize_geometry()`, `self.memoize()`, `GeometryCache` | `cad.scene.cache` |
 | **Assemblies & Constraints** | `CADAssembly`, `CADPart`, mate constraints | `cad.scene` or `cad.core.modeling.assembly` |
 | **Procedural SDF Meshing** | `SDFModel`, `SDFGroup`, `SDFOps`, `SDFMesher` | `cad.scene` or `cad.core.sdf` |
+| **Skeletal Rigging & Skinning** | `Bone`, `SkinBinding`, `SkinnedMesh`, `SkinMethod` (`cad-rigging` skill) | `cad.scene` or `cad.core.geometry` |
 | **In-Memory Scene Evaluation** | `load_scene_from_code(code, name)` | `cad.scene` or `cad.scene.loader` |
 | **Live 60 FPS Animation** | `is_animated = True`, dynamic VBO invalidation | `cad.scene.BaseScene` |
 | **Multi-Scene Management** | `register_in_memory_scene`, `switch_scene` | `cad.view` / `CollabBridge` |
-| **File Export** | `CADExporter.export(model, path, format="stl"\|"obj"\|"glb"\|"blend"...)` | `cad.core.io.exporter` |
-| **Model & Scene Loading** | `FileModel(path)`, `MeshFileModel`, `SceneFileModel`, `CADLoader.load(path)` | `cad.scene` / `cad.core.geometry` / `cad.core.io` |
-| **In-Memory CAD Export** | `save_to_memory(scene=..., code=..., format="stl"\|"blend")`, `cad save --memory` | `cad.save` or `cad` / `cad.scene` |
+| **File Export** | `CADExporter.export(model, path, format="stl"\|"obj"\|"glb"\|"3mf"\|"fbx"\|"blend"...)` | `cad.core.io.exporter` / `cad.core.io.fbx` |
+| **Model & Scene Loading** | `FileModel(path)`, `MeshFileModel`, `SceneFileModel`, `CADLoader.load(path)` (supports STL, OBJ, PLY, GLB, GLTF, 3MF, FBX, BLEND) | `cad.scene` / `cad.core.geometry` / `cad.core.io` |
+| **In-Memory CAD Export** | `save_to_memory(scene=..., code=..., format="stl"\|"fbx"\|"blend"...)`, `cad save --memory` | `cad.save` or `cad` / `cad.scene` |
 | **Mesh Simplification** | `MeshSimplifier` (PyVista VTK & Custom fallback) | `cad.core.modeling.remesh` |
 | **Printability Inspection** | `PrintabilityAnalyzer.analyze(mesh, max_overhang=45.0)` | `cad.core.analysis.printability` |
 | **Runtime Introspection** | `get_primitives_schema()`, `get_operations_schema()`, `get_schema_for_type()` | `cad.core.introspection` |
@@ -85,8 +86,11 @@ cad schema config --json
 ### 2. Introspection & Template Generator (`cad info`, `cad schema`, `cad new-scene`)
 Discover API parameters, primitive capabilities, or scaffold starter scenes:
 ```bash
-# List all 10 primitives and their required/optional parameters
+# List all primitives and their required/optional parameters
 cad info --primitives
+
+# Inspect an STL/OBJ/GLB/3MF/FBX file (bounds, extents, watertightness, 3MF parts & transforms)
+cad info --mesh model.3mf --json
 
 # List all CAD modeling operations (Extrusion, Revolve, Loft, Sweep, CSG, SDF)
 cad info --operations
@@ -199,8 +203,9 @@ cad save -s assembly_demo -e output/model.stl --merge
 # Volumetric SDF Mesh Merge (for smooth organic fillets / blends via Marching Cubes)
 cad save -s assembly_demo -e output/model.stl --sdf-merge smooth_union --sdf-k 2.0 --voxel-size 0.2
 
-# Universal Export (auto-detects .stl, .obj, .glb, .ply, .dxf, .svg)
+# Universal Export (auto-detects .stl, .obj, .glb, .3mf, .fbx, .ply, .dxf, .svg)
 cad save -s my_scene -e output/model.glb --progress
+cad save -s my_scene -e output/model.fbx
 
 # Export STL in human-readable ASCII format instead of default binary
 cad save -s my_scene -e output/model.stl --ascii
@@ -226,7 +231,7 @@ cad save -s my_scene -e output/model.stl --debug
 > - **In-Memory Scene**: `--code "<code>"` or `--code -` (stdin).
 > - **In-Memory & Stdout Export**: `--memory` / `--bytes` / `--to-bytes` (serializes geometry to memory without disk write; returns raw bytes programmatically or base64 in `--json`); `-o -` / `--stdout` (pipes raw bytes to stdout).
 > - **ASCII STL Output**: `--ascii` / `--ascii-stl` (or format `stl_ascii` / `stla`) exports STL as human-readable ASCII text (`solid ... facet normal ... vertex ... endfacet ... endsolid`) instead of default binary.
-> - **Unified Export Target**: `-e`, `-o`, `--export`, `--output` (auto-detects format from `.stl`, `.obj`, `.glb`, `.ply`, `.dxf`, `.svg`).
+> - **Unified Export Target**: `-e`, `-o`, `--export`, `--output` (auto-detects format from `.stl`, `.obj`, `.glb`, `.3mf`, `.fbx`, `.ply`, `.dxf`, `.svg`).
 > - **Solidify / Cavity Plugging**:
 >   - `--solidify` (aliases: `--fill-cavity`, `--plug-cavity`): Scans for enclosed cavities and plugs them with boolean union before export.
 >   - `--cavity-algorithm` / `--cavity-algo`: Algorithm to use: `manifold` (exact 2-manifold B-Rep negative shell decomposition), `linear_slice` (1st-order smooth ruled lofts), or `step_slice` (staircase step extrusions). Default: `manifold`.
@@ -240,6 +245,8 @@ cad save -s my_scene -e output/model.stl --debug
 > - **Merging Strategy**:
 >   - Use `--merge` (or `-m`, `--boolean-merge`) for mechanical assemblies and solid CAD models. It performs an exact 2-manifold CSG boolean union using `manifold3d` with **zero voxelization**, zero precision loss, crisp edges, and near-instant execution.
 >   - Use `--sdf-merge [op]` (aliases: `--merge-sdf`, `--sdf-op`) for organic shapes or procedural smooth blending (e.g. `smooth_union`, `smooth_difference`) with `--sdf-k` blend radius. Set `--voxel-size` (e.g. `0.2` or `0.08`) for fine features.
+> - **Headless Snapshot Rendering**:
+>   - Use `-i <path.png>` / `--image <path.png>` (e.g. `cad save -s my_scene -i preview.png --resolution 1280x720`) to render PNG/JPEG previews headlessly without opening the GUI. Supports `--camera-position`, `--camera-orientation`, `--camera-target`, `--render-mode`, `--show-bbox`, `--show-grid`, `--show-axes`, and `--code -`.
 
 
 ### 5. Collab Bridge (`cad-bridge`)
@@ -263,6 +270,10 @@ cad-bridge push-code "from cad.scene import CylinderModel; model = CylinderModel
 
 # Pipe Python scene code directly from stdin into running viewer
 cat scene.py | cad-bridge push-code - my_part
+
+# Push an entire CAD project directory (cad.config.json / scenes/) to running viewer
+cad-bridge push-project .
+cad-bridge push-project /path/to/project default_scene --replace
 
 # Fetch and inspect the active scene's Python source code
 cad-bridge code
@@ -401,6 +412,26 @@ When writing scenes that inherit from `BaseScene`, adhere to the 3 distinct engi
 
 ---
 
+## 🧩 Scene Design, Multi-Scene Projects & Assembly Best Practices
+
+Unless instructed otherwise, follow these engineering conventions when authoring parts and multi-part assemblies:
+
+1. **Multi-Scene Projects (`scenes/` + `cad init`)**:
+   - When a project has multiple parts or scenes, place each part in its own module inside the `scenes/` folder and initialize the project with `cad init [dir] --json` (creating `cad.config.json` / `.cadrc`) so the CAD viewer auto-discovers all scenes (the running viewer also watches for newly created `cad.config.json` / `scenes/*.py` files).
+   - If a viewer instance is already running, push an entire project with `cad-bridge push-project [dir]` or hot-reload individual scenes with `cad-bridge push-code - <scene_name>` without restarting the viewer.
+2. **Prefer Primitives & SDF Operations**:
+   - Prefer 3D primitives (`BoxModel`, `RoundedBoxModel`, `CylinderModel`, `ConeModel`, `SphereModel`, `TorusModel`) combined with `SDFGroup` (`UnionOp`, `DifferenceOp`) over raw polygon point lists where possible — this produces cleaner, higher-quality, watertight manifold geometry.
+   - Use `ObjectGroup` and `SDFGroup` with **proper descriptive names** for every part and sub-assembly (e.g. `SDFGroup("Base_Tub", ...)`, `ObjectGroup("Pots", [...])`).
+3. **Local Origin First, Transform Last**:
+   - Build every part at its own **local origin** `(0, 0, 0)` (centered in XY, `Z = 0` at its bottom plane).
+   - Never bake assembly or print-bed coordinates into a part's internal geometry; position parts in assembled or slicer views solely via transforms (`.translate(...)`, `.rotate_x(...)`, etc.).
+4. **Optimize for Fast Interactive Editing**:
+   - Cache evaluated part meshes (e.g. `CADPart(name=..., vertices=..., faces=...)` keyed by geometry parameters, or `@memoize_geometry()`) so view-only toggles (such as **Assembled View** vs **On Slicer View**) only update transforms without re-running CSG booleans.
+   - For repeated identical parts (e.g. grids of pots, fasteners, ribs), evaluate the prototype mesh **once** and `.copy()` + `.translate()` each instance instead of repeating CSG booleans $N$ times.
+   - Use practical tessellation (`segments=10..16` for small ribs/details, `32..48` for primary cylinders/cones) to keep interactive updates snappy.
+
+---
+
 ## ⚠️ Known Anti-Patterns & Pitfalls
 
 1. **Mutating `ObjectGroup.objects` during iteration**:
@@ -415,9 +446,9 @@ When writing scenes that inherit from `BaseScene`, adhere to the 3 distinct engi
 4. **Zero-Thickness / Infinitesimal Geometry**:
    * *Anti-pattern*: Extrusions with height <= 0 or sketch offsets that collapse geometry to zero area.
    * *Fix*: Enforce minimum feature size: `height = max(0.1, requested_height)`.
-5. **`ObjectGroup` Constructor Signature**:
-   * *Anti-pattern*: Calling `ObjectGroup(body, head, name="Fox")`. The first positional parameter of `ObjectGroup` is `name`, so passing `body` positionally and `name="Fox"` as a keyword argument causes Python to raise `TypeError: ObjectGroup.__init__() got multiple values for argument 'name'`.
-   * *Fix*: Always initialize with `ObjectGroup("Fox", [body, head])` or `group = ObjectGroup("Fox")` followed by `group.add(child)`.
+5. **`ObjectGroup` & `CADPart` Constructor Signature**:
+   * *Anti-pattern*: Calling `ObjectGroup(body, head, name="Fox")` or `CADPart(verts, faces, name="Part")`. The first positional parameter of both `ObjectGroup` and `CADPart` is `name`, so passing `name=...` as a keyword argument alongside positional arguments raises `TypeError: ... got multiple values for argument 'name'`.
+   * *Fix*: Always pass `name` first (`ObjectGroup("Fox", [body, head])`), use keyword arguments (`CADPart(name="Part", vertices=verts, faces=faces)`), or use `CADPart.from_mesh(verts, faces, name="Part")` and `ObjectGroup.from_objects([body, head], name="Fox")`.
 6. **Animated Scenes Without `is_animated` Flag**:
    * *Anti-pattern*: Updating child transforms in a loop without setting `is_animated = True`. The CAD viewer caches OpenGL VBO vertex buffers for stationary scenes and will not re-upload geometry.
    * *Fix*: Declare `is_animated: bool = True` on the `BaseScene` class. The viewer then queries `get_model()` every frame and forces GPU VBO buffer recreation (`reload_geometry=True`).
