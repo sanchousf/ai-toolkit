@@ -30,13 +30,20 @@ class LoadSceneCodeAction(BridgeAction):
             from cad.scene.loader import load_scene_from_code
 
             entry = load_scene_from_code(code_str, name=scene_name)
+            reset_camera = bool(action.get("reset_camera", False))
             if hasattr(app, "register_in_memory_scene"):
-                app.register_in_memory_scene(entry)
+                if reset_camera:
+                    app.register_in_memory_scene(entry, reset_camera=True)
+                else:
+                    app.register_in_memory_scene(entry)
             else:
                 app.scene_entries[entry.key] = entry
                 if entry.key not in app.scene_names:
                     app.scene_names.insert(0, entry.key)
-                app.on_scene_changed(None, entry.key, None)
+                if reset_camera:
+                    app.on_scene_changed(None, entry.key, None, reset_camera=True)
+                else:
+                    app.on_scene_changed(None, entry.key, None)
             print(f"[CollabBridge] Injected and loaded in-memory scene '{entry.key}'")
         except Exception as e:
             tb = traceback.format_exc()

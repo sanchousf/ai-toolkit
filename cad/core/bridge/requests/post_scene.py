@@ -16,7 +16,8 @@ class PostSceneRequest(BridgeRequest):
         scene_name = ctx.data.get("scene") or ctx.data.get("name")
         if not scene_name:
             return HTTPStatus.BAD_REQUEST, {"error": "Missing 'scene' or 'name' parameter in JSON payload"}
-        ctx.bridge.queue_action({"type": "switch_scene", "scene": str(scene_name)})
+        reset_camera = bool(ctx.data.get("reset_camera", False))
+        ctx.bridge.queue_action({"type": "switch_scene", "scene": str(scene_name), "reset_camera": reset_camera})
         return HTTPStatus.OK, {
             "status": "queued",
             "action": "switch_scene",

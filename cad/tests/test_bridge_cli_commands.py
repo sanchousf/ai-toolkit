@@ -338,3 +338,65 @@ def test_build_request_router_rejects_duplicate_routes_and_prefixes():
     with patch("cad.core.bridge.requests.discover_request_classes", return_value=[DupPrefixA, DupPrefixB]):
         with pytest.raises(ValueError, match="Duplicate bridge route prefix GET '/items/'"):
             build_request_router()
+
+
+def test_bridge_scene_updates_preserve_camera_position():
+    """Verify bridge scene updates do not reset camera framing unless explicitly requested."""
+    from unittest.mock import MagicMock
+
+    from cad.core.bridge.collab_bridge import CollabBridge
+    from cad.scene.loader import load_scene_from_code
+    from cad.view import SceneViewerApp
+
+    app = SceneViewerApp.__new__(SceneViewerApp)
+    entry_a = load_scene_from_code("from cad.scene import BoxModel\nmodel = BoxModel(10, 10, 10)", name="part_a")
+    entry_b = load_scene_from_code("from cad.scene import BoxModel\nmodel = BoxModel(20, 20, 20)", name="part_b")
+    app.scene_entries = {entry_a.key: entry_a, entry_b.key: entry_b}
+    app.scene_names = [entry_a.key, entry_b.key]
+    app.scene_factories = {entry_a.key: entry_a.factory, entry_b.key: entry_b.factory}
+    app.active_scene_name = entry_a.key
+    app.reload_active_scene = MagicMock(return_value=True)
+
+    bridge = CollabBridge(app=app, port=0)
+
+    with patch("cad.view.dpg.does_item_exist", return_value=False):
+        # 1. Bridge load_scene_code (updating existing or injecting new scene) -> reset_camera=False
+        bridge.queue_action({
+            "type": "load_scene_code",
+            "code": "from cad.scene import BoxModel\nmodel = BoxModel(15, 15, 15)",
+            "name": "part_a",
+        })
+        bridge.process_pending_actions()
+        app.reload_active_scene.assert_called_with(force_file_reload=False, reset_camera=False)
+
+        # 2. Bridge switch_scene -> reset_camera=False
+        app.reload_active_scene.reset_mock()
+        bridge.queue_action({"type": "switch_scene", "scene": "part_b"})
+        bridge.process_pending_actions()
+        app.reload_active_scene.assert_called_with(force_file_reload=False, reset_camera=False)
+
+        # 3. Bridge load_project -> reset_camera=False
+        app.reload_active_scene.reset_mock()
+        bridge.queue_action({
+            "type": "load_project",
+            "scenes": [{"name": "proj_part", "code": "from cad.scene import BoxModel\nmodel = BoxModel(5, 5, 5)"}],
+            "replace": False,
+        })
+        bridge.process_pending_actions()
+        app.reload_active_scene.assert_called_with(force_file_reload=False, reset_camera=False)
+
+        # 4. Explicit reset_camera=True via bridge -> reset_camera=True
+        app.reload_active_scene.reset_mock()
+        bridge.queue_action({"type": "switch_scene", "scene": "part_a", "reset_camera": True})
+        bridge.process_pending_actions()
+        app.reload_active_scene.assert_called_with(force_file_reload=False, reset_camera=True)
+
+        # 5. Manual UI dropdown selection of a different scene still resets camera
+        app.reload_active_scene.reset_mock()
+        app.on_scene_changed("combo_scene_select", entry_b.key, None)
+        app.reload_active_scene.assert_called_with(force_file_reload=False, reset_camera=True)
+
+        # 6. Re-selecting the already active scene in the dropdown preserves camera
+        app.reload_active_scene.reset_mock()
+        app.on_scene_changed("combo_scene_select", entry_b.key, None)
+        app.reload_active_scene.assert_called_with(force_file_reload=False, reset_camera=False)

@@ -17,7 +17,13 @@ class PostSceneCodeRequest(BridgeRequest):
         if not code_str:
             return HTTPStatus.BAD_REQUEST, {"error": "Missing 'code' parameter in JSON payload"}
         name = ctx.data.get("name") or ctx.data.get("scene") or "in_memory_scene"
-        ctx.bridge.queue_action({"type": "load_scene_code", "code": code_str, "name": str(name)})
+        reset_camera = bool(ctx.data.get("reset_camera", False))
+        ctx.bridge.queue_action({
+            "type": "load_scene_code",
+            "code": code_str,
+            "name": str(name),
+            "reset_camera": reset_camera,
+        })
         return HTTPStatus.OK, {
             "status": "queued",
             "action": "load_scene_code",

@@ -31,7 +31,13 @@ class InMemScene(CadScene):
     def construct_model(self):
         return self.box
 '''
-        ctx.bridge.queue_action({"type": "load_scene_code", "code": code_str, "name": str(name)})
+        reset_camera = bool(ctx.data.get("reset_camera", False))
+        ctx.bridge.queue_action({
+            "type": "load_scene_code",
+            "code": code_str,
+            "name": str(name),
+            "reset_camera": reset_camera,
+        })
         return HTTPStatus.OK, {
             "status": "queued",
             "action": "create_new_scene",

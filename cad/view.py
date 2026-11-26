@@ -538,14 +538,26 @@ class SceneViewerApp:
         self.update_stats_ui(force=True)
         return True
 
-    def on_scene_changed(self, sender: Optional[str] = None, app_data: Optional[str] = None, user_data: Optional[Any] = None) -> None:
-        """Switch active scene when a new item is selected in the dropdown."""
+    def on_scene_changed(
+        self,
+        sender: Optional[str] = None,
+        app_data: Optional[str] = None,
+        user_data: Optional[Any] = None,
+        reset_camera: Optional[bool] = None,
+    ) -> None:
+        """Switch active scene when a new item is selected in the dropdown or updated via bridge."""
         if not app_data or app_data not in self.scene_entries:
             return
 
+        prev_scene_name = getattr(self, "active_scene_name", None)
+        if reset_camera is None:
+            # Manual UI dropdown selection resets camera when switching to a different scene;
+            # programmatic / bridge scene updates (sender is None) preserve camera framing.
+            reset_camera = sender is not None and app_data != prev_scene_name
+
         self.active_scene_name = app_data
         try:
-            self.reload_active_scene(force_file_reload=False, reset_camera=True)
+            self.reload_active_scene(force_file_reload=False, reset_camera=reset_camera)
         except Exception as e:
             import traceback
             tb = traceback.format_exc()
@@ -556,8 +568,8 @@ class SceneViewerApp:
                 self._safe_setup_ui(self.active_scene, "group_scene_controls")
             self.renderer.mark_dirty(reload_geometry=True)
 
-    def register_in_memory_scene(self, entry: SceneEntry) -> None:
-        """Register a dynamically loaded in-memory scene and update UI controls."""
+    def register_in_memory_scene(self, entry: SceneEntry, reset_camera: bool = False) -> None:
+        """Register a dynamically loaded in-memory scene and update UI controls without jumping the camera."""
         self.scene_entries[entry.key] = entry
         if entry.key not in self.scene_names:
             self.scene_names.insert(0, entry.key)
@@ -565,7 +577,10 @@ class SceneViewerApp:
         for tag in ("combo_scene_select", "combo_scenes"):
             if dpg.does_item_exist(tag):
                 dpg.configure_item(tag, items=self.scene_names, default_value=entry.key)
-        self.on_scene_changed(None, entry.key, None)
+        if reset_camera:
+            self.on_scene_changed(None, entry.key, None, reset_camera=True)
+        else:
+            self.on_scene_changed(None, entry.key, None)
 
     def load_project(
         self,
@@ -573,6 +588,7 @@ class SceneViewerApp:
         scenes: Optional[List[Dict[str, str]]] = None,
         default_scene: Optional[str] = None,
         replace: bool = False,
+        reset_camera: bool = False,
     ) -> List[str]:
         """Load an entire CAD project (on-disk directory or in-memory scene list) into the running viewer."""
         new_entries: Dict[str, SceneEntry] = {}
@@ -631,7 +647,10 @@ class SceneViewerApp:
         for tag in ("combo_scene_select", "combo_scenes"):
             if dpg.does_item_exist(tag):
                 dpg.configure_item(tag, items=self.scene_names, default_value=active_key)
-        self.on_scene_changed(None, active_key, None)
+        if reset_camera:
+            self.on_scene_changed(None, active_key, None, reset_camera=True)
+        else:
+            self.on_scene_changed(None, active_key, None)
         return list(new_entries.keys())
 
     def _on_create_new_in_memory_scene(self) -> None:

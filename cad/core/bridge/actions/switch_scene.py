@@ -26,7 +26,10 @@ class SwitchSceneAction(BridgeAction):
                 matched_key = sname
                 break
         if matched_key:
-            app.on_scene_changed(None, matched_key, None)
+            if action.get("reset_camera", False):
+                app.on_scene_changed(None, matched_key, None, reset_camera=True)
+            else:
+                app.on_scene_changed(None, matched_key, None)
             print(f"[CollabBridge] Switched active scene to '{matched_key}'")
         else:
             print(f"[CollabBridge] Scene '{action.get('scene')}' not found among {app.scene_names}")
