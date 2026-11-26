@@ -4,19 +4,19 @@ Provides embedded HTTP REST server and CLI tools for AI pair-programming and rea
 """
 
 from .bridge import (
-    CollabBridge,
-    DEFAULT_PORT,
-    DEFAULT_HOST,
     query_status,
     query_object,
     send_command,
     run_commands,
 )
 from .cli_parser import build_parser, parse_bridge_args
+from .collab_bridge import CollabBridge, DEFAULT_HOST, DEFAULT_PORT
 from .commands import BridgeCommand, CommandContext, get_command_map
+from .request_handler import BridgeRequestHandler
 
 __all__ = [
     "CollabBridge",
+    "BridgeRequestHandler",
     "DEFAULT_PORT",
     "DEFAULT_HOST",
     "query_status",
