@@ -30,6 +30,13 @@ from cad.core.bridge.commands import (
     discover_command_classes,
     get_command_map,
 )
+from cad.core.bridge.requests import (
+    BridgeRequest,
+    RequestContext,
+    build_request_router,
+    discover_request_classes,
+    get_request_router,
+)
 
 
 def test_command_discovery_covers_all_expected_commands():
@@ -229,3 +236,105 @@ def test_build_action_map_rejects_duplicates():
     with patch("cad.core.bridge.actions.discover_action_classes", return_value=[DupActionA, DupActionB]):
         with pytest.raises(ValueError, match="Duplicate bridge action type 'dup_action'"):
             build_action_map()
+
+
+def test_request_discovery_and_router_resolution():
+    classes = discover_request_classes()
+    assert len(classes) == 42
+    for cls in classes:
+        assert issubclass(cls, BridgeRequest)
+        assert cls.method in ("GET", "POST")
+        assert cls.paths or cls.path_prefixes
+
+    router = get_request_router(refresh=True)
+
+    # Exact GET routes
+    for path in (
+        "", "/", "/status", "/scenes", "/selected", "/tweaks", "/objects",
+        "/drawings", "/annotations", "/scratchpad",
+        "/scratchpad/color", "/drawings/color", "/color",
+        "/measurements", "/measures", "/tools", "/tool",
+        "/analysis/print_check", "/print_check", "/printability",
+        "/analysis/topology", "/diagnostics/topology", "/topology",
+        "/assembly/status", "/assembly", "/object",
+        "/schema", "/schemas", "/scene/tree", "/tree",
+        "/scene/code", "/code",
+        "/diagnostics/last-error", "/last-error", "/diagnostics",
+    ):
+        assert router.resolve("GET", path) is not None, f"Missing GET route '{path}'"
+
+    # Prefix GET route (/object/<name>)
+    assert router.resolve("GET", "/object/Box1") is router.resolve("GET", "/object")
+
+    # Exact POST routes
+    for path in (
+        "/scene", "/select", "/deselect", "/visibility", "/hide", "/show",
+        "/reload", "/camera",
+        "/drawings/clear", "/clear_drawings", "/scratchpad/clear",
+        "/scratchpad/color", "/drawings/color", "/color",
+        "/gizmo/mode", "/tool",
+        "/object/translate", "/translate",
+        "/object/rotate", "/rotate",
+        "/object/scale", "/scale",
+        "/measure", "/measurement",
+        "/scratchpad/to_solid", "/scratchpad/sweep",
+        "/scratchpad/to_polyline", "/scratchpad/polyline",
+        "/assembly/explode", "/explode",
+        "/analysis/auto_orient", "/auto_orient",
+        "/section", "/clip", "/section_plane", "/clipping_plane",
+        "/model/fill_cavity", "/fill_cavity", "/cavity/fill", "/cavity",
+        "/export", "/export_cad",
+        "/scene/code", "/load_code",
+        "/project/load", "/project/push", "/load_project",
+        "/scene/new", "/scene/create", "/new_scene",
+        "/object", "/get_object", "/inspect",
+        "/action/validate", "/validate",
+    ):
+        assert router.resolve("POST", path) is not None, f"Missing POST route '{path}'"
+
+    # Unknown routes return None
+    assert router.resolve("GET", "/does_not_exist") is None
+    assert router.resolve("POST", "/does_not_exist") is None
+
+    # Same path with different HTTP methods resolve to distinct handlers
+    assert router.resolve("GET", "/object") is not router.resolve("POST", "/object")
+    assert router.resolve("GET", "/scene/code") is not router.resolve("POST", "/scene/code")
+    assert router.resolve("GET", "/color") is not router.resolve("POST", "/color")
+
+
+def test_build_request_router_rejects_duplicate_routes_and_prefixes():
+    class DupRouteA(BridgeRequest):
+        method = "GET"
+        paths = ("/dup",)
+
+        def handle(self, ctx: RequestContext):
+            return 200, {}
+
+    class DupRouteB(BridgeRequest):
+        method = "GET"
+        paths = ("/dup",)
+
+        def handle(self, ctx: RequestContext):
+            return 200, {}
+
+    with patch("cad.core.bridge.requests.discover_request_classes", return_value=[DupRouteA, DupRouteB]):
+        with pytest.raises(ValueError, match="Duplicate bridge route GET '/dup'"):
+            build_request_router()
+
+    class DupPrefixA(BridgeRequest):
+        method = "GET"
+        path_prefixes = ("/items/",)
+
+        def handle(self, ctx: RequestContext):
+            return 200, {}
+
+    class DupPrefixB(BridgeRequest):
+        method = "GET"
+        path_prefixes = ("/items/",)
+
+        def handle(self, ctx: RequestContext):
+            return 200, {}
+
+    with patch("cad.core.bridge.requests.discover_request_classes", return_value=[DupPrefixA, DupPrefixB]):
+        with pytest.raises(ValueError, match="Duplicate bridge route prefix GET '/items/'"):
+            build_request_router()

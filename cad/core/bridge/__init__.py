@@ -14,6 +14,7 @@ from .cli_parser import build_parser, parse_bridge_args
 from .collab_bridge import CollabBridge, DEFAULT_HOST, DEFAULT_PORT
 from .commands import BridgeCommand, CommandContext, get_command_map
 from .request_handler import BridgeRequestHandler
+from .requests import BridgeRequest, RequestContext, RequestRouter, get_request_router
 
 __all__ = [
     "CollabBridge",
@@ -31,5 +32,9 @@ __all__ = [
     "BridgeCommand",
     "CommandContext",
     "get_command_map",
+    "BridgeRequest",
+    "RequestContext",
+    "RequestRouter",
+    "get_request_router",
 ]
 

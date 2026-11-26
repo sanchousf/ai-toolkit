@@ -27,6 +27,12 @@ from .commands import (
 from .request_handler import (
     BridgeRequestHandler as BridgeRequestHandler,
 )
+from .requests import (
+    BridgeRequest as BridgeRequest,
+    RequestContext as RequestContext,
+    RequestRouter as RequestRouter,
+    get_request_router as get_request_router,
+)
 
 __all__: Sequence[str]
 
