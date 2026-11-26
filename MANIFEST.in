@@ -3,5 +3,12 @@ include version.pyi
 include README.md
 include LICENSE
 include CONTRIBUTORS.md
-recursive-include cad *.py *.pyi *.md *.txt py.typed
-
+recursive-include ai_toolkit *.py
+recursive-include tests *.py
+prune cad
+prune video
+prune dist
+prune build
+prune output
+prune htmlcov
+global-exclude __pycache__ *.py[cod]
