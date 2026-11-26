@@ -1,5 +1,9 @@
 from __future__ import annotations
 from typing import Sequence
+from .actions import (
+    BridgeAction as BridgeAction,
+    get_action_map as get_action_map,
+)
 from .bridge import (
     query_status as query_status,
     query_object as query_object,

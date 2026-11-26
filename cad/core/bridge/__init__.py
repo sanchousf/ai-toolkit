@@ -3,6 +3,7 @@ Core Collaborative AI Bridge Subpackage.
 Provides embedded HTTP REST server and CLI tools for AI pair-programming and real-time CAD inspection.
 """
 
+from .actions import BridgeAction, get_action_map
 from .bridge import (
     query_status,
     query_object,
@@ -25,6 +26,8 @@ __all__ = [
     "run_commands",
     "build_parser",
     "parse_bridge_args",
+    "BridgeAction",
+    "get_action_map",
     "BridgeCommand",
     "CommandContext",
     "get_command_map",

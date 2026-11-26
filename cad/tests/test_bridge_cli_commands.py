@@ -10,6 +10,12 @@ from unittest.mock import patch
 
 import pytest
 
+from cad.core.bridge.actions import (
+    BridgeAction,
+    build_action_map,
+    discover_action_classes,
+    get_action_map,
+)
 from cad.core.bridge.bridge import main as bridge_main, run_commands
 from cad.core.bridge.cli_parser import (
     BATCH_SEPARATOR,
@@ -159,3 +165,67 @@ def test_run_commands_with_custom_command_map():
     parsed = parse_bridge_args(["--port", "12345", "echo-test", "hello"], command_map=custom_map)
     results = run_commands(parsed, command_map=custom_map)
     assert results == [{"target": "hello", "port": 12345}]
+
+
+def test_action_discovery_covers_all_expected_actions():
+    classes = discover_action_classes()
+    assert len(classes) == 23
+    for cls in classes:
+        assert issubclass(cls, BridgeAction)
+        assert cls.action_type
+
+    action_map = get_action_map(refresh=True)
+    expected_types = {
+        "load_scene_code",
+        "load_project",
+        "switch_scene",
+        "select_object",
+        "deselect",
+        "set_visibility",
+        "set_visible",
+        "hide_object",
+        "show_object",
+        "reload",
+        "camera",
+        "clear_drawings",
+        "set_stroke_color",
+        "set_tool_mode",
+        "translate_object",
+        "rotate_object",
+        "scale_object",
+        "clear_measurements",
+        "add_measurement",
+        "stroke_to_solid",
+        "stroke_to_polyline",
+        "set_exploded_ratio",
+        "auto_orient",
+        "set_section_plane",
+        "fill_cavity",
+        "export_cad",
+    }
+    assert expected_types == set(action_map.keys())
+    assert (
+        action_map["set_visibility"]
+        is action_map["set_visible"]
+        is action_map["hide_object"]
+        is action_map["show_object"]
+    )
+
+
+def test_build_action_map_rejects_duplicates():
+    class DupActionA(BridgeAction):
+        action_type = "dup_action"
+
+        def execute(self, bridge, action):
+            return None
+
+    class DupActionB(BridgeAction):
+        action_type = "other_action"
+        aliases = ("dup_action",)
+
+        def execute(self, bridge, action):
+            return None
+
+    with patch("cad.core.bridge.actions.discover_action_classes", return_value=[DupActionA, DupActionB]):
+        with pytest.raises(ValueError, match="Duplicate bridge action type 'dup_action'"):
+            build_action_map()
