@@ -14,7 +14,7 @@ import threading
 import atexit
 from pathlib import Path
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
-from typing import Optional, Dict, Any, List, Tuple
+from typing import Optional, Dict, Any, List, Sequence, Tuple
 import urllib.request
 import urllib.parse
 import urllib.error
@@ -1542,529 +1542,63 @@ from cad.version import __version__
 
 
 
-def main(argv: Optional[List[str]] = None):
-    import argparse
-    parser = argparse.ArgumentParser(
-        prog="cad-bridge",
-        description="CollabBridge CLI: Query & Control Running 3D CAD Viewer",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""\
-commands:
-  # Scene & In-Memory Code Management
-  code, get-code            Fetch Python source code of the active scene
-  push-code, load-code      Inject / update in-memory scene code in running viewer (or '-' for stdin)
-  push-project, load-project Push a project directory (cad.config.json / scenes/) to running viewer
-  new-scene, create-scene   Create a new isolated in-memory scene without modifying on-disk scenes
-  scene <name>              Switch to a specific scene (on-disk or in-memory)
-  scenes                    List active scene and all available scenes
-  tree                      Inspect hierarchical scene graph / object tree
-
-  # Status & Diagnostics
-  status                    Query viewer state, bounding box, face counts, and camera
-  selected                  Inspect currently selected object
-  get, inspect <obj>        Inspect detailed geometry bounds and properties for an object
-  last-error, diagnostics   Show last runtime error or exception traceback
-  validate <scene>          Validate a scene file before switching
-
-  # Interaction & Transform
-  select <name>             Select an object by name
-  deselect                  Clear object selection
-  translate <dx,dy,dz>      Translate selected object (or target object)
-  rotate <rx,ry,rz>         Rotate selected object in degrees
-  scale <factor>            Scale selected object
-  camera <preset>           Reset or set camera view ('iso', 'top', 'front', etc.)
-  reload                    Force reload active scene from disk or memory
-
-  # 3D Scratchpad & Annotations
-  drawings                  List 3D drawn strokes, bounds, lengths, and colors
-  clear-drawings            Clear all 3D drawn annotations
-  color [name] [idx]        Query or set stroke color
-  sweep [idx] [radius]      Sweep 3D stroke into a solid tube CADPart
-  polyline [idx] [thick]    Convert stroke into a PolylineModel
-
-  # Analysis & Operations
-  print-check [bed]         Run 3D printability analysis on current scene model
-  topology [target]         Deep topology & defect diagnostics (Euler, genus, shells, debris)
-  section, clip [ax] [off]  Interactive clipping / cross-section plane (e.g. 'section Z 12.0', 'section X 0.0 --flip')
-  solidify, plug, fill-cavity [target]  Detect hollow cavities and plug with boolean union (preserves assembly structure)
-  auto-orient [bed]         Find optimal print orientation to minimize overhangs
-  export <path> [fmt]       Export current scene model to STL, OBJ, GLB, etc.
-
-examples:
-  # Create a new in-memory scene tab
-  cad-bridge new-scene "My Animated Part"
-
-  # Push in-memory Python code into the active viewer (zero files created)
-  cad-bridge push-code "from cad.scene import CylinderModel; model = CylinderModel(10, 30)" my_part
-
-  # Push code from stdin
-  cat scene.py | cad-bridge push-code - my_part
-
-  # Read active scene's source code
-  cad-bridge code
-
-  # Toggle cross-section clipping plane
-  cad-bridge section Z 5.0
-  cad-bridge section X 0.0 --flip
-  cad-bridge section clear
-
-  # Solidify cavity / plug hollow space
-  cad-bridge solidify
-  cad-bridge plug "Housing_Assembly" --plug-only
-
-  # Switch between scenes (both on-disk and in-memory)
-  cad-bridge scene "in_memory_scene"
-  cad-bridge scene "parametric_demo"
-"""
-    )
-    parser.add_argument(
-        "-v", "-V", "--version",
-        action="version",
-        version=f"%(prog)s {__version__}",
-        help="Show program's version number and exit."
-    )
-    parser.add_argument(
-        "command",
-        choices=[
-            "status", "scenes", "selected", "tweaks", "scene", "select", "deselect",
-            "reload", "camera", "drawings", "clear-drawings", "color", "get", "inspect",
-            "tool", "measure", "translate", "rotate", "scale", "sweep", "polyline",
-            "explode", "print-check", "auto-orient", "export",
-            "topology", "inspect-topology", "section", "clip", "fill-cavity", "cavity",
-            "solidify", "plug",
-            "schema", "tree", "last-error", "diagnostics", "validate",
-            "code", "get-code", "push-code", "load-code",
-            "push-project", "load-project",
-            "new-scene", "create-scene"
-        ],
-        help="Action to perform"
-    )
-    parser.add_argument("target", nargs="?", default=None, help="Target scene name, object name, tool mode, or command parameter")
-    parser.add_argument("value", nargs="?", default=None, help="Secondary parameter (e.g. delta [x,y,z], factor, or radius)")
-    parser.add_argument("--json", action="store_true", help="Output raw JSON response")
-    parser.add_argument("--ascii", "--ascii-stl", dest="ascii_stl", action="store_true", help="Export STL in ASCII format")
-    parser.add_argument("--flip", action="store_true", help="Invert section clipping plane normal")
-    parser.add_argument("--clear", action="store_true", help="Clear section clipping plane")
-    parser.add_argument("--replace", action="store_true", help="Replace existing scenes when pushing a project")
-    parser.add_argument("--close-holes", action="store_true", default=True, help="Close internal hub holes when filling cavity")
-    parser.add_argument("--plug-only", action="store_true", help="Return cavity plug only rather than solid merge")
-    parser.add_argument("--algorithm", "--cavity-algo", dest="algorithm", default=None, choices=["manifold", "linear_slice", "step_slice"], help="Cavity detection algorithm ('manifold', 'linear_slice', 'step_slice')")
-    parser.add_argument("--auto-cap", dest="auto_cap", action="store_true", default=False, help="Auto-cap cavity openings at boundary in manifold mode")
-    parser.add_argument("--no-auto-cap", dest="auto_cap", action="store_false", help="Disable auto-capping boundary openings")
-    parser.add_argument("--axis", dest="axis", type=str, default="Z", choices=["X", "Y", "Z"], help="Cavity slicing axis (default: Z)")
-    parser.add_argument("--step", dest="step", type=float, default=0.5, help="Layer slicing step in mm (default: 0.5)")
-    parser.add_argument("--min-vol", "--min-volume", dest="min_vol", type=float, default=50.0, help="Minimum cavity volume in mm³ (default: 50.0)")
-    parser.add_argument("--min-z", "--min-coord", dest="min_coord", type=float, default=None, help="Lower cutoff coordinate in mm")
-    parser.add_argument("--max-z", "--max-coord", dest="max_coord", type=float, default=None, help="Upper cutoff coordinate in mm")
-    parser.add_argument("-p", "--port", type=int, default=None, help=f"Bridge HTTP port (default: from config or {DEFAULT_PORT})")
-    parser.add_argument("--config-dir", type=str, default=None, help="Directory containing CAD workspace configuration")
-    parser.add_argument("--config", type=str, default=None, help="Path to CAD configuration file (.cadrc, .json, .toml)")
-    args = parser.parse_args(argv)
-
+def run_commands(
+    parsed_commands: Sequence[Any],
+    command_map: Optional[Dict[str, Any]] = None,
+    *,
+    query_status_fn: Any = None,
+    send_command_fn: Any = None,
+    query_object_fn: Any = None,
+) -> List[Any]:
+    """Execute one or more parsed bridge CLI commands in sequence."""
     from ..config import get_bridge_port
-    args.port = get_bridge_port(args.port, config_dir=args.config_dir, config_file=args.config)
+    from .commands import CommandContext, get_command_map
 
-    try:
-        if args.command == "status":
-            res = query_status(args.port)
-            print(json.dumps(res, indent=2))
-        elif args.command == "scenes":
-            res = query_status(args.port)
-            if args.json:
-                print(json.dumps({"active_scene": res.get("active_scene"), "available_scenes": res.get("available_scenes", [])}, indent=2))
-            else:
-                print(f"Active Scene: {res.get('active_scene')}")
-                print(f"Available Scenes: {', '.join(res.get('available_scenes', []))}")
-        elif args.command == "selected":
-            res = query_status(args.port)
-            sel = res.get("selected_object")
-            if args.json:
-                print(json.dumps(sel, indent=2))
-            elif sel:
-                print(f"Selected Object: {sel.get('name')} | Type: {sel.get('type', sel.get('class'))}")
-                print(f"Position: {sel.get('position')} mm")
-                print(f"Size: {sel.get('size')} mm")
-                print(f"Properties: {json.dumps(sel.get('properties', {}), indent=2)}")
-            else:
-                print("(No object currently selected)")
-        elif args.command == "tweaks":
-            res = query_status(args.port)
-            tweaks = res.get("ui_tweaks", {})
-            if tweaks:
-                print(json.dumps(tweaks, indent=2))
-            else:
-                print("(No UI tweaks recorded)")
-        elif args.command in ("get", "inspect"):
-            if not args.target:
-                print("Error: Specify object name, e.g.: python bridge.py get core_central_elevators")
-                sys.exit(1)
-            res = query_object(args.target, port=args.port)
-            if "error" in res:
-                print(f"Error: {res.get('error')}")
-                sys.exit(1)
-            if getattr(args, "json", False):
-                print(json.dumps(res, indent=2))
-            else:
-                obj = res.get("object", {})
-                print(f"Object: {obj.get('name')} | Type: {obj.get('type', obj.get('class'))} | Parent: {obj.get('parent')}")
-                pos = obj.get("position", [0, 0, 0])
-                size = obj.get("size", [0, 0, 0])
-                print(f"Position: [{pos[0]:.2f}, {pos[1]:.2f}, {pos[2]:.2f}] mm")
-                print(f"Size (dx, dy, dz): {size[0]:.2f} x {size[1]:.2f} x {size[2]:.2f} mm")
-                bmin = obj.get("min_xyz", [0, 0, 0])
-                bmax = obj.get("max_xyz", [0, 0, 0])
-                print(f"Bounding Box: [{bmin[0]:.2f}, {bmin[1]:.2f}, {bmin[2]:.2f}] to [{bmax[0]:.2f}, {bmax[1]:.2f}, {bmax[2]:.2f}]")
-                if "floor_zone" in obj:
-                    fz = obj["floor_zone"]
-                    print(f"Floor Zone UV: U={fz.get('u'):.3f}, V={fz.get('v'):.3f}, Width={fz.get('width_du'):.3f}, Height={fz.get('height_dv'):.3f}")
-                props = obj.get("properties", {})
-                if props:
-                    print(f"Properties: {json.dumps(props, indent=2)}")
-        elif args.command == "scene":
-            if not args.target:
-                print("Error: Specify target scene name, e.g.: python bridge.py scene test")
-                sys.exit(1)
-            res = send_command("scene", {"scene": args.target}, port=args.port)
-            print(f"Result: {res}")
-        elif args.command == "select":
-            if not args.target:
-                print("Error: Specify object name, e.g.: python bridge.py select <object_name>")
-                sys.exit(1)
-            res = send_command("select", {"name": args.target}, port=args.port)
-            print(f"Result: {res}")
-        elif args.command == "deselect":
-            res = send_command("deselect", {}, port=args.port)
-            print(f"Result: {res}")
-        elif args.command == "reload":
-            res = send_command("reload", {"force": True}, port=args.port)
-            print(f"Result: {res}")
-        elif args.command == "camera":
-            res = send_command("camera", {"action": args.target or "reset"}, port=args.port)
-            print(f"Result: {res}")
-        elif args.command in ("drawings", "annotations"):
-            if args.target in ("clear", "reset"):
-                res = send_command("drawings/clear", {}, port=args.port)
-                print(f"Result: {res}")
-            else:
-                res = query_status(args.port)
-                drawings = res.get("drawings", {})
-                cnt = drawings.get("stroke_count", 0)
-                if cnt == 0:
-                    print("(No scratchpad drawings currently on scene. Hold Ctrl+LMouse in viewer to draw.)")
-                else:
-                    print(f"=== Scratchpad Annotations ({cnt} strokes) ===")
-                    for s in drawings.get("strokes", []):
-                        sid = s.get("stroke_id")
-                        pts = s.get("point_count")
-                        length = s.get("length_mm")
-                        bounds = s.get("bounds_3d", {})
-                        size = bounds.get("size_mm", [0, 0, 0])
-                        centroid = s.get("centroid_3d", [0, 0, 0])
-                        uv = s.get("floor_uv", {})
-                        zones = s.get("intersected_zones", [])
-                        closed_str = " (closed loop)" if s.get("closed") else ""
-                        col_name = s.get("color_name") or "yellow"
-                        col_hex = s.get("color_hex") or "#FFD700"
-                        print(f"Stroke #{sid} [{col_name} {col_hex}]{closed_str}:")
-                        print(f"  Points: {pts} | Length: {length} mm")
-                        print(f"  Size (dx, dy): {size[0]} x {size[1]} mm")
-                        print(f"  Centroid (3D): X={centroid[0]}, Y={centroid[1]}, Z={centroid[2]} mm")
-                        print(f"  Floor UV: U=[{uv.get('u_min')}..{uv.get('u_max')}], V=[{uv.get('v_min')}..{uv.get('v_max')}], Centroid=[{uv.get('u_centroid')}, {uv.get('v_centroid')}]")
-                        if zones:
-                            print(f"  Intersected/Enclosed Floor Zones: {', '.join(zones)}")
-                        print()
-        elif args.command == "clear-drawings":
-            res = send_command("drawings/clear", {}, port=args.port)
-            print(f"Result: {res}")
-        elif args.command == "color":
-            if args.target:
-                s_idx = int(args.value) if args.value is not None else None
-                res = send_command("scratchpad/color", {"color": args.target, "stroke_index": s_idx}, port=args.port)
-                print(f"Result: {res}")
-            else:
-                url = f"http://127.0.0.1:{args.port}/scratchpad/color"
-                req = urllib.request.Request(url, headers={"User-Agent": "CollabBridgeClient/1.0"})
-                with urllib.request.urlopen(req, timeout=5.0) as resp:
-                    res = json.loads(resp.read().decode("utf-8"))
-                if getattr(args, "json", False):
-                    print(json.dumps(res, indent=2))
-                else:
-                    print(f"Active Stroke Color: {res.get('active_color_name')} ({res.get('active_stroke_color')})")
-                    print(f"Available Palette: {', '.join(res.get('available_palette', {}).keys())}")
-        elif args.command == "tool":
-            mode = args.target or "select"
-            res = send_command("tool", {"mode": mode}, port=args.port)
-            print(f"Tool mode: {res}")
-        elif args.command == "measure":
-            if args.target == "clear":
-                res = send_command("measure", {"action": "clear"}, port=args.port)
-                print(f"Result: {res}")
-            else:
-                res = query_status(args.port)
-                measures = res.get("measurements", [])
-                if not measures:
-                    print("(No active measurements on scene. Switch to Measure tool [M] and click two points.)")
-                else:
-                    print(f"=== Active Measurements ({len(measures)}) ===")
-                    for i, m in enumerate(measures, 1):
-                        p1 = m.get("point1", [0, 0, 0])
-                        p2 = m.get("point2", [0, 0, 0])
-                        dist = m.get("distance_mm", 0.0)
-                        print(f"  #{i}: [{p1[0]:.1f}, {p1[1]:.1f}, {p1[2]:.1f}] -> [{p2[0]:.1f}, {p2[1]:.1f}, {p2[2]:.1f}] = {dist:.2f} mm")
-        elif args.command == "translate":
-            target_obj = args.target if args.value is not None else None
-            vec_str = args.value if args.value is not None else args.target
-            if not vec_str:
-                print("Error: Specify translation delta, e.g.: python bridge.py translate 10,0,0")
-                sys.exit(1)
-            delta = [float(x.strip()) for x in vec_str.split(",")]
-            res = send_command("object/translate", {"name": target_obj, "delta": delta}, port=args.port)
-            print(f"Result: {res}")
-        elif args.command == "rotate":
-            target_obj = args.target if args.value is not None else None
-            vec_str = args.value if args.value is not None else args.target
-            if not vec_str:
-                print("Error: Specify rotation delta degrees, e.g.: python bridge.py rotate 0,0,45")
-                sys.exit(1)
-            delta = [float(x.strip()) for x in vec_str.split(",")]
-            res = send_command("object/rotate", {"name": target_obj, "delta": delta}, port=args.port)
-            print(f"Result: {res}")
-        elif args.command == "scale":
-            target_obj = args.target if args.value is not None else None
-            val_str = args.value if args.value is not None else args.target
-            if not val_str:
-                print("Error: Specify scale factor, e.g.: python bridge.py scale 1.5")
-                sys.exit(1)
-            factor = [float(x.strip()) for x in val_str.split(",")] if "," in val_str else float(val_str)
-            res = send_command("object/scale", {"name": target_obj, "scale": factor}, port=args.port)
-            print(f"Result: {res}")
-        elif args.command == "sweep":
-            radius = float(args.target) if args.target else 2.5
-            res = send_command("scratchpad/to_solid", {"radius": radius}, port=args.port)
-            print(f"Result: {res}")
-        elif args.command == "polyline":
-            thickness = float(args.target) if args.target else 1.5
-            res = send_command("scratchpad/to_polyline", {"thickness": thickness}, port=args.port)
-            print(f"Result: {res}")
-        elif args.command == "explode":
-            if args.target is None:
-                print("Error: Specify exploded ratio (0.0 to 1.0), e.g.: bridge.bat explode 0.5")
-                sys.exit(1)
-            ratio = float(args.target)
-            res = send_command("assembly/explode", {"ratio": ratio}, port=args.port)
-            print(f"Result: {res}")
-        elif args.command == "print-check":
-            bed = args.target or "bambu"
-            url = f"http://127.0.0.1:{args.port}/analysis/print_check?bed={bed}"
-            req = urllib.request.Request(url, headers={"User-Agent": "CollabBridgeClient/1.0"})
-            with urllib.request.urlopen(req, timeout=10.0) as resp:
-                res = json.loads(resp.read().decode("utf-8"))
-            if getattr(args, "json", False):
-                print(json.dumps(res, indent=2))
-            else:
-                from ..analysis import PrintabilityReport, PrinterBedSpec
-                spec = PrinterBedSpec(name=res["bed_spec"]["name"], size_x=res["bed_spec"]["dimensions"][0], size_y=res["bed_spec"]["dimensions"][1], size_z=res["bed_spec"]["dimensions"][2])
-                rep = PrintabilityReport(
-                    part_name=res["part_name"],
-                    is_watertight=res["is_watertight"],
-                    is_manifold=res["is_manifold"],
-                    euler_number=res["euler_number"],
-                    dimensions_mm=tuple(res["dimensions_mm"]),
-                    bed_spec=spec,
-                    fits_bed=res["fits_bed"],
-                    total_surface_area_mm2=res["total_surface_area_mm2"],
-                    overhang_angle_threshold_deg=res["overhang_angle_threshold_deg"],
-                    overhang_area_mm2=res["overhang_area_mm2"],
-                    overhang_percentage=res["overhang_percentage"],
-                    overhang_faces_count=res["overhang_faces_count"],
-                    estimated_support_volume_mm3=res["estimated_support_volume_mm3"],
-                    bed_contact_area_mm2=res["bed_contact_area_mm2"],
-                    min_wall_thickness_mm=res["min_wall_thickness_mm"],
-                    has_thin_walls=res["has_thin_walls"],
-                    warnings=res.get("warnings", []),
-                )
-                print("\n" + rep.summary_text() + "\n")
-        elif args.command == "auto-orient":
-            bed = args.target or "bambu"
-            res = send_command("analysis/auto_orient", {"bed_spec": bed}, port=args.port)
-            print(f"Result: {res}")
-        elif args.command in ("topology", "inspect-topology"):
-            target_str = f"?target={urllib.parse.quote(args.target)}" if args.target else ""
-            url = f"http://127.0.0.1:{args.port}/analysis/topology{target_str}"
-            req = urllib.request.Request(url, headers={"User-Agent": "CollabBridgeClient/1.0"})
-            with urllib.request.urlopen(req, timeout=10.0) as resp:
-                res = json.loads(resp.read().decode("utf-8"))
-            if getattr(args, "json", False):
-                print(json.dumps(res, indent=2))
-            else:
-                summary_str = res.get("summary")
-                if summary_str:
-                    print("\n" + summary_str + "\n")
-                else:
-                    from ..analysis.topology import TopologyReport
-                    rep_fields = {k: v for k, v in res.items() if k in getattr(TopologyReport, "__dataclass_fields__", {})}
-                    rep = TopologyReport(**rep_fields)
-                    print("\n" + rep.summary_text() + "\n")
-        elif args.command in ("section", "clip"):
-            if args.target in ("clear", "reset") or getattr(args, "clear", False):
-                res = send_command("section", {"action": "clear"}, port=args.port)
-                print(f"Result: {res}")
-            else:
-                axis = args.target or "Z"
-                offset = float(args.value) if args.value is not None else 0.0
-                flip = bool(getattr(args, "flip", False))
-                res = send_command("section", {"axis": axis, "offset": offset, "flip": flip, "enabled": True}, port=args.port)
-                print(f"Result: {res}")
-        elif args.command in ("fill-cavity", "cavity", "solidify", "plug"):
-            target_obj = args.target if args.target not in ("--plug-only", "--close-holes") else None
-            plug_only = bool(getattr(args, "plug_only", False) or args.command == "plug")
-            close_holes = bool(getattr(args, "close_holes", True))
-            cmd_data = {
-                "target": target_obj,
-                "plug_only": plug_only,
-                "close_internal_holes": close_holes,
-            }
-            if getattr(args, "algorithm", None):
-                cmd_data["algorithm"] = args.algorithm
-            if getattr(args, "auto_cap", False):
-                cmd_data["auto_cap"] = args.auto_cap
-            if getattr(args, "axis", None):
-                cmd_data["axis"] = args.axis
-            if getattr(args, "step", None) is not None:
-                cmd_data["step"] = args.step
-            if getattr(args, "min_vol", None) is not None:
-                cmd_data["min_volume"] = args.min_vol
-            if getattr(args, "min_coord", None) is not None:
-                cmd_data["min_coord"] = args.min_coord
-            if getattr(args, "max_coord", None) is not None:
-                cmd_data["max_coord"] = args.max_coord
-            res = send_command("fill_cavity", cmd_data, port=args.port)
-            print(f"Result: {res}")
-        elif args.command == "export":
-            if not args.target:
-                print("Error: Specify output file path, e.g.: bridge.bat export model.glb (or 'memory' / '-' for in-memory)")
-                sys.exit(1)
-            target_p = args.target
-            is_ascii = getattr(args, "ascii_stl", False) or getattr(args, "value", "") in ("ascii", "stl_ascii")
-            if target_p in ("-", "memory"):
-                res = send_command("export", {"in_memory": True, "format": args.value or "stl", "ascii": is_ascii}, port=args.port)
-            else:
-                res = send_command("export", {"file_path": target_p, "format": args.value, "ascii": is_ascii}, port=args.port)
-            if getattr(args, "json", False):
-                print(json.dumps(res, indent=2))
-            else:
-                if res.get("in_memory"):
-                    fmt_desc = f"{res.get('format', '').upper()} (ASCII)" if res.get("ascii") else res.get("format", "").upper()
-                    print(f"Exported in memory: {res.get('size_bytes')} bytes ({fmt_desc})")
-                else:
-                    print(f"Result: {res}")
-        elif args.command == "schema":
-            url = f"http://127.0.0.1:{args.port}/schema"
-            if args.target:
-                url += f"?type={urllib.parse.quote(args.target)}"
-            req = urllib.request.Request(url, headers={"User-Agent": "CollabBridgeClient/1.0"})
-            with urllib.request.urlopen(req, timeout=10.0) as resp:
-                res = json.loads(resp.read().decode("utf-8"))
-            print(json.dumps(res, indent=2))
-        elif args.command == "tree":
-            url = f"http://127.0.0.1:{args.port}/scene/tree"
-            req = urllib.request.Request(url, headers={"User-Agent": "CollabBridgeClient/1.0"})
-            with urllib.request.urlopen(req, timeout=10.0) as resp:
-                res = json.loads(resp.read().decode("utf-8"))
-            if getattr(args, "json", False):
-                print(json.dumps(res, indent=2))
-            else:
-                def _print_tree(node, depth=0):
-                    if not node:
-                        return
-                    indent = "  " * depth
-                    n = node.get("name", "Unnamed")
-                    t = node.get("type", node.get("class", ""))
-                    f = node.get("face_count", 0)
-                    dims = node.get("dimensions_mm", [0, 0, 0])
-                    dim_str = f" [{dims[0]} x {dims[1]} x {dims[2]} mm]" if any(dims) else ""
-                    print(f"{indent}- {n} ({t}, {f} faces){dim_str}")
-                    for child in node.get("children", []):
-                        _print_tree(child, depth + 1)
+    commands = command_map if command_map is not None else get_command_map()
+    q_status = query_status_fn if query_status_fn is not None else query_status
+    s_command = send_command_fn if send_command_fn is not None else send_command
+    q_object = query_object_fn if query_object_fn is not None else query_object
 
-                print(f"=== Scene Graph: {res.get('active_scene')} ===")
-                _print_tree(res.get("tree"))
-        elif args.command in ("last-error", "diagnostics"):
-            url = f"http://127.0.0.1:{args.port}/diagnostics/last-error"
-            req = urllib.request.Request(url, headers={"User-Agent": "CollabBridgeClient/1.0"})
-            with urllib.request.urlopen(req, timeout=10.0) as resp:
-                res = json.loads(resp.read().decode("utf-8"))
-            if getattr(args, "json", False):
-                print(json.dumps(res, indent=2))
-            else:
-                err = res.get("last_error")
-                if err:
-                    print(f"=== Last Recorded Error ===")
-                    print(f"Code: {err.get('code')} | Title: {err.get('title')}")
-                    print(f"Message: {err.get('message')}")
-                    if err.get("location"):
-                        print(f"Location: {err.get('location')}")
-                    if err.get("hint"):
-                        print(f"Hint: {err.get('hint')}")
-                else:
-                    print("(No errors recorded)")
-        elif args.command == "validate":
-            res = send_command("action/validate", {"type": "scene", "scene": args.target}, port=args.port)
-            print(json.dumps(res, indent=2))
-        elif args.command in ("code", "get-code"):
-            url = f"http://127.0.0.1:{args.port}/scene/code"
-            req = urllib.request.Request(url, headers={"User-Agent": "CollabBridgeClient/1.0"})
-            with urllib.request.urlopen(req, timeout=10.0) as resp:
-                res = json.loads(resp.read().decode("utf-8"))
-            if getattr(args, "json", False):
-                print(json.dumps(res, indent=2))
-            else:
-                code_text = res.get("code")
-                if code_text:
-                    try:
-                        print(code_text)
-                    except UnicodeEncodeError:
-                        enc = sys.stdout.encoding or "utf-8"
-                        print(code_text.encode(enc, errors="replace").decode(enc, errors="replace"))
-                else:
-                    print(f"(No code available for scene '{res.get('name')}')")
-        elif args.command in ("push-code", "load-code"):
-            code_str = None
-            if args.target == "-":
-                code_str = sys.stdin.read()
-            elif args.target and (os.path.isfile(args.target) or args.target.endswith(".py")):
-                code_str = Path(args.target).read_text(encoding="utf-8")
-            elif args.target:
-                code_str = args.target
-            else:
-                code_str = sys.stdin.read()
-            name_val = args.value or "in_memory_scene"
-            res = send_command("scene/code", {"code": code_str, "name": name_val}, port=args.port)
-            print(f"Result: {res}")
-        elif args.command in ("push-project", "load-project"):
-            proj_dir = Path(args.target or ".").expanduser().resolve()
-            if not proj_dir.is_dir():
-                print(f"[CollabBridge Client Error] Project directory not found: {proj_dir}")
-                sys.exit(1)
-            payload = {
-                "path": str(proj_dir),
-                "default_scene": args.value,
-                "replace": bool(getattr(args, "replace", False)),
-            }
-            res = send_command("project/load", payload, port=args.port)
-            print(f"Result: {res}")
-        elif args.command in ("new-scene", "create-scene"):
-            name_val = args.target or "New In-Memory Scene"
-            res = send_command("scene/new", {"name": name_val}, port=args.port)
-            print(f"Result: {res}")
+    results: List[Any] = []
+    for args in parsed_commands:
+        args.port = get_bridge_port(args.port, config_dir=args.config_dir, config_file=args.config)
+        handler = commands.get(args.command)
+        if handler is None:
+            raise ValueError(f"Unknown bridge command: '{args.command}'")
+        ctx = CommandContext(
+            port=args.port,
+            query_status_fn=q_status,
+            send_command_fn=s_command,
+            query_object_fn=q_object,
+        )
+        results.append(handler.execute(args, ctx))
+    return results
 
-    except urllib.error.URLError as e:
-        print(f"[CollabBridge Client] CAD Viewer is not currently running on port {args.port} (Connection Refused).")
-        sys.exit(2)
-    except Exception as e:
-        print(f"[CollabBridge Client Error] {e}")
-        sys.exit(1)
+
+def main(argv: Optional[List[str]] = None) -> None:
+    from .cli_parser import parse_bridge_args
+    from .commands import get_command_map
+
+    command_map = get_command_map()
+    parsed_commands = parse_bridge_args(argv, command_map=command_map, default_port=DEFAULT_PORT)
+
+    for args in parsed_commands:
+        try:
+            run_commands([args], command_map=command_map)
+        except urllib.error.URLError:
+            print(
+                f"[CollabBridge Client] CAD Viewer is not currently running on port {args.port} (Connection Refused)."
+            )
+            sys.exit(2)
+        except Exception as e:
+            print(f"[CollabBridge Client Error] {e}")
+            sys.exit(1)
 
 
 if __name__ == "__main__":
+    if not __package__:
+        _repo_root = str(Path(__file__).resolve().parents[3])
+        if _repo_root not in sys.path:
+            sys.path.insert(0, _repo_root)
+        __package__ = "cad.core.bridge"
     main()

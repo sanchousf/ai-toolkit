@@ -94,6 +94,7 @@ packages = [
     "cad.core",
     "cad.core.analysis",
     "cad.core.bridge",
+    "cad.core.bridge.commands",
     "cad.core.common",
     "cad.core.geometry",
     "cad.core.io",

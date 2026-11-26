@@ -4,7 +4,19 @@ from .bridge import (
     CollabBridge as CollabBridge,
     DEFAULT_PORT as DEFAULT_PORT,
     DEFAULT_HOST as DEFAULT_HOST,
+    query_status as query_status,
+    query_object as query_object,
     send_command as send_command,
+    run_commands as run_commands,
+)
+from .cli_parser import (
+    build_parser as build_parser,
+    parse_bridge_args as parse_bridge_args,
+)
+from .commands import (
+    BridgeCommand as BridgeCommand,
+    CommandContext as CommandContext,
+    get_command_map as get_command_map,
 )
 
 __all__: Sequence[str]

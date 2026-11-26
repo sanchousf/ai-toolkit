@@ -1,0 +1,161 @@
+"""
+Unit tests for the refactored CollabBridge CLI parser, auto-discovered command classes,
+and single/multi-command batch execution.
+"""
+
+from __future__ import annotations
+
+import io
+from unittest.mock import patch
+
+import pytest
+
+from cad.core.bridge.bridge import main as bridge_main, run_commands
+from cad.core.bridge.cli_parser import (
+    BATCH_SEPARATOR,
+    build_epilog,
+    build_parser,
+    parse_bridge_args,
+)
+from cad.core.bridge.commands import (
+    BridgeCommand,
+    CommandContext,
+    build_command_map,
+    discover_command_classes,
+    get_command_map,
+)
+
+
+def test_command_discovery_covers_all_expected_commands():
+    classes = discover_command_classes()
+    assert len(classes) >= 35
+    for cls in classes:
+        assert issubclass(cls, BridgeCommand)
+        assert cls.name
+
+    cmd_map = get_command_map(refresh=True)
+    expected_names = {
+        "status", "scenes", "selected", "tweaks",
+        "get", "inspect", "scene", "select", "deselect",
+        "reload", "camera", "drawings", "annotations", "clear-drawings",
+        "color", "tool", "measure", "translate", "rotate", "scale",
+        "sweep", "polyline", "explode", "print-check", "auto-orient",
+        "export", "topology", "inspect-topology", "section", "clip",
+        "fill-cavity", "cavity", "solidify", "plug",
+        "schema", "tree", "last-error", "diagnostics", "validate",
+        "code", "get-code", "push-code", "load-code",
+        "push-project", "load-project", "new-scene", "create-scene",
+    }
+    assert expected_names.issubset(set(cmd_map.keys()))
+
+    # Aliases point to the exact same command instance
+    assert cmd_map["get"] is cmd_map["inspect"]
+    assert cmd_map["fill-cavity"] is cmd_map["solidify"] is cmd_map["plug"] is cmd_map["cavity"]
+    assert cmd_map["code"] is cmd_map["get-code"]
+    assert cmd_map["push-code"] is cmd_map["load-code"]
+    assert cmd_map["push-project"] is cmd_map["load-project"]
+    assert cmd_map["new-scene"] is cmd_map["create-scene"]
+
+
+def test_build_command_map_rejects_duplicates():
+    class DupA(BridgeCommand):
+        name = "dup-cmd"
+
+        def execute(self, args, ctx):
+            return None
+
+    class DupB(BridgeCommand):
+        name = "other-cmd"
+        aliases = ("dup-cmd",)
+
+        def execute(self, args, ctx):
+            return None
+
+    with patch("cad.core.bridge.commands.discover_command_classes", return_value=[DupA, DupB]):
+        with pytest.raises(ValueError, match="Duplicate bridge command name 'dup-cmd'"):
+            build_command_map()
+
+
+def test_cli_parser_single_and_epilog():
+    cmd_map = get_command_map()
+    parser = build_parser(command_map=cmd_map)
+    epilog = build_epilog(cmd_map)
+    assert "commands:" in epilog
+    assert "examples:" in epilog
+    assert "--then" in epilog
+
+    parsed = parse_bridge_args(["--port", "9001", "select", "BoxA"], command_map=cmd_map)
+    assert len(parsed) == 1
+    assert parsed[0].command == "select"
+    assert parsed[0].target == "BoxA"
+    assert parsed[0].port == 9001
+
+    # Help output renders cleanly via parser
+    help_text = parser.format_help()
+    assert "cad-bridge" in help_text
+
+
+def test_cli_parser_batch_commands_and_option_inheritance():
+    cmd_map = get_command_map()
+    parsed = parse_bridge_args(
+        [
+            "--port", "19000",
+            "select", "BoxA",
+            BATCH_SEPARATOR,
+            "translate", "10,0,5",
+            BATCH_SEPARATOR,
+            "camera", "reset",
+            "--port", "19001",
+        ],
+        command_map=cmd_map,
+    )
+    assert len(parsed) == 3
+    assert (parsed[0].command, parsed[0].target, parsed[0].port) == ("select", "BoxA", 19000)
+    assert (parsed[1].command, parsed[1].target, parsed[1].port) == ("translate", "10,0,5", 19000)
+    assert (parsed[2].command, parsed[2].target, parsed[2].port) == ("camera", "reset", 19001)
+
+
+def test_cli_parser_rejects_empty_batch_segment():
+    with pytest.raises(SystemExit):
+        parse_bridge_args(["status", BATCH_SEPARATOR])
+
+    with pytest.raises(SystemExit):
+        parse_bridge_args([BATCH_SEPARATOR, "status"])
+
+
+def test_main_executes_chained_command_batch():
+    calls = []
+
+    def fake_send(endpoint, payload=None, port=8765):
+        calls.append((endpoint, payload, port))
+        return {"status": "queued", "endpoint": endpoint}
+
+    with patch("cad.core.bridge.bridge.send_command", side_effect=fake_send):
+        with patch("sys.stdout", new_callable=io.StringIO):
+            bridge_main([
+                "--port", "18888",
+                "select", "Box1",
+                "--then",
+                "translate", "1,2,3",
+                "--then",
+                "camera", "iso",
+            ])
+
+    assert calls == [
+        ("select", {"name": "Box1"}, 18888),
+        ("object/translate", {"name": None, "delta": [1.0, 2.0, 3.0]}, 18888),
+        ("camera", {"action": "iso"}, 18888),
+    ]
+
+
+def test_run_commands_with_custom_command_map():
+    class CustomEchoCommand(BridgeCommand):
+        name = "echo-test"
+
+        def execute(self, args, ctx: CommandContext):
+            return {"target": args.target, "port": ctx.port}
+
+    custom_map = {"echo-test": CustomEchoCommand()}
+    parsed = parse_bridge_args(["--port", "12345", "echo-test", "hello"], command_map=custom_map)
+    results = run_commands(parsed, command_map=custom_map)
+    assert results == [{"target": "hello", "port": 12345}]

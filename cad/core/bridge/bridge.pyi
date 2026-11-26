@@ -45,7 +45,15 @@ def send_command(endpoint: str, data: Optional[Dict[str, Any]] = ..., host: str 
 def get_state(host: str = ..., port: int = ...) -> Dict[str, Any]: ...
 def query_status(port: int = ...) -> Dict[str, Any]: ...
 def query_object(name: str, port: int = ...) -> Dict[str, Any]: ...
+def run_commands(
+    parsed_commands: Sequence[Any],
+    command_map: Optional[Dict[str, Any]] = ...,
+    *,
+    query_status_fn: Any = ...,
+    send_command_fn: Any = ...,
+    query_object_fn: Any = ...,
+) -> List[Any]: ...
 def main(argv: Optional[Sequence[str]] = ...) -> None: ...
 
-__all__ = ["CollabBridge", "BridgeClient", "SceneState", "send_command", "get_state", "query_status", "query_object"]
+__all__ = ["CollabBridge", "BridgeClient", "SceneState", "send_command", "get_state", "query_status", "query_object", "run_commands"]
 
