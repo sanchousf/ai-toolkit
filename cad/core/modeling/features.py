@@ -462,14 +462,9 @@ def extract_cavity(
 
     # If coordinates were rotated, align column back to world space before boolean
     if R is not None:
-        mesh_c = column.to_mesh()
-        c_verts = np.asarray(mesh_c.vert_properties[:, :3], dtype=np.float32) @ R
-        column = manifold3d.Manifold(
-            manifold3d.Mesh(
-                vert_properties=np.ascontiguousarray(c_verts, dtype=np.float32),
-                tri_verts=np.ascontiguousarray(mesh_c.tri_verts, dtype=np.uint32),
-            )
-        )
+        m_rot = np.zeros((3, 4), dtype=np.float64)
+        m_rot[:3, :3] = R.T
+        column = column.transform(m_rot)
 
     void = column - m_model
     parts = void.decompose()

@@ -553,16 +553,7 @@ def _construct_component_step(
         try:
             cs = manifold3d.CrossSection(rings)
             slab = manifold3d.Manifold.extrude(cs, step + eps)
-            slab_mesh = slab.to_mesh()
-            slab_verts = trimesh.transformations.transform_points(
-                slab_mesh.vert_properties[:, :3], to_3d
-            )
-            m_slab = manifold3d.Manifold(
-                manifold3d.Mesh(
-                    vert_properties=np.ascontiguousarray(slab_verts, dtype=np.float32),
-                    tri_verts=np.ascontiguousarray(slab_mesh.tri_verts, dtype=np.uint32),
-                )
-            )
+            m_slab = slab.transform(np.asarray(to_3d[:3, :], dtype=np.float64))
             comp_slabs.append(m_slab)
         except Exception:
             pass
