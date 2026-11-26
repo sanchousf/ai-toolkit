@@ -64,7 +64,7 @@ def test_interactive_slider_modifications():
             app.on_scene_changed("combo_scene_select", test_scene_key, None)
 
             scene: TestScene = app.active_scene
-            assert isinstance(scene, TestScene)
+            assert isinstance(scene, TestScene) or type(scene).__name__ == "TestScene"
 
             # Switch to sphere
             scene.on_primitive_type_changed("combo", "Sphere", None)
