@@ -65,6 +65,45 @@ class Bone(ObjectGroup):
     def belongs_to_skeleton(self, obj: Any) -> bool: ...
 
     def add_child_bone(self, bone: Bone, position: Optional[Sequence[float]] = ...) -> Bone: ...
+    @classmethod
+    def from_points(
+        cls,
+        name: str,
+        head: Sequence[float],
+        tail: Sequence[float],
+        radius: float = ...,
+        roll: float = ...,
+        hint_up: Sequence[float] = ...,
+        parent: Optional[Bone] = ...,
+        color: Tuple[int, int, int, int] = ...,
+        show_gizmo: bool = ...,
+        **kwargs: Any,
+    ) -> Bone: ...
+    def add_child_bone_world(
+        self,
+        child: Union[Bone, str],
+        head: Sequence[float],
+        tail: Sequence[float],
+        radius: Optional[float] = ...,
+        roll: float = ...,
+        hint_up: Sequence[float] = ...,
+        **kwargs: Any,
+    ) -> Bone: ...
+    @property
+    def world_head(self) -> np.ndarray: ...
+    @property
+    def world_tail(self) -> np.ndarray: ...
+    def capture_rest_pose(self, recursive: bool = ...) -> Bone: ...
+    def set_pose_offset(
+        self,
+        rx: Union[float, Sequence[float]] = ...,
+        ry: float = ...,
+        rz: float = ...,
+        *,
+        translation: Optional[Sequence[float]] = ...,
+        order: str = ...,
+    ) -> Bone: ...
+    def reset_pose(self, recursive: bool = ...) -> None: ...
     def attach_mesh(self, mesh: MeshObject) -> Bone: ...
 
     def get_barycentric_coordinate(self, point: np.ndarray, world_space: bool = ...) -> float: ...

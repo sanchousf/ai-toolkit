@@ -50,7 +50,39 @@ except (ImportError, Exception):
     dpg = None
 
 from .object import MeshObject, ObjectGroup
-from .transform import combine_transforms
+from .transform import Transform, combine_transforms, euler_to_matrix, matrix_to_euler
+
+
+def _rotation_matrix_align_z(
+    direction: Sequence[float],
+    hint_up: Sequence[float] = (0.0, 1.0, 0.0),
+    roll_deg: float = 0.0,
+) -> np.ndarray:
+    """Build a right-handed 3x3 rotation matrix whose local +Z axis aligns with ``direction``."""
+    z = np.asarray(direction, dtype=np.float64).reshape(3)
+    z_norm = float(np.linalg.norm(z))
+    if z_norm < 1e-8:
+        R = np.eye(3, dtype=np.float64)
+    else:
+        z = z / z_norm
+        up = np.asarray(hint_up, dtype=np.float64).reshape(3)
+        up_norm = float(np.linalg.norm(up))
+        if up_norm < 1e-8 or abs(float(np.dot(z, up / up_norm))) > 0.98:
+            up = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+            if abs(float(np.dot(z, up))) > 0.98:
+                up = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+        else:
+            up = up / up_norm
+        x = np.cross(up, z)
+        x /= max(1e-12, float(np.linalg.norm(x)))
+        y = np.cross(z, x)
+        y /= max(1e-12, float(np.linalg.norm(y)))
+        R = np.column_stack([x, y, z])
+
+    if abs(float(roll_deg)) > 1e-8:
+        R_roll = np.asarray(euler_to_matrix(0.0, 0.0, float(roll_deg), order="XYZ", degrees=True), dtype=np.float64)
+        R = R @ R_roll
+    return R
 
 
 # Default Maya-style color palette for bones and skeleton rigs
@@ -207,6 +239,198 @@ class Bone(ObjectGroup):
             bone.position = np.asarray(position, dtype=np.float32)
         self.add(bone)
         return bone
+
+    @classmethod
+    def from_points(
+        cls,
+        name: str,
+        head: Sequence[float],
+        tail: Sequence[float],
+        radius: float = 2.0,
+        roll: float = 0.0,
+        hint_up: Sequence[float] = (0.0, 1.0, 0.0),
+        parent: Optional[Bone] = None,
+        color: Tuple[int, int, int, int] = DEFAULT_BONE_COLOR,
+        show_gizmo: bool = True,
+        **kwargs: Any,
+    ) -> Bone:
+        """
+        Construct a Bone directly from world-space ``(head, tail)`` coordinates.
+
+        Aligns the bone's local ``+Z`` axis from ``head`` to ``tail`` (with optional
+        axial ``roll`` in degrees around ``+Z``). If ``parent`` is supplied, transforms
+        the placement into ``parent``-local space and attaches the bone to ``parent``.
+        Captures the resulting placement as the bone's rest pose.
+        """
+        h = np.asarray(head, dtype=np.float64).reshape(3)
+        t = np.asarray(tail, dtype=np.float64).reshape(3)
+        vec = t - h
+        length = max(1e-4, float(np.linalg.norm(vec)))
+
+        R_world = _rotation_matrix_align_z(vec, hint_up=hint_up, roll_deg=roll)
+        T_world = np.eye(4, dtype=np.float64)
+        T_world[:3, :3] = R_world
+        T_world[:3, 3] = h
+
+        if parent is not None:
+            parent_M = np.asarray(parent.world_transform_matrix, dtype=np.float64)
+            T_local = np.linalg.inv(parent_M) @ T_world
+        else:
+            T_local = T_world
+
+        bone = cls(
+            name=name,
+            length=length,
+            radius=radius,
+            color=color,
+            show_gizmo=show_gizmo,
+            **kwargs,
+        )
+        bone.position = T_local[:3, 3].astype(np.float32)
+        bone.rotation_euler = np.asarray(
+            matrix_to_euler(T_local[:3, :3], order="XYZ", degrees=True),
+            dtype=np.float32,
+        )
+        if parent is not None:
+            parent.add(bone)
+        bone.capture_rest_pose(recursive=False)
+        return bone
+
+    def add_child_bone_world(
+        self,
+        child: Union[Bone, str],
+        head: Sequence[float],
+        tail: Sequence[float],
+        radius: Optional[float] = None,
+        roll: float = 0.0,
+        hint_up: Sequence[float] = (0.0, 1.0, 0.0),
+        **kwargs: Any,
+    ) -> Bone:
+        """
+        Place and parent a child bone using world-space ``(head, tail)`` coordinates.
+
+        ``child`` may be an existing ``Bone`` instance or a bone name string (which
+        creates a new ``Bone`` automatically).
+        """
+        if isinstance(child, str):
+            return Bone.from_points(
+                name=child,
+                head=head,
+                tail=tail,
+                radius=float(radius) if radius is not None else max(0.5, float(self.radius) * 0.85),
+                roll=roll,
+                hint_up=hint_up,
+                parent=self,
+                **kwargs,
+            )
+
+        h = np.asarray(head, dtype=np.float64).reshape(3)
+        t = np.asarray(tail, dtype=np.float64).reshape(3)
+        vec = t - h
+        child.length = max(1e-4, float(np.linalg.norm(vec)))
+        if radius is not None:
+            child.radius = float(max(1e-4, radius))
+
+        R_world = _rotation_matrix_align_z(vec, hint_up=hint_up, roll_deg=roll)
+        T_world = np.eye(4, dtype=np.float64)
+        T_world[:3, :3] = R_world
+        T_world[:3, 3] = h
+
+        parent_M = np.asarray(self.world_transform_matrix, dtype=np.float64)
+        T_local = np.linalg.inv(parent_M) @ T_world
+
+        child.position = T_local[:3, 3].astype(np.float32)
+        child.rotation_euler = np.asarray(
+            matrix_to_euler(T_local[:3, :3], order="XYZ", degrees=True),
+            dtype=np.float32,
+        )
+        if child not in self.children:
+            self.add(child)
+        child.capture_rest_pose(recursive=False)
+        return child
+
+    @property
+    def world_head(self) -> np.ndarray:
+        """World-space 3D position [x, y, z] of this bone's head pivot."""
+        return np.asarray(self.world_transform_matrix[:3, 3], dtype=np.float32).copy()
+
+    @property
+    def world_tail(self) -> np.ndarray:
+        """World-space 3D position [x, y, z] of this bone's tail tip (local [0, 0, length])."""
+        M = self.world_transform_matrix
+        tail_h = np.array([0.0, 0.0, float(self.length), 1.0], dtype=np.float32)
+        return np.asarray((M @ tail_h)[:3], dtype=np.float32).copy()
+
+    # ---------------- Rest Pose & Relative Pose Offsets ----------------
+
+    def capture_rest_pose(self, recursive: bool = True) -> Bone:
+        """Snapshot the current local transform as this bone's canonical rest pose."""
+        self.rest_transform = self.transform.copy()
+        if recursive:
+            for cb in self.child_bones:
+                cb.capture_rest_pose(recursive=True)
+        return self
+
+    def set_pose_offset(
+        self,
+        rx: Union[float, Sequence[float]] = 0.0,
+        ry: float = 0.0,
+        rz: float = 0.0,
+        *,
+        translation: Optional[Sequence[float]] = None,
+        order: str = "XYZ",
+    ) -> Bone:
+        """
+        Apply a relative rotation (in degrees) and optional translation offset on top of
+        this bone's captured ``rest_transform`` without mutating the rest pose.
+
+        Accepts either ``bone.set_pose_offset(rx, ry, rz)`` or ``bone.set_pose_offset([rx, ry, rz])``.
+        """
+        if isinstance(rx, (list, tuple, np.ndarray)):
+            arr = np.asarray(rx, dtype=np.float64).reshape(-1)
+            if len(arr) != 3:
+                raise ValueError(f"Pose rotation offset must have 3 angles, got {len(arr)}")
+            ang_x, ang_y, ang_z = float(arr[0]), float(arr[1]), float(arr[2])
+        else:
+            ang_x, ang_y, ang_z = float(rx), float(ry), float(rz)
+
+        rest_tf = self.rest_transform
+        if rest_tf is None:
+            self.capture_rest_pose(recursive=False)
+            rest_tf = self.rest_transform
+
+        assert rest_tf is not None
+        R_rest = np.asarray(rest_tf.rotation_matrix, dtype=np.float64)
+        R_off = np.asarray(euler_to_matrix(ang_x, ang_y, ang_z, order=order, degrees=True), dtype=np.float64)
+        R_posed = R_rest @ R_off
+
+        pos = np.asarray(rest_tf.position, dtype=np.float64).copy()
+        if translation is not None:
+            pos = pos + np.asarray(translation, dtype=np.float64).reshape(3)
+
+        new_tf = Transform(
+            position=pos.astype(np.float32),
+            rotation=matrix_to_euler(R_posed, order="XYZ", degrees=True),
+            scale=rest_tf.scale.copy(),
+        )
+        self.transform = new_tf
+        return self
+
+    def reset_pose(self, recursive: bool = True) -> None:
+        """Restore this bone (and optionally its descendants and skinned meshes) to rest pose."""
+        rest_tf = self.rest_transform
+        if rest_tf is not None:
+            self.transform = rest_tf.copy()
+        self._cached_weight_face_colors = None
+        self.invalidate_transform_cache()
+        if recursive:
+            for child in list(getattr(self, "children", [])):
+                if isinstance(child, Bone):
+                    child.reset_pose(recursive=True)
+                elif hasattr(child, "reset_pose"):
+                    child.reset_pose()
+            # Also trigger lazy update on any skinned targets bound to this bone hierarchy
+            self._notify_skinned_targets()
 
     def attach_mesh(self, mesh: MeshObject) -> Bone:
         """Parent a geometric MeshObject to this bone."""

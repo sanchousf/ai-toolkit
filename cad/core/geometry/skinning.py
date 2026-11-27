@@ -253,6 +253,10 @@ class SkinBinding:
             self.mesh_bind_transform = Transform()
 
         # Store bind pose transforms for each bone: B_j
+        for bone in self.bones:
+            if getattr(bone, "rest_transform", None) is None and hasattr(bone, "capture_rest_pose"):
+                bone.capture_rest_pose(recursive=False)
+
         if bind_matrices is not None:
             if len(bind_matrices) != self.num_bones:
                 raise ValueError(f"Expected {self.num_bones} bind matrices, got {len(bind_matrices)}.")

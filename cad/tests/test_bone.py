@@ -413,3 +413,90 @@ class TestSkeletonOverlayRendering:
             with patch.object(child, "draw_gizmos", wraps=child.draw_gizmos) as mock_child_draw:
                 renderer.draw_gizmos(model=parent)
                 assert mock_child_draw.call_count == 1
+
+
+class TestBoneWorldPlacementAndPoseOffsets:
+    """Tests for Bone.from_points, add_child_bone_world, set_pose_offset, and reset_pose."""
+
+    def test_from_points_and_add_child_bone_world_chain(self):
+        """A multi-level diagonal A-pose chain built from world points matches exact head/tail coords."""
+        pelvis_h, pelvis_t = [0.0, 0.0, 95.0], [0.0, 0.0, 115.0]
+        shoulder_h, elbow_h = [18.0, 2.0, 140.0], [42.0, -3.0, 116.0]
+        wrist_h, hand_t = [62.0, -10.0, 96.0], [70.0, -12.0, 88.0]
+        finger_t = [76.0, -14.0, 82.0]
+
+        pelvis = Bone.from_points("Pelvis", pelvis_h, pelvis_t, radius=4.0)
+        upper_arm = Bone.from_points("UpperArm_L", shoulder_h, elbow_h, radius=3.0, parent=pelvis, roll=15.0)
+        forearm = upper_arm.add_child_bone_world("Forearm_L", elbow_h, wrist_h, radius=2.5)
+        hand_obj = Bone("Hand_L", length=1.0, radius=2.0)
+        hand = forearm.add_child_bone_world(hand_obj, wrist_h, hand_t)
+        finger = hand.add_child_bone_world("Index_01_L", hand_t, finger_t, radius=0.8)
+
+        for bone, exp_h, exp_t in [
+            (pelvis, pelvis_h, pelvis_t),
+            (upper_arm, shoulder_h, elbow_h),
+            (forearm, elbow_h, wrist_h),
+            (hand, wrist_h, hand_t),
+            (finger, hand_t, finger_t),
+        ]:
+            np.testing.assert_allclose(bone.world_head, exp_h, atol=1e-3)
+            np.testing.assert_allclose(bone.world_tail, exp_t, atol=1e-3)
+            assert abs(bone.length - float(np.linalg.norm(np.array(exp_t) - np.array(exp_h)))) < 1e-3
+
+        assert upper_arm.parent_bone is pelvis
+        assert forearm.parent_bone is upper_arm
+        assert hand is hand_obj
+        assert hand.parent_bone is forearm
+        assert finger.parent_bone is hand
+
+    def test_set_pose_offset_and_reset_pose_on_skinned_mesh(self):
+        """set_pose_offset applies non-cumulative offsets relative to rest_transform; reset_pose restores."""
+        from cad.core.primitives import CylinderModel
+
+        root = Bone.from_points("Shoulder", [0.0, 0.0, 0.0], [20.0, 0.0, 20.0], radius=2.5)
+        elbow = root.add_child_bone_world("Elbow", [20.0, 0.0, 20.0], [40.0, 0.0, 20.0], radius=2.0)
+
+        mesh = CylinderModel(radius=4.0, height=40.0, segments=16, name="ArmMesh").rotate_y(65.0)
+        rest_verts = mesh.get_vertices().copy()
+        root.skin(mesh, skin_method="dual_quaternion")
+
+        rest_elbow_tail = elbow.world_tail.copy()
+
+        # Apply pose offset twice with same value -> must be idempotent (relative to rest_transform)
+        elbow.set_pose_offset(45.0, 0.0, 0.0)
+        posed_tail_1 = elbow.world_tail.copy()
+        posed_verts_1 = mesh.get_vertices().copy()
+        assert not np.allclose(posed_tail_1, rest_elbow_tail, atol=1.0)
+        assert not np.allclose(posed_verts_1, rest_verts, atol=0.5)
+
+        elbow.set_pose_offset([45.0, 0.0, 0.0])
+        np.testing.assert_allclose(elbow.world_tail, posed_tail_1, atol=1e-4)
+
+        # Optional translation offset relative to rest position
+        root.set_pose_offset(0.0, 0.0, 0.0, translation=[0.0, 5.0, 0.0])
+        np.testing.assert_allclose(root.world_head, [0.0, 5.0, 0.0], atol=1e-4)
+
+        # reset_pose restores entire skeleton and skinned mesh back to rest pose
+        root.reset_pose()
+        np.testing.assert_allclose(root.world_head, [0.0, 0.0, 0.0], atol=1e-4)
+        np.testing.assert_allclose(elbow.world_tail, rest_elbow_tail, atol=1e-3)
+        np.testing.assert_allclose(mesh.get_vertices(), rest_verts, atol=1e-3)
+
+    def test_skin_auto_captures_rest_pose_for_manual_bones(self):
+        """Manual Bone(...) instances without explicit capture_rest_pose auto-capture on skin()."""
+        root = Bone("Root", length=15.0)
+        child = Bone("Child", length=15.0)
+        child.rotation_euler = [0.0, 30.0, 0.0]
+        root.add_child_bone(child, position=[0.0, 0.0, 15.0])
+
+        box = BoxModel(8.0, 8.0, 30.0)
+        root.skin(box)
+        assert root.rest_transform is not None
+        assert child.rest_transform is not None
+
+        orig_tail = child.world_tail.copy()
+        child.set_pose_offset(0.0, 25.0, 0.0)
+        assert not np.allclose(child.world_tail, orig_tail, atol=1.0)
+
+        root.reset_pose()
+        np.testing.assert_allclose(child.world_tail, orig_tail, atol=1e-3)
