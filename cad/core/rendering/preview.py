@@ -107,6 +107,9 @@ class PreviewRenderer:
         self.show_axes: bool = True
         self.show_bbox: bool = True
         self.show_hud: bool = True
+        self.selection_highlight_mode: str = "AABB Box"  # "AABB Box", "Silhouette", "Corner Brackets", "Origin Halo", "None"
+        self.show_selection_badge: bool = True
+        self._silhouette_edge_cache: Optional[Tuple[Any, Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]] = None
         self.show_skeleton_gizmos: bool = True
         self.show_bone_axes: bool = False
         self.bone_max_distance: float = 0.0  # 0.0 = show all bones; > 0 hides bones beyond distance from camera
@@ -1552,18 +1555,154 @@ class PreviewRenderer:
         self.select_object(target_obj, obj_name, info, M)
         return True
 
+    @property
+    def show_selection_aabb(self) -> bool:
+        """Whether the selected object is highlighted with a full cyan AABB bounding box."""
+        return str(getattr(self, "selection_highlight_mode", "AABB Box")) == "AABB Box"
+
+    @show_selection_aabb.setter
+    def show_selection_aabb(self, enabled: bool) -> None:
+        self.selection_highlight_mode = "AABB Box" if bool(enabled) else "Silhouette"
+        self.mark_dirty(False)
+
+    def _get_silhouette_edge_table(
+        self, obj: Any, verts: np.ndarray, faces: np.ndarray
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """
+        Build and cache a welded undirected edge-to-adjacent-face table ``(e_u, e_v, f0, f1)``
+        for fast vectorized silhouette contour extraction.
+        """
+        cache_key = (id(obj), int(len(verts)), int(len(faces)))
+        cached = getattr(self, "_silhouette_edge_cache", None)
+        if cached is not None and cached[0] == cache_key:
+            return cached[1]
+
+        # Weld coincident vertices (handles flat-shaded BoxModel faces and UV seams cleanly)
+        quant = np.round(np.asarray(verts, dtype=np.float64), 3)
+        _, first_idx, inv = np.unique(quant, axis=0, return_index=True, return_inverse=True)
+        w_faces = inv[faces]
+        n_f = len(w_faces)
+        f_idx = np.arange(n_f, dtype=np.int32)
+
+        raw_edges = np.vstack([
+            w_faces[:, [0, 1]],
+            w_faces[:, [1, 2]],
+            w_faces[:, [2, 0]],
+        ])
+        raw_faces = np.concatenate([f_idx, f_idx, f_idx])
+
+        # Canonicalize undirected edges (u < v) and drop degenerate zero-length edges
+        u = np.minimum(raw_edges[:, 0], raw_edges[:, 1])
+        v = np.maximum(raw_edges[:, 0], raw_edges[:, 1])
+        non_deg = u != v
+        u = u[non_deg]
+        v = v[non_deg]
+        raw_faces = raw_faces[non_deg]
+
+        if len(u) == 0:
+            empty = np.empty(0, dtype=np.int32)
+            res = (empty, empty, empty, empty)
+            self._silhouette_edge_cache = (cache_key, res)
+            return res
+
+        order = np.lexsort((v, u))
+        u_s = u[order]
+        v_s = v[order]
+        f_s = raw_faces[order]
+
+        is_new = np.empty(len(u_s), dtype=bool)
+        is_new[0] = True
+        is_new[1:] = (u_s[1:] != u_s[:-1]) | (v_s[1:] != v_s[:-1])
+        starts = np.nonzero(is_new)[0]
+        counts = np.diff(np.append(starts, len(u_s)))
+
+        e_u = first_idx[u_s[starts]].astype(np.int32)
+        e_v = first_idx[v_s[starts]].astype(np.int32)
+        f0 = f_s[starts].astype(np.int32)
+        f1 = np.full(len(starts), -1, dtype=np.int32)
+        has_pair = counts >= 2
+        f1[has_pair] = f_s[starts[has_pair] + 1].astype(np.int32)
+
+        res = (e_u, e_v, f0, f1)
+        self._silhouette_edge_cache = (cache_key, res)
+        return res
+
+    def _draw_selection_silhouette(
+        self,
+        verts: np.ndarray,
+        faces: np.ndarray,
+        origin_x: float,
+        origin_y: float,
+        hl_color: Tuple[int, int, int, int],
+    ) -> bool:
+        """Draw a glowing Blender-style 3D silhouette contour outline around the selected mesh."""
+        if len(verts) == 0 or len(faces) == 0:
+            return False
+
+        e_u, e_v, f0, f1 = self._get_silhouette_edge_table(self.selected_object, verts, faces)
+        if len(e_u) == 0:
+            return False
+
+        v0 = verts[faces[:, 0]]
+        v1 = verts[faces[:, 1]]
+        v2 = verts[faces[:, 2]]
+        fn = np.cross(v1 - v0, v2 - v0)
+        cam_eye = np.asarray(self.camera.eye, dtype=np.float32).reshape(1, 3)
+        vd = v0 - cam_eye
+        front = np.einsum("ij,ij->i", fn, vd) < 0.0
+
+        is_sil = (f1 < 0) | (front[f0] != front[np.maximum(f1, 0)])
+        sil_u = e_u[is_sil]
+        sil_v = e_v[is_sil]
+        if len(sil_u) == 0:
+            return False
+
+        # Cap line count on ultra-dense sculpts to maintain 60 FPS viewport responsiveness
+        max_edges = 1000
+        if len(sil_u) > max_edges:
+            step = max(1, len(sil_u) // max_edges)
+            sil_u = sil_u[::step]
+            sil_v = sil_v[::step]
+
+        all_idx = np.concatenate([sil_u, sil_v])
+        uniq_idx, inv_idx = np.unique(all_idx, return_inverse=True)
+        scr, _, valid = self.camera.project_points(
+            verts[uniq_idx], self.width, self.height, origin_x, origin_y
+        )
+        n_e = len(sil_u)
+        iu = inv_idx[:n_e]
+        iv = inv_idx[n_e:]
+
+        glow_color = (hl_color[0], hl_color[1], hl_color[2], 95)
+        drawn = False
+        for k in range(n_e):
+            a = int(iu[k])
+            b = int(iv[k])
+            if valid[a] and valid[b]:
+                p0 = (float(scr[a, 0]), float(scr[a, 1]))
+                p1 = (float(scr[b, 0]), float(scr[b, 1]))
+                dpg.draw_line(p0, p1, color=glow_color, thickness=4.2, parent=self.drawlist_tag)
+                dpg.draw_line(p0, p1, color=hl_color, thickness=2.0, parent=self.drawlist_tag)
+                drawn = True
+        return drawn
+
     def draw_selection_highlight(self, origin_x: float, origin_y: float) -> None:
         """
-        Render 3D highlight bounding wireframe and floating name badge for the selected object.
+        Render the active selection highlight (``AABB Box``, ``Silhouette``, ``Corner Brackets``,
+        ``Origin Halo``, or ``None``) and optional floating name badge for the selected object.
         """
         if self.selected_object is None:
             return
 
         self.refresh_selected_object_transform()
 
+        from ..geometry.bone import Bone
+        is_bone = isinstance(self.selected_object, Bone) or hasattr(self.selected_object, "get_gizmo_mesh")
+        verts: Optional[np.ndarray] = None
+        faces: Optional[np.ndarray] = None
+
         try:
-            from ..geometry.bone import Bone
-            if isinstance(self.selected_object, Bone) or hasattr(self.selected_object, "get_gizmo_mesh"):
+            if is_bone:
                 min_p, max_p, _ = self.selected_object.bounding_box
             else:
                 verts = self.selected_object.get_vertices(self.selected_object_transform)
@@ -1571,44 +1710,124 @@ class PreviewRenderer:
                     return
                 min_p = np.min(verts, axis=0)
                 max_p = np.max(verts, axis=0)
+                try:
+                    faces = self.selected_object.get_faces()
+                except Exception:
+                    faces = None
         except Exception:
             return
 
-        # 1. 3D Bounding Box Wireframe (Vibrant Electric Cyan)
-        corners = np.array([
-            [min_p[0], min_p[1], min_p[2]],
-            [max_p[0], min_p[1], min_p[2]],
-            [max_p[0], max_p[1], min_p[2]],
-            [min_p[0], max_p[1], min_p[2]],
-            [min_p[0], min_p[1], max_p[2]],
-            [max_p[0], min_p[1], max_p[2]],
-            [max_p[0], max_p[1], max_p[2]],
-            [min_p[0], max_p[1], max_p[2]],
-        ], dtype=np.float32)
-
-        edges = [
-            (0, 1), (1, 2), (2, 3), (3, 0),
-            (4, 5), (5, 6), (6, 7), (7, 4),
-            (0, 4), (1, 5), (2, 6), (3, 7)
-        ]
-
-        screen_pts, depths, valid = self.camera.project_points(
-            corners, self.width, self.height, origin_x, origin_y
-        )
-
+        mode = str(getattr(self, "selection_highlight_mode", "AABB Box") or "AABB Box")
         hl_color = (0, 240, 255, 255)
-        for i0, i1 in edges:
-            if valid[i0] and valid[i1]:
-                dpg.draw_line(
-                    screen_pts[i0],
-                    screen_pts[i1],
-                    color=hl_color,
-                    thickness=2.5,
-                    parent=self.drawlist_tag
-                )
-
-        # 2. Floating 3D Badge / Name Tag hovering directly above the selected object
         centroid_3d = (min_p + max_p) / 2.0
+
+        # 1. Visual Selection Highlight
+        if mode == "AABB Box":
+            corners = np.array([
+                [min_p[0], min_p[1], min_p[2]],
+                [max_p[0], min_p[1], min_p[2]],
+                [max_p[0], max_p[1], min_p[2]],
+                [min_p[0], max_p[1], min_p[2]],
+                [min_p[0], min_p[1], max_p[2]],
+                [max_p[0], min_p[1], max_p[2]],
+                [max_p[0], max_p[1], max_p[2]],
+                [min_p[0], max_p[1], max_p[2]],
+            ], dtype=np.float32)
+            edges = [
+                (0, 1), (1, 2), (2, 3), (3, 0),
+                (4, 5), (5, 6), (6, 7), (7, 4),
+                (0, 4), (1, 5), (2, 6), (3, 7),
+            ]
+            screen_pts, _, valid = self.camera.project_points(
+                corners, self.width, self.height, origin_x, origin_y
+            )
+            for i0, i1 in edges:
+                if valid[i0] and valid[i1]:
+                    dpg.draw_line(
+                        screen_pts[i0],
+                        screen_pts[i1],
+                        color=hl_color,
+                        thickness=2.5,
+                        parent=self.drawlist_tag,
+                    )
+
+        elif mode == "Corner Brackets":
+            ext = np.maximum(max_p - min_p, 1e-4)
+            frac = 0.20
+            seg_starts = []
+            seg_ends = []
+            for sx in (0, 1):
+                for sy in (0, 1):
+                    for sz in (0, 1):
+                        c = np.array([
+                            max_p[0] if sx else min_p[0],
+                            max_p[1] if sy else min_p[1],
+                            max_p[2] if sz else min_p[2],
+                        ], dtype=np.float32)
+                        dx = -ext[0] * frac if sx else ext[0] * frac
+                        dy = -ext[1] * frac if sy else ext[1] * frac
+                        dz = -ext[2] * frac if sz else ext[2] * frac
+                        for delta in (
+                            np.array([dx, 0.0, 0.0], dtype=np.float32),
+                            np.array([0.0, dy, 0.0], dtype=np.float32),
+                            np.array([0.0, 0.0, dz], dtype=np.float32),
+                        ):
+                            seg_starts.append(c)
+                            seg_ends.append(c + delta)
+            pts_all = np.vstack([np.array(seg_starts, dtype=np.float32), np.array(seg_ends, dtype=np.float32)])
+            scr_all, _, val_all = self.camera.project_points(
+                pts_all, self.width, self.height, origin_x, origin_y
+            )
+            n_segs = len(seg_starts)
+            for i in range(n_segs):
+                if val_all[i] and val_all[i + n_segs]:
+                    dpg.draw_line(
+                        scr_all[i],
+                        scr_all[i + n_segs],
+                        color=hl_color,
+                        thickness=2.5,
+                        parent=self.drawlist_tag,
+                    )
+
+        elif mode == "Silhouette":
+            drew_sil = False
+            if not is_bone and verts is not None and faces is not None and len(faces) > 0:
+                drew_sil = self._draw_selection_silhouette(verts, faces, origin_x, origin_y, hl_color)
+            if not drew_sil:
+                # Bones (already highlighted bright green + RGB axes) or faceless geometry: clean joint/origin halo ring
+                anchor = (
+                    np.asarray(self.selected_object.world_head, dtype=np.float32)
+                    if is_bone and hasattr(self.selected_object, "world_head")
+                    else centroid_3d.astype(np.float32)
+                )
+                a_scr, _, a_val = self.camera.project_points(
+                    anchor.reshape(1, 3), self.width, self.height, origin_x, origin_y
+                )
+                if len(a_val) > 0 and bool(a_val[0]):
+                    ax, ay = float(a_scr[0, 0]), float(a_scr[0, 1])
+                    dpg.draw_circle((ax, ay), radius=12.0, color=(15, 20, 28, 200), thickness=3.5, parent=self.drawlist_tag)
+                    dpg.draw_circle((ax, ay), radius=12.0, color=hl_color, thickness=2.0, parent=self.drawlist_tag)
+                    dpg.draw_circle((ax, ay), radius=7.5, color=(hl_color[0], hl_color[1], hl_color[2], 140), thickness=1.5, parent=self.drawlist_tag)
+
+        elif mode == "Origin Halo":
+            anchor = (
+                np.asarray(self.selected_object.world_head, dtype=np.float32)
+                if is_bone and hasattr(self.selected_object, "world_head")
+                else centroid_3d.astype(np.float32)
+            )
+            a_scr, _, a_val = self.camera.project_points(
+                anchor.reshape(1, 3), self.width, self.height, origin_x, origin_y
+            )
+            if len(a_val) > 0 and bool(a_val[0]):
+                ax, ay = float(a_scr[0, 0]), float(a_scr[0, 1])
+                dpg.draw_circle((ax, ay), radius=11.0, color=(15, 20, 28, 210), thickness=3.5, parent=self.drawlist_tag)
+                dpg.draw_circle((ax, ay), radius=11.0, color=hl_color, thickness=2.0, parent=self.drawlist_tag)
+                dpg.draw_circle((ax, ay), radius=2.5, color=(255, 255, 255, 255), fill=hl_color, parent=self.drawlist_tag)
+
+        # 2. Optional Floating 3D Badge / Name Tag hovering directly above the selected object
+        if not getattr(self, "show_selection_badge", True):
+            return
+
         top_center_3d = np.array([centroid_3d[0], centroid_3d[1], max_p[2] + 3.0], dtype=np.float32)
         tag_pts, _, tag_valid = self.camera.project_points(
             np.array([top_center_3d]), self.width, self.height, origin_x, origin_y

@@ -641,3 +641,68 @@ def test_scratchpad_live_slicing():
     assert hit_pt_inside is not None
     assert math.isclose(hit_pt_inside[2], 0.0, abs_tol=0.1)
 
+
+def test_selection_highlight_modes_and_badge_toggle():
+    """Verify AABB Box, Silhouette contour, Corner Brackets, Origin Halo, None, and Name Tag toggle."""
+    from unittest.mock import MagicMock, patch
+    from cad.core.geometry.bone import Bone
+    from cad.core.rendering.preview import PreviewRenderer
+
+    box = BoxModel(20.0, 20.0, 20.0, name="Cube")
+    bone = Bone.from_points("Hand_L", [0.0, 0.0, 0.0], [10.0, 0.0, 0.0])
+    cam = FlyingCamera(eye=[50.0, -50.0, 40.0], target=[0.0, 0.0, 0.0])
+
+    renderer = PreviewRenderer(camera=cam, width=800, height=600, use_opengl=False)
+    renderer.select_by_object(box)
+
+    mock_dpg = MagicMock()
+    mock_dpg.does_item_exist.return_value = True
+
+    with patch("cad.core.rendering.preview.dpg", mock_dpg):
+        # 1. Default AABB Box: 12 cube edges + 1 badge stem = 13 draw_line calls
+        assert renderer.show_selection_aabb is True
+        renderer.draw_selection_highlight(0.0, 0.0)
+        assert mock_dpg.draw_line.call_count == 13
+        assert mock_dpg.draw_rectangle.call_count == 1
+
+        # 2. Switching show_selection_aabb = False switches to Silhouette (6 outer contour edges x 2 glow+rim + 1 stem = 13)
+        mock_dpg.reset_mock()
+        renderer.show_selection_aabb = False
+        assert renderer.selection_highlight_mode == "Silhouette"
+        renderer.draw_selection_highlight(0.0, 0.0)
+        # Welded cube viewed from corner has 6 silhouette edges (x2 lines = 12) + 1 badge stem = 13 (zero internal diagonals!)
+        assert mock_dpg.draw_line.call_count == 13
+        assert mock_dpg.draw_circle.call_count == 0
+
+        # 3. Corner Brackets: 8 corners x 3 ticks = 24 + 1 stem = 25 lines
+        mock_dpg.reset_mock()
+        renderer.selection_highlight_mode = "Corner Brackets"
+        renderer.draw_selection_highlight(0.0, 0.0)
+        assert mock_dpg.draw_line.call_count == 25
+
+        # 4. Origin Halo + hidden Name Tag: 3 circles, 0 lines, 0 badge rectangles
+        mock_dpg.reset_mock()
+        renderer.selection_highlight_mode = "Origin Halo"
+        renderer.show_selection_badge = False
+        renderer.draw_selection_highlight(0.0, 0.0)
+        assert mock_dpg.draw_line.call_count == 0
+        assert mock_dpg.draw_rectangle.call_count == 0
+        assert mock_dpg.draw_circle.call_count == 3
+
+        # 5. None mode + hidden Name Tag draws nothing
+        mock_dpg.reset_mock()
+        renderer.selection_highlight_mode = "None"
+        renderer.draw_selection_highlight(0.0, 0.0)
+        assert mock_dpg.draw_line.call_count == 0
+        assert mock_dpg.draw_circle.call_count == 0
+        assert mock_dpg.draw_rectangle.call_count == 0
+
+        # 6. Silhouette on a Bone draws a clean joint halo ring (no AABB box!)
+        mock_dpg.reset_mock()
+        renderer.select_by_object(bone)
+        renderer.selection_highlight_mode = "Silhouette"
+        renderer.draw_selection_highlight(0.0, 0.0)
+        assert mock_dpg.draw_line.call_count == 0
+        assert mock_dpg.draw_circle.call_count == 3
+
+

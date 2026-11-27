@@ -4101,6 +4101,37 @@ class InMemScene(CadScene):
                         )
 
                     with dpg.group(horizontal=True):
+                        dpg.add_text("Selection:", color=(200, 200, 200, 255))
+                        dpg.add_combo(
+                            items=["AABB Box", "Silhouette", "Corner Brackets", "Origin Halo", "None"],
+                            default_value=getattr(self.renderer, "selection_highlight_mode", "AABB Box"),
+                            tag="combo_selection_highlight",
+                            width=165,
+                            callback=lambda s, v: (
+                                setattr(self.renderer, "selection_highlight_mode", str(v)),
+                                self.renderer.mark_dirty(False),
+                            ),
+                        )
+                        with dpg.tooltip("combo_selection_highlight"):
+                            dpg.add_text(
+                                "Choose how the selected object is highlighted:\n"
+                                "AABB Box: full cyan bounding box\n"
+                                "Silhouette: contour outline around mesh (joint halo on bones)\n"
+                                "Corner Brackets: subtle 3D corner ticks\n"
+                                "Origin Halo: minimal center/joint ring\n"
+                                "None: no highlight wireframe"
+                            )
+                        dpg.add_checkbox(
+                            label="Name Tag",
+                            tag="chk_show_selection_badge",
+                            default_value=bool(getattr(self.renderer, "show_selection_badge", True)),
+                            callback=lambda s, v: (
+                                setattr(self.renderer, "show_selection_badge", bool(v)),
+                                self.renderer.mark_dirty(False),
+                            ),
+                        )
+
+                    with dpg.group(horizontal=True):
                         dpg.add_checkbox(
                             label="OpenGL Z-Buffer",
                             default_value=self.renderer.use_opengl,

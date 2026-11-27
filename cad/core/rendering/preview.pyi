@@ -18,6 +18,13 @@ class PreviewRenderer:
     render_mode: str
     show_bbox: bool
     show_axes: bool
+    selection_highlight_mode: str
+    show_selection_badge: bool
+    show_bone_axes: bool
+    @property
+    def show_selection_aabb(self) -> bool: ...
+    @show_selection_aabb.setter
+    def show_selection_aabb(self, enabled: bool) -> None: ...
     supersample: int
     speed_coef: float
     pan_speed_coef: Optional[float]
