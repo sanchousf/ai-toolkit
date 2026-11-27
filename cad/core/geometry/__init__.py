@@ -56,6 +56,7 @@ from .skinning import (
     SkinBinding,
     SkinMethod,
     SkinnedMesh,
+    compute_bone_weights,
 )
 from .file_model import (
     FileModel,
@@ -112,6 +113,7 @@ __all__ = [
     "SkinBinding",
     "SkinMethod",
     "SkinnedMesh",
+    "compute_bone_weights",
     "FileModel",
     "MeshFileModel",
     "SceneFileModel",

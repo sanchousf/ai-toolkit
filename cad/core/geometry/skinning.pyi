@@ -1,6 +1,6 @@
 from __future__ import annotations
 from enum import Enum
-from typing import Optional, List, Tuple, Union, Sequence, Callable, Any
+from typing import Optional, List, Dict, Tuple, Union, Sequence, Callable, Any
 import numpy as np
 
 from .object import MeshObject
@@ -12,6 +12,23 @@ DEFAULT_BONE_PALETTE: List[Tuple[int, int, int]]
 def heatmap_color(val: float) -> Tuple[int, int, int]: ...
 def compile_weight_lambda(fn: Callable) -> Callable: ...
 def compile_transform_lambda(fn: Callable) -> Callable: ...
+def compute_bone_weights(
+    mesh: Union[MeshObject, np.ndarray],
+    bones: Sequence[Bone],
+    *,
+    method: str = ...,
+    power: float = ...,
+    max_influences: int = ...,
+    isolate_sides: bool = ...,
+    symmetry_axis: int = ...,
+    symmetry_center: Optional[float] = ...,
+    midline_margin: float = ...,
+    bone_radii: Optional[Dict[str, float]] = ...,
+    region_masks: Optional[Dict[str, np.ndarray]] = ...,
+    smooth_iters: int = ...,
+    smooth_alpha: float = ...,
+    eps: float = ...,
+) -> np.ndarray: ...
 
 class SkinMethod(str, Enum):
     CLASSIC_LINEAR: str

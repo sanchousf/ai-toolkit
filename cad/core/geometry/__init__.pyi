@@ -40,6 +40,7 @@ from .skinning import (
     SkinBinding as SkinBinding,
     SkinMethod as SkinMethod,
     SkinnedMesh as SkinnedMesh,
+    compute_bone_weights as compute_bone_weights,
 )
 from .object import (
     MeshObject as MeshObject,
