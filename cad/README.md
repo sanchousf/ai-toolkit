@@ -16,19 +16,19 @@ A high-performance, modular 3D Computer-Aided Design (CAD), procedural modeling,
 
 - **AI Agent CollabBridge (HTTP API & Modular `cad-bridge` CLI)**:
   - Built-in HTTP JSON API (`port 8765`) and modular CLI (`cad-bridge`) built for autonomous AI agents and live pair-programming.
-  - Supports `--then` command chaining, live in-memory scene injection (`push-code`, `new-scene`, `push-project`), scene/tree/schema inspection, object transforms, camera control, cross-section slicing, cavity solidification (`solidify`, `plug`), topology diagnostics, scratchpad queries, and file/in-memory export.
+  - Supports `--then` command chaining, live in-memory scene injection (`push-code`, `new-scene`, `push-project`), scene/tree/schema inspection, object transforms, camera control, cross-section slicing, cavity solidification (`solidify`, `plug`), `slice-center`, `scan-sections`, `rig-check`, X-ray `screenshot`, `drawings --json` (full polyline vertices + endpoints), topology diagnostics, and file/in-memory export.
 
 - **Procedural & Parametric Modeling**:
   - **Primitives**: `BoxModel`, `RoundedBoxModel`, `SphereModel`, `CylinderModel`, `ConeModel`, `TorusModel`, `WedgeModel`, `RegularPrismModel`, `TextModel`, and `PolylineModel`.
   - **2D Sketches & 3D Operations**: `Sketch2D` (rectangles, circles, polygons, fillets, chamfers, offsets, 2D booleans) with `ExtrusionModel`, `RevolveModel`, `SweepModel`, `LoftModel`, linear/circular patterns, and mirroring.
   - **Exact & Fuzzy CSG Booleans**: Exact 2-manifold Boolean Union, Difference, and Intersection via [Manifold3D](https://github.com/elalish/manifold), plus penetrating `fuse()` / `fuzzy_union()` and sliver cleanup.
-  - **Universal File Asset Loading (`FileModel`)**: Polymorphic importing (`MeshFileModel`, `FileGroupModel`, `SceneFileModel`) supporting **3MF, FBX, STL, OBJ, PLY, GLB, GLTF, BLEND**, and external Python scene scripts (`.py`) with multi-part hierarchy preservation and exact triangle mesh SDF evaluation.
+  - **Universal File Asset Loading (`FileModel`)**: Polymorphic importing (`MeshFileModel`, `FileGroupModel`, `SceneFileModel`) supporting **3MF, FBX, STL, OBJ, PLY, GLB, GLTF, BLEND**, and external Python scene scripts (`.py`) with multi-part hierarchy preservation, FBX per-material face groups (`material_groups`, `get_material_vertex_mask()`, `split_by_material=True`), disconnected island decomposition (`split_islands()`, `get_islands_info()`), and exact triangle mesh SDF evaluation.
   - **Assemblies & Geometry Caching**: Hierarchical `ObjectGroup` / `CADAssembly` with mate constraints, interactive exploded views, and `@memoize_geometry()` caching.
 
-- **Skeletal Rigging & Skinning**:
-  - Hierarchical `Bone` nodes (`ObjectGroup` subclass whose gizmo is isolated from mesh/SDF/CSG geometry).
-  - **Dual Quaternion Skinning (DQS)** (default, volume-preserving) and **Linear Blend Skinning (LBS)** via `SkinBinding`, `SkinnedMesh`, and `SkinMethod`, plus rigid accessory attachment (`bone.attach_mesh()`), custom weight lambdas, and bone weight heatmap visualization.
-  - 60 FPS live animation (`is_animated = True`) with pure-Python Binary (7.1–7.7) and ASCII **FBX** skeletal import/export.
+- **Skeletal Rigging, Geodesic Skinning & Verification**:
+  - Hierarchical `Bone` nodes with world-space construction (`Bone.from_points`, `add_child_bone_world`, `world_head`/`world_tail`) and non-cumulative relative posing (`capture_rest_pose`, `set_pose_offset`, `reset_pose`).
+  - **Dual Quaternion Skinning (DQS)** (default, volume-preserving) and **Linear Blend Skinning (LBS)** via `SkinBinding`, `SkinnedMesh`, and `SkinMethod`, vectorized Euclidean & mesh-surface **geodesic** `compute_bone_weights` (with `_L`/`_R` side isolation, `region_masks`, `bone_radii`, and Laplacian smoothing), rigid accessory attachment, and bone weight heatmap visualization.
+  - Built-in geometry & rig diagnostics: `slice_center` (surface-to-interior cross-section centering), `scan_sections` (multi-slice limb transition & pinch scanner), `verify_rig` (SDF interior containment, L/R mirror symmetry, and weight leak validation), plus pure-Python Binary (7.1–7.7) and ASCII **FBX** skeletal import/export.
 
 - **Signed Distance Fields (SDF), Cavity Detection & Solidification**:
   - Mathematical SDF representation with smooth polynomial CSG blending (`smooth_union`, `smooth_difference`, `smooth_intersection`) and exact Euclidean triangle mesh SDF (`TriangleMeshSDF`).
@@ -44,7 +44,7 @@ A high-performance, modular 3D Computer-Aided Design (CAD), procedural modeling,
   - **3D Formats**: 3MF, Binary/ASCII FBX, Binary/ASCII STL, OBJ, PLY, GLB, GLTF, and BLEND (with optional `bpy`).
   - **2D Formats**: DXF and SVG.
   - **In-Memory & Stdout Streaming**: `--memory` (raw bytes / base64 JSON) and `-o -` (`--stdout`) with zero disk writes.
-  - **High-Resolution Snapshots**: Anti-aliased (SSAA 1x/2x/4x) headless PNG (with alpha), JPEG, WebP, TIFF, and BMP renders.
+  - **High-Resolution Snapshots & X-Ray Multi-View Contact Sheets**: Anti-aliased (SSAA 1x/2x/4x) headless PNG/JPEG/WebP/TIFF/BMP renders with `--show-bones`, `--xray-bones`, `--bone-labels`, `--views front,side,iso`, `--focus <name>`, and `--param key=val` pose overrides.
 
 - **Bundled AI Agent Skills & Type Stubs**:
   - Ships 6 installable agent skills (`cad-tool`, `cad-rigging`, `cad-macro-automator`, `cad-mesh-surgery`, `cad-slicer-sandbox`, `cad-visual-inspector`) via `cad --install-skill`.
@@ -74,7 +74,7 @@ cad/
 ├── pytest.ini               # Pytest configuration (90% coverage enforcement on `core/`)
 │
 ├── core/                    # Core engine implementation
-│   ├── analysis/            # Printability, printer presets, overhangs & cavity topology
+│   ├── analysis/            # Printability, printer presets, cavity topology, slice_center, scan_sections & verify_rig
 │   ├── bridge/              # Modular CollabBridge server, CLI parser, actions, commands & requests
 │   ├── common/              # Global constants and progress reporting
 │   ├── config.py            # Workspace configuration loader & schema (`.cadrc`, `cad.config.json`)
@@ -265,8 +265,9 @@ cad save -s scenes/assembly_demo.py --sdf-merge smooth_union --sdf-k 3.0 --voxel
 # Detect and solidify internal hollow cavities before export
 cad save -s hollow_part.stl -o output/solid_part.stl --solidify --cavity-algorithm manifold
 
-# Generate a 4K anti-aliased isometric preview image
+# Generate a 4K anti-aliased isometric preview image or X-ray rig multi-view contact sheet
 cad save -s scenes/assembly_demo.py -i preview.png --resolution 3840x2160 --cam-ori iso --supersample 4
+cad save -s scenes/skinning_demo.py -i rig_check.png --views front,side,iso --xray-bones --bone-labels --param bend=45
 
 # Analyze 3D printability and auto-orient for a printer preset
 cad save -s scenes/assembly_demo.py --analyze-print --printer-bed bambu --auto-orient
@@ -300,10 +301,15 @@ cad-bridge validate scenes/parametric_demo.py
 cad-bridge select "BasePlate" --then translate 10,0,5 --then camera reset
 cad-bridge explode 0.5
 
-# Live cross-section slicing, cavity solidification, and topology diagnostics
+# Live cross-section slicing, cavity solidification, anatomy & rig verification, and X-ray screenshots
 cad-bridge section Z 5.0
 cad-bridge section X 0.0 --flip
 cad-bridge section clear
+cad-bridge slice-center 15.0,-2.0,110.0 Z --json
+cad-bridge scan-sections Z 24 --json
+cad-bridge rig-check --json
+cad-bridge screenshot rig_xray.png front,side,iso --xray-bones --bone-labels
+cad-bridge screenshot hand_zoom.png front,side --xray-bones --focus Hand_L
 cad-bridge solidify
 cad-bridge plug "Housing" --plug-only --no-auto-cap --max-z 16.8
 cad-bridge topology --json
@@ -349,11 +355,16 @@ cad check scenes/assembly_demo.py --cavities --strict --bed k1_max
 Install any or all of the 6 bundled CAD skills (`cad-tool`, `cad-rigging`, `cad-macro-automator`, `cad-mesh-surgery`, `cad-slicer-sandbox`, `cad-visual-inspector`) for your AI coding agent:
 
 ```bash
-# Install default cad-tool skill into the active workspace (.agents/skills/)
-cad --install-skill
+# List all bundled CAD skills
+cad --list-skills
 
-# Install globally or target another agent convention (antigravity, claude, cursor, windsurf, copilot)
-cad --install-skill global --agent claude
+# Install all bundled CAD skills (including cad-tool & cad-rigging) into the active workspace (.agents/skills/)
+cad --install-skills
+# (or: cad --install-skill --all)
+
+# Install a single skill (e.g. cad-rigging) or target another agent (antigravity, claude, cursor, windsurf, copilot)
+cad --install-skill workspace --skill cad-rigging
+cad --install-skills global --agent claude
 
 # Or install skills across all installed AI-Toolkit subprojects via the manager CLI
 ai-toolkit install-skills

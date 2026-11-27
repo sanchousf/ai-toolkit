@@ -75,61 +75,18 @@ When each bone's local `+Z` points from parent joint → child joint and local `
 
 ### Placing Bones from World-Space `(head, tail)` Coordinates
 
-When rigging an existing character mesh (e.g., an A-pose FBX), compute joint coordinates in world space first, then convert each `(head, tail)` into parent-local translation + XYZ Euler rotation with a consistent reference up vector so every bone's bend axis is predictable:
+Use the built-in `Bone.from_points(...)` and `parent.add_child_bone_world(...)` methods—they automatically align local `+Z` from `head` to `tail`, handle parent-local inverse transforms, apply optional axial `roll` / `hint_up`, and capture the bone's `rest_transform`:
 
 ```python
-import numpy as np
 from cad.scene import Bone
-from cad.core.geometry.transform import matrix_to_euler
 
+pelvis = Bone.from_points("Pelvis", [0.0, 0.0, 95.0], [0.0, 0.0, 115.0], radius=4.0)
+upper_arm = Bone.from_points("UpperArm_L", [18.0, 2.0, 140.0], [42.0, -3.0, 116.0], radius=3.0, parent=pelvis, roll=15.0)
+forearm = upper_arm.add_child_bone_world("Forearm_L", [42.0, -3.0, 116.0], [62.0, -10.0, 96.0], radius=2.5)
+hand = forearm.add_child_bone_world("Hand_L", [62.0, -10.0, 96.0], [70.0, -12.0, 88.0], radius=2.0)
 
-def _rotation_align_z(direction: np.ndarray, hint_up: np.ndarray = np.array([0.0, 1.0, 0.0])) -> np.ndarray:
-    """Build a 3x3 right-handed rotation matrix whose +Z column aligns with `direction`."""
-    z = np.asarray(direction, dtype=np.float64)
-    z_norm = np.linalg.norm(z)
-    if z_norm < 1e-8:
-        return np.eye(3, dtype=np.float64)
-    z = z / z_norm
-
-    up = np.asarray(hint_up, dtype=np.float64)
-    if abs(np.dot(z, up) / (np.linalg.norm(up) + 1e-12)) > 0.98:
-        up = np.array([1.0, 0.0, 0.0], dtype=np.float64)
-    x = np.cross(up, z)
-    x /= np.linalg.norm(x)
-    y = np.cross(z, x)
-    return np.column_stack([x, y, z])
-
-
-def place_bone_world(
-    name: str,
-    head_w: list[float],
-    tail_w: list[float],
-    parent: Bone | None = None,
-    radius: float = 2.0,
-    hint_up: tuple[float, float, float] = (0.0, 1.0, 0.0),
-) -> Bone:
-    """Create a Bone from world-space (head, tail) points and attach to `parent`."""
-    h = np.asarray(head_w, dtype=np.float64)
-    t = np.asarray(tail_w, dtype=np.float64)
-    vec = t - h
-    length = max(1e-3, float(np.linalg.norm(vec)))
-
-    R_world = _rotation_align_z(vec, np.asarray(hint_up, dtype=np.float64))
-    T_world = np.eye(4, dtype=np.float64)
-    T_world[:3, :3] = R_world
-    T_world[:3, 3] = h
-
-    if parent is not None:
-        T_local = np.linalg.inv(np.asarray(parent.world_transform_matrix, dtype=np.float64)) @ T_world
-    else:
-        T_local = T_world
-
-    bone = Bone(name=name, length=length, radius=radius)
-    bone.position = T_local[:3, 3].astype(np.float32)
-    bone.rotation_euler = np.asarray(matrix_to_euler(T_local[:3, :3], order="XYZ", degrees=True), dtype=np.float32)
-    if parent is not None:
-        parent.add(bone)
-    return bone
+# Inspect exact world joint positions anytime:
+print(hand.world_head, hand.world_tail)
 ```
 
 ---
@@ -201,7 +158,7 @@ def build_humanoid_skeleton(joints: dict[str, tuple[list[float], list[float], fl
             continue
         head_w, tail_w, rad = joints[name]
         parent = bones.get(parent_name) if parent_name else None
-        bones[name] = place_bone_world(name, head_w, tail_w, parent=parent, radius=rad)
+        bones[name] = Bone.from_points(name, head_w, tail_w, radius=rad, parent=parent)
     return bones["Pelvis"], bones
 ```
 
@@ -217,15 +174,23 @@ Any `MeshObject` (primitives, procedural meshes, `CADPart`, `SkinnedMesh`, `File
 
 ### B. Per-Vertex Skinning (Deformable Meshes)
 Supply weights in any of four ways:
-1. **Precomputed NumPy weight matrix `weights=W`** *(Recommended for 10k–100k+ vertex character meshes — vectorized & instant)*: pass an `(N_verts, N_bones)` float32 array (rows normalized to sum to 1.0) with `bones=bone_list`:
+1. **Built-in `compute_bone_weights(...)` *(Recommended for character meshes — vectorized & mesh-surface geodesic)***:
    ```python
-   # Vectorized point-to-segment inverse-distance weights (fast on 40k+ vertices)
-   binding = root.skin(
+   from cad.scene import compute_bone_weights
+
+   W = compute_bone_weights(
        character_mesh,
-       bones=bone_list,
-       weights=W,  # shape (N_verts, N_bones), row-normalized
-       skin_method="dual_quaternion",
+       bone_list,
+       method="geodesic",        # surface shortest-path Dijkstra (prevents finger/torso bleed!)
+       power=4.0,
+       max_influences=4,
+       isolate_sides=True,       # isolates _L/_R bones across symmetry plane
+       region_masks={
+           "Eye_L": character_mesh.get_material_vertex_mask("eyeball") & (character_mesh.get_vertices()[:, 0] > 0),
+       },
+       smooth_iters=2,
    )
+   binding = root.skin(character_mesh, bones=bone_list, weights=W, skin_method="dual_quaternion")
    ```
 2. **Automatic distance weights** (default when neither `weights` nor `weight_fn` is passed): uses `auto_compute_distance_weights()`.
 3. **Axis-aligned weights**: `binding.auto_compute_axis_weights(joint_positions, axis=2, blend_width=...)`.
@@ -270,14 +235,13 @@ root.skin(watch, transform_weights=[0.0, 0.4, 0.6], skin_method="dual_quaternion
 
 ## 5. Posing, Rest-Pose Preservation & Lazy Reactive Updates
 
-- **Save rest Euler angles right after building the skeleton** so posing presets apply clean additive offsets and can reset cleanly:
+- **Native Rest-Pose & Relative Offsets**: `Bone.from_points()`, `add_child_bone_world()`, and `Bone.skin()` automatically capture each bone's `rest_transform`. Apply non-cumulative pose presets with `bone.set_pose_offset(rx, ry, rz)` and reset the entire skeleton with `root.reset_pose()`:
   ```python
-  rest_eulers = {name: bone.rotation_euler.copy() for name, bone in bones.items()}
-
   def apply_pose(offsets: dict[str, tuple[float, float, float]]) -> None:
-      for name, bone in bones.items():
-          dx, dy, dz = offsets.get(name, (0.0, 0.0, 0.0))
-          bone.rotation_euler = rest_eulers[name] + np.array([dx, dy, dz], dtype=np.float32)
+      root.reset_pose()
+      for name, (rx, ry, rz) in offsets.items():
+          if name in bones:
+              bones[name].set_pose_offset(rx, ry, rz)
   ```
 - **Automatic Lazy Updates**: Rotating or moving any bone (`elbow.rotation_euler = ...`, `bone.quaternion = ...`, `bone.position = ...`) automatically marks dependent `SkinBinding`s dirty without eagerly re-deforming on every setter.
 - When geometry or transforms are read (`mesh.get_vertices()`, `mesh.position`, `mesh.transform`, `mesh.transform_matrix`), `ensure_updated()` evaluates skinning **once** for the current pose.

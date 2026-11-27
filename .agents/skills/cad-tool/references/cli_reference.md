@@ -38,9 +38,12 @@ cad-view [OPTIONS] [TARGET]
 | `--cpu` | | Force CPU Painter's algorithm software rendering (recommended for PRoot / Termux / WSL without GPU pass-through). |
 | `--no-bridge` | | Disable automatic CollabBridge HTTP/REST server startup on port 8765. |
 | `--bridge-port PORT` | | Port for CollabBridge HTTP/REST server (default: from config or 8765). |
-| `--install-skill [DEST]`| | Install premade agent skill. `DEST` is `workspace` (default), `global`, `print`, or a custom directory path. Use `--agent` to target a specific AI agent convention and `--folder-name` to override the subfolder name. |
+| `--install-skill [DEST]` / `--install-skills [DEST]` | | Install bundled CAD agent skills (all bundled skills by default, or one via `--skill`). `DEST` is `workspace` (default), `global`, `print`, or a custom directory path. |
+| `--skill NAME` | | Install only a specific bundled skill (e.g. `cad-tool`, `cad-rigging`). |
+| `--all` / `--all-skills` | | Explicitly install all bundled CAD skills simultaneously. |
+| `--list-skills` | | Print all bundled CAD skill names and exit. |
 | `--agent AGENT` | | AI agent convention for `--install-skill`: `antigravity` (default), `claude`, `cursor`, `windsurf`, `copilot`. |
-| `--folder-name NAME` | | Skill sub-folder name for `--install-skill` (default: `cad-tool`). |
+| `--folder-name NAME` | | Skill sub-folder override name for single-skill `--install-skill`. |
 | `--slice` | | Enable live cross-section clipping plane on launch. |
 | `--slice-axis AXIS` | | Slicing normal axis (`Z`: Layers/Horizontal, `X`: Side, `Y`: Front). Default: `Z`. |
 | `--slice-offset MM` | `--slice-pos` | Cross-section plane offset in mm relative to selected object's center (default: `0.0`). |
@@ -150,6 +153,12 @@ cad save --code "from cad.scene import BoxModel; model = BoxModel(20, 20, 20)" -
 | `--render-mode MODE` | `--mode` | `Shaded + Wireframe` | Shading mode: `Shaded + Wireframe`, `Shaded`, `Wireframe`. |
 | `--background COLOR` | `--bg` | `dark` | Background color (`dark`, `slate`, `white`, `transparent`, `#RRGGBB`). |
 | `--supersample N` | `--ssaa` | `2` | Anti-aliasing factor: `1` (fast), `2` (crisp), `4` (ultra). |
+| `--show-bones` | | `False` | Overlay skeletal `Bone` diamond gizmos & joint pivots on the preview image. |
+| `--xray-bones` | | `False` | Render translucent mesh with X-ray `Bone` gizmos overlaid on top for rig verification. |
+| `--bone-labels` | | `False` | Draw bone names next to joint pivots when rendering bone gizmos. |
+| `--views SPEC` | | `None` | Comma-separated views for a multi-view contact sheet (e.g. `front,side,iso`). |
+| `--focus NAME` | | `None` | Object or bone name to frame tightly in the preview image (e.g. `Hand_L`). |
+| `--param KEY=VAL` | | `[]` | Repeatable scene parameter override applied before model evaluation (e.g. `--param pose="Wave Hello"`). |
 | `--analyze-print` | | `False` | Run printability diagnostics (watertight, volume, bounding box, bed fit). |
 | `--json` | | `False` | Emit pure, machine-readable JSON output for automated agent tooling (includes `data_text` and `is_ascii: true` for text/ASCII formats, and `data_base64` for memory export). |
 
@@ -231,6 +240,9 @@ Queries all active 3D scratchpad annotations, including stroke count, point coun
       "point_count": 28,
       "length_mm": 64.2,
       "closed": false,
+      "start_point": [-12.0, 5.0, 0.0],
+      "end_point": [15.0, 32.0, 10.0],
+      "points": [[-12.0, 5.0, 0.0], [15.0, 32.0, 10.0]],
       "bounds_min": [-12.0, 5.0, 0.0],
       "bounds_max": [15.0, 32.0, 10.0]
     }
@@ -355,10 +367,20 @@ cad-bridge plug "Housing" --plug-only                           # Extract cavity
 cad-bridge plug "Base" --plug-only --no-auto-cap --max-z 16.8   # Plug with targeted boundaries and preserved sockets
 cad-bridge fill-cavity                                          # Alias for solidify
 
-# Deep topology & defect diagnostics (Euler, genus, shells, debris)
-cad-bridge topology
+# Deep topology, anatomy scanning, cross-section centering, rig QA & X-ray screenshots
 cad-bridge topology --json
+cad-bridge slice-center 15.0,-2.0,110.0 Z --json          # Project surface hit to interior contour centroid
+cad-bridge scan-sections Z 24 --json                      # Sweep slices for limb transitions, pinches & islands
+cad-bridge rig-check --json                               # Validate bone SDF containment, L/R symmetry & weights
+cad-bridge screenshot rig.png front,side,iso --xray-bones --bone-labels
+cad-bridge screenshot hand.png front,side --xray-bones --focus Hand_L
 ```
+
+#### Additional Rigging & Inspection HTTP Endpoints
+- `POST /analysis/slice_center` (`/slice-center`): `{ "point": [x, y, z], "normal": "Z", "target": optional }` -> returns enclosing contour `centroid`, `radius_mm`, `area_mm2`, `signed_distance_mm`, `is_inside`, and all slice `loops`.
+- `GET /analysis/scan_sections` (`/scan-sections`): query params `axis=Z&slices=20&min_coord=...&max_coord=...` -> returns `slices`, loop `transitions`, `area_minima` pinches, `islands`, and `materials`.
+- `GET /analysis/rig_check` (`/rig-check`): returns `passed`, per-bone SDF containment, `outside_bones`, `symmetry_pairs`, `symmetry_warnings`, and `skinning_checks`.
+- `POST /screenshot` (`/snapshot`): `{ "filepath": "...", "views": "front,side,iso", "xray_bones": true, "bone_labels": false, "focus": "Hand_L", "width": 800, "height": 600 }`.
 
 ---
 
