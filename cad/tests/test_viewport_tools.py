@@ -151,6 +151,68 @@ def test_gizmo_drag_translation_and_snapping():
     assert gizmo.active_handle is None
 
 
+def test_gizmo_origin_handle_moves_parallel_to_camera_plane():
+    """Verify dragging the translate gizmo origin ('center') moves the object/bone strictly parallel to camera plane."""
+    from cad.core.geometry import Bone
+
+    gizmo = TransformGizmo(mode=GizmoMode.TRANSLATE)
+    # Oblique 3D isometric camera so camera plane is NOT aligned with any world XY/XZ/YZ plane!
+    cam = FlyingCamera(
+        eye=np.array([90.0, -120.0, 80.0], dtype=np.float32),
+        target=np.array([0.0, 0.0, 10.0], dtype=np.float32),
+    )
+    cam_fwd = cam.forward.copy()
+
+    box = BoxModel(10.0, 10.0, 10.0)
+    box.position = np.array([5.0, -5.0, 15.0], dtype=np.float32)
+
+    # Project box origin to screen -> hit_test MUST return "center"
+    sc_orig, _, val = cam.project_points(box.position.reshape(1, 3), 800, 600)
+    assert bool(val[0])
+    sx, sy = float(sc_orig[0, 0]), float(sc_orig[0, 1])
+    assert gizmo.hit_test((sx, sy), box, cam, 800, 600) == "center"
+
+    # 1. Free drag parallel to camera plane
+    gizmo.snap_enabled = False
+    assert gizmo.on_mouse_down((sx, sy), box, cam, 800, 600) is True
+    assert gizmo.active_handle == "center"
+
+    start_pos = box.position.copy()
+    fb = gizmo.on_mouse_drag((sx + 60.0, sy - 40.0), box, cam, 800, 600)
+    assert fb is not None and fb["handle"] == "center"
+    delta = box.position - start_pos
+    assert float(np.linalg.norm(delta)) > 5.0
+    # Motion MUST be strictly perpendicular to camera.forward (i.e. parallel to camera view plane!)
+    assert abs(float(np.dot(delta, cam_fwd))) < 1e-3
+    gizmo.on_mouse_up()
+
+    # 2. Snapped drag on camera plane still stays strictly parallel to camera plane!
+    gizmo.snap_enabled = True
+    gizmo.snap_step_translate = 5.0
+    sc_orig2, _, _ = cam.project_points(box.position.reshape(1, 3), 800, 600)
+    sx2, sy2 = float(sc_orig2[0, 0]), float(sc_orig2[0, 1])
+    start_pos2 = box.position.copy()
+    assert gizmo.on_mouse_down((sx2, sy2), box, cam, 800, 600) is True
+    gizmo.on_mouse_drag((sx2 + 45.0, sy2 + 30.0), box, cam, 800, 600)
+    delta2 = box.position - start_pos2
+    assert abs(float(np.dot(delta2, cam_fwd))) < 1e-3
+    gizmo.on_mouse_up()
+
+    # 3. Works identically on a child Bone inside a rotated parent Bone
+    parent_bone = Bone.from_points("Parent", [0.0, 0.0, 0.0], [0.0, 0.0, 20.0])
+    child_bone = parent_bone.add_child_bone_world("Child", [0.0, 0.0, 20.0], [10.0, 0.0, 35.0])
+    gizmo.snap_enabled = False
+    b_start = child_bone.world_head.copy()
+    sc_b, _, _ = cam.project_points(b_start.reshape(1, 3), 800, 600)
+    assert gizmo.on_mouse_down((float(sc_b[0, 0]), float(sc_b[0, 1])), child_bone, cam, 800, 600) is True
+    assert gizmo.active_handle == "center"
+    gizmo.on_mouse_drag((float(sc_b[0, 0]) - 35.0, float(sc_b[0, 1]) - 25.0), child_bone, cam, 800, 600)
+    b_delta = child_bone.world_head - b_start
+    assert float(np.linalg.norm(b_delta)) > 3.0
+    assert abs(float(np.dot(b_delta, cam_fwd))) < 1e-3
+    gizmo.on_mouse_up()
+
+
 def test_gizmo_drag_rotation_and_snapping():
     """Verify gizmo mouse drag rotates target orientation with 3x3 matrix math and snapping."""
     gizmo = TransformGizmo(mode=GizmoMode.ROTATE)

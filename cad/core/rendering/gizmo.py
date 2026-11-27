@@ -72,6 +72,7 @@ class TransformGizmo:
         self.initial_obj_rot: Optional[np.ndarray] = None
         self.initial_obj_scale: Optional[np.ndarray] = None
         self.initial_axes: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None
+        self.initial_view_plane_normal: Optional[np.ndarray] = None
         self.initial_hit_point: Optional[np.ndarray] = None
         self.initial_angle: float = 0.0
 
@@ -214,6 +215,13 @@ class TransformGizmo:
             return float(np.linalg.norm(p - proj))
 
         if self.mode == GizmoMode.TRANSLATE:
+            # 0. Origin center handle (free drag parallel to camera's view plane)
+            sc_c, _, val_c = camera.project_points(np.array([center]), view_width, view_height, origin_x, origin_y)
+            if len(val_c) > 0 and bool(val_c[0]):
+                d_center = float(np.linalg.norm(np.array([px, py]) - sc_c[0]))
+                if d_center <= threshold_px * 1.1:
+                    return "center"
+
             # 1. Plane Quads (XY, XZ, YZ)
             plane_dist = world_len * 0.35
             for handle, (ax1, ax2) in [
@@ -325,7 +333,14 @@ class TransformGizmo:
         self.initial_axes = (ux.copy(), uy.copy(), uz.copy())
 
         # Record initial hit anchor
-        if handle in ("x", "y", "z"):
+        if handle == "center":
+            cam_fwd = np.asarray(camera.forward, dtype=np.float32)
+            fwd_norm = float(np.linalg.norm(cam_fwd))
+            cam_fwd = (cam_fwd / fwd_norm) if fwd_norm > 1e-6 else np.array([0.0, 1.0, 0.0], dtype=np.float32)
+            self.initial_view_plane_normal = cam_fwd
+            hit_c = self._ray_plane_intersection(ray_orig, ray_dir, center, cam_fwd)
+            self.initial_hit_point = hit_c if hit_c is not None else center.copy()
+        elif handle in ("x", "y", "z"):
             axis = ux if handle == "x" else (uy if handle == "y" else uz)
             self.initial_hit_point = self._closest_point_on_axis(ray_orig, ray_dir, center, axis)
         elif handle in ("xy", "xz", "yz"):
@@ -386,7 +401,28 @@ class TransformGizmo:
 
         # ---------------- 1. TRANSLATION ----------------
         if self.mode == GizmoMode.TRANSLATE:
-            if handle in ("x", "y", "z"):
+            if handle == "center":
+                normal = self.initial_view_plane_normal
+                if normal is None:
+                    cam_fwd = np.asarray(camera.forward, dtype=np.float32)
+                    fwd_norm = float(np.linalg.norm(cam_fwd))
+                    normal = (cam_fwd / fwd_norm) if fwd_norm > 1e-6 else np.array([0.0, 1.0, 0.0], dtype=np.float32)
+                    self.initial_view_plane_normal = normal
+                curr_pt = self._ray_plane_intersection(ray_orig, ray_dir, center, normal)
+                if curr_pt is not None and self.initial_hit_point is not None:
+                    delta_vec = curr_pt - self.initial_hit_point
+                    if self.snap_enabled and self.snap_step_translate > 0:
+                        step = float(self.snap_step_translate)
+                        cam_r = np.asarray(camera.right, dtype=np.float32)
+                        cam_u = np.asarray(camera.up, dtype=np.float32)
+                        dr = round(float(np.dot(delta_vec, cam_r)) / step) * step
+                        du = round(float(np.dot(delta_vec, cam_u)) / step) * step
+                        delta_vec = cam_r * dr + cam_u * du
+                    new_world_pos = self.initial_world_pos + delta_vec
+                    self._apply_world_position(target, new_world_pos)
+                    feedback.update({"delta": delta_vec.tolist(), "position": [float(x) for x in target.position]})
+
+            elif handle in ("x", "y", "z"):
                 axis = ux if handle == "x" else (uy if handle == "y" else uz)
                 curr_pt = self._closest_point_on_axis(ray_orig, ray_dir, center, axis)
                 if curr_pt is not None and self.initial_hit_point is not None:
@@ -507,6 +543,7 @@ class TransformGizmo:
         self.active_handle = None
         self.drag_start_screen = None
         self.initial_axes = None
+        self.initial_view_plane_normal = None
         self.initial_hit_point = None
 
     def render(
@@ -577,6 +614,16 @@ class TransformGizmo:
                     dpg.draw_line(sc[0], sc[1], color=c, thickness=thick, parent=drawlist_tag)
                     # Arrow head
                     dpg.draw_circle(sc[1], radius=thick * 2.2, color=c, fill=c, parent=drawlist_tag)
+
+            # 3. Origin Center Handle (drag parallel to camera view plane)
+            sc_c, _, val_c = camera.project_points(np.array([center]), view_width, view_height, origin_x, origin_y)
+            if len(val_c) > 0 and bool(val_c[0]):
+                c_col = get_color("center", self.color_center)
+                is_hi = ("center" in (self.hover_handle, self.active_handle))
+                rad = 9.5 if is_hi else 7.5
+                fill_c = (c_col[0], c_col[1], c_col[2], 140 if is_hi else 70)
+                dpg.draw_circle(sc_c[0], radius=rad + 1.5, color=(15, 18, 24, 210), thickness=2.0, parent=drawlist_tag)
+                dpg.draw_circle(sc_c[0], radius=rad, color=c_col, fill=fill_c, thickness=2.0 if is_hi else 1.6, parent=drawlist_tag)
 
         # ---------------- RENDER ROTATE GIZMO ----------------
         elif self.mode == GizmoMode.ROTATE:
