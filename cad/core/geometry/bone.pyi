@@ -156,7 +156,25 @@ class Bone(ObjectGroup):
     def get_gizmo_mesh(self, world_space: bool = ...) -> MeshObject: ...
     def get_skeleton_mesh(self, world_space: bool = ...) -> MeshObject: ...
 
+    @property
+    def head(self) -> np.ndarray: ...
+
+    @property
+    def tail(self) -> np.ndarray: ...
+
     def distance_to_point(self, point: Sequence[float]) -> float: ...
+
+    def hit_test_screen(
+        self,
+        screen_pos: Sequence[float],
+        camera: Any,
+        view_width: float,
+        view_height: float,
+        origin_x: float = ...,
+        origin_y: float = ...,
+        joint_radius_px: float = ...,
+        segment_radius_px: float = ...,
+    ) -> Optional[Tuple[float, float, bool]]: ...
 
     def draw_gizmos(
         self,
@@ -169,6 +187,7 @@ class Bone(ObjectGroup):
         origin_y: float = ...,
         visited: Optional[Set[int]] = ...,
         max_distance: Optional[float] = ...,
+        hovered_bone: Optional[Any] = ...,
         **kwargs: Any,
     ) -> None: ...
 
@@ -182,5 +201,6 @@ class Bone(ObjectGroup):
         origin_x: float = ...,
         origin_y: float = ...,
         max_distance: Optional[float] = ...,
+        hovered_bone: Optional[Any] = ...,
     ) -> None: ...
 

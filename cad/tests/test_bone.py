@@ -591,3 +591,123 @@ class TestBoneDistanceCulling:
             assert renderer.bone_max_distance == 0.0
             renderer.draw_gizmos(model=mock_model)
             assert mock_model.draw_gizmos.call_args.kwargs["max_distance"] is None
+
+
+class TestBoneMouseSelectionAndManipulation:
+    """Verify viewport mouse picking of Bone gizmos and TransformGizmo manipulation."""
+
+    def test_bone_head_tail_aliases_and_skinned_mesh_belongs_to_skeleton(self):
+        root = Bone.from_points("Root", [0.0, 0.0, 0.0], [0.0, 0.0, 20.0])
+        child = root.add_child_bone_world("Child", [0.0, 0.0, 20.0], [0.0, 0.0, 40.0])
+        np.testing.assert_allclose(root.head, root.world_head, atol=1e-5)
+        np.testing.assert_allclose(child.tail, child.world_tail, atol=1e-5)
+
+        # Sibling mesh skinned to skeleton (not parented under any bone)
+        body = CylinderModel(radius=5.0, height=40.0, segments=12, name="Body")
+        root.skin(body)
+        scene = ObjectGroup(objects=[body, root], name="RigScene")
+        assert scene is not None
+        assert root.belongs_to_skeleton(body) is True
+        unrelated = BoxModel(5.0, 5.0, 5.0, name="Prop")
+        assert root.belongs_to_skeleton(unrelated) is False
+
+    def test_pick_at_screen_selects_bones_respects_distance_and_cycles_to_mesh(self):
+        from cad.core.rendering.preview import PreviewRenderer
+        from cad.core.rendering.camera import FlyingCamera
+
+        cam = FlyingCamera(eye=np.array([0.0, -120.0, 20.0], dtype=np.float32), target=np.array([0.0, 0.0, 20.0], dtype=np.float32))
+        renderer = PreviewRenderer(camera=cam, width=800, height=600, use_opengl=False)
+
+        pelvis = Bone.from_points("Pelvis", [0.0, 0.0, 0.0], [0.0, 0.0, 20.0], radius=2.5)
+        spine = pelvis.add_child_bone_world("Spine", [0.0, 0.0, 20.0], [0.0, 0.0, 40.0], radius=2.5)
+        body = BoxModel(length=20.0, width=20.0, height=40.0, name="Torso").translate(0.0, 0.0, 20.0)
+        pelvis.skin(body)
+        scene = ObjectGroup(objects=[body, pelvis], name="Character")
+        renderer._current_model = scene
+
+        # Project Spine's joint (shared with Pelvis tail) to screen
+        sc_spine, _, val = cam.project_points(spine.world_head.reshape(1, 3), 800, 600)
+        assert bool(val[0])
+        sx, sy = float(sc_spine[0][0]), float(sc_spine[0][1])
+
+        # 1st click at Spine joint picks Spine (joint priority over Pelvis segment & Torso mesh!)
+        picked1 = renderer.pick_at_screen(sx, sy)
+        assert picked1 is spine
+        assert renderer.selected_object is spine
+
+        # Clicking repeatedly cycles through overlapping candidates (Pelvis / Torso)
+        seen = {picked1}
+        for _ in range(3):
+            seen.add(renderer.pick_at_screen(sx, sy))
+        assert body in seen
+
+        # Distance culling hides far bones from picking too
+        renderer.deselect()
+        renderer.set_bone_max_distance(50.0)  # camera is ~120 mm away -> bones culled
+        picked_culled = renderer.pick_at_screen(sx, sy)
+        assert picked_culled is body
+
+        # Disabling skeleton gizmos prevents bone picking
+        renderer.deselect()
+        renderer.set_bone_max_distance(0.0)
+        renderer.show_skeleton_gizmos = False
+        picked_hidden = renderer.pick_at_screen(sx, sy)
+        assert picked_hidden is body
+
+    def test_gizmo_translate_and_local_rotate_bone_deforms_skinned_mesh(self):
+        from cad.core.rendering.gizmo import TransformGizmo, GizmoMode, GizmoSpace
+        from cad.core.rendering.camera import FlyingCamera
+
+        cam = FlyingCamera(eye=np.array([0.0, -100.0, 20.0], dtype=np.float32), target=np.array([0.0, 0.0, 20.0], dtype=np.float32))
+
+        root = Bone.from_points("Shoulder", [0.0, 0.0, 0.0], [0.0, 0.0, 20.0], radius=2.5)
+        elbow = root.add_child_bone_world("Elbow", [0.0, 0.0, 20.0], [0.0, 0.0, 40.0], radius=2.0)
+        arm_mesh = CylinderModel(radius=4.0, height=40.0, segments=16, name="Arm").translate(0.0, 0.0, 20.0)
+        root.skin(arm_mesh, skin_method="dual_quaternion")
+        rest_verts = arm_mesh.get_vertices().copy()
+
+        # 1) LOCAL rotation drag across multiple frames must rotate smoothly & monotonically (no axis feedback bug)
+        gizmo = TransformGizmo(mode=GizmoMode.ROTATE, space=GizmoSpace.LOCAL)
+        center = gizmo.get_target_world_position(elbow)
+        world_len = gizmo.compute_world_scale(center, cam, 800, 600)
+        ux, uy, uz = gizmo.get_axes(elbow)
+        ring_r = world_len * 0.85
+
+        # Grab rot_y ring (in uz-ux plane) at angle = 0 -> point = center + uz * ring_r
+        p0_3d = center + uz * ring_r
+        p1_3d = center + (uz * math.cos(math.radians(20.0)) + ux * math.sin(math.radians(20.0))) * ring_r
+        p2_3d = center + (uz * math.cos(math.radians(40.0)) + ux * math.sin(math.radians(40.0))) * ring_r
+        pts_sc, _, valid = cam.project_points(np.vstack([p0_3d, p1_3d, p2_3d]), 800, 600)
+        assert np.all(valid)
+
+        grabbed = gizmo.on_mouse_down(tuple(pts_sc[0]), elbow, cam, 800, 600)
+        assert grabbed is True
+        assert gizmo.active_handle == "rot_y"
+
+        fb1 = gizmo.on_mouse_drag(tuple(pts_sc[1]), elbow, cam, 800, 600)
+        fb2 = gizmo.on_mouse_drag(tuple(pts_sc[2]), elbow, cam, 800, 600)
+        gizmo.on_mouse_up()
+
+        assert fb1 is not None and fb2 is not None
+        assert fb1["delta_deg"] == pytest.approx(20.0, abs=2.0)
+        assert fb2["delta_deg"] == pytest.approx(40.0, abs=2.0)
+
+        # Reactive skinning must have deformed the arm mesh vertices!
+        deformed_verts = arm_mesh.get_vertices()
+        assert np.max(np.linalg.norm(deformed_verts - rest_verts, axis=1)) > 2.0
+
+        # 2) TRANSLATE drag moves elbow cleanly in parent-local coordinates
+        gizmo_t = TransformGizmo(mode=GizmoMode.TRANSLATE, space=GizmoSpace.WORLD)
+        c_t = gizmo_t.get_target_world_position(elbow)
+        wlen_t = gizmo_t.compute_world_scale(c_t, cam, 800, 600)
+        start_x = c_t + np.array([wlen_t * 0.5, 0.0, 0.0], dtype=np.float32)
+        end_x = start_x + np.array([15.0, 0.0, 0.0], dtype=np.float32)
+        sc_t, _, val_t = cam.project_points(np.vstack([start_x, end_x]), 800, 600)
+        assert np.all(val_t)
+
+        assert gizmo_t.on_mouse_down(tuple(sc_t[0]), elbow, cam, 800, 600) is True
+        assert gizmo_t.active_handle == "x"
+        gizmo_t.on_mouse_drag(tuple(sc_t[1]), elbow, cam, 800, 600)
+        gizmo_t.on_mouse_up()
+
+        np.testing.assert_allclose(elbow.world_head[0], c_t[0] + 15.0, atol=1.0)

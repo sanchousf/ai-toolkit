@@ -1459,12 +1459,25 @@ class InMemScene(CadScene):
             dpg.add_separator(parent="group_dynamic_properties")
             dpg.add_text("Bone Hierarchy & Dimensions:", color=(120, 220, 160, 255), parent="group_dynamic_properties")
             dpg.add_text(f"Length: {obj.length:.2f} mm | Radius: {obj.radius:.2f} mm", color=(200, 230, 255, 255), parent="group_dynamic_properties")
-            head_p = obj.head
-            tail_p = obj.tail
+            head_p = obj.world_head
+            tail_p = obj.world_tail
             dpg.add_text(f"Head: [{head_p[0]:.1f}, {head_p[1]:.1f}, {head_p[2]:.1f}]", color=(170, 210, 230, 255), parent="group_dynamic_properties")
             dpg.add_text(f"Tail: [{tail_p[0]:.1f}, {tail_p[1]:.1f}, {tail_p[2]:.1f}]", color=(170, 210, 230, 255), parent="group_dynamic_properties")
             child_bone_names = [cb.name for cb in obj.child_bones]
             dpg.add_text(f"Child Bones: {', '.join(child_bone_names) if child_bone_names else '(leaf)'}", color=(180, 180, 200, 255), parent="group_dynamic_properties")
+            with dpg.group(horizontal=True, parent="group_dynamic_properties"):
+                dpg.add_button(label="Rotate (E)", width=82, callback=lambda: self.renderer.set_tool_mode("rotate"))
+                dpg.add_button(label="Move (W)", width=74, callback=lambda: self.renderer.set_tool_mode("translate"))
+                def _reset_bone_pose(bone_ref=obj):
+                    bone_ref.reset_pose(recursive=False)
+                    self.renderer.update_selected_object_info(rebuild_props=True)
+                    self.renderer.mark_dirty(reload_geometry=True)
+                def _reset_skel_pose(bone_ref=obj):
+                    bone_ref.root_bone.reset_pose(recursive=True)
+                    self.renderer.update_selected_object_info(rebuild_props=True)
+                    self.renderer.mark_dirty(reload_geometry=True)
+                dpg.add_button(label="Reset Bone", width=84, callback=_reset_bone_pose)
+                dpg.add_button(label="Reset Rig", width=76, callback=_reset_skel_pose)
 
         # Skin Binding & Weight Visualization Inspector
         if getattr(obj, "skin_binding", None) is not None:

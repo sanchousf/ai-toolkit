@@ -71,6 +71,7 @@ class TransformGizmo:
         self.initial_obj_pos: Optional[np.ndarray] = None
         self.initial_obj_rot: Optional[np.ndarray] = None
         self.initial_obj_scale: Optional[np.ndarray] = None
+        self.initial_axes: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None
         self.initial_hit_point: Optional[np.ndarray] = None
         self.initial_angle: float = 0.0
 
@@ -321,6 +322,7 @@ class TransformGizmo:
         )
         center = self.initial_world_pos
         ux, uy, uz = self.get_axes(target)
+        self.initial_axes = (ux.copy(), uy.copy(), uz.copy())
 
         # Record initial hit anchor
         if handle in ("x", "y", "z"):
@@ -374,7 +376,10 @@ class TransformGizmo:
         if center is None:
             center = self.get_target_world_position(target)
             self.initial_world_pos = center.copy()
-        ux, uy, uz = self.get_axes(target)
+        if self.initial_axes is not None:
+            ux, uy, uz = self.initial_axes
+        else:
+            ux, uy, uz = self.get_axes(target)
         handle = self.active_handle
 
         feedback: Dict[str, Any] = {"handle": handle, "mode": self.mode.value}
@@ -408,18 +413,28 @@ class TransformGizmo:
             if handle in ("rot_x", "rot_y", "rot_z"):
                 normal = ux if handle == "rot_x" else (uy if handle == "rot_y" else uz)
                 curr_pt = self._ray_plane_intersection(ray_orig, ray_dir, center, normal)
+                d_angle_deg: Optional[float] = None
                 if curr_pt is not None:
                     ax1, ax2 = (uy, uz) if handle == "rot_x" else ((uz, ux) if handle == "rot_y" else (ux, uy))
                     rel = curr_pt - center
                     curr_angle = math.atan2(float(np.dot(rel, ax2)), float(np.dot(rel, ax1)))
                     d_angle_deg = math.degrees(curr_angle - self.initial_angle)
+                elif self.drag_start_screen is not None:
+                    # Edge-on ring fallback: map horizontal + vertical screen drag to degrees
+                    dx = float(screen_pos[0] - self.drag_start_screen[0])
+                    dy = float(self.drag_start_screen[1] - screen_pos[1])
+                    d_angle_deg = (dx + dy) * 0.5
 
+                if d_angle_deg is not None:
                     if self.snap_enabled and self.snap_step_rotate > 0:
                         d_angle_deg = round(d_angle_deg / self.snap_step_rotate) * self.snap_step_rotate
 
                     rot_delta = axis_angle_to_matrix(normal, d_angle_deg)
                     parent = getattr(target, "_parent", None)
-                    if parent is not None and hasattr(parent, "world_transform_matrix"):
+                    if parent is not None and hasattr(parent, "world_rotation_matrix"):
+                        R_p = np.asarray(parent.world_rotation_matrix, dtype=np.float64)
+                        new_rot = (R_p.T @ rot_delta @ R_p @ self.initial_obj_rot).astype(np.float32)
+                    elif parent is not None and hasattr(parent, "world_transform_matrix"):
                         R_p = parent.world_transform_matrix[:3, :3]
                         try:
                             inv_R_p = np.linalg.inv(R_p)
@@ -491,6 +506,7 @@ class TransformGizmo:
         self.is_dragging = False
         self.active_handle = None
         self.drag_start_screen = None
+        self.initial_axes = None
         self.initial_hit_point = None
 
     def render(

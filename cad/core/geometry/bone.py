@@ -220,8 +220,9 @@ class Bone(ObjectGroup):
 
     def belongs_to_skeleton(self, obj: Any) -> bool:
         """
-        Check if obj belongs to this bone's skeleton (either as a bone or
-        as a dependent object parented under any bone in the skeleton).
+        Check if obj belongs to this bone's skeleton (either as a bone,
+        as a dependent object parented under any bone in the skeleton,
+        or as a mesh skinned to any bone in the skeleton).
         """
         if obj is None:
             return False
@@ -230,6 +231,11 @@ class Bone(ObjectGroup):
         while curr is not None:
             if curr in skeleton:
                 return True
+            sb = getattr(curr, "_skin_binding", None)
+            if sb is not None:
+                sb_bones = getattr(sb, "bones", None)
+                if sb_bones and any(b in skeleton for b in sb_bones):
+                    return True
             curr = getattr(curr, "_parent", None)
         return False
 
@@ -360,6 +366,16 @@ class Bone(ObjectGroup):
         M = self.world_transform_matrix
         tail_h = np.array([0.0, 0.0, float(self.length), 1.0], dtype=np.float32)
         return np.asarray((M @ tail_h)[:3], dtype=np.float32).copy()
+
+    @property
+    def head(self) -> np.ndarray:
+        """Alias for ``world_head`` (world-space 3D head joint position)."""
+        return self.world_head
+
+    @property
+    def tail(self) -> np.ndarray:
+        """Alias for ``world_tail`` (world-space 3D tail tip position)."""
+        return self.world_tail
 
     # ---------------- Rest Pose & Relative Pose Offsets ----------------
 
@@ -987,6 +1003,87 @@ class Bone(ObjectGroup):
                 min_dist = d
         return min_dist
 
+    def hit_test_screen(
+        self,
+        screen_pos: Sequence[float],
+        camera: Any,
+        view_width: float,
+        view_height: float,
+        origin_x: float = 0.0,
+        origin_y: float = 0.0,
+        joint_radius_px: float = 12.0,
+        segment_radius_px: float = 9.0,
+    ) -> Optional[Tuple[float, float, bool]]:
+        """
+        Test whether a 2D viewport pixel position hits this bone's joint pivot or body segment(s).
+
+        Returns:
+            ``(camera_depth, screen_distance_px, is_joint_hit)`` if hit, else ``None``.
+        """
+        if not self.show_gizmo or not getattr(self, "visible", True):
+            return None
+
+        px, py = float(screen_pos[0]), float(screen_pos[1])
+        p2 = np.array([px, py], dtype=np.float64)
+
+        M = np.asarray(self.world_transform_matrix, dtype=np.float32)
+        head_w = M[:3, 3]
+
+        # 1. Check joint sphere hit at head
+        head_sc, head_depth, head_valid = camera.project_points(
+            head_w.reshape(1, 3),
+            view_width=view_width,
+            view_height=view_height,
+            origin_x=origin_x,
+            origin_y=origin_y,
+        )
+        best_hit: Optional[Tuple[float, float, bool]] = None
+        if len(head_valid) > 0 and bool(head_valid[0]):
+            d_head = float(np.linalg.norm(p2 - np.asarray(head_sc[0], dtype=np.float64)))
+            if d_head <= joint_radius_px:
+                best_hit = (float(head_depth[0]), d_head, True)
+
+        # 2. Check bone body segment(s) from head to each tail
+        tails_local = self.get_bone_tails_local()
+        if tails_local:
+            tail_pts = []
+            for tl in tails_local:
+                th = np.array([float(tl[0]), float(tl[1]), float(tl[2]), 1.0], dtype=np.float32)
+                tail_pts.append((M @ th)[:3])
+            tails_w = np.asarray(tail_pts, dtype=np.float32)
+            tail_sc, tail_depths, tail_valid = camera.project_points(
+                tails_w,
+                view_width=view_width,
+                view_height=view_height,
+                origin_x=origin_x,
+                origin_y=origin_y,
+            )
+            if len(head_valid) > 0 and bool(head_valid[0]):
+                a = np.asarray(head_sc[0], dtype=np.float64)
+                da = float(head_depth[0])
+                for i in range(min(len(tails_w), len(tail_valid))):
+                    if not bool(tail_valid[i]):
+                        continue
+                    b = np.asarray(tail_sc[i], dtype=np.float64)
+                    db = float(tail_depths[i])
+                    ab = b - a
+                    ab_len_sq = float(np.dot(ab, ab))
+                    if ab_len_sq < 1e-6:
+                        t = 0.0
+                        proj = a
+                    else:
+                        t = float(np.clip(np.dot(p2 - a, ab) / ab_len_sq, 0.0, 1.0))
+                        proj = a + t * ab
+                    d_seg = float(np.linalg.norm(p2 - proj))
+                    if d_seg <= segment_radius_px:
+                        seg_depth = da + t * (db - da)
+                        if best_hit is None:
+                            best_hit = (seg_depth, d_seg, False)
+                        elif not best_hit[2] and (d_seg < best_hit[1]):
+                            best_hit = (seg_depth, d_seg, False)
+
+        return best_hit
+
     def draw_gizmos(
         self,
         camera: Any,
@@ -998,6 +1095,7 @@ class Bone(ObjectGroup):
         origin_y: float = 0.0,
         visited: Optional[Set[int]] = None,
         max_distance: Optional[float] = None,
+        hovered_bone: Optional[Any] = None,
         **kwargs: Any,
     ) -> None:
         """
@@ -1022,6 +1120,7 @@ class Bone(ObjectGroup):
                         origin_x=origin_x,
                         origin_y=origin_y,
                         max_distance=max_distance,
+                        hovered_bone=hovered_bone,
                     )
 
         super().draw_gizmos(
@@ -1034,6 +1133,7 @@ class Bone(ObjectGroup):
             origin_y=origin_y,
             visited=visited,
             max_distance=max_distance,
+            hovered_bone=hovered_bone,
             **kwargs,
         )
 
@@ -1048,6 +1148,7 @@ class Bone(ObjectGroup):
         origin_x: float = 0.0,
         origin_y: float = 0.0,
         max_distance: Optional[float] = None,
+        hovered_bone: Optional[Any] = None,
     ) -> None:
         """
         Render all bones in the skeleton onto the viewport drawlist.
@@ -1092,23 +1193,27 @@ class Bone(ObjectGroup):
                 continue
 
             is_selected = (selected_object is bone)
+            is_hovered = (hovered_bone is bone)
             dist = bone.distance_to_point(cam_eye) if cam_eye is not None else 0.0
 
             if cull_dist is not None and not is_selected and dist > cull_dist:
                 continue
 
-            # Sort key: non-selected first (0) before selected (1), and far-to-near (-dist)
-            visible_entries.append((1 if is_selected else 0, -dist, bone))
+            # Sort key: regular (0), hovered (1), selected (2); then far-to-near (-dist)
+            priority = 2 if is_selected else (1 if is_hovered else 0)
+            visible_entries.append((priority, -dist, bone))
 
         if cam_eye is not None:
             visible_entries.sort(key=lambda item: (item[0], item[1]))
 
-        # Render each visible bone in back-to-front order (selected bone on top)
+        # Render each visible bone in back-to-front order (hovered/selected bone on top)
         for _, _, bone in visible_entries:
             is_selected = (selected_object is bone)
-            bone_col = bone.selected_color if is_selected else bone._color
-            joint_col = bone.selected_color if is_selected else bone.joint_color
-            line_thickness = 3.0 if is_selected else 2.0
+            is_hovered = (hovered_bone is bone) and not is_selected
+            hover_col = (120, 255, 255, 255)
+            bone_col = bone.selected_color if is_selected else (hover_col if is_hovered else bone._color)
+            joint_col = bone.selected_color if is_selected else (hover_col if is_hovered else bone.joint_color)
+            line_thickness = 3.0 if is_selected else (2.6 if is_hovered else 2.0)
 
             # 1. Project joint pivot (head)
             head_w = bone.world_position.reshape(1, 3)

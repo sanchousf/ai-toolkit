@@ -108,6 +108,7 @@ class PreviewRenderer:
         self.show_hud: bool = True
         self.show_skeleton_gizmos: bool = True
         self.bone_max_distance: float = 0.0  # 0.0 = show all bones; > 0 hides bones beyond distance from camera
+        self.hovered_bone: Optional[Any] = None
 
         # Lighting parameters
         self.light_dir: np.ndarray = np.array([0.5, -0.6, 0.8], dtype=np.float32)
@@ -941,29 +942,164 @@ class PreviewRenderer:
                 except Exception as e:
                     print(f"[WARN] Error in on_object_selected callback: {e}")
 
+    def _collect_pickable_bones(self, model: Optional[Any]) -> List[Any]:
+        """Collect all currently visible Bone instances eligible for viewport mouse picking."""
+        if model is None or not getattr(self, "show_skeleton_gizmos", True):
+            return []
+
+        from ..geometry.bone import Bone
+
+        roots: List[Bone] = []
+        seen_root_ids: Set[int] = set()
+        visited_node_ids: Set[int] = set()
+
+        def _walk(node: Any) -> None:
+            if node is None or id(node) in visited_node_ids:
+                return
+            visited_node_ids.add(id(node))
+            if isinstance(node, Bone):
+                root = node.root_bone
+                if id(root) not in seen_root_ids:
+                    seen_root_ids.add(id(root))
+                    roots.append(root)
+            sb = getattr(node, "_skin_binding", None)
+            if sb is not None:
+                for b in getattr(sb, "bones", []) or []:
+                    if isinstance(b, Bone):
+                        root = b.root_bone
+                        if id(root) not in seen_root_ids:
+                            seen_root_ids.add(id(root))
+                            roots.append(root)
+            for child in getattr(node, "children", []) or []:
+                _walk(child)
+
+        _walk(model)
+        if isinstance(self.selected_object, Bone):
+            _walk(self.selected_object)
+
+        bone_dist = float(getattr(self, "bone_max_distance", 0.0))
+        cull_dist = bone_dist if bone_dist > 0.0 else None
+        cam_eye = getattr(self.camera, "eye", None)
+
+        pickable: List[Bone] = []
+        seen_bone_ids: Set[int] = set()
+        for root in roots:
+            if not root.show_gizmo:
+                continue
+            if self.selected_object is not None and not root.belongs_to_skeleton(self.selected_object):
+                continue
+            for bone in root.skeleton_bones:
+                if id(bone) in seen_bone_ids:
+                    continue
+                if not bone.show_gizmo or not getattr(bone, "visible", True):
+                    continue
+                if (
+                    cull_dist is not None
+                    and bone is not self.selected_object
+                    and cam_eye is not None
+                    and bone.distance_to_point(cam_eye) > cull_dist
+                ):
+                    continue
+                seen_bone_ids.add(id(bone))
+                pickable.append(bone)
+        return pickable
+
+    def _pick_bones_at_screen(
+        self,
+        model: Optional[Any],
+        screen_x: float,
+        screen_y: float,
+        joint_radius_px: float = 12.0,
+        segment_radius_px: float = 9.0,
+    ) -> List[Tuple[float, Any, np.ndarray, Optional[Any]]]:
+        """
+        Hit-test visible skeleton bone joints and segments at 2D viewport pixel coordinates.
+        Returns sorted list of ``(camera_depth, bone, parent_world_matrix, parent_obj)``.
+        """
+        bones = self._collect_pickable_bones(model)
+        if not bones:
+            return []
+
+        raw_hits: List[Tuple[float, float, float, Any]] = []
+        for bone in bones:
+            res = bone.hit_test_screen(
+                (screen_x, screen_y),
+                self.camera,
+                view_width=self.width,
+                view_height=self.height,
+                origin_x=0.0,
+                origin_y=0.0,
+                joint_radius_px=joint_radius_px,
+                segment_radius_px=segment_radius_px,
+            )
+            if res is not None:
+                depth, sc_dist, is_joint = res
+                # Slight depth priority for joint spheres so clicking a shared parent-tail/child-head
+                # junction cleanly picks the child bone's joint while still letting foreground bones win.
+                priority_depth = depth - (10.0 if is_joint else 0.0)
+                raw_hits.append((priority_depth, sc_dist, depth, bone))
+
+        if not raw_hits:
+            return []
+
+        raw_hits.sort(key=lambda item: (item[0], item[1]))
+        results: List[Tuple[float, Any, np.ndarray, Optional[Any]]] = []
+        for _, _, depth, bone in raw_hits:
+            parent_obj = getattr(bone, "_parent", None)
+            if parent_obj is not None and hasattr(parent_obj, "world_transform_matrix"):
+                parent_mat = np.asarray(parent_obj.world_transform_matrix, dtype=np.float32)
+            else:
+                parent_mat = np.eye(4, dtype=np.float32)
+            results.append((float(depth), bone, parent_mat, parent_obj))
+        return results
+
+    @staticmethod
+    def _compute_selection_bounds(
+        obj: Any, transform: Optional[np.ndarray]
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Compute (min_p, max_p, size_p, centroid_p) for MeshObject or Bone."""
+        from ..geometry.bone import Bone
+        if isinstance(obj, Bone) or hasattr(obj, "get_gizmo_mesh"):
+            min_p, max_p, size_p = obj.bounding_box
+            min_arr = np.asarray(min_p, dtype=np.float32)
+            max_arr = np.asarray(max_p, dtype=np.float32)
+            size_arr = np.asarray(size_p, dtype=np.float32)
+            centroid_arr = ((min_arr + max_arr) * 0.5).astype(np.float32)
+            return min_arr, max_arr, size_arr, centroid_arr
+        verts = obj.get_vertices(transform)
+        if len(verts) > 0:
+            min_arr = np.min(verts, axis=0).astype(np.float32)
+            max_arr = np.max(verts, axis=0).astype(np.float32)
+            size_arr = (max_arr - min_arr).astype(np.float32)
+            centroid_arr = ((min_arr + max_arr) * 0.5).astype(np.float32)
+            return min_arr, max_arr, size_arr, centroid_arr
+        zeros = np.zeros(3, dtype=np.float32)
+        return zeros, zeros.copy(), zeros.copy(), zeros.copy()
+
     def pick_at_screen(self, screen_x: float, screen_y: float) -> Optional[MeshObject]:
         """
-        Perform 3D ray-casting at 2D screen coordinates against the active model hierarchy.
-        Selects the closest intersected object and fires the selection callback.
+        Perform 3D picking at 2D screen coordinates against visible skeleton bones and scene meshes.
+        Bones (drawn X-ray on top) take priority over meshes beneath them, with repeat-click cycling.
         """
         model = self._current_model if self._current_model is not None else self._cached_model_ref
         if model is None:
             self.deselect()
             return None
 
-        # 1. Cast 3D ray from camera through screen cursor
+        # 1. Screen-space bone picking (when skeleton gizmos are shown)
+        bone_hits = self._pick_bones_at_screen(model, screen_x, screen_y)
+
+        # 2. Cast 3D ray from camera through screen cursor for mesh picking
         ray_origin, ray_dir = self.camera.screen_point_to_ray(
             screen_x, screen_y, self.width, self.height, origin_x=0.0, origin_y=0.0
         )
-
-        # 2. Pick intersected objects using spatial index acceleration
+        mesh_hits: List[Tuple[float, MeshObject, np.ndarray, Optional[MeshObject]]] = []
         index = get_or_create_spatial_index(model)
-        if index is None:
-            self.deselect()
-            return None
+        if index is not None:
+            active_clip = self.clip_plane if getattr(self, "clip_plane_enabled", False) else None
+            mesh_hits = index.pick_all(ray_origin, ray_dir, clip_plane=active_clip)
 
-        active_clip = self.clip_plane if getattr(self, "clip_plane_enabled", False) else None
-        hits = index.pick_all(ray_origin, ray_dir, clip_plane=active_clip)
+        hits = bone_hits + mesh_hits
         if not hits:
             self.deselect()
             return None
@@ -987,17 +1123,13 @@ class PreviewRenderer:
         closest_dist, closest_obj, closest_transform, closest_parent = hits[selected_idx]
 
         obj_name = get_object_name(closest_obj)
-        verts = closest_obj.get_vertices(closest_transform)
-        if len(verts) > 0:
-            min_p = np.min(verts, axis=0)
-            max_p = np.max(verts, axis=0)
-            size_p = max_p - min_p
-            centroid_p = (min_p + max_p) / 2.0
+        min_p, max_p, size_p, centroid_p = self._compute_selection_bounds(closest_obj, closest_transform)
+
+        from ..geometry.bone import Bone
+        if isinstance(closest_obj, Bone):
+            pos_val = closest_obj.head_world_position
         else:
-            min_p = np.zeros(3, dtype=np.float32)
-            max_p = np.zeros(3, dtype=np.float32)
-            size_p = np.zeros(3, dtype=np.float32)
-            centroid_p = np.zeros(3, dtype=np.float32)
+            pos_val = closest_obj.position
 
         info = {
             "name": obj_name,
@@ -1005,7 +1137,7 @@ class PreviewRenderer:
             "class": closest_obj.__class__.__name__,
             "parent": getattr(closest_parent, "name", "None") if closest_parent else "None",
             "parent_obj": closest_parent,
-            "position": [float(c) for c in closest_obj.position],
+            "position": [float(c) for c in pos_val],
             "centroid": [float(c) for c in centroid_p],
             "size": [float(s) for s in size_p],
             "min_xyz": [float(m) for m in min_p],
@@ -1045,25 +1177,18 @@ class PreviewRenderer:
         obj = self.selected_object
         M = self.selected_object_transform
         try:
-            verts = obj.get_vertices(M)
-            if len(verts) > 0:
-                min_p = np.min(verts, axis=0)
-                max_p = np.max(verts, axis=0)
-                size_p = max_p - min_p
-                centroid_p = (min_p + max_p) / 2.0
-            else:
-                min_p = np.zeros(3, dtype=np.float32)
-                max_p = np.zeros(3, dtype=np.float32)
-                size_p = np.zeros(3, dtype=np.float32)
-                centroid_p = np.zeros(3, dtype=np.float32)
+            min_p, max_p, size_p, centroid_p = self._compute_selection_bounds(obj, M)
         except Exception:
             min_p = np.zeros(3, dtype=np.float32)
             max_p = np.zeros(3, dtype=np.float32)
             size_p = np.zeros(3, dtype=np.float32)
             centroid_p = np.zeros(3, dtype=np.float32)
 
+        from ..geometry.bone import Bone
+        pos_val = obj.head_world_position if isinstance(obj, Bone) else obj.position
+
         self.selected_object_info.update({
-            "position": [float(c) for c in obj.position],
+            "position": [float(c) for c in pos_val],
             "centroid": [float(c) for c in centroid_p],
             "size": [float(s) for s in size_p],
             "min_xyz": [float(m) for m in min_p],
@@ -1133,20 +1258,10 @@ class PreviewRenderer:
                 self.select_object(child, obj_name, info, M)
                 return True
 
-        # Fallback if target_obj is a container group not in leaf_objects
+        # Fallback if target_obj is a container group or Bone not in leaf_objects
         obj_name = get_object_name(target_obj)
         M = find_object_parent_transform(model, target_obj)
-        verts = target_obj.get_vertices(M)
-        if len(verts) > 0:
-            min_p = np.min(verts, axis=0)
-            max_p = np.max(verts, axis=0)
-            size_p = max_p - min_p
-            centroid_p = (min_p + max_p) / 2.0
-        else:
-            min_p = np.zeros(3, dtype=np.float32)
-            max_p = np.zeros(3, dtype=np.float32)
-            size_p = np.zeros(3, dtype=np.float32)
-            centroid_p = np.zeros(3, dtype=np.float32)
+        min_p, max_p, size_p, centroid_p = self._compute_selection_bounds(target_obj, M)
 
         info = {
             "name": obj_name,
@@ -1280,6 +1395,7 @@ class PreviewRenderer:
         visited: Set[int] = set()
         bone_dist = float(getattr(self, "bone_max_distance", 0.0))
         max_distance = bone_dist if bone_dist > 0.0 else None
+        hovered_bone = getattr(self, "hovered_bone", None)
 
         if model is not None and hasattr(model, "draw_gizmos"):
             model.draw_gizmos(
@@ -1292,6 +1408,7 @@ class PreviewRenderer:
                 origin_y=origin_y,
                 visited=visited,
                 max_distance=max_distance,
+                hovered_bone=hovered_bone,
             )
 
         if (
@@ -1309,6 +1426,7 @@ class PreviewRenderer:
                 origin_y=origin_y,
                 visited=visited,
                 max_distance=max_distance,
+                hovered_bone=hovered_bone,
             )
 
     def render_skeleton_overlay(self, model: Optional[MeshObject] = None, origin_x: float = 0.0, origin_y: float = 0.0) -> None:
@@ -1767,23 +1885,36 @@ class PreviewRenderer:
                 self.mark_dirty(reload_geometry=True)
                 return
 
-        # ---------------- GIZMO HOVER DETECTION ----------------
-        if (
-            is_in_viewport
-            and hasattr(self, "gizmo")
-            and self.gizmo.enabled
-            and self.gizmo.mode != GizmoMode.NONE
-            and self.selected_object is not None
-            and not self.is_dragging
-            and not any_down
-        ):
+        # ---------------- GIZMO & BONE HOVER DETECTION ----------------
+        if is_in_viewport and not self.is_dragging and not any_down:
             local_pos = (mouse_pos[0] - vx, mouse_pos[1] - vy)
-            new_hover = self.gizmo.hit_test(
-                local_pos, self.selected_object, self.camera, self.width, self.height
-            )
-            if new_hover != self.gizmo.hover_handle:
-                self.gizmo.hover_handle = new_hover
+            new_hover = None
+            if (
+                hasattr(self, "gizmo")
+                and self.gizmo.enabled
+                and self.gizmo.mode != GizmoMode.NONE
+                and self.selected_object is not None
+            ):
+                new_hover = self.gizmo.hit_test(
+                    local_pos, self.selected_object, self.camera, self.width, self.height
+                )
+                if new_hover != self.gizmo.hover_handle:
+                    self.gizmo.hover_handle = new_hover
+                    self.is_dirty = True
+
+            # Hover feedback for clickable skeleton bones (when not hovering a gizmo handle)
+            new_hovered_bone = None
+            if new_hover is None and getattr(self, "show_skeleton_gizmos", True):
+                active_model = getattr(self, "_current_model", None) or self._cached_model_ref
+                bone_hits = self._pick_bones_at_screen(active_model, local_pos[0], local_pos[1])
+                if bone_hits:
+                    new_hovered_bone = bone_hits[0][1]
+            if new_hovered_bone is not getattr(self, "hovered_bone", None):
+                self.hovered_bone = new_hovered_bone
                 self.is_dirty = True
+        elif getattr(self, "hovered_bone", None) is not None and not is_in_viewport:
+            self.hovered_bone = None
+            self.is_dirty = True
 
         # 1. Left Mouse Down - Record click origin
         if left_down and not self._was_left_down:
