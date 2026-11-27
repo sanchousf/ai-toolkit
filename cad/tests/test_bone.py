@@ -711,3 +711,38 @@ class TestBoneMouseSelectionAndManipulation:
         gizmo_t.on_mouse_up()
 
         np.testing.assert_allclose(elbow.world_head[0], c_t[0] + 15.0, atol=1.0)
+
+    def test_dynamic_properties_ui_uses_actual_enum_values_for_euler_order(self):
+        """Enum properties like EulerOrder must populate their real enum options, not ['ground', 'center']."""
+        from cad.core.geometry.enums import EulerOrder
+        from cad.view import SceneViewerApp
+
+        box = BoxModel(10.0, 10.0, 10.0, name="TestBox")
+        app = SceneViewerApp.__new__(SceneViewerApp)
+        app.renderer = MagicMock()
+        app.renderer.selected_object = box
+        app.active_scene = None
+        app.on_model_modified = MagicMock()
+        app._update_selected_info_labels = MagicMock()
+
+        mock_dpg = MagicMock()
+        mock_dpg.does_item_exist.return_value = True
+
+        with patch("cad.view.dpg", mock_dpg):
+            app._build_dynamic_properties_ui(box)
+
+        euler_combo_calls = [
+            c for c in mock_dpg.add_combo.call_args_list
+            if c.kwargs.get("label") == "Euler Order"
+        ]
+        assert len(euler_combo_calls) == 1
+        items = euler_combo_calls[0].kwargs["items"]
+        assert items == [m.value for m in EulerOrder]
+        assert "ground" not in items and "center" not in items
+        assert euler_combo_calls[0].kwargs["default_value"] == "XYZ"
+
+        # Changing the combo updates box.euler_order to EulerOrder.ZYX
+        user_data = euler_combo_calls[0].kwargs["user_data"]
+        with patch("cad.view.dpg", mock_dpg):
+            app._on_dynamic_prop_changed(None, "ZYX", user_data)
+        assert box.euler_order == EulerOrder.ZYX

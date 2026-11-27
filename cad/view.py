@@ -13,6 +13,7 @@ import argparse
 import inspect
 import importlib
 import importlib.util
+from enum import Enum
 from pathlib import Path
 from typing import Dict, Any, Optional, Type, Callable, List, Tuple, Union
 import numpy as np
@@ -1816,7 +1817,12 @@ class InMemScene(CadScene):
 
             for p_name, val in props.items():
                 lbl = self._clean_prop_label(p_name)
-                if p_name == "origin_mode" or hasattr(val, "value"):
+                if isinstance(val, Enum):
+                    enum_cls = type(val)
+                    enum_items = [str(m.value) for m in enum_cls]
+                    curr_str = str(val.value)
+                    dpg.add_combo(items=enum_items, default_value=curr_str, label=lbl, callback=self._on_dynamic_prop_changed, user_data=(p_name, ("enum", enum_cls)), parent="group_dynamic_properties")
+                elif p_name == "origin_mode":
                     curr_str = str(val.value if hasattr(val, "value") else val).lower()
                     dpg.add_combo(items=["ground", "center"], default_value=curr_str, label=lbl, callback=self._on_dynamic_prop_changed, user_data=(p_name, "origin_mode"), parent="group_dynamic_properties")
                 elif p_name == "mesh_mode":
@@ -1857,6 +1863,20 @@ class InMemScene(CadScene):
                 val = int(app_data)
             elif prop_type is float:
                 val = float(app_data)
+            elif isinstance(prop_type, tuple) and len(prop_type) == 2 and prop_type[0] == "enum":
+                enum_cls = prop_type[1]
+                if hasattr(enum_cls, "from_value"):
+                    val = enum_cls.from_value(app_data)
+                else:
+                    try:
+                        val = enum_cls(app_data)
+                    except ValueError:
+                        target_s = str(app_data).strip().lower()
+                        matched = next(
+                            (m for m in enum_cls if str(m.value).lower() == target_s or m.name.lower() == target_s),
+                            None,
+                        )
+                        val = matched if matched is not None else app_data
             elif prop_type is str or prop_type in ("origin_mode", "mesh_mode", "font_name"):
                 val = str(app_data)
             elif prop_type == "float3":
@@ -1987,6 +2007,8 @@ class InMemScene(CadScene):
 
         self.on_model_modified()
         self._update_selected_info_labels(obj)
+        if prop_name == "euler_order":
+            self._build_dynamic_properties_ui(obj)
         if hasattr(self, "bridge"):
             self.bridge.record_tweak(str(obj.name), prop_name, val)
 
