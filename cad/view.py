@@ -4150,13 +4150,15 @@ examples:
     )
     parser.add_argument(
         "--install-skill",
+        "--install-skills",
+        dest="install_skill",
         nargs="?",
         const="workspace",
         default=None,
         help=(
-            "Install premade agent skill. Destination: 'workspace' (default), 'global', "
-            "'print' (path only), or a custom directory path. "
-            "Combine with --agent and --folder-name for multi-agent installs."
+            "Install bundled CAD agent skills (all bundled skills by default, or one via --skill). "
+            "Destination: 'workspace' (default), 'global', 'print' (path only), or a custom directory path. "
+            "Combine with --agent, --skill, --all, and --folder-name for custom installs."
         ),
     )
     parser.add_argument(
@@ -4168,10 +4170,31 @@ examples:
         ),
     )
     parser.add_argument(
+        "--skill",
+        default=None,
+        dest="skill_name",
+        help="Specific bundled CAD skill to install (e.g. 'cad-tool', 'cad-rigging').",
+    )
+    parser.add_argument(
+        "--all",
+        "--all-skills",
+        action="store_true",
+        default=False,
+        dest="install_all_skills",
+        help="Install all bundled CAD skills simultaneously.",
+    )
+    parser.add_argument(
+        "--list-skills",
+        action="store_true",
+        default=False,
+        dest="list_skills",
+        help="List all bundled CAD agent skills and exit.",
+    )
+    parser.add_argument(
         "--folder-name",
-        default="cad-tool",
+        default=None,
         dest="folder_name",
-        help="Skill sub-folder name for --install-skill (default: cad-tool).",
+        help="Skill sub-folder override name for single-skill --install-skill.",
     )
 
     # Live Slicing & Cavity Solidify Inspector
@@ -4218,13 +4241,26 @@ examples:
     )
     args = parser.parse_args(args_list)
 
+    if args.list_skills:
+        from cad.skills import list_bundled_skills
+        for sk in list_bundled_skills():
+            print(f"  * {sk}")
+        return
+
     if args.install_skill is not None:
-        from cad.skills import install_skill
-        install_skill(
-            destination=args.install_skill,
-            agent=args.agent,
-            folder_name=args.folder_name,
-        )
+        from cad.skills import install_all_skills, install_skill
+        if args.install_all_skills or (args.skill_name is None and args.folder_name is None):
+            install_all_skills(
+                destination=args.install_skill,
+                agent=args.agent,
+            )
+        else:
+            install_skill(
+                destination=args.install_skill,
+                agent=args.agent,
+                folder_name=args.folder_name,
+                skill_name=args.skill_name or "cad-tool",
+            )
         return
 
     target_str = str(args.target).strip() if args.target else None

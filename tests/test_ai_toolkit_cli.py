@@ -135,7 +135,7 @@ def test_install_skills_default_installed_with_scope_and_agent(monkeypatch: pyte
     )
     assert rc == 0
     assert cmds == [
-        [sys.executable, "-m", "cad.view", "--install-skill", "global", "--agent", "claude"],
+        [sys.executable, "-m", "cad.view", "--install-skill", "global", "--agent", "claude", "--all"],
         [sys.executable, "-m", "video.cli", "install-skills", "global", "--agent", "claude", "--all"],
     ]
 

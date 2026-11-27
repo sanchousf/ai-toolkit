@@ -113,7 +113,7 @@ packages = [
 ]
 
 [tool.setuptools.package-data]
-"cad" = ["*.md", "*.txt", "*.pyi", "**/*.pyi", "py.typed", "skills/cad-tool/**/*"]
+"cad" = ["*.md", "*.txt", "*.pyi", "**/*.pyi", "py.typed", "skills/**/*"]
 
 [tool.setuptools.dynamic]
 version = {attr = "cad.version.__version__"}
