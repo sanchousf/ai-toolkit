@@ -8,6 +8,12 @@ from .printability import (
     analyze_printability as analyze_printability,
     find_optimal_print_orientation as find_optimal_print_orientation,
 )
+from .anatomy import (
+    AnatomyScanReport as AnatomyScanReport,
+    RigVerificationReport as RigVerificationReport,
+    scan_sections as scan_sections,
+    verify_rig as verify_rig,
+)
 from .slice import (
     SliceCenterResult as SliceCenterResult,
     slice_center as slice_center,

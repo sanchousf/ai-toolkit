@@ -11,6 +11,12 @@ from .printability import (
     analyze_printability,
     find_optimal_print_orientation,
 )
+from .anatomy import (
+    AnatomyScanReport,
+    RigVerificationReport,
+    scan_sections,
+    verify_rig,
+)
 from .slice import (
     SliceCenterResult,
     slice_center,
@@ -40,6 +46,10 @@ __all__ = [
     "find_optimal_print_orientation",
     "SliceCenterResult",
     "slice_center",
+    "AnatomyScanReport",
+    "RigVerificationReport",
+    "scan_sections",
+    "verify_rig",
     "TopologyReport",
     "analyze_topology",
     "safe_trimesh_volume",

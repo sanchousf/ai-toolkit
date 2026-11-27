@@ -55,6 +55,8 @@ def test_command_discovery_covers_all_expected_commands():
         "sweep", "polyline", "explode", "print-check", "auto-orient",
         "export", "topology", "inspect-topology", "section", "clip",
         "slice-center", "center-point",
+        "scan-sections", "anatomy-scan",
+        "rig-check", "verify-rig",
         "fill-cavity", "cavity", "solidify", "plug",
         "schema", "tree", "last-error", "diagnostics", "validate",
         "code", "get-code", "push-code", "load-code",
@@ -241,7 +243,7 @@ def test_build_action_map_rejects_duplicates():
 
 def test_request_discovery_and_router_resolution():
     classes = discover_request_classes()
-    assert len(classes) == 43
+    assert len(classes) == 45
     for cls in classes:
         assert issubclass(cls, BridgeRequest)
         assert cls.method in ("GET", "POST")
@@ -257,6 +259,8 @@ def test_request_discovery_and_router_resolution():
         "/measurements", "/measures", "/tools", "/tool",
         "/analysis/print_check", "/print_check", "/printability",
         "/analysis/topology", "/diagnostics/topology", "/topology",
+        "/analysis/scan_sections", "/scan_sections", "/scan-sections", "/analysis/anatomy",
+        "/analysis/rig_check", "/rig_check", "/rig-check", "/analysis/verify_rig",
         "/assembly/status", "/assembly", "/object",
         "/schema", "/schemas", "/scene/tree", "/tree",
         "/scene/code", "/code",
@@ -721,3 +725,130 @@ def test_bridge_slice_center_request_and_cli_command(capsys):
     run_commands(parsed_txt, send_command_fn=lambda ep, pl, port=8765: payload)
     cli_txt = capsys.readouterr().out
     assert "Interior Centroid" in cli_txt
+
+
+def test_scan_sections_transitions_and_pinches():
+    """scan_sections detects 2->1 leg-to-pelvis transitions, neck pinch, and islands."""
+    from cad.core.analysis import scan_sections
+    from cad.core.geometry.object import ObjectGroup
+    from cad.core.primitives import BoxModel, CylinderModel
+
+    # Simple humanoid-like stack: two legs (Z=0..40) -> torso (Z=40..80) -> narrow neck (Z=80..90) -> head (Z=90..110)
+    leg_l = CylinderModel(radius=6.0, height=40.0, segments=20, name="LegL").translate(-10.0, 0.0, 0.0)
+    leg_r = CylinderModel(radius=6.0, height=40.0, segments=20, name="LegR").translate(10.0, 0.0, 0.0)
+    torso = BoxModel(32.0, 16.0, 40.0, name="Torso").translate(0.0, 0.0, 40.0)
+    neck = CylinderModel(radius=4.5, height=10.0, segments=20, name="Neck").translate(0.0, 0.0, 80.0)
+    head = CylinderModel(radius=10.0, height=20.0, segments=24, name="Head").translate(0.0, 0.0, 90.0)
+    fig = ObjectGroup("Figure", [leg_l, leg_r, torso, neck, head])
+
+    rep = scan_sections(fig, axis="Z", num_slices=22)
+    assert rep.axis == "Z"
+    assert rep.slice_count == 22
+    assert abs(rep.symmetry_x_mm) < 0.5
+    # Must detect 2 -> 1 loop transition where legs meet torso
+    assert any(tr["from_loops"] == 2 and tr["to_loops"] == 1 for tr in rep.transitions)
+    # Must detect local area minimum around neck (Z ~ 80..90)
+    assert any(75.0 <= m["coord_mm"] <= 95.0 for m in rep.area_minima)
+    assert len(rep.islands) == 5
+    assert "=== Mesh Cross-Section Scan" in rep.summary_text()
+
+
+def test_verify_rig_passes_and_flags_defects():
+    """verify_rig passes on clean symmetric interior rig and flags outside bones, drift, and leaks."""
+    import numpy as np
+    from cad.core.analysis import verify_rig
+    from cad.core.geometry.bone import Bone
+    from cad.core.geometry.object import ObjectGroup
+    from cad.core.geometry.skinning import compute_bone_weights
+    from cad.core.primitives import BoxModel
+
+    # 1. Clean interior symmetric rig
+    body = BoxModel(60.0, 24.0, 80.0, name="Body")
+    spine = Bone.from_points("Spine", [0.0, 0.0, 10.0], [0.0, 0.0, 70.0], radius=3.0)
+    arm_l = spine.add_child_bone_world("Arm_L", [10.0, 0.0, 60.0], [22.0, 0.0, 40.0], radius=2.0)
+    arm_r = spine.add_child_bone_world("Arm_R", [-10.0, 0.0, 60.0], [-22.0, 0.0, 40.0], radius=2.0)
+    bones = [spine, arm_l, arm_r]
+    W = compute_bone_weights(body, bones, method="distance", isolate_sides=True)
+    spine.skin(body, bones=bones, weights=W)
+
+    rig_group = ObjectGroup("CleanRig", [body, spine])
+    clean = verify_rig(rig_group)
+    assert clean.passed is True
+    assert clean.bone_count == 3
+    assert clean.outside_bones == []
+    assert len(clean.symmetry_pairs) == 1
+    assert clean.symmetry_pairs[0]["symmetric"] is True
+    assert clean.skinning_checks[0]["cross_side_leak_vertices"] == 0
+    assert "[PASSED]" in clean.summary_text()
+
+    # 2. Defective rig: Arm_R pokes outside box AND breaks symmetry
+    arm_r_bad = spine.add_child_bone_world("Arm_R", [-10.0, 0.0, 60.0], [-45.0, 0.0, 40.0], radius=2.0)
+    bad = verify_rig(body, bones=[spine, arm_l, arm_r_bad])
+    assert bad.passed is False
+    assert "Arm_R" in bad.outside_bones
+    assert len(bad.symmetry_warnings) >= 1
+    assert "[WARNINGS FOUND]" in bad.summary_text()
+
+
+def test_bridge_scan_sections_and_rig_check_requests_and_cli(capsys):
+    """GET /analysis/scan_sections, GET /analysis/rig_check, and their CLI commands work end-to-end."""
+    import json
+    from http import HTTPStatus
+    from unittest.mock import MagicMock
+
+    from cad.core.bridge.bridge import run_commands
+    from cad.core.bridge.cli_parser import parse_bridge_args
+    from cad.core.bridge.requests.base import RequestContext
+    from cad.core.bridge.requests.get_rig_check import GetRigCheckRequest
+    from cad.core.bridge.requests.get_scan_sections import GetScanSectionsRequest
+    from cad.core.geometry.bone import Bone
+    from cad.core.geometry.object import ObjectGroup
+    from cad.core.primitives import BoxModel
+
+    box = BoxModel(30.0, 20.0, 40.0, name="Torso")
+    spine = Bone.from_points("Spine", [0.0, 0.0, 5.0], [0.0, 0.0, 35.0])
+    scene_grp = ObjectGroup("RiggedTorso", [box, spine])
+
+    mock_bridge = MagicMock()
+    mock_bridge.get_active_model.return_value = scene_grp
+    mock_bridge._find_object_by_name.return_value = scene_grp
+
+    # Scan sections request
+    s_status, s_payload = GetScanSectionsRequest().handle(
+        RequestContext(
+            bridge=mock_bridge,
+            method="GET",
+            path="/analysis/scan_sections",
+            raw_path="/analysis/scan_sections?axis=Z&slices=6",
+            query={"axis": ["Z"], "slices": ["6"]},
+            data={},
+        )
+    )
+    assert s_status == HTTPStatus.OK
+    assert s_payload["slice_count"] == 6
+
+    # Rig check request
+    r_status, r_payload = GetRigCheckRequest().handle(
+        RequestContext(
+            bridge=mock_bridge,
+            method="GET",
+            path="/analysis/rig_check",
+            raw_path="/analysis/rig_check",
+            query={},
+            data={},
+        )
+    )
+    assert r_status == HTTPStatus.OK
+    assert r_payload["passed"] is True
+    assert r_payload["bone_count"] == 1
+
+    # CLI commands (--json)
+    from unittest.mock import patch
+
+    with patch("cad.core.bridge.commands.base.CommandContext.get_json", return_value=s_payload):
+        run_commands(parse_bridge_args(["scan-sections", "Z", "6", "--json"]))
+        assert json.loads(capsys.readouterr().out)["slice_count"] == 6
+
+    with patch("cad.core.bridge.commands.base.CommandContext.get_json", return_value=r_payload):
+        run_commands(parse_bridge_args(["rig-check", "--json"]))
+        assert json.loads(capsys.readouterr().out)["passed"] is True
