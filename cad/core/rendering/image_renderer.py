@@ -144,6 +144,7 @@ def parse_orientation(orientation: Union[str, Sequence[float], np.ndarray]) -> n
             "back": np.array([0.0, -1.0, 0.0], dtype=np.float32),
             "left": np.array([1.0, 0.0, 0.0], dtype=np.float32),
             "right": np.array([-1.0, 0.0, 0.0], dtype=np.float32),
+            "side": np.array([-1.0, 0.0, 0.0], dtype=np.float32),
             "iso": np.array([-1.0, -1.0, -0.8], dtype=np.float32),
             "isometric": np.array([-1.0, -1.0, -0.8], dtype=np.float32),
             "iso_nw": np.array([1.0, -1.0, -0.8], dtype=np.float32),
@@ -217,9 +218,16 @@ def setup_camera_for_scene(
     """
     min_xyz, max_xyz, size_xyz = model.bounding_box
     if np.all(size_xyz == 0):
-        min_xyz = np.array([-25.0, -25.0, 0.0], dtype=np.float32)
-        max_xyz = np.array([25.0, 25.0, 20.0], dtype=np.float32)
-        size_xyz = max_xyz - min_xyz
+        bones = _collect_bones(model)
+        if bones:
+            pts = np.vstack([np.vstack([b.world_head, b.world_tail]) for b in bones]).astype(np.float32)
+            min_xyz = pts.min(axis=0)
+            max_xyz = pts.max(axis=0)
+            size_xyz = np.maximum(max_xyz - min_xyz, 1.0)
+        else:
+            min_xyz = np.array([-25.0, -25.0, 0.0], dtype=np.float32)
+            max_xyz = np.array([25.0, 25.0, 20.0], dtype=np.float32)
+            size_xyz = max_xyz - min_xyz
     bbox = (min_xyz, max_xyz, size_xyz)
     center = (min_xyz + max_xyz) / 2.0
 
@@ -275,34 +283,21 @@ def render_scene_to_image(
     cull_backfaces: bool = True,
     show_bbox: bool = False,
     show_grid: bool = False,
-    show_axes: bool = False
+    show_axes: bool = False,
+    show_bones: bool = False,
+    xray_bones: bool = False,
+    bone_labels: bool = False,
 ) -> Image.Image:
     """
     Render 3D model to a crisp PIL Image using vectorized perspective projection,
-    depth-sorted polygon rasterization, and optional supersampling anti-aliasing.
-
-    Args:
-        model: 3D MeshObject or Group.
-        camera: FlyingCamera instance (automatically configured if None).
-        width: Output image width in pixels.
-        height: Output image height in pixels.
-        render_mode: 'Shaded + Wireframe', 'Shaded', or 'Wireframe'.
-        bg_color: RGBA tuple for background (or None for transparent).
-        supersample: Supersampling scale factor (1, 2, or 4).
-        light_dir: Optional 3D light vector.
-        ambient_intensity: Ambient lighting component.
-        diffuse_intensity: Diffuse lighting component.
-        cull_backfaces: If True, cull rear-facing triangles.
-        show_bbox: If True, draw 3D bounding box wireframe cage.
-        show_grid: If True, draw build plate ground grid.
-        show_axes: If True, draw RGB coordinate axes indicator.
-
-    Returns:
-        PIL.Image.Image instance.
+    depth-sorted polygon rasterization, optional X-ray bone gizmo overlays,
+    and optional supersampling anti-aliasing.
     """
     scale = max(1, min(4, int(supersample)))
     w_render = width * scale
     h_render = height * scale
+    draw_bones = bool(show_bones or xray_bones)
+    bones = _collect_bones(model) if draw_bones else []
 
     # Setup camera if not provided
     if camera is None:
@@ -313,115 +308,121 @@ def render_scene_to_image(
     faces = model.faces
     normals = model.normals
 
-    if len(verts) == 0 or len(faces) == 0:
+    if (len(verts) == 0 or len(faces) == 0) and not bones:
         base_color = bg_color if bg_color is not None else (0, 0, 0, 0)
         return Image.new("RGBA", (width, height), base_color)
 
     # Initialize canvas
     canvas_color = bg_color if bg_color is not None else (0, 0, 0, 0)
     img = Image.new("RGBA", (w_render, h_render), canvas_color)
-    draw = ImageDraw.Draw(img)
+    draw = ImageDraw.Draw(img, "RGBA")
 
-    # 1. Project 3D World vertices to 2D Screen points
-    screen_pts, depths, valid = camera.project_points(verts, w_render, h_render, origin_x=0.0, origin_y=0.0)
-
-    # 2. Extract triangle vertices
-    tri0 = screen_pts[faces[:, 0]]
-    tri1 = screen_pts[faces[:, 1]]
-    tri2 = screen_pts[faces[:, 2]]
-
-    # 3. Vectorized 2D Screen-space Backface Culling
-    cross2d = (tri1[:, 0] - tri0[:, 0]) * (tri2[:, 1] - tri0[:, 1]) - (tri1[:, 1] - tri0[:, 1]) * (tri2[:, 0] - tri0[:, 0])
-    valid_tri = valid[faces[:, 0]] & valid[faces[:, 1]] & valid[faces[:, 2]]
-
-    if cull_backfaces:
-        vis_mask = valid_tri & (cross2d < 0)
-    else:
-        vis_mask = valid_tri
-
-    vis_indices = np.where(vis_mask)[0]
-
-    # 4. Draw optional ground grid (behind model)
+    # 1. Draw optional ground grid (behind model)
     if show_grid:
         _draw_ground_grid(draw, camera, w_render, h_render, scale=scale)
 
-    if len(vis_indices) > 0:
-        # 5. Vectorized Depth Sorting (Painter's algorithm)
-        face_depths = (depths[faces[vis_indices, 0]] + depths[faces[vis_indices, 1]] + depths[faces[vis_indices, 2]]) / 3.0
-        sort_order = vis_indices[np.argsort(-face_depths)]
+    if len(verts) > 0 and len(faces) > 0:
+        # Project 3D World vertices to 2D Screen points
+        screen_pts, depths, valid = camera.project_points(verts, w_render, h_render, origin_x=0.0, origin_y=0.0)
 
-        # 6. Directional Lighting
-        if light_dir is None:
-            ld = np.array([0.4, -0.5, 0.77], dtype=np.float32)
+        # Extract triangle vertices
+        tri0 = screen_pts[faces[:, 0]]
+        tri1 = screen_pts[faces[:, 1]]
+        tri2 = screen_pts[faces[:, 2]]
+
+        # Vectorized 2D Screen-space Backface Culling
+        cross2d = (tri1[:, 0] - tri0[:, 0]) * (tri2[:, 1] - tri0[:, 1]) - (tri1[:, 1] - tri0[:, 1]) * (tri2[:, 0] - tri0[:, 0])
+        valid_tri = valid[faces[:, 0]] & valid[faces[:, 1]] & valid[faces[:, 2]]
+
+        if cull_backfaces:
+            vis_mask = valid_tri & (cross2d < 0)
         else:
-            ld = np.asarray(light_dir, dtype=np.float32)
-        norm_ld = float(np.linalg.norm(ld))
-        ld = (ld / norm_ld) if norm_ld > 1e-6 else np.array([0.0, 0.0, 1.0], dtype=np.float32)
+            vis_mask = valid_tri
 
-        if len(normals) == len(faces):
-            dot_n = np.clip(np.dot(normals[sort_order], ld), 0.0, 1.0)
-            intensities = ambient_intensity + diffuse_intensity * dot_n
-        else:
-            intensities = np.full(len(sort_order), 0.75, dtype=np.float32)
+        vis_indices = np.where(vis_mask)[0]
 
-        # 7. Extract Per-Face Base Colors
-        if hasattr(model, "face_colors") and len(model.face_colors) == len(faces):
-            face_cols = model.face_colors[sort_order]
-            base_r = face_cols[:, 0]
-            base_g = face_cols[:, 1]
-            base_b = face_cols[:, 2]
-            base_a = face_cols[:, 3]
-        else:
-            mr, mg, mb, ma = model.color
-            n_sorted = len(sort_order)
-            base_r = np.full(n_sorted, mr, dtype=np.float32)
-            base_g = np.full(n_sorted, mg, dtype=np.float32)
-            base_b = np.full(n_sorted, mb, dtype=np.float32)
-            base_a = np.full(n_sorted, ma, dtype=np.uint8)
+        if len(vis_indices) > 0:
+            # Vectorized Depth Sorting (Painter's algorithm)
+            face_depths = (depths[faces[vis_indices, 0]] + depths[faces[vis_indices, 1]] + depths[faces[vis_indices, 2]]) / 3.0
+            sort_order = vis_indices[np.argsort(-face_depths)]
 
-        r_vals = np.clip(base_r * intensities, 0, 255).astype(np.int32)
-        g_vals = np.clip(base_g * intensities, 0, 255).astype(np.int32)
-        b_vals = np.clip(base_b * intensities, 0, 255).astype(np.int32)
+            # Directional Lighting
+            if light_dir is None:
+                ld = np.array([0.4, -0.5, 0.77], dtype=np.float32)
+            else:
+                ld = np.asarray(light_dir, dtype=np.float32)
+            norm_ld = float(np.linalg.norm(ld))
+            ld = (ld / norm_ld) if norm_ld > 1e-6 else np.array([0.0, 0.0, 1.0], dtype=np.float32)
 
-        p0_sorted = tri0[sort_order]
-        p1_sorted = tri1[sort_order]
-        p2_sorted = tri2[sort_order]
+            if len(normals) == len(faces):
+                dot_n = np.clip(np.dot(normals[sort_order], ld), 0.0, 1.0)
+                intensities = ambient_intensity + diffuse_intensity * dot_n
+            else:
+                intensities = np.full(len(sort_order), 0.75, dtype=np.float32)
 
-        mode_clean = render_mode.strip().lower()
-        is_shaded = "shaded" in mode_clean
-        is_wire = "wire" in mode_clean
+            # Extract Per-Face Base Colors
+            if hasattr(model, "face_colors") and len(model.face_colors) == len(faces):
+                face_cols = model.face_colors[sort_order]
+                base_r = face_cols[:, 0]
+                base_g = face_cols[:, 1]
+                base_b = face_cols[:, 2]
+                base_a = face_cols[:, 3]
+            else:
+                mr, mg, mb, ma = model.color
+                n_sorted = len(sort_order)
+                base_r = np.full(n_sorted, mr, dtype=np.float32)
+                base_g = np.full(n_sorted, mg, dtype=np.float32)
+                base_b = np.full(n_sorted, mb, dtype=np.float32)
+                base_a = np.full(n_sorted, ma, dtype=np.uint8)
 
-        line_w = max(1, scale)
+            r_vals = np.clip(base_r * intensities, 0, 255).astype(np.int32)
+            g_vals = np.clip(base_g * intensities, 0, 255).astype(np.int32)
+            b_vals = np.clip(base_b * intensities, 0, 255).astype(np.int32)
 
-        for k in range(len(sort_order)):
-            r, g, b = int(r_vals[k]), int(g_vals[k]), int(b_vals[k])
-            a = int(base_a[k])
-            poly = [
-                (float(p0_sorted[k, 0]), float(p0_sorted[k, 1])),
-                (float(p1_sorted[k, 0]), float(p1_sorted[k, 1])),
-                (float(p2_sorted[k, 0]), float(p2_sorted[k, 1])),
-            ]
+            p0_sorted = tri0[sort_order]
+            p1_sorted = tri1[sort_order]
+            p2_sorted = tri2[sort_order]
 
-            if is_shaded and is_wire:
-                fill_color = (r, g, b, a)
-                outline_color = (min(255, r + 38), min(255, g + 38), min(255, b + 38), 255)
-                draw.polygon(poly, fill=fill_color, outline=outline_color, width=line_w)
-            elif is_shaded:
-                fill_color = (r, g, b, a)
-                draw.polygon(poly, fill=fill_color, outline=fill_color)
-            else:  # Pure Wireframe
-                wire_color = (80, 200, 255, 255)
-                draw.polygon(poly, fill=None, outline=wire_color, width=line_w)
+            mode_clean = render_mode.strip().lower()
+            is_shaded = "shaded" in mode_clean
+            is_wire = "wire" in mode_clean
+            alpha_scale = 0.65 if xray_bones else 1.0
 
-    # 8. Draw optional bounding box cage
+            line_w = max(1, scale)
+
+            for k in range(len(sort_order)):
+                r, g, b = int(r_vals[k]), int(g_vals[k]), int(b_vals[k])
+                a = int(max(30, min(255, round(int(base_a[k]) * alpha_scale))))
+                poly = [
+                    (float(p0_sorted[k, 0]), float(p0_sorted[k, 1])),
+                    (float(p1_sorted[k, 0]), float(p1_sorted[k, 1])),
+                    (float(p2_sorted[k, 0]), float(p2_sorted[k, 1])),
+                ]
+
+                if is_shaded and is_wire:
+                    fill_color = (r, g, b, a)
+                    outline_color = (min(255, r + 38), min(255, g + 38), min(255, b + 38), min(255, a + 40))
+                    draw.polygon(poly, fill=fill_color, outline=outline_color, width=line_w)
+                elif is_shaded:
+                    fill_color = (r, g, b, a)
+                    draw.polygon(poly, fill=fill_color, outline=fill_color)
+                else:  # Pure Wireframe
+                    wire_color = (80, 200, 255, 255)
+                    draw.polygon(poly, fill=None, outline=wire_color, width=line_w)
+
+    # 8. Draw optional skeleton / X-ray bone gizmo overlay on top
+    if draw_bones and bones:
+        _draw_bones_overlay(draw, camera, bones, w_render, h_render, scale=scale, show_labels=bone_labels)
+
+    # 9. Draw optional bounding box cage
     if show_bbox:
         _draw_bounding_box(draw, camera, model.bounding_box, w_render, h_render, scale=scale)
 
-    # 9. Draw optional RGB axes
+    # 10. Draw optional RGB axes
     if show_axes:
         _draw_coordinate_axes(draw, camera, w_render, h_render, scale=scale)
 
-    # 10. Downsample for Anti-Aliasing (SSAA)
+    # 11. Downsample for Anti-Aliasing (SSAA)
     if scale > 1:
         img = img.resize((width, height), Image.Resampling.LANCZOS)
 
@@ -598,11 +599,167 @@ def _draw_coordinate_axes(
             draw.line([p_orig, p_end], fill=color, width=max(1, 2 * scale))
 
 
+def _collect_bones(model: Any) -> List[Any]:
+    """Recursively collect all visible Bone instances in a CAD scene hierarchy."""
+    from ..geometry.bone import Bone
+    from ..geometry.object import ObjectGroup
+
+    bones: List[Any] = []
+    seen: set = set()
+
+    def _walk(node: Any) -> None:
+        if node is None:
+            return
+        if isinstance(node, Bone):
+            if id(node) not in seen and getattr(node, "visible", True) and getattr(node, "show_gizmo", True):
+                seen.add(id(node))
+                bones.append(node)
+            for child in getattr(node, "children", []):
+                _walk(child)
+            return
+        if isinstance(node, ObjectGroup):
+            for child in getattr(node, "children", []):
+                _walk(child)
+
+    _walk(model)
+    return bones
+
+
+def _draw_bones_overlay(
+    draw: ImageDraw.ImageDraw,
+    camera: FlyingCamera,
+    bones: List[Any],
+    view_width: int,
+    view_height: int,
+    scale: int = 1,
+    show_labels: bool = False,
+) -> None:
+    """Draw Maya-style bone diamond wireframes and joint pivots over a rendered image."""
+    shadow_col = (10, 12, 18, 220)
+    line_w = max(1, int(round(1.6 * scale)))
+    shadow_w = line_w + max(1, scale)
+    joint_r = max(3, int(round(3.5 * scale)))
+
+    for bone in bones:
+        bone_col = tuple(int(c) for c in getattr(bone, "color", (235, 215, 175, 255)))
+        if len(bone_col) == 3:
+            bone_col = (*bone_col, 255)
+        joint_col = tuple(int(c) for c in getattr(bone, "joint_color", (80, 180, 255, 255)))
+        if len(joint_col) == 3:
+            joint_col = (*joint_col, 255)
+
+        segs = bone.get_wireframe_segments(world_space=True)
+        if segs:
+            all_pts = np.vstack([p for pair in segs for p in pair]).astype(np.float32)
+            s_pts, _, valid = camera.project_points(all_pts, view_width, view_height)
+            for i in range(0, len(s_pts), 2):
+                if valid[i] and valid[i + 1]:
+                    p0 = (float(s_pts[i, 0]), float(s_pts[i, 1]))
+                    p1 = (float(s_pts[i + 1, 0]), float(s_pts[i + 1, 1]))
+                    draw.line([p0, p1], fill=shadow_col, width=shadow_w)
+                    draw.line([p0, p1], fill=bone_col, width=line_w)
+
+        head_pt = np.asarray(bone.world_head, dtype=np.float32).reshape(1, 3)
+        h_scr, _, h_val = camera.project_points(head_pt, view_width, view_height)
+        if h_val[0]:
+            hx, hy = float(h_scr[0, 0]), float(h_scr[0, 1])
+            draw.ellipse(
+                [hx - joint_r - 1, hy - joint_r - 1, hx + joint_r + 1, hy + joint_r + 1],
+                fill=shadow_col,
+            )
+            draw.ellipse(
+                [hx - joint_r, hy - joint_r, hx + joint_r, hy + joint_r],
+                fill=joint_col,
+            )
+            if show_labels:
+                draw.text((hx + joint_r + 3, hy - joint_r), str(bone.name), fill=(255, 245, 200, 255))
+
+
+def render_multiview_to_image(
+    model: MeshObject,
+    views: Sequence[str] = ("front", "side", "iso"),
+    panel_width: int = 640,
+    panel_height: int = 640,
+    focus_target: Optional[MeshObject] = None,
+    fov_degrees: float = 55.0,
+    **kwargs: Any,
+) -> Image.Image:
+    """
+    Render a horizontal multi-view contact sheet (e.g. front, side, iso) of ``model``.
+    When ``focus_target`` is provided, cameras frame tightly around ``focus_target`` while
+    still rendering the full ``model`` (ideal for inspecting hands, face, or individual joints).
+    """
+    view_list = [str(v).strip() for v in views if str(v).strip()] or ["front", "side", "iso"]
+    pw = max(64, int(panel_width))
+    ph = max(64, int(panel_height))
+    aspect = float(pw) / float(ph)
+    frame_model = focus_target if focus_target is not None else model
+
+    panels: List[Image.Image] = []
+    for view_name in view_list:
+        cam = setup_camera_for_scene(
+            model=frame_model,
+            orientation=view_name,
+            fov_degrees=fov_degrees,
+            aspect=aspect,
+            margin=0.06,
+        )
+        panel = render_scene_to_image(
+            model=model,
+            camera=cam,
+            width=pw,
+            height=ph,
+            **kwargs,
+        )
+        pdraw = ImageDraw.Draw(panel, "RGBA")
+        label = view_name.upper()
+        pdraw.rectangle([8, 8, 18 + len(label) * 8, 30], fill=(12, 14, 20, 190))
+        pdraw.text((14, 13), label, fill=(240, 245, 255, 255))
+        panels.append(panel)
+
+    bg_color = kwargs.get("bg_color") or (26, 29, 36, 255)
+    sheet = Image.new("RGBA", (pw * len(panels), ph), bg_color)
+    for idx, panel in enumerate(panels):
+        sheet.paste(panel, (idx * pw, 0))
+    return sheet
+
+
+def render_multiview_to_file(
+    filepath: Union[str, Path],
+    model: MeshObject,
+    views: Sequence[str] = ("front", "side", "iso"),
+    panel_width: int = 640,
+    panel_height: int = 640,
+    focus_target: Optional[MeshObject] = None,
+    fov_degrees: float = 55.0,
+    **kwargs: Any,
+) -> Path:
+    """Render a multi-view contact sheet directly to an image file on disk."""
+    out_path = Path(filepath).resolve()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    img = render_multiview_to_image(
+        model=model,
+        views=views,
+        panel_width=panel_width,
+        panel_height=panel_height,
+        focus_target=focus_target,
+        fov_degrees=fov_degrees,
+        **kwargs,
+    )
+    ext = out_path.suffix.lower()
+    if ext in (".jpg", ".jpeg", ".jpe", ".bmp"):
+        img = img.convert("RGB")
+    img.save(str(out_path))
+    return out_path
+
+
 __all__ = [
     "compute_camera_fit",
     "parse_orientation",
     "setup_camera_for_scene",
     "render_scene_to_image",
     "render_scene_to_file",
+    "render_multiview_to_image",
+    "render_multiview_to_file",
 ]
 

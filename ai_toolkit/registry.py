@@ -32,7 +32,7 @@ SUBPROJECTS: dict[str, Subproject] = {
         description="Modular 3D CAD modeling, procedural synthesis, and interactive scene viewer",
         commands=("cad", "cad-view", "cad-save", "cad-bridge", "cad-check"),
         extras=("remesh", "blender", "all"),
-        skill_install_args=("-m", "cad.view", "--install-skill", "{scope}", "--agent", "{agent}"),
+        skill_install_args=("-m", "cad.view", "--install-skill", "{scope}", "--agent", "{agent}", "--all"),
     ),
     "video": Subproject(
         name="video",

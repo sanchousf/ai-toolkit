@@ -1,15 +1,15 @@
 ---
 name: cad-rigging
 description: >-
-  Expert guide for hierarchical skeletal rigging, bones, Dual Quaternion Skinning (DQS), Linear Blend Skinning (LBS), rigid accessory transform skinning, weight painting visualization, and FBX skeletal import/export in the AI-Toolkit CAD engine. Activate when the user asks to rig 3D models, create bone chains, skin meshes or accessories, animate articulated limbs, visualize bone weights, or export/import rigged FBX assets.
+  Expert guide for hierarchical skeletal rigging, bones, Dual Quaternion Skinning (DQS), Linear Blend Skinning (LBS), rigid accessory transform skinning, weight painting visualization, humanoid/hand/facial rig templates, and FBX skeletal import/export in the AI-Toolkit CAD engine. Activate when the user asks to rig 3D models, create bone chains, skin meshes or accessories, animate articulated limbs, visualize bone weights, or export/import rigged FBX assets.
 license: MIT
 metadata:
-  version: v1
+  version: v2
 ---
 
 # CAD Skeletal Rigging & Skinning Skill (`ai-toolkit`)
 
-This skill teaches agents how to build hierarchical bone rigs (`Bone`), bind deformable meshes and rigid accessories (`SkinBinding`, `SkinnedMesh`, `SkinMethod`), animate articulated assemblies at 60+ FPS with lazy reactive evaluation, visualize bone weight heatmaps, and round-trip rigged models via **FBX** (`.fbx`).
+This skill teaches agents how to build hierarchical bone rigs (`Bone`), bind deformable meshes and rigid accessories (`SkinBinding`, `SkinnedMesh`, `SkinMethod`), construct full humanoid/hand/facial skeletons with consistent anatomical axes, animate articulated assemblies at 60+ FPS with lazy reactive evaluation, visualize bone weight heatmaps, and round-trip rigged models via **FBX** (`.fbx`).
 
 ---
 
@@ -24,19 +24,48 @@ This skill teaches agents how to build hierarchical bone rigs (`Bone`), bind def
 
 | Component | Purpose | Module |
 | :--- | :--- | :--- |
-| **`Bone`** | Hierarchical joint/bone node (`ObjectGroup` subclass); gizmo isolated from mesh/SDF/CSG | `cad.scene` / `cad.core.geometry.bone` |
+| **`Bone`** | Hierarchical joint/bone node (`Bone.from_points`, `add_child_bone_world`, `set_pose_offset`, `reset_pose`, `world_head`/`world_tail`) | `cad.scene` / `cad.core.geometry.bone` |
+| **`compute_bone_weights`** | Vectorized distance & mesh-surface **geodesic** skinning weights with `_L`/`_R` side isolation, `region_masks`, `bone_radii`, and smoothing | `cad.scene` / `cad.core.geometry.skinning` |
 | **`SkinBinding`** | Binds a `MeshObject` to a list of `Bone`s (vertex weights and/or transform weights) | `cad.scene` / `cad.core.geometry.skinning` |
-| **`SkinnedMesh`** | Convenience `MeshObject` subclass with `.bind(bones, ...)` | `cad.scene` / `cad.core.geometry.skinning` |
 | **`SkinMethod`** | `SkinMethod.DUAL_QUATERNION` (`"dual_quaternion"`, default) or `SkinMethod.CLASSIC_LINEAR` (`"classic_linear"`) | `cad.core.geometry.skinning` |
-| **FBX Rig I/O** | Pure-Python Binary (7.1–7.7) & ASCII FBX export/import preserving `Bone` (`LimbNode`) & `SkinBinding` (`Skin`/`Cluster`) | `cad.core.io.fbx` / `CADExporter` / `FileModel` |
+| **`slice_center` / `scan_sections` / `verify_rig`** | Surface-to-interior cross-section centering, multi-slice anatomy scanner, and numeric rig containment/symmetry/leak validator | `cad.core.analysis` / `cad-bridge` |
+| **`FileModel` / FBX I/O** | Pure-Python Binary/ASCII FBX import/export preserving `Bone`, `SkinBinding`, per-material `material_groups`, `split_by_material=True`, and `mesh.split_islands()` | `cad.scene` / `cad.core.io.fbx` |
+| **Visual Verification** | Headless X-ray bone & multi-view contact sheet snapshots (`cad save -i ... --xray-bones --views front,side,iso --param ...`, `cad-bridge screenshot`) | `cad.save` / `cad-bridge` |
 
 ---
 
-## 1. Building a Skeletal Hierarchy (`Bone`)
+## 1. Coordinate Frame, Local Bone Axes & Euler Rotation Contract
+
+Adhere strictly to these engine conventions so bones deform predictably and round-trip cleanly with FBX/Blender:
+
+| Property | Contract | Notes |
+| :--- | :--- | :--- |
+| **World Coordinate Frame** | Right-handed, **`+Z` Up**, **`-Y` Front** (typical humanoid facing `-Y` or `+Y`; always verify mesh facing from bounds/nose!) | 1.0 unit = 1.0 mm. |
+| **Bone Local Axis** | **`+Z` along bone length** | Bone head pivot is at local `(0, 0, 0)`; tail is at `(0, 0, bone.length)`. |
+| **Euler Rotation Order** | **`EulerOrder.XYZ`**, in **degrees** | `bone.rotation_euler = [rx, ry, rz]` composes as **`R = Rz(rz) @ Ry(ry) @ Rx(rx)`** (intrinsic X → Y → Z). |
+| **Twist Axis** | **Local `Z` (`rz`)** | Rotating around local `Z` twists along the bone shaft (DQS preserves volume without candy-wrapper collapse). |
+| **Primary Bend / Curl Axes** | **Local `X` (`rx`)** and **Local `Y` (`ry`)** | Choose a consistent pole/roll when aligning `+Z` to `(tail - head)` so flexion/curl maps cleanly to a single local axis (`rx` or `ry`). |
+| **Bind Pose Capture** | Snapshot at `Bone.skin(...)` call | `SkinBinding` captures `bone.world_transform` for every bone when `.skin(...)` is called. **Always finish placing all bones in rest/bind pose BEFORE calling `.skin(...)`!** |
+
+### Standard Anatomical Curl-Axis Conventions (Facing `-Y`, `+Z` Up, `+X` Character Left)
+
+When each bone's local `+Z` points from parent joint → child joint and local `+Y` points anteriorly/dorsally (consistent roll):
+
+| Body Region | Bone Axis (`+Z`) | Primary Flexion / Curl | Abduction / Adduction | Axial Twist (`+Z`) |
+| :--- | :--- | :--- | :--- | :--- |
+| **Spine / Neck / Head** | Pelvis → Crown (`+Z`) | `rx` (+ bends forward toward `-Y`, - arches back) | `ry` (lateral tilt left/right) | `rz` (turn left/right) |
+| **Clavicle / Shoulder / Arm** | Shoulder → Elbow → Wrist | `rx` / `ry` depending on A-pose vs T-pose roll; keep elbows flexing toward anterior (`-Y`) | Raise/lower arm in coronal plane (`XZ`) | `rz` (forearm pronation/supination) |
+| **3-Phalanx Fingers** | Knuckle → Tip (along finger) | Curl palm-ward around the axis perpendicular to both finger `+Z` and palm normal (same sign for Proximal, Intermediate, Distal) | Splay/spread in palm plane | `rz` (minimal; thumb metacarpal uses `rz` for opposition) |
+| **Thigh / Shin / Foot** | Hip → Knee → Ankle (`-Z`), Ankle → Toe (`-Y`) | Knee bends posteriorly (`+Y`); hip flexes anteriorly (`-Y`); ankle plantar/dorsiflexes around `X` | Hip abduction around `Y` | `rz` (internal/external leg rotation) |
+| **Jaw** | Temporomandibular hinge → Chin tip | Open/close jaw around local `X` | Lateral shift (small) | — |
+| **Eyes (`Eye_L`, `Eye_R`)** | Eyeball center → Pupil (`-Y`) | Pitch up/down around local `X` | Yaw left/right around local `Y` | `rz` (torsion, usually 0) |
+
+---
+
+## 2. Building a Skeletal Hierarchy (`Bone`)
 
 `Bone` subclasses `ObjectGroup` and acts as a spatial transform node. Its visual diamond gizmo is strictly isolated from `get_vertices()`, `get_faces()`, `signed_distance()`, and CSG booleans.
 
-- **Local bone axis**: CAD bones point along **`+Z`** from `(0, 0, 0)` to `(0, 0, length)` in local space.
 - **Hierarchy helpers**:
   - `bone.add_child_bone(child_bone, position=[0, 0, bone.length])` — parents `child_bone` at the tip (or any offset) of `bone`.
   - `bone.attach_mesh(mesh)` — rigidly parents a `MeshObject` under `bone` (no deformation, follows bone transform directly).
@@ -44,32 +73,128 @@ This skill teaches agents how to build hierarchical bone rigs (`Bone`), bind def
   - Barycentric helpers: `bone.get_barycentric_coordinate(point, world_space=True)` (local `t` along this bone) and `bone.get_skeleton_barycentric_coordinate(point, world_space=True)` (normalized `u` in `[0, 1]` along the whole chain).
   - Gizmo toggle: `bone.show_gizmo = True` (or `bone.gizmo_visible`).
 
+### Placing Bones from World-Space `(head, tail)` Coordinates
+
+Use the built-in `Bone.from_points(...)` and `parent.add_child_bone_world(...)` methods—they automatically align local `+Z` from `head` to `tail`, handle parent-local inverse transforms, apply optional axial `roll` / `hint_up`, and capture the bone's `rest_transform`:
+
 ```python
 from cad.scene import Bone
 
-root = Bone("Shoulder", length=25.0, radius=2.5)
-elbow = Bone("Elbow", length=25.0, radius=2.0)
-wrist = Bone("Wrist", length=15.0, radius=1.5)
+pelvis = Bone.from_points("Pelvis", [0.0, 0.0, 95.0], [0.0, 0.0, 115.0], radius=4.0)
+upper_arm = Bone.from_points("UpperArm_L", [18.0, 2.0, 140.0], [42.0, -3.0, 116.0], radius=3.0, parent=pelvis, roll=15.0)
+forearm = upper_arm.add_child_bone_world("Forearm_L", [42.0, -3.0, 116.0], [62.0, -10.0, 96.0], radius=2.5)
+hand = forearm.add_child_bone_world("Hand_L", [62.0, -10.0, 96.0], [70.0, -12.0, 88.0], radius=2.0)
 
-root.add_child_bone(elbow, position=[0.0, 0.0, 25.0])
-elbow.add_child_bone(wrist, position=[0.0, 0.0, 25.0])
+# Inspect exact world joint positions anytime:
+print(hand.world_head, hand.world_tail)
 ```
 
 ---
 
-## 2. Skinning Meshes & Accessories (`bone.skin(...)`)
+## 3. Ready-to-Use Humanoid Rig Template (Spine, Clavicles, 3-Phalanx Fingers, Legs, Eyes & Jaw)
 
-Any `MeshObject` (primitives, procedural meshes, `CADPart`, `SkinnedMesh`) can be bound to a skeleton using `root_bone.skin(target, ...)` or `target.skin(root_bone, ...)`.
+Use this standard 52-bone naming hierarchy for humanoid characters (mirrors cleanly between `_L` and `_R`, and exports cleanly to FBX/Blender/Unity):
+
+```text
+Pelvis (root)
+├── Spine_Lower
+│   └── Spine_Upper
+│       └── Chest
+│           ├── Neck
+│           │   └── Head
+│           │       ├── Jaw
+│           │       ├── Eye_L
+│           │       └── Eye_R
+│           ├── Clavicle_L -> UpperArm_L -> Forearm_L -> Hand_L
+│           │   ├── Thumb_01_L  -> Thumb_02_L  -> Thumb_03_L
+│           │   ├── Index_01_L  -> Index_02_L  -> Index_03_L
+│           │   ├── Middle_01_L -> Middle_02_L -> Middle_03_L
+│           │   ├── Ring_01_L   -> Ring_02_L   -> Ring_03_L
+│           │   └── Pinky_01_L  -> Pinky_02_L  -> Pinky_03_L
+│           └── Clavicle_R -> UpperArm_R -> Forearm_R -> Hand_R
+│               └── (mirrored 5 x 3-phalanx finger chains *_R)
+├── Thigh_L -> Shin_L -> Foot_L -> Toe_L
+└── Thigh_R -> Shin_R -> Foot_R -> Toe_R
+```
+
+```python
+def build_humanoid_skeleton(joints: dict[str, tuple[list[float], list[float], float]]) -> tuple[Bone, dict[str, Bone]]:
+    """
+    Build a complete humanoid hierarchy from a dict mapping:
+      bone_name -> (head_world_xyz, tail_world_xyz, gizmo_radius)
+    """
+    hierarchy = [
+        ("Pelvis", None),
+        ("Spine_Lower", "Pelvis"),
+        ("Spine_Upper", "Spine_Lower"),
+        ("Chest", "Spine_Upper"),
+        ("Neck", "Chest"),
+        ("Head", "Neck"),
+        ("Jaw", "Head"),
+        ("Eye_L", "Head"),
+        ("Eye_R", "Head"),
+    ]
+    for side in ("L", "R"):
+        hierarchy.extend([
+            (f"Clavicle_{side}", "Chest"),
+            (f"UpperArm_{side}", f"Clavicle_{side}"),
+            (f"Forearm_{side}", f"UpperArm_{side}"),
+            (f"Hand_{side}", f"Forearm_{side}"),
+            (f"Thigh_{side}", "Pelvis"),
+            (f"Shin_{side}", f"Thigh_{side}"),
+            (f"Foot_{side}", f"Shin_{side}"),
+            (f"Toe_{side}", f"Foot_{side}"),
+        ])
+        for finger in ("Thumb", "Index", "Middle", "Ring", "Pinky"):
+            hierarchy.extend([
+                (f"{finger}_01_{side}", f"Hand_{side}"),
+                (f"{finger}_02_{side}", f"{finger}_01_{side}"),
+                (f"{finger}_03_{side}", f"{finger}_02_{side}"),
+            ])
+
+    bones: dict[str, Bone] = {}
+    for name, parent_name in hierarchy:
+        if name not in joints:
+            continue
+        head_w, tail_w, rad = joints[name]
+        parent = bones.get(parent_name) if parent_name else None
+        bones[name] = Bone.from_points(name, head_w, tail_w, radius=rad, parent=parent)
+    return bones["Pelvis"], bones
+```
+
+---
+
+## 4. Skinning Meshes & Accessories (`bone.skin(...)`)
+
+Any `MeshObject` (primitives, procedural meshes, `CADPart`, `SkinnedMesh`, `FileModel`) can be bound to a skeleton using `root_bone.skin(target, ...)` or `target.skin(root_bone, ...)`.
 
 ### A. Skinning Methods (`SkinMethod`)
-- **`"dual_quaternion"` (`SkinMethod.DUAL_QUATERNION`, default)**: Closed-form Dual Quaternion Blending (DQB/DQS). Preserves volume and eliminates "candy-wrapper" pinching under twist and large bends.
+- **`"dual_quaternion"` (`SkinMethod.DUAL_QUATERNION`, default)**: Closed-form Dual Quaternion Blending (DQS). Preserves volume and eliminates "candy-wrapper" pinching under twist and large bends.
 - **`"classic_linear"` (`SkinMethod.CLASSIC_LINEAR`)**: Standard Linear Blend Skinning (LBS).
 
 ### B. Per-Vertex Skinning (Deformable Meshes)
-Supply weights in any of three ways:
-1. **Automatic distance weights** (default when neither `weights` nor `weight_fn` is passed): uses `auto_compute_distance_weights()`.
-2. **Axis-aligned weights**: `binding.auto_compute_axis_weights(joint_positions, axis=2, blend_width=...)`.
-3. **Custom lambda (`weight_fn`)**: Inspected once via `compile_weight_lambda()` for fast evaluation. Supported parameter names:
+Supply weights in any of four ways:
+1. **Built-in `compute_bone_weights(...)` *(Recommended for character meshes — vectorized & mesh-surface geodesic)***:
+   ```python
+   from cad.scene import compute_bone_weights
+
+   W = compute_bone_weights(
+       character_mesh,
+       bone_list,
+       method="geodesic",        # surface shortest-path Dijkstra (prevents finger/torso bleed!)
+       power=4.0,
+       max_influences=4,
+       isolate_sides=True,       # isolates _L/_R bones across symmetry plane
+       region_masks={
+           "Eye_L": character_mesh.get_material_vertex_mask("eyeball") & (character_mesh.get_vertices()[:, 0] > 0),
+       },
+       smooth_iters=2,
+   )
+   binding = root.skin(character_mesh, bones=bone_list, weights=W, skin_method="dual_quaternion")
+   ```
+2. **Automatic distance weights** (default when neither `weights` nor `weight_fn` is passed): uses `auto_compute_distance_weights()`.
+3. **Axis-aligned weights**: `binding.auto_compute_axis_weights(joint_positions, axis=2, blend_width=...)`.
+4. **Custom lambda (`weight_fn`)**: Inspected once via `compile_weight_lambda()` for fast evaluation. Supported parameter names:
    - `index` / `idx`: vertex index
    - `pos` / `local_pos`: vertex in mesh local space
    - `world_pos`: vertex in world bind space
@@ -84,9 +209,6 @@ Supply weights in any of three ways:
 from cad.scene import CylinderModel, Bone, ObjectGroup, OriginMode
 
 arm = CylinderModel(radius=6.0, height=65.0, segments=24, origin_mode=OriginMode.GROUND)
-# Or subdivide height for smooth bending; e.g. a multi-ring mesh
-
-# Bind with custom smooth falloff along the skeleton
 binding = root.skin(
     arm,
     weight_fn=lambda u, bone_index: max(0.0, 1.0 - abs(u * 2.0 - bone_index)),
@@ -94,8 +216,10 @@ binding = root.skin(
 )
 ```
 
+> **Tip for Multi-Limb & Finger Weighting**: When using Euclidean distance to bone segments on an A-pose character, isolate sides (`X > 0` vs `X < 0`) and keep arm/torso and adjacent finger zones masked (or limit top-`k=4` influences per vertex with steep falloff `power >= 4.0`) so fingers and hanging arms do not pull neighboring geometry.
+
 ### C. Rigid Accessory Transform Skinning (`transform_weights` / `transform_fn`)
-To make rigid accessories (watches, cuffs, armor plates, sensors) ride smoothly on a deforming surface without distorting their own shape, pass `transform_weights` or `transform_fn`:
+To make rigid accessories (watches, cuffs, armor plates, hairpieces, glasses) ride smoothly on a deforming surface without distorting their own shape, pass `transform_weights` or `transform_fn` (or call `head_bone.attach_mesh(hair_mesh)` for 100% rigid parenting):
 
 ```python
 from cad.scene import BoxModel
@@ -105,44 +229,77 @@ watch.position = [6.5, 0.0, 48.0]
 
 # Rigidly tracks blended Dual Quaternion bone transforms at the attachment point
 root.skin(watch, transform_weights=[0.0, 0.4, 0.6], skin_method="dual_quaternion")
-# Or dynamically via lambda:
-# root.skin(watch, transform_fn=lambda bone, object_pos, barycentric: ...)
 ```
 
 ---
 
-## 3. Posing, Lazy Reactive Updates & `ObjectGroup` Propagation
+## 5. Posing, Rest-Pose Preservation & Lazy Reactive Updates
 
-- **Automatic Lazy Updates**: Rotating or moving any bone (`elbow.rotation_euler = [45.0, 0.0, 0.0]`, `bone.quaternion = ...`, `bone.position = ...`) automatically marks dependent `SkinBinding`s dirty without eagerly re-deforming the mesh on every setter.
+- **Native Rest-Pose & Relative Offsets**: `Bone.from_points()`, `add_child_bone_world()`, and `Bone.skin()` automatically capture each bone's `rest_transform`. Apply non-cumulative pose presets with `bone.set_pose_offset(rx, ry, rz)` and reset the entire skeleton with `root.reset_pose()`:
+  ```python
+  def apply_pose(offsets: dict[str, tuple[float, float, float]]) -> None:
+      root.reset_pose()
+      for name, (rx, ry, rz) in offsets.items():
+          if name in bones:
+              bones[name].set_pose_offset(rx, ry, rz)
+  ```
+- **Automatic Lazy Updates**: Rotating or moving any bone (`elbow.rotation_euler = ...`, `bone.quaternion = ...`, `bone.position = ...`) automatically marks dependent `SkinBinding`s dirty without eagerly re-deforming on every setter.
 - When geometry or transforms are read (`mesh.get_vertices()`, `mesh.position`, `mesh.transform`, `mesh.transform_matrix`), `ensure_updated()` evaluates skinning **once** for the current pose.
 - **`ObjectGroup` Propagation**: Calling `group.update_skin()` or `group.reset_pose()` propagates recursively to all child objects.
 
-```python
-# Pose multiple joints; deformation runs once when vertices are queried
-root.rotation_euler = [15.0, 0.0, 0.0]
-elbow.rotation_euler = [60.0, 0.0, 10.0]
-wrist.rotation_euler = [20.0, 0.0, 0.0]
-
-deformed_verts = arm.get_vertices()
-# Reset all rigged objects in a group back to canonical bind pose
-rig_group.reset_pose()
-```
-
 ---
 
-## 4. Weight Heatmap Visualization & 60 FPS Animation
+## 6. Weight Heatmap Visualization & 60 FPS Animation
 
 - **Weight Visualization**:
   - `arm.show_weights = True` — colors mesh faces by bone influence using `DEFAULT_BONE_PALETTE` (multi-bone blend) or a scientific heatmap (`0.0` Blue -> `0.5` Green -> `1.0` Red) when `arm.weight_bone_index = 1` is set.
+- **Interactive Viewport Rigging Controls**:
+  - **Nearby Bones Distance Culling**: Use the **Nearby Bones** slider in Display Settings (or `renderer.set_bone_max_distance(mm)`, `0 = All`) to hide distant bones while working up close on fingers or facial joints; visible bones sort far-to-near and the active selection stays visible.
+  - **Direct Mouse Picking & Posing**: Click any visible bone joint or segment in the 3D viewport to select it, then drag the `W` (Move) / `E` (Rotate) / `R` (Scale) gizmo in `LOCAL` or `WORLD` space to pose the skeleton with live reactive skinning deformation. Use **Reset Bone** / **Reset Rig** in the Bone inspector or global `Ctrl+Z` / `Ctrl+Y` Undo/Redo to revert poses.
+  - **Pin Orbit Pivot on a Joint**: `Alt + Left Click`, stationary **Middle Click**, or `P` on any bone joint pins the camera's orbit & zoom pivot directly onto that joint.
 - **Live Animation**:
   - Set `self.is_animated = True` on your `BaseScene` subclass and update bone `rotation_euler` inside `construct_model()`.
 
 ---
 
-## 5. FBX Skeletal Export & Import (`.fbx`)
+## 7. FBX Skeletal Export & Import (`.fbx`)
 
 The toolkit's pure-Python FBX engine (`cad.core.io.fbx`) natively exports and imports rigged skeletons and skinned meshes:
 - `Bone` -> FBX `LimbNode` hierarchy (automatically converting CAD `+Z` bone orientation to FBX/Blender `+Y` `LimbNode` orientation).
 - `SkinBinding` -> FBX `Skin` + `Cluster` deformers (`DualQuaternion` or `Linear` `SkinningType`, per-vertex weights, bind transforms).
 - Supported via `CADExporter.export(rig_group, "character.fbx")`, `cad save -s my_rig -e character.fbx`, and `FileModel("character.fbx")`.
 - Supports Binary FBX 7.1–7.7 (default 7.4, zlib-compressed) and ASCII FBX (`ascii=True` / `format="fbx_ascii"`).
+
+---
+
+## 8. Built-In Anatomy Discovery, Rig Verification & Visual X-Ray Workflow
+
+Use the built-in analysis and screenshot tools to inspect an unknown character mesh, center joints inside limbs, and verify bone placement and posed deformations before handing off to the user:
+
+```bash
+# 1. Inspect FBX sub-meshes, material groups (eyeballs/teeth/skin), islands, and any embedded bones
+cad info --mesh character.fbx --json
+
+# 2. Sweep cross-sections to locate limb transitions (2->1 legs/pelvis, 1->3 torso/arms) & pinches (neck/wrists)
+cad-bridge scan-sections Z 24 --json
+
+# 3. Read user scratchpad strokes with exact start_point, end_point, and full points
+cad-bridge drawings --json
+
+# 4. Project any surface stroke point onto the true interior cross-section centroid of that limb/finger
+cad-bridge slice-center 15.2,-3.4,110.0 Z --json
+
+# 5. Quantitatively verify all bones sit inside the mesh, L/R symmetry matches, and weights have zero cross-side leaks
+cad-bridge rig-check --json
+
+# 6. Visually inspect bone placement (X-ray multi-view contact sheet) & posed deformations
+cad-bridge screenshot rig_xray.png front,side,iso --xray-bones --bone-labels
+cad-bridge screenshot hand_check.png front,side --xray-bones --focus Hand_L
+cad save -s my_rig.py -i pose_wave.png --views front,side,iso --xray-bones --param pose="Wave Hello"
+```
+
+In Python scenes, prefer the built-in helpers over manual math:
+- **World-space bone construction**: `Bone.from_points(name, head, tail, radius=..., parent=...)` and `parent.add_child_bone_world(name_or_bone, head, tail)`
+- **Relative posing**: `bone.set_pose_offset(rx, ry, rz)` and `root.reset_pose()` (rest transforms are auto-captured on `from_points()` and `Bone.skin()`)
+- **Mesh-aware weights**: `W = compute_bone_weights(mesh, bones, method="geodesic", power=4.0, max_influences=4, isolate_sides=True, region_masks={"Eye_L": mesh.get_material_vertex_mask("eyeball")})`
+- **Programmatic checks**: `slice_center(mesh, pt, "Z")`, `scan_sections(mesh, "Z", 24)`, and `verify_rig(rig_group)`

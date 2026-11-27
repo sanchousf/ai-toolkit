@@ -36,6 +36,7 @@ from ..common.constants import (
     VIEWPORT_BG_COLOR,
 )
 from ..common.color import normalize_color
+from ..common.undo import UndoManager
 from ..spatial.raycast import (
     ray_triangles_intersection,
     ray_aabb_intersection,
@@ -107,6 +108,8 @@ class PreviewRenderer:
         self.show_bbox: bool = True
         self.show_hud: bool = True
         self.show_skeleton_gizmos: bool = True
+        self.bone_max_distance: float = 0.0  # 0.0 = show all bones; > 0 hides bones beyond distance from camera
+        self.hovered_bone: Optional[Any] = None
 
         # Lighting parameters
         self.light_dir: np.ndarray = np.array([0.5, -0.6, 0.8], dtype=np.float32)
@@ -124,6 +127,8 @@ class PreviewRenderer:
         self.invert_x: bool = True
         self.invert_y: bool = True
         self.orbit_selected_object: bool = True
+        self.custom_orbit_pivot: Optional[np.ndarray] = None
+        self.on_pivot_changed: Optional[Callable[[Optional[np.ndarray]], None]] = None
 
         # Input state tracking
         self.last_mouse_pos: Optional[Tuple[float, float]] = None
@@ -132,7 +137,11 @@ class PreviewRenderer:
         self.fly_mode: bool = False
         self.last_frame_time: float = time.perf_counter()
         self.is_ctrl_down: bool = False
+        self.undo_manager: UndoManager = UndoManager()
+        self.on_history_replayed: Optional[Callable[[str, str], None]] = None
+        self._gizmo_drag_start_state: Optional[Tuple[Any, Any]] = None
         self.scratchpad: SceneScratchpad = SceneScratchpad(ground_z=1.0)
+        self.scratchpad.on_strokes_changed = self._on_scratchpad_strokes_changed
 
         # Dirty-frame and geometry caching
         self.is_dirty: bool = True
@@ -185,13 +194,18 @@ class PreviewRenderer:
         self._click_start_pos: Optional[Tuple[float, float]] = None
         self._click_max_drag: float = 0.0
         self._was_left_down: bool = False
+        self._left_click_alt: bool = False
+        self._middle_click_start_pos: Optional[Tuple[float, float]] = None
+        self._middle_click_max_drag: float = 0.0
+        self._was_middle_down: bool = False
         self._current_model: Optional[MeshObject] = None
 
         # Interactive 3D CAD Tools (Gizmo, Multi-Plane Grid, Caliper Measurement)
         self.gizmo: TransformGizmo = TransformGizmo(mode=GizmoMode.TRANSLATE)
         self.grid: ViewportGrid = ViewportGrid(plane=GridPlane.XY, grid_size=300.0, grid_step=20.0)
         self.measure_tool: MeasurementTool = MeasurementTool()
-        self.tool_mode: str = "select"  # "select", "translate", "rotate", "scale", "measure", "scratchpad"
+        self.tool_mode: str = "select"  # "select", "translate", "rotate", "scale", "measure", "pivot", "scratchpad"
+        self._prev_tool_mode_before_pivot: str = "translate"
         self._gizmo_feedback_msg: str = ""
 
     @property
@@ -213,8 +227,12 @@ class PreviewRenderer:
         self.camera.pan_speed_coef = float(value) if value is not None else None
 
     def set_tool_mode(self, mode: str) -> None:
-        """Set active viewport tool mode: select, translate, rotate, scale, measure, scratchpad."""
+        """Set active viewport tool mode: select, translate, rotate, scale, measure, pivot, scratchpad."""
         m = str(mode).lower().strip()
+        if m in ("pivot", "orbit_pivot"):
+            if self.tool_mode not in ("pivot", "orbit_pivot"):
+                self._prev_tool_mode_before_pivot = self.tool_mode
+            m = "pivot"
         self.tool_mode = m
         if m in ("translate", "move"):
             self.gizmo.mode = GizmoMode.TRANSLATE
@@ -232,6 +250,10 @@ class PreviewRenderer:
             self.gizmo.mode = GizmoMode.NONE
             self.gizmo.enabled = False
             self.measure_tool.active = True
+        elif m == "pivot":
+            self.gizmo.mode = GizmoMode.NONE
+            self.gizmo.enabled = False
+            self.measure_tool.active = False
         else:
             self.gizmo.mode = GizmoMode.NONE
             self.gizmo.enabled = False
@@ -882,11 +904,255 @@ class PreviewRenderer:
         self.sync_camera_target_to_selection()
         self.mark_dirty(reload_geometry=False)
 
+    def _on_scratchpad_strokes_changed(self, event: str, payload: Any) -> None:
+        """Record reversible scratchpad mutations (draw, erase, recolor, clear) on the global undo stack."""
+        if not hasattr(self, "undo_manager") or self.undo_manager.is_suspended:
+            return
+        sp = self.scratchpad
+
+        if event == "add" and isinstance(payload, dict) and payload.get("stroke") is not None:
+            stroke = payload["stroke"]
+            idx = int(payload.get("index", max(0, len(sp.strokes) - 1)))
+
+            def _undo_add() -> None:
+                if stroke in sp.strokes:
+                    sp.strokes.remove(stroke)
+                if sp.hovered_stroke_id == stroke.stroke_id:
+                    sp.hovered_stroke_id = None
+                self.mark_dirty(reload_geometry=False)
+
+            def _redo_add() -> None:
+                if stroke not in sp.strokes:
+                    sp.strokes.insert(min(idx, len(sp.strokes)), stroke)
+                self.mark_dirty(reload_geometry=False)
+
+            self.undo_manager.record(f"Draw Stroke #{stroke.stroke_id}", _undo_add, _redo_add)
+
+        elif event == "remove" and isinstance(payload, dict) and payload.get("stroke") is not None:
+            stroke = payload["stroke"]
+            idx = int(payload.get("index", len(sp.strokes)))
+
+            def _undo_remove() -> None:
+                if stroke not in sp.strokes:
+                    sp.strokes.insert(min(idx, len(sp.strokes)), stroke)
+                self.mark_dirty(reload_geometry=False)
+
+            def _redo_remove() -> None:
+                if stroke in sp.strokes:
+                    sp.strokes.remove(stroke)
+                if sp.hovered_stroke_id == stroke.stroke_id:
+                    sp.hovered_stroke_id = None
+                self.mark_dirty(reload_geometry=False)
+
+            self.undo_manager.record(f"Erase Stroke #{stroke.stroke_id}", _undo_remove, _redo_remove)
+
+        elif event == "clear" and isinstance(payload, dict) and payload.get("strokes"):
+            saved_strokes = list(payload["strokes"])
+
+            def _undo_clear() -> None:
+                sp.strokes[:] = list(saved_strokes)
+                self.mark_dirty(reload_geometry=False)
+
+            def _redo_clear() -> None:
+                sp.strokes.clear()
+                sp.hovered_stroke_id = None
+                self.mark_dirty(reload_geometry=False)
+
+            self.undo_manager.record(f"Clear {len(saved_strokes)} Strokes", _undo_clear, _redo_clear)
+
+        elif event == "recolor" and isinstance(payload, dict) and payload.get("stroke") is not None:
+            stroke = payload["stroke"]
+            old_col = payload.get("old_color")
+            new_col = payload.get("new_color")
+            if old_col != new_col:
+                def _undo_recolor() -> None:
+                    stroke.color = old_col
+                    self.mark_dirty(reload_geometry=False)
+
+                def _redo_recolor() -> None:
+                    stroke.color = new_col
+                    self.mark_dirty(reload_geometry=False)
+
+                self.undo_manager.record(f"Recolor Stroke #{stroke.stroke_id}", _undo_recolor, _redo_recolor)
+
+    def _restore_object_transform(self, target: Any, tf_snapshot: Any) -> None:
+        """Restore a Transform snapshot on a MeshObject or Bone and invalidate caches + skinned targets."""
+        if target is None or tf_snapshot is None:
+            return
+        target.transform = tf_snapshot.copy()
+        if hasattr(target, "invalidate_cache"):
+            target.invalidate_cache()
+        if hasattr(target, "invalidate_transform_cache"):
+            target.invalidate_transform_cache()
+        p = getattr(target, "_parent", None)
+        while p is not None:
+            p.invalidate_cache()
+            if hasattr(p, "construct_mesh"):
+                try:
+                    p.construct_mesh()
+                except Exception:
+                    pass
+            p = getattr(p, "_parent", None)
+        if self.selected_object is target:
+            self.refresh_selected_object_transform()
+            self.update_selected_object_info(rebuild_props=True)
+        self.mark_dirty(reload_geometry=True)
+
+    def undo(self) -> Optional[str]:
+        """Undo the most recent action across the entire viewport/scene."""
+        label = self.undo_manager.undo()
+        if label is not None and self.on_history_replayed is not None:
+            try:
+                self.on_history_replayed("undo", label)
+            except Exception:
+                pass
+        return label
+
+    def redo(self) -> Optional[str]:
+        """Redo the most recently undone action across the entire viewport/scene."""
+        label = self.undo_manager.redo()
+        if label is not None and self.on_history_replayed is not None:
+            try:
+                self.on_history_replayed("redo", label)
+            except Exception:
+                pass
+        return label
+
+    def set_custom_orbit_pivot(self, point: Optional[Any]) -> Optional[np.ndarray]:
+        """
+        Pin an explicit 3D world-space point as the camera's orbit/zoom pivot,
+        or pass ``None`` to clear it and return to automatic object/target pivoting.
+        """
+        prev_pivot = self.custom_orbit_pivot.copy() if self.custom_orbit_pivot is not None else None
+        if point is None:
+            new_pivot = None
+            self.custom_orbit_pivot = None
+            self.sync_camera_target_to_selection()
+        else:
+            new_pivot = np.asarray(point, dtype=np.float32).reshape(3).copy()
+            self.custom_orbit_pivot = new_pivot
+            self.camera.orbit_pivot = new_pivot.copy()
+
+        changed = (prev_pivot is None) != (new_pivot is None) or (
+            prev_pivot is not None and new_pivot is not None and not np.allclose(prev_pivot, new_pivot, atol=1e-4)
+        )
+        if changed and hasattr(self, "undo_manager") and not self.undo_manager.is_suspended:
+            p_old = prev_pivot.copy() if prev_pivot is not None else None
+            p_new = new_pivot.copy() if new_pivot is not None else None
+            lbl = "Set Orbit Pivot" if p_new is not None else "Reset Orbit Pivot"
+            self.undo_manager.record(
+                lbl,
+                lambda o=p_old: self.set_custom_orbit_pivot(o),
+                lambda n=p_new: self.set_custom_orbit_pivot(n),
+            )
+
+        self.mark_dirty(reload_geometry=False)
+        cb = getattr(self, "on_pivot_changed", None)
+        if cb is not None:
+            try:
+                cb(self.custom_orbit_pivot.copy() if self.custom_orbit_pivot is not None else None)
+            except Exception:
+                pass
+        return self.custom_orbit_pivot.copy() if self.custom_orbit_pivot is not None else None
+
+    def clear_custom_orbit_pivot(self) -> None:
+        """Clear any user-pinned 3D orbit pivot point."""
+        self.set_custom_orbit_pivot(None)
+
+    def pick_orbit_pivot_at_screen(self, screen_x: float, screen_y: float) -> Optional[np.ndarray]:
+        """
+        Resolve the 3D world point under ``(screen_x, screen_y)`` (prioritizing visible skeleton
+        bones, active cross-section caps, mesh surfaces, and finally the active grid/ground plane)
+        and set it as the camera's custom orbit pivot.
+        """
+        model = self._current_model if self._current_model is not None else self._cached_model_ref
+        ray_origin, ray_dir = self.camera.screen_point_to_ray(
+            screen_x, screen_y, self.width, self.height, origin_x=0.0, origin_y=0.0
+        )
+
+        hit_point: Optional[np.ndarray] = None
+
+        # 1. Visible skeleton bone hit (joint head or closest point on bone segment)
+        bone_hits = self._pick_bones_at_screen(model, screen_x, screen_y)
+        if bone_hits:
+            bone = bone_hits[0][1]
+            ht = bone.hit_test_screen(
+                (screen_x, screen_y), self.camera, self.width, self.height
+            )
+            if ht is not None and ht[2]:
+                hit_point = bone.world_head.astype(np.float32)
+            else:
+                # Closest 3D point on the bone's head->tail segment to the camera ray
+                head_w = np.asarray(bone.world_head, dtype=np.float64)
+                tail_w = np.asarray(bone.world_tail, dtype=np.float64)
+                seg = tail_w - head_w
+                seg_len = float(np.linalg.norm(seg))
+                if seg_len > 1e-6:
+                    seg_dir = seg / seg_len
+                    w0 = np.asarray(ray_origin, dtype=np.float64) - head_w
+                    b = float(np.dot(ray_dir, seg_dir))
+                    d = float(np.dot(ray_dir, w0))
+                    e = float(np.dot(seg_dir, w0))
+                    denom = 1.0 - b * b
+                    t_seg = (-e) if denom < 1e-6 else ((e - b * d) / denom)
+                    t_seg = float(np.clip(t_seg, 0.0, seg_len))
+                    hit_point = (head_w + seg_dir * t_seg).astype(np.float32)
+                else:
+                    hit_point = head_w.astype(np.float32)
+
+        # 2. Scene mesh surface / active section cap raycast
+        if hit_point is None and model is not None:
+            active_clip = self.clip_plane if getattr(self, "clip_plane_enabled", False) else None
+            cap_triangles = None
+            if active_clip is not None and getattr(self, "cap_enabled", True):
+                cap_data = self.get_section_cap_geometry(model=model, selected_object=self.selected_object)
+                if cap_data is not None:
+                    cap_triangles = cap_data[:3]
+            surf_hit = raycast_scene_geometry(
+                ray_origin,
+                ray_dir,
+                model,
+                clip_plane=active_clip,
+                cap_triangles=cap_triangles,
+            )
+            if surf_hit is not None:
+                hit_point = np.asarray(surf_hit[1], dtype=np.float32).reshape(3)
+
+        # 3. Active grid plane (or Z=0 ground plane) fallback
+        if hit_point is None:
+            plane_normal = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+            plane_pt = np.array([0.0, 0.0, 0.0], dtype=np.float64)
+            grid = getattr(self, "grid", None)
+            if grid is not None:
+                elev = float(getattr(grid, "elevation", 0.0))
+                if grid.plane == GridPlane.XZ:
+                    plane_normal = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+                    plane_pt = np.array([0.0, elev, 0.0], dtype=np.float64)
+                elif grid.plane == GridPlane.YZ:
+                    plane_normal = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+                    plane_pt = np.array([elev, 0.0, 0.0], dtype=np.float64)
+                else:
+                    plane_pt = np.array([0.0, 0.0, elev], dtype=np.float64)
+            denom = float(np.dot(ray_dir, plane_normal))
+            if abs(denom) > 1e-6:
+                t_plane = float(np.dot(plane_pt - ray_origin, plane_normal)) / denom
+                if t_plane > 0.0:
+                    hit_point = (ray_origin + ray_dir * t_plane).astype(np.float32)
+
+        if hit_point is None:
+            return None
+
+        return self.set_custom_orbit_pivot(hit_point)
+
     def sync_camera_target_to_selection(self) -> bool:
         """
-        Update camera.orbit_pivot to the selected object's center when orbit_selected_object
-        is enabled, without centering the camera view on the selected object.
+        Update camera.orbit_pivot to the active custom 3D pivot (if pinned) or
+        to the selected object's center when orbit_selected_object is enabled,
+        without centering the camera view on the pivot.
         """
+        if getattr(self, "custom_orbit_pivot", None) is not None:
+            self.camera.orbit_pivot = self.custom_orbit_pivot.copy()
+            return True
         if not getattr(self, "orbit_selected_object", True) or self.selected_object is None:
             self.camera.orbit_pivot = None
             return False
@@ -925,7 +1191,8 @@ class PreviewRenderer:
 
     def deselect(self) -> None:
         """Clear active object selection."""
-        self.camera.orbit_pivot = None
+        if getattr(self, "custom_orbit_pivot", None) is None:
+            self.camera.orbit_pivot = None
         self._slice_center = None
         if self.selected_object is not None:
             self.selected_object = None
@@ -940,29 +1207,164 @@ class PreviewRenderer:
                 except Exception as e:
                     print(f"[WARN] Error in on_object_selected callback: {e}")
 
+    def _collect_pickable_bones(self, model: Optional[Any]) -> List[Any]:
+        """Collect all currently visible Bone instances eligible for viewport mouse picking."""
+        if model is None or not getattr(self, "show_skeleton_gizmos", True):
+            return []
+
+        from ..geometry.bone import Bone
+
+        roots: List[Bone] = []
+        seen_root_ids: Set[int] = set()
+        visited_node_ids: Set[int] = set()
+
+        def _walk(node: Any) -> None:
+            if node is None or id(node) in visited_node_ids:
+                return
+            visited_node_ids.add(id(node))
+            if isinstance(node, Bone):
+                root = node.root_bone
+                if id(root) not in seen_root_ids:
+                    seen_root_ids.add(id(root))
+                    roots.append(root)
+            sb = getattr(node, "_skin_binding", None)
+            if sb is not None:
+                for b in getattr(sb, "bones", []) or []:
+                    if isinstance(b, Bone):
+                        root = b.root_bone
+                        if id(root) not in seen_root_ids:
+                            seen_root_ids.add(id(root))
+                            roots.append(root)
+            for child in getattr(node, "children", []) or []:
+                _walk(child)
+
+        _walk(model)
+        if isinstance(self.selected_object, Bone):
+            _walk(self.selected_object)
+
+        bone_dist = float(getattr(self, "bone_max_distance", 0.0))
+        cull_dist = bone_dist if bone_dist > 0.0 else None
+        cam_eye = getattr(self.camera, "eye", None)
+
+        pickable: List[Bone] = []
+        seen_bone_ids: Set[int] = set()
+        for root in roots:
+            if not root.show_gizmo:
+                continue
+            if self.selected_object is not None and not root.belongs_to_skeleton(self.selected_object):
+                continue
+            for bone in root.skeleton_bones:
+                if id(bone) in seen_bone_ids:
+                    continue
+                if not bone.show_gizmo or not getattr(bone, "visible", True):
+                    continue
+                if (
+                    cull_dist is not None
+                    and bone is not self.selected_object
+                    and cam_eye is not None
+                    and bone.distance_to_point(cam_eye) > cull_dist
+                ):
+                    continue
+                seen_bone_ids.add(id(bone))
+                pickable.append(bone)
+        return pickable
+
+    def _pick_bones_at_screen(
+        self,
+        model: Optional[Any],
+        screen_x: float,
+        screen_y: float,
+        joint_radius_px: float = 12.0,
+        segment_radius_px: float = 9.0,
+    ) -> List[Tuple[float, Any, np.ndarray, Optional[Any]]]:
+        """
+        Hit-test visible skeleton bone joints and segments at 2D viewport pixel coordinates.
+        Returns sorted list of ``(camera_depth, bone, parent_world_matrix, parent_obj)``.
+        """
+        bones = self._collect_pickable_bones(model)
+        if not bones:
+            return []
+
+        raw_hits: List[Tuple[float, float, float, Any]] = []
+        for bone in bones:
+            res = bone.hit_test_screen(
+                (screen_x, screen_y),
+                self.camera,
+                view_width=self.width,
+                view_height=self.height,
+                origin_x=0.0,
+                origin_y=0.0,
+                joint_radius_px=joint_radius_px,
+                segment_radius_px=segment_radius_px,
+            )
+            if res is not None:
+                depth, sc_dist, is_joint = res
+                # Slight depth priority for joint spheres so clicking a shared parent-tail/child-head
+                # junction cleanly picks the child bone's joint while still letting foreground bones win.
+                priority_depth = depth - (10.0 if is_joint else 0.0)
+                raw_hits.append((priority_depth, sc_dist, depth, bone))
+
+        if not raw_hits:
+            return []
+
+        raw_hits.sort(key=lambda item: (item[0], item[1]))
+        results: List[Tuple[float, Any, np.ndarray, Optional[Any]]] = []
+        for _, _, depth, bone in raw_hits:
+            parent_obj = getattr(bone, "_parent", None)
+            if parent_obj is not None and hasattr(parent_obj, "world_transform_matrix"):
+                parent_mat = np.asarray(parent_obj.world_transform_matrix, dtype=np.float32)
+            else:
+                parent_mat = np.eye(4, dtype=np.float32)
+            results.append((float(depth), bone, parent_mat, parent_obj))
+        return results
+
+    @staticmethod
+    def _compute_selection_bounds(
+        obj: Any, transform: Optional[np.ndarray]
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Compute (min_p, max_p, size_p, centroid_p) for MeshObject or Bone."""
+        from ..geometry.bone import Bone
+        if isinstance(obj, Bone) or hasattr(obj, "get_gizmo_mesh"):
+            min_p, max_p, size_p = obj.bounding_box
+            min_arr = np.asarray(min_p, dtype=np.float32)
+            max_arr = np.asarray(max_p, dtype=np.float32)
+            size_arr = np.asarray(size_p, dtype=np.float32)
+            centroid_arr = ((min_arr + max_arr) * 0.5).astype(np.float32)
+            return min_arr, max_arr, size_arr, centroid_arr
+        verts = obj.get_vertices(transform)
+        if len(verts) > 0:
+            min_arr = np.min(verts, axis=0).astype(np.float32)
+            max_arr = np.max(verts, axis=0).astype(np.float32)
+            size_arr = (max_arr - min_arr).astype(np.float32)
+            centroid_arr = ((min_arr + max_arr) * 0.5).astype(np.float32)
+            return min_arr, max_arr, size_arr, centroid_arr
+        zeros = np.zeros(3, dtype=np.float32)
+        return zeros, zeros.copy(), zeros.copy(), zeros.copy()
+
     def pick_at_screen(self, screen_x: float, screen_y: float) -> Optional[MeshObject]:
         """
-        Perform 3D ray-casting at 2D screen coordinates against the active model hierarchy.
-        Selects the closest intersected object and fires the selection callback.
+        Perform 3D picking at 2D screen coordinates against visible skeleton bones and scene meshes.
+        Bones (drawn X-ray on top) take priority over meshes beneath them, with repeat-click cycling.
         """
         model = self._current_model if self._current_model is not None else self._cached_model_ref
         if model is None:
             self.deselect()
             return None
 
-        # 1. Cast 3D ray from camera through screen cursor
+        # 1. Screen-space bone picking (when skeleton gizmos are shown)
+        bone_hits = self._pick_bones_at_screen(model, screen_x, screen_y)
+
+        # 2. Cast 3D ray from camera through screen cursor for mesh picking
         ray_origin, ray_dir = self.camera.screen_point_to_ray(
             screen_x, screen_y, self.width, self.height, origin_x=0.0, origin_y=0.0
         )
-
-        # 2. Pick intersected objects using spatial index acceleration
+        mesh_hits: List[Tuple[float, MeshObject, np.ndarray, Optional[MeshObject]]] = []
         index = get_or_create_spatial_index(model)
-        if index is None:
-            self.deselect()
-            return None
+        if index is not None:
+            active_clip = self.clip_plane if getattr(self, "clip_plane_enabled", False) else None
+            mesh_hits = index.pick_all(ray_origin, ray_dir, clip_plane=active_clip)
 
-        active_clip = self.clip_plane if getattr(self, "clip_plane_enabled", False) else None
-        hits = index.pick_all(ray_origin, ray_dir, clip_plane=active_clip)
+        hits = bone_hits + mesh_hits
         if not hits:
             self.deselect()
             return None
@@ -986,17 +1388,13 @@ class PreviewRenderer:
         closest_dist, closest_obj, closest_transform, closest_parent = hits[selected_idx]
 
         obj_name = get_object_name(closest_obj)
-        verts = closest_obj.get_vertices(closest_transform)
-        if len(verts) > 0:
-            min_p = np.min(verts, axis=0)
-            max_p = np.max(verts, axis=0)
-            size_p = max_p - min_p
-            centroid_p = (min_p + max_p) / 2.0
+        min_p, max_p, size_p, centroid_p = self._compute_selection_bounds(closest_obj, closest_transform)
+
+        from ..geometry.bone import Bone
+        if isinstance(closest_obj, Bone):
+            pos_val = closest_obj.head_world_position
         else:
-            min_p = np.zeros(3, dtype=np.float32)
-            max_p = np.zeros(3, dtype=np.float32)
-            size_p = np.zeros(3, dtype=np.float32)
-            centroid_p = np.zeros(3, dtype=np.float32)
+            pos_val = closest_obj.position
 
         info = {
             "name": obj_name,
@@ -1004,7 +1402,7 @@ class PreviewRenderer:
             "class": closest_obj.__class__.__name__,
             "parent": getattr(closest_parent, "name", "None") if closest_parent else "None",
             "parent_obj": closest_parent,
-            "position": [float(c) for c in closest_obj.position],
+            "position": [float(c) for c in pos_val],
             "centroid": [float(c) for c in centroid_p],
             "size": [float(s) for s in size_p],
             "min_xyz": [float(m) for m in min_p],
@@ -1044,25 +1442,18 @@ class PreviewRenderer:
         obj = self.selected_object
         M = self.selected_object_transform
         try:
-            verts = obj.get_vertices(M)
-            if len(verts) > 0:
-                min_p = np.min(verts, axis=0)
-                max_p = np.max(verts, axis=0)
-                size_p = max_p - min_p
-                centroid_p = (min_p + max_p) / 2.0
-            else:
-                min_p = np.zeros(3, dtype=np.float32)
-                max_p = np.zeros(3, dtype=np.float32)
-                size_p = np.zeros(3, dtype=np.float32)
-                centroid_p = np.zeros(3, dtype=np.float32)
+            min_p, max_p, size_p, centroid_p = self._compute_selection_bounds(obj, M)
         except Exception:
             min_p = np.zeros(3, dtype=np.float32)
             max_p = np.zeros(3, dtype=np.float32)
             size_p = np.zeros(3, dtype=np.float32)
             centroid_p = np.zeros(3, dtype=np.float32)
 
+        from ..geometry.bone import Bone
+        pos_val = obj.head_world_position if isinstance(obj, Bone) else obj.position
+
         self.selected_object_info.update({
-            "position": [float(c) for c in obj.position],
+            "position": [float(c) for c in pos_val],
             "centroid": [float(c) for c in centroid_p],
             "size": [float(s) for s in size_p],
             "min_xyz": [float(m) for m in min_p],
@@ -1132,20 +1523,10 @@ class PreviewRenderer:
                 self.select_object(child, obj_name, info, M)
                 return True
 
-        # Fallback if target_obj is a container group not in leaf_objects
+        # Fallback if target_obj is a container group or Bone not in leaf_objects
         obj_name = get_object_name(target_obj)
         M = find_object_parent_transform(model, target_obj)
-        verts = target_obj.get_vertices(M)
-        if len(verts) > 0:
-            min_p = np.min(verts, axis=0)
-            max_p = np.max(verts, axis=0)
-            size_p = max_p - min_p
-            centroid_p = (min_p + max_p) / 2.0
-        else:
-            min_p = np.zeros(3, dtype=np.float32)
-            max_p = np.zeros(3, dtype=np.float32)
-            size_p = np.zeros(3, dtype=np.float32)
-            centroid_p = np.zeros(3, dtype=np.float32)
+        min_p, max_p, size_p, centroid_p = self._compute_selection_bounds(target_obj, M)
 
         info = {
             "name": obj_name,
@@ -1261,6 +1642,11 @@ class PreviewRenderer:
                 parent=self.drawlist_tag
             )
 
+    def set_bone_max_distance(self, max_distance: float) -> None:
+        """Set max camera distance for displaying bone gizmos (0.0 shows all bones)."""
+        self.bone_max_distance = max(0.0, float(max_distance))
+        self.mark_dirty(False)
+
     def draw_gizmos(self, model: Optional[MeshObject] = None, origin_x: float = 0.0, origin_y: float = 0.0) -> None:
         """
         Render overlay gizmos for all objects in the scene.
@@ -1272,6 +1658,9 @@ class PreviewRenderer:
             return
 
         visited: Set[int] = set()
+        bone_dist = float(getattr(self, "bone_max_distance", 0.0))
+        max_distance = bone_dist if bone_dist > 0.0 else None
+        hovered_bone = getattr(self, "hovered_bone", None)
 
         if model is not None and hasattr(model, "draw_gizmos"):
             model.draw_gizmos(
@@ -1283,6 +1672,8 @@ class PreviewRenderer:
                 origin_x=origin_x,
                 origin_y=origin_y,
                 visited=visited,
+                max_distance=max_distance,
+                hovered_bone=hovered_bone,
             )
 
         if (
@@ -1299,11 +1690,48 @@ class PreviewRenderer:
                 origin_x=origin_x,
                 origin_y=origin_y,
                 visited=visited,
+                max_distance=max_distance,
+                hovered_bone=hovered_bone,
             )
 
     def render_skeleton_overlay(self, model: Optional[MeshObject] = None, origin_x: float = 0.0, origin_y: float = 0.0) -> None:
         """Backward-compatible wrapper routing to draw_gizmos."""
         self.draw_gizmos(model=model, origin_x=origin_x, origin_y=origin_y)
+
+    def draw_orbit_pivot_marker(self, origin_x: float = 0.0, origin_y: float = 0.0) -> None:
+        """Render a high-contrast 3D reticle marker at the user-selected custom orbit pivot."""
+        pivot = getattr(self, "custom_orbit_pivot", None)
+        if pivot is None or dpg is None or not dpg.does_item_exist(self.drawlist_tag):
+            return
+        sc, _, valid = self.camera.project_points(
+            pivot.reshape(1, 3),
+            view_width=self.width,
+            view_height=self.height,
+            origin_x=origin_x,
+            origin_y=origin_y,
+        )
+        if len(valid) == 0 or not bool(valid[0]):
+            return
+        px, py = float(sc[0][0]), float(sc[0][1])
+        shadow = (0, 0, 0, 210)
+        accent = (255, 110, 220, 255)
+        r_outer = 9.0
+        tick_in = 5.0
+        tick_out = 14.0
+
+        # Outer ring + crosshair shadow
+        dpg.draw_circle((px, py), radius=r_outer, color=shadow, thickness=3.5, parent=self.drawlist_tag)
+        for dx0, dy0, dx1, dy1 in (
+            (-tick_out, 0.0, -tick_in, 0.0),
+            (tick_in, 0.0, tick_out, 0.0),
+            (0.0, -tick_out, 0.0, -tick_in),
+            (0.0, tick_in, 0.0, tick_out),
+        ):
+            dpg.draw_line((px + dx0, py + dy0), (px + dx1, py + dy1), color=shadow, thickness=3.5, parent=self.drawlist_tag)
+            dpg.draw_line((px + dx0, py + dy0), (px + dx1, py + dy1), color=accent, thickness=1.8, parent=self.drawlist_tag)
+
+        dpg.draw_circle((px, py), radius=r_outer, color=accent, thickness=1.8, parent=self.drawlist_tag)
+        dpg.draw_circle((px, py), radius=2.5, color=(255, 255, 255, 255), fill=accent, parent=self.drawlist_tag)
 
     def draw_hud(self, origin_x: float, origin_y: float, model: Optional[MeshObject] = None) -> None:
         """
@@ -1337,12 +1765,17 @@ class PreviewRenderer:
         mode_str = "Flying Camera (WASD+QE)" if self.fly_mode else "Turntable Orbit (Mouse Drag)"
         drawings_info = f" | ✏️ Drawings: {drawings_cnt}" if drawings_cnt > 0 else ""
         tool_status = ""
-        if hasattr(self, "measure_tool") and self.measure_tool.active:
+        if getattr(self, "tool_mode", "") == "pivot":
+            tool_status = " | 🎯 Pick Orbit Pivot"
+        elif hasattr(self, "measure_tool") and self.measure_tool.active:
             tool_status = " | 📐 Caliper (2 Pts)"
         elif hasattr(self, "gizmo") and self.gizmo.enabled and self.gizmo.mode != GizmoMode.NONE:
             mode_name = "Move" if self.gizmo.mode == GizmoMode.TRANSLATE else self.gizmo.mode.value.capitalize()
             snap_str = " [Snap]" if self.gizmo.snap_enabled else ""
             tool_status = f" | 🕹️ Gizmo: {mode_name}{snap_str}"
+        if getattr(self, "custom_orbit_pivot", None) is not None and getattr(self, "tool_mode", "") != "pivot":
+            pv = self.custom_orbit_pivot
+            tool_status += f" | 🎯 Pivot:[{pv[0]:.1f},{pv[1]:.1f},{pv[2]:.1f}]"
 
         dpg.draw_text(
             (origin_x + 22, origin_y + 36),
@@ -1354,7 +1787,7 @@ class PreviewRenderer:
 
         dpg.draw_text(
             (origin_x + 22, origin_y + 54),
-            "Left-Drag: Orbit | Right-Drag: Look | Middle-Drag: Pan | Scroll: Zoom",
+            "Left-Drag: Orbit | Right-Drag: Look | Mid-Drag: Pan | Mid/Alt-Click: Pivot",
             color=(165, 180, 200, 255),
             size=11,
             parent=self.drawlist_tag
@@ -1362,7 +1795,7 @@ class PreviewRenderer:
 
         dpg.draw_text(
             (origin_x + 22, origin_y + 70),
-            "Click: Select | W/E/R: Move/Rotate/Scale | M: Measure | Ctrl+LMouse: Draw",
+            "Click: Select | W/E/R: Gizmo | M: Measure | P: Pivot | Ctrl+LMouse: Draw",
             color=(165, 180, 200, 255),
             size=11,
             parent=self.drawlist_tag
@@ -1378,11 +1811,45 @@ class PreviewRenderer:
                 parent=self.drawlist_tag
             )
 
-        # Highlight scratchpad mode when Ctrl is held down or actively drawing
-        if getattr(self, "is_ctrl_down", False) or getattr(self.scratchpad, "is_drawing", False):
+        # Highlight pick-pivot mode banner when active
+        if getattr(self, "tool_mode", "") == "pivot":
+            dpg.draw_rectangle(
+                (origin_x + 12, origin_y + hud_h + 18),
+                (origin_x + 390, origin_y + hud_h + 44),
+                color=(255, 110, 220, 240),
+                fill=(75, 25, 65, 220),
+                rounding=4,
+                parent=self.drawlist_tag
+            )
+            dpg.draw_text(
+                (origin_x + 22, origin_y + hud_h + 23),
+                "🎯 PICK PIVOT MODE: Click any point/bone to set rotation pivot (Esc cancel)",
+                color=(255, 175, 240, 255),
+                size=12,
+                parent=self.drawlist_tag
+            )
+
+        # Highlight scratchpad eraser mode or drawing mode banner
+        if getattr(self.scratchpad, "eraser_mode", False) or getattr(self.scratchpad, "is_erasing", False):
             dpg.draw_rectangle(
                 (origin_x + 12, origin_y + 12 + hud_h + 8),
-                (origin_x + 360, origin_y + 12 + hud_h + 38),
+                (origin_x + 430, origin_y + 12 + hud_h + 38),
+                color=(255, 80, 100, 240),
+                fill=(65, 18, 24, 230),
+                rounding=6,
+                parent=self.drawlist_tag
+            )
+            dpg.draw_text(
+                (origin_x + 22, origin_y + hud_h + 23),
+                "🧹 ERASER MODE: Click or Drag over strokes to erase (Esc to exit)",
+                color=(255, 160, 170, 255),
+                size=12,
+                parent=self.drawlist_tag
+            )
+        elif getattr(self, "is_ctrl_down", False) or getattr(self.scratchpad, "is_drawing", False):
+            dpg.draw_rectangle(
+                (origin_x + 12, origin_y + 12 + hud_h + 8),
+                (origin_x + 410, origin_y + 12 + hud_h + 38),
                 color=(255, 215, 0, 240),
                 fill=(40, 32, 10, 230),
                 rounding=6,
@@ -1390,7 +1857,7 @@ class PreviewRenderer:
             )
             dpg.draw_text(
                 (origin_x + 22, origin_y + hud_h + 23),
-                "✏️ SCRATCHPAD MODE: Drag Left Mouse to Draw",
+                "✏️ SCRATCHPAD MODE: Ctrl+LDrag Draw | Ctrl+RDrag Erase",
                 color=(255, 225, 50, 255),
                 size=12,
                 parent=self.drawlist_tag
@@ -1553,6 +2020,10 @@ class PreviewRenderer:
                 self.drawlist_tag, origin_x, origin_y
             )
 
+        # 8b. Custom 3D Orbit Pivot Crosshair Marker
+        if getattr(self, "custom_orbit_pivot", None) is not None:
+            self.draw_orbit_pivot_marker(origin_x, origin_y)
+
         # 9. On-screen HUD
         if self.show_hud:
             self.draw_hud(origin_x, origin_y, model)
@@ -1667,10 +2138,12 @@ class PreviewRenderer:
 
         is_in_viewport = (vx <= mouse_pos[0] <= vx + vw) and (vy <= mouse_pos[1] <= vy + vh)
 
-        # Check for Ctrl key modifier (for scratchpad drawing mode)
+        # Check for Ctrl / Alt modifiers
         ctrl_down = False
+        alt_down = False
         try:
             ctrl_down = dpg.is_key_down(dpg.mvKey_LControl) or dpg.is_key_down(dpg.mvKey_RControl)
+            alt_down = dpg.is_key_down(dpg.mvKey_LAlt) or dpg.is_key_down(dpg.mvKey_RAlt)
         except Exception:
             pass
 
@@ -1678,8 +2151,43 @@ class PreviewRenderer:
             self.is_ctrl_down = ctrl_down
             self.is_dirty = True
 
+        # ---------------- SCRATCHPAD ERASER MODE (Eraser Mode + Left Mouse, or Ctrl + Right Mouse) ----------------
+        eraser_mode_on = bool(getattr(self.scratchpad, "eraser_mode", False))
+        is_erasing_now = bool(getattr(self.scratchpad, "is_erasing", False))
+        trigger_ctrl_right_erase = (ctrl_down and right_down and is_in_viewport and not self.is_dragging)
+        trigger_mode_left_erase = (eraser_mode_on and left_down and not right_down and not middle_down and is_in_viewport and not self.is_dragging)
+        if is_erasing_now or trigger_ctrl_right_erase or trigger_mode_left_erase:
+            local_x = mouse_pos[0] - vx
+            local_y = mouse_pos[1] - vy
+            still_erasing = (left_down if eraser_mode_on else right_down) or (ctrl_down and right_down)
+            if still_erasing:
+                self.scratchpad.is_erasing = True
+                self.scratchpad.eraser_cursor_pos = (local_x, local_y)
+                removed = self.scratchpad.erase_at_screen_pos(
+                    (local_x, local_y),
+                    self.camera,
+                    self.width,
+                    self.height,
+                    origin_x=0.0,
+                    origin_y=0.0,
+                )
+                if removed is not None or self.last_mouse_pos != mouse_pos:
+                    self.is_dirty = True
+            else:
+                self.scratchpad.is_erasing = False
+                if not eraser_mode_on:
+                    self.scratchpad.eraser_cursor_pos = None
+                    self.scratchpad.hovered_stroke_id = None
+                self._click_start_pos = None
+                self._click_max_drag = 0.0
+                self.is_dirty = True
+
+            self._was_left_down = left_down
+            self.last_mouse_pos = mouse_pos
+            return
+
         # ---------------- SCRATCHPAD DRAWING MODE (Ctrl + Left Mouse) ----------------
-        if getattr(self.scratchpad, "is_drawing", False) or (ctrl_down and left_down and is_in_viewport and not self.is_dragging):
+        if getattr(self.scratchpad, "is_drawing", False) or (not eraser_mode_on and ctrl_down and left_down and is_in_viewport and not self.is_dragging):
             local_x = mouse_pos[0] - vx
             local_y = mouse_pos[1] - vy
             active_model = getattr(self, "_current_model", None) or self._cached_model_ref
@@ -1750,29 +2258,87 @@ class PreviewRenderer:
                 self.last_mouse_pos = mouse_pos
                 return
             else:
+                drag_mode = self.gizmo.mode.value if hasattr(self.gizmo, "mode") else "transform"
                 self.gizmo.on_mouse_up()
                 self.is_dragging = False
                 self._was_left_down = False
+                start_state = getattr(self, "_gizmo_drag_start_state", None)
+                self._gizmo_drag_start_state = None
+                if start_state is not None:
+                    drag_target, before_tf = start_state
+                    if drag_target is not None and hasattr(drag_target, "transform"):
+                        after_tf = drag_target.transform.copy()
+                        if after_tf != before_tf:
+                            verb = {"translate": "Move", "rotate": "Rotate", "scale": "Scale"}.get(drag_mode, "Transform")
+                            t_name = getattr(drag_target, "name", "Object")
+                            self.undo_manager.record(
+                                f"{verb} {t_name}",
+                                lambda tgt=drag_target, tf=before_tf: self._restore_object_transform(tgt, tf),
+                                lambda tgt=drag_target, tf=after_tf: self._restore_object_transform(tgt, tf),
+                            )
                 self.update_selected_object_info(rebuild_props=True)
                 self.mark_dirty(reload_geometry=True)
                 return
 
-        # ---------------- GIZMO HOVER DETECTION ----------------
-        if (
-            is_in_viewport
-            and hasattr(self, "gizmo")
-            and self.gizmo.enabled
-            and self.gizmo.mode != GizmoMode.NONE
-            and self.selected_object is not None
-            and not self.is_dragging
-            and not any_down
-        ):
+        # ---------------- GIZMO & BONE HOVER DETECTION ----------------
+        if is_in_viewport and not self.is_dragging and not any_down:
             local_pos = (mouse_pos[0] - vx, mouse_pos[1] - vy)
-            new_hover = self.gizmo.hit_test(
-                local_pos, self.selected_object, self.camera, self.width, self.height
-            )
-            if new_hover != self.gizmo.hover_handle:
-                self.gizmo.hover_handle = new_hover
+            new_hover = None
+            if (
+                hasattr(self, "gizmo")
+                and self.gizmo.enabled
+                and self.gizmo.mode != GizmoMode.NONE
+                and self.selected_object is not None
+            ):
+                new_hover = self.gizmo.hit_test(
+                    local_pos, self.selected_object, self.camera, self.width, self.height
+                )
+                if new_hover != self.gizmo.hover_handle:
+                    self.gizmo.hover_handle = new_hover
+                    self.is_dirty = True
+
+            # Hover feedback for clickable skeleton bones (when not hovering a gizmo handle)
+            new_hovered_bone = None
+            if new_hover is None and getattr(self, "show_skeleton_gizmos", True):
+                active_model = getattr(self, "_current_model", None) or self._cached_model_ref
+                bone_hits = self._pick_bones_at_screen(active_model, local_pos[0], local_pos[1])
+                if bone_hits:
+                    new_hovered_bone = bone_hits[0][1]
+            if new_hovered_bone is not getattr(self, "hovered_bone", None):
+                self.hovered_bone = new_hovered_bone
+                self.is_dirty = True
+
+            # Hover highlight & brush cursor for scratchpad eraser
+            if eraser_mode_on or (ctrl_down and len(getattr(self.scratchpad, "strokes", [])) > 0):
+                hit_s = self.scratchpad.hit_test_stroke(
+                    local_pos, self.camera, self.width, self.height, origin_x=0.0, origin_y=0.0
+                )
+                new_hover_sid = hit_s.stroke_id if hit_s is not None else None
+                new_cursor = local_pos if eraser_mode_on else None
+                if (
+                    new_hover_sid != getattr(self.scratchpad, "hovered_stroke_id", None)
+                    or new_cursor != getattr(self.scratchpad, "eraser_cursor_pos", None)
+                ):
+                    self.scratchpad.hovered_stroke_id = new_hover_sid
+                    self.scratchpad.eraser_cursor_pos = new_cursor
+                    self.is_dirty = True
+            elif (
+                getattr(self.scratchpad, "hovered_stroke_id", None) is not None
+                or getattr(self.scratchpad, "eraser_cursor_pos", None) is not None
+            ):
+                self.scratchpad.hovered_stroke_id = None
+                self.scratchpad.eraser_cursor_pos = None
+                self.is_dirty = True
+        elif not is_in_viewport:
+            if getattr(self, "hovered_bone", None) is not None:
+                self.hovered_bone = None
+                self.is_dirty = True
+            if (
+                getattr(self.scratchpad, "hovered_stroke_id", None) is not None
+                or getattr(self.scratchpad, "eraser_cursor_pos", None) is not None
+            ):
+                self.scratchpad.hovered_stroke_id = None
+                self.scratchpad.eraser_cursor_pos = None
                 self.is_dirty = True
 
         # 1. Left Mouse Down - Record click origin
@@ -1780,10 +2346,13 @@ class PreviewRenderer:
             if is_in_viewport:
                 self._click_start_pos = mouse_pos
                 self._click_max_drag = 0.0
+                self._left_click_alt = bool(alt_down)
 
-                # Check if clicking directly on a gizmo handle
+                # Check if clicking directly on a gizmo handle (skip if Alt-clicking or in pivot pick mode)
                 if (
-                    hasattr(self, "gizmo")
+                    not alt_down
+                    and getattr(self, "tool_mode", "") != "pivot"
+                    and hasattr(self, "gizmo")
                     and self.gizmo.enabled
                     and self.gizmo.mode != GizmoMode.NONE
                     and self.selected_object is not None
@@ -1792,6 +2361,10 @@ class PreviewRenderer:
                     if self.gizmo.on_mouse_down(
                         local_pos, self.selected_object, self.camera, self.width, self.height
                     ):
+                        if hasattr(self.selected_object, "transform"):
+                            self._gizmo_drag_start_state = (self.selected_object, self.selected_object.transform.copy())
+                        else:
+                            self._gizmo_drag_start_state = None
                         self.is_dragging = True
                         self.drag_button = 0
                         self._was_left_down = True
@@ -1801,11 +2374,21 @@ class PreviewRenderer:
 
             self._was_left_down = True
 
+        # 1b. Middle Mouse Down - Record click origin (stationary middle-click sets orbit pivot)
+        if middle_down and not self._was_middle_down:
+            if is_in_viewport:
+                self._middle_click_start_pos = mouse_pos
+                self._middle_click_max_drag = 0.0
+            self._was_middle_down = True
+
         # 2. Track drag distance while mouse is held down
         if any_down:
             if self._click_start_pos is not None:
                 d_dist = math.hypot(mouse_pos[0] - self._click_start_pos[0], mouse_pos[1] - self._click_start_pos[1])
                 self._click_max_drag = max(self._click_max_drag, d_dist)
+            if self._middle_click_start_pos is not None and middle_down:
+                md_dist = math.hypot(mouse_pos[0] - self._middle_click_start_pos[0], mouse_pos[1] - self._middle_click_start_pos[1])
+                self._middle_click_max_drag = max(self._middle_click_max_drag, md_dist)
 
             if not self.is_dragging:
                 # Only initiate drag if click occurred inside the viewport
@@ -1837,18 +2420,35 @@ class PreviewRenderer:
                 self.last_mouse_pos = mouse_pos
         else:
             # 3. Mouse Released - Check if it was a stationary click (< 5px drag)
+            if self._was_middle_down:
+                self._was_middle_down = False
+                if self._middle_click_start_pos is not None and self._middle_click_max_drag < 5.0 and is_in_viewport:
+                    local_mx = self._middle_click_start_pos[0] - vx
+                    local_my = self._middle_click_start_pos[1] - vy
+                    self.pick_orbit_pivot_at_screen(local_mx, local_my)
+                self._middle_click_start_pos = None
+                self._middle_click_max_drag = 0.0
+
             if self._was_left_down:
                 self._was_left_down = False
+                was_alt_click = bool(getattr(self, "_left_click_alt", False))
+                self._left_click_alt = False
                 if self._click_start_pos is not None and self._click_max_drag < 5.0 and is_in_viewport:
                     local_x = self._click_start_pos[0] - vx
                     local_y = self._click_start_pos[1] - vy
 
-                    if hasattr(self, "measure_tool") and self.measure_tool.active:
+                    if was_alt_click or getattr(self, "tool_mode", "") == "pivot":
+                        self.pick_orbit_pivot_at_screen(local_x, local_y)
+                        if getattr(self, "tool_mode", "") == "pivot":
+                            prev_mode = getattr(self, "_prev_tool_mode_before_pivot", "translate")
+                            self.set_tool_mode(prev_mode)
+                    elif hasattr(self, "measure_tool") and self.measure_tool.active:
                         active_model = getattr(self, "_current_model", None) or self._cached_model_ref
                         active_clip = self.clip_plane if getattr(self, "clip_plane_enabled", False) else None
                         cap_data = self.get_section_cap_geometry(model=active_model, selected_object=self.selected_object) if (active_clip is not None and getattr(self, "cap_enabled", True)) else None
                         cap_triangles = cap_data[:3] if cap_data is not None else None
                         cap_verts = cap_data[3] if cap_data is not None else None
+                        prev_meas_count = len(self.measure_tool.measurements)
                         if self.measure_tool.on_click(
                             (local_x, local_y),
                             self.camera,
@@ -1859,6 +2459,17 @@ class PreviewRenderer:
                             cap_triangles=cap_triangles,
                             cap_vertices=cap_verts,
                         ):
+                            if len(self.measure_tool.measurements) > prev_meas_count:
+                                added_m = self.measure_tool.measurements[-1]
+                                def _undo_meas(m=added_m) -> None:
+                                    if m in self.measure_tool.measurements:
+                                        self.measure_tool.measurements.remove(m)
+                                    self.mark_dirty(False)
+                                def _redo_meas(m=added_m) -> None:
+                                    if m not in self.measure_tool.measurements:
+                                        self.measure_tool.measurements.append(m)
+                                    self.mark_dirty(False)
+                                self.undo_manager.record("Add Measurement", _undo_meas, _redo_meas)
                             self.is_dirty = True
                     else:
                         # Cursor click on 3D viewport! Perform object picking!

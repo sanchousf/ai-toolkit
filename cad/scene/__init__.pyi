@@ -6,6 +6,13 @@ from .cache import GeometryCache as GeometryCache, memoize_geometry as memoize_g
 from .loader import SceneEntry, SceneLoader, load_scene_from_file, load_scene_from_code, discover_scenes, resolve_scene
 from ..core.geometry.object import MeshObject, ObjectGroup, ObjectsGroup
 from ..core.geometry.part import CADPart, CADAssembly
+from ..core.geometry.bone import Bone as Bone
+from ..core.geometry.skinning import (
+    SkinBinding as SkinBinding,
+    SkinMethod as SkinMethod,
+    SkinnedMesh as SkinnedMesh,
+    compute_bone_weights as compute_bone_weights,
+)
 from ..core.geometry.enums import OriginMode, CSGOperation
 from ..core.primitives.primitives import (
     BoxModel,

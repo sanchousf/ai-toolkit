@@ -373,16 +373,16 @@ def init_project(
         else:
             skipped_files.append(str(readme_path))
 
-    # 6. Install Agent Skill if requested
+    # 6. Install Agent Skills if requested
     skill_installed: Optional[str] = None
     if install_skill:
-        from ..skills import install_skill as do_install_skill
+        from ..skills import install_all_skills as do_install_all_skills
 
-        if do_install_skill:
+        if do_install_all_skills:
             try:
                 dest = root if install_skill in ("workspace", "local", ".") else install_skill
-                target_skill_path = do_install_skill(destination=dest, agent=agent)
-                skill_installed = str(target_skill_path)
+                installed_paths = do_install_all_skills(destination=dest, agent=agent)
+                skill_installed = str(installed_paths[0].parent) if installed_paths else None
             except Exception as e:
                 skill_installed = f"error: {e}"
 

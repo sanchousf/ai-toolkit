@@ -253,6 +253,10 @@ class SkinBinding:
             self.mesh_bind_transform = Transform()
 
         # Store bind pose transforms for each bone: B_j
+        for bone in self.bones:
+            if getattr(bone, "rest_transform", None) is None and hasattr(bone, "capture_rest_pose"):
+                bone.capture_rest_pose(recursive=False)
+
         if bind_matrices is not None:
             if len(bind_matrices) != self.num_bones:
                 raise ValueError(f"Expected {self.num_bones} bind matrices, got {len(bind_matrices)}.")
@@ -865,10 +869,303 @@ class SkinBinding:
 SkinnedMesh = MeshObject
 
 
+# ==============================================================================
+# Vectorized Anatomical & Geodesic Skinning Weight Helpers
+# ==============================================================================
+
+def _classify_bone_side(bone_name: str) -> Optional[str]:
+    """Return 'L' or 'R' if a bone name denotes left/right lateral symmetry, else None."""
+    import re
+
+    name = str(bone_name or "").strip()
+    if re.search(r"(?:[_\.\-\s]L$|^Left[_\.\-\s]|[_\.\-\s]Left$)", name, re.IGNORECASE):
+        return "L"
+    if re.search(r"(?:[_\.\-\s]R$|^Right[_\.\-\s]|[_\.\-\s]Right$)", name, re.IGNORECASE):
+        return "R"
+    return None
+
+
+def _point_to_segment_distances(
+    verts: np.ndarray,
+    heads: np.ndarray,
+    tails: np.ndarray,
+) -> np.ndarray:
+    """
+    Vectorized Euclidean distance from N 3D vertices to K 3D bone segments.
+
+    Args:
+        verts: (N, 3) float64 vertex coordinates in world space.
+        heads: (K, 3) float64 bone head positions in world space.
+        tails: (K, 3) float64 bone tail positions in world space.
+
+    Returns:
+        (N, K) float64 distance matrix.
+    """
+    N = len(verts)
+    K = len(heads)
+    dists = np.empty((N, K), dtype=np.float64)
+    segs = tails - heads
+    seg_len_sq = np.sum(segs * segs, axis=1)
+
+    for j in range(K):
+        rel = verts - heads[j]
+        l2 = float(seg_len_sq[j])
+        if l2 < 1e-12:
+            diff = rel
+        else:
+            t = np.clip((rel @ segs[j]) / l2, 0.0, 1.0)
+            diff = rel - t[:, None] * segs[j][None, :]
+        dists[:, j] = np.linalg.norm(diff, axis=1)
+    return dists
+
+
+def _build_mesh_edge_graph(verts: np.ndarray, faces: np.ndarray):
+    """Build an undirected edge-length weighted CSR adjacency graph from mesh triangles."""
+    from scipy.sparse import coo_matrix
+
+    n_verts = len(verts)
+    f0, f1, f2 = faces[:, 0], faces[:, 1], faces[:, 2]
+    u = np.concatenate([f0, f1, f2, f1, f2, f0])
+    v = np.concatenate([f1, f2, f0, f0, f1, f2])
+    edge_lens = np.linalg.norm(verts[u] - verts[v], axis=1)
+    edge_lens = np.maximum(edge_lens, 1e-6)
+    return coo_matrix((edge_lens, (u, v)), shape=(n_verts, n_verts)).tocsr()
+
+
+def _prune_and_normalize_weights(
+    weights: np.ndarray,
+    raw_dists: np.ndarray,
+    max_influences: int,
+) -> np.ndarray:
+    """Apply optional top-k influence cap, fallback for zero rows, and row-normalization."""
+    N, K = weights.shape
+    w = np.where(np.isfinite(weights) & (weights > 0.0), weights, 0.0)
+
+    # Fallback for any unweighted vertex to its closest Euclidean bone
+    row_sums = np.sum(w, axis=1)
+    zero_rows = row_sums <= 1e-12
+    if np.any(zero_rows):
+        nearest = np.argmin(raw_dists[zero_rows], axis=1)
+        w[zero_rows, nearest] = 1.0
+
+    if max_influences > 0 and K > max_influences:
+        # Keep only the top max_influences columns per row
+        idx = np.argpartition(w, K - max_influences, axis=1)[:, : K - max_influences]
+        row_idx = np.arange(N)[:, None]
+        w[row_idx, idx] = 0.0
+
+    row_sums = np.sum(w, axis=1, keepdims=True)
+    safe_sums = np.where(row_sums <= 1e-12, 1.0, row_sums)
+    return (w / safe_sums).astype(np.float32)
+
+
+def compute_bone_weights(
+    mesh: Union[MeshObject, np.ndarray],
+    bones: Sequence[Bone],
+    *,
+    method: str = "distance",
+    power: float = 4.0,
+    max_influences: int = 4,
+    isolate_sides: bool = True,
+    symmetry_axis: int = 0,
+    symmetry_center: Optional[float] = None,
+    midline_margin: float = 1.0,
+    bone_radii: Optional[Dict[str, float]] = None,
+    region_masks: Optional[Dict[str, np.ndarray]] = None,
+    smooth_iters: int = 0,
+    smooth_alpha: float = 0.35,
+    eps: float = 1e-4,
+) -> np.ndarray:
+    """
+    Compute a normalized ``(N_verts, N_bones)`` float32 skinning weight matrix for ``mesh``
+    and ``bones`` with built-in side isolation, per-bone radius cutoffs, region masks,
+    optional mesh-surface geodesic distance (preventing weight bleed across adjacent fingers
+    or hanging arms next to the torso), and optional Laplacian smoothing.
+
+    Args:
+        mesh: Target ``MeshObject`` or ``(N, 3)`` array of world-space vertices.
+        bones: Ordered sequence of ``Bone`` objects in rest/bind pose.
+        method: ``"distance"`` (fast vectorized point-to-segment Euclidean) or
+            ``"geodesic"`` (surface shortest-path Dijkstra along mesh edges; falls back
+            to Euclidean when ``mesh`` has no faces).
+        power: Inverse-distance falloff exponent (default ``4.0``).
+        max_influences: Maximum non-zero bone influences kept per vertex (default ``4``;
+            set ``<= 0`` to disable pruning).
+        isolate_sides: If True (default), prevents ``_L``/``_R`` (or ``Left``/``Right``)
+            bones from influencing vertices on the opposite side of the symmetry plane.
+        symmetry_axis: Coordinate axis of bilateral symmetry (``0``=X, ``1``=Y, ``2``=Z).
+        symmetry_center: Explicit symmetry plane coordinate along ``symmetry_axis``; if
+            None, inferred from midline bones or mesh bounding box midpoint.
+        midline_margin: Half-width tolerance band around ``symmetry_center`` in mm.
+        bone_radii: Optional mapping ``{bone_name: max_radius_mm}`` limiting influence range.
+        region_masks: Optional mapping ``{bone_name: bool_mask_(N,)}`` restricting a bone
+            strictly to specific vertices (e.g. ``mesh.get_material_vertex_mask("Eyeballs")``).
+        smooth_iters: Number of mesh-edge Laplacian weight smoothing passes (default ``0``).
+        smooth_alpha: Blend factor in ``(0, 1]`` for each smoothing pass (default ``0.35``).
+        eps: Minimum distance clamp to prevent division by zero.
+
+    Returns:
+        Normalized ``(N_verts, N_bones)`` ``np.float32`` weight matrix.
+    """
+    bone_list = list(bones)
+    K = len(bone_list)
+    if K == 0:
+        raise ValueError("compute_bone_weights requires at least one Bone.")
+
+    faces: Optional[np.ndarray] = None
+    if isinstance(mesh, MeshObject):
+        verts = np.asarray(mesh.get_vertices(), dtype=np.float64)
+        f_arr = mesh.get_faces()
+        faces = np.asarray(f_arr, dtype=np.int32) if len(f_arr) > 0 else None
+    else:
+        verts = np.asarray(mesh, dtype=np.float64).reshape(-1, 3)
+
+    N = len(verts)
+    if N == 0:
+        return np.empty((0, K), dtype=np.float32)
+
+    heads = np.array([b.world_head for b in bone_list], dtype=np.float64)
+    tails = np.array([b.world_tail for b in bone_list], dtype=np.float64)
+    mids = 0.5 * (heads + tails)
+
+    raw_dists = _point_to_segment_distances(verts, heads, tails)
+    allowed = np.ones((N, K), dtype=bool)
+
+    # 1. Bilateral side isolation (_L vs _R)
+    if isolate_sides:
+        ax = int(symmetry_axis)
+        sides = [_classify_bone_side(b.name) for b in bone_list]
+        if symmetry_center is None:
+            mid_coords = [float(mids[j, ax]) for j, s in enumerate(sides) if s is None]
+            if mid_coords:
+                sym_c = float(np.median(mid_coords))
+            else:
+                sym_c = 0.5 * float(verts[:, ax].min() + verts[:, ax].max())
+        else:
+            sym_c = float(symmetry_center)
+
+        v_rel = verts[:, ax] - sym_c
+        margin = float(max(0.0, midline_margin))
+        for j, side in enumerate(sides):
+            if side is None:
+                continue
+            bone_rel = float(mids[j, ax]) - sym_c
+            if abs(bone_rel) <= 1e-6:
+                continue
+            if bone_rel > 0.0:
+                allowed[:, j] &= v_rel >= -margin
+            else:
+                allowed[:, j] &= v_rel <= margin
+
+    # 2. Explicit per-bone region masks (e.g. material/island masks for eyes/jaw)
+    if region_masks:
+        for j, b in enumerate(bone_list):
+            if b.name in region_masks:
+                mask = np.asarray(region_masks[b.name], dtype=bool).reshape(-1)
+                if len(mask) != N:
+                    raise ValueError(
+                        f"Region mask for bone '{b.name}' has length {len(mask)}, expected {N}."
+                    )
+                allowed[:, j] &= mask
+
+    # 3. Optional per-bone cutoff radii
+    if bone_radii:
+        for j, b in enumerate(bone_list):
+            if b.name in bone_radii:
+                rad = float(bone_radii[b.name])
+                allowed[:, j] &= raw_dists[:, j] <= rad
+
+    # 4. Effective distances: Euclidean or Mesh-Edge Geodesic Dijkstra
+    method_key = str(method).strip().lower()
+    if method_key not in ("distance", "euclidean", "geodesic"):
+        raise ValueError(f"Unknown skinning weight method {method!r}. Expected 'distance' or 'geodesic'.")
+
+    if method_key == "geodesic" and faces is not None and len(faces) > 0:
+        from scipy.sparse.csgraph import dijkstra
+
+        graph = _build_mesh_edge_graph(verts, faces)
+        masked_euclid = np.where(allowed, raw_dists, np.inf)
+        closest_bone = np.argmin(masked_euclid, axis=1)
+        eff_dists = np.full((N, K), np.inf, dtype=np.float64)
+
+        for j, b in enumerate(bone_list):
+            valid_j = allowed[:, j]
+            if not np.any(valid_j):
+                continue
+
+            # Primary seeds: vertices owned by bone j in Voronoi sense (prevents crossing air gaps)
+            seeds = np.where((closest_bone == j) & valid_j)[0]
+            if len(seeds) == 0:
+                # Fallback seeds: nearest allowed vertices to bone j
+                d_col = masked_euclid[:, j]
+                d_min = float(np.min(d_col))
+                if not np.isfinite(d_min):
+                    continue
+                thresh = d_min + max(float(b.radius) * 0.5, d_min * 0.25, 1e-3)
+                seeds = np.where(d_col <= thresh)[0]
+            if len(seeds) == 0:
+                continue
+
+            geo = dijkstra(graph, directed=False, indices=seeds, min_only=True)
+            base_offset = float(np.min(raw_dists[seeds, j]))
+            # Combine geodesic surface distance with small radial offset; keep Euclidean inside seed patch
+            combined = np.where(np.isfinite(geo), np.maximum(raw_dists[:, j], geo + base_offset), np.inf)
+            eff_dists[:, j] = np.where(valid_j, combined, np.inf)
+
+        # Fallback to masked Euclidean for disconnected islands without seeds
+        unreached = np.all(~np.isfinite(eff_dists), axis=1)
+        if np.any(unreached):
+            eff_dists[unreached] = masked_euclid[unreached]
+    else:
+        eff_dists = np.where(allowed, raw_dists, np.inf)
+
+    # 5. Inverse-distance weighting
+    p_exp = float(max(0.1, power))
+    safe_eps = float(max(1e-8, eps))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        weights = np.where(
+            np.isfinite(eff_dists),
+            1.0 / np.power(np.maximum(eff_dists, safe_eps), p_exp),
+            0.0,
+        )
+
+    # Use masked raw_dists for fallback when possible so side-isolation is respected
+    fallback_dists = np.where(allowed, raw_dists, np.inf)
+    no_allowed = np.all(~np.isfinite(fallback_dists), axis=1)
+    if np.any(no_allowed):
+        fallback_dists[no_allowed] = raw_dists[no_allowed]
+
+    w_norm = _prune_and_normalize_weights(weights, fallback_dists, max_influences=max_influences)
+
+    # 6. Optional Laplacian mesh-edge smoothing
+    if smooth_iters > 0 and faces is not None and len(faces) > 0:
+        from scipy.sparse import coo_matrix
+
+        f0, f1, f2 = faces[:, 0], faces[:, 1], faces[:, 2]
+        u = np.concatenate([f0, f1, f2, f1, f2, f0])
+        v = np.concatenate([f1, f2, f0, f0, f1, f2])
+        adj = coo_matrix((np.ones(len(u), dtype=np.float64), (u, v)), shape=(N, N)).tocsr()
+        adj.data[:] = 1.0  # binary adjacency
+        deg = np.asarray(adj.sum(axis=1)).reshape(-1)
+        inv_deg = np.where(deg > 0, 1.0 / deg, 0.0)
+        alpha = float(np.clip(smooth_alpha, 0.0, 1.0))
+
+        w_work = w_norm.astype(np.float64)
+        for _ in range(int(smooth_iters)):
+            nbr_avg = (adj @ w_work) * inv_deg[:, None]
+            has_nbr = deg > 0
+            w_work[has_nbr] = (1.0 - alpha) * w_work[has_nbr] + alpha * nbr_avg[has_nbr]
+            w_work = np.where(allowed, w_work, 0.0)
+        w_norm = _prune_and_normalize_weights(w_work, fallback_dists, max_influences=max_influences)
+
+    return w_norm
+
+
 __all__ = [
     "SkinBinding",
     "SkinMethod",
     "SkinnedMesh",
+    "compute_bone_weights",
     "heatmap_color",
     "compile_weight_lambda",
     "compile_transform_lambda",

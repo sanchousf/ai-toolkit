@@ -42,7 +42,15 @@ python scripts/inspect_visuals.py --input model.stl --output-dir ./renders [opti
 * `--resolution <WxH>`: Image dimensions (default: `800x600`).
 * `--json`: Print JSON report with rendered file paths and bounding box dimensions.
 
-### Live Viewer Cross-Section Commands:
+### Native Multi-View, X-Ray Bone & Anatomy Commands:
+* Multi-view contact sheet + X-ray bones + parameter override:
+  `cad save -s my_scene.py -i check.png --views front,side,iso --xray-bones --bone-labels --param bend=45`
+* Focused multi-view screenshot from running viewer:
+  `cad-bridge screenshot hand_check.png front,side --xray-bones --focus Hand_L`
+* Sweep cross-sections for loop transitions, pinches & islands:
+  `cad-bridge scan-sections Z 24 --json`
+* Project a surface point onto its enclosing cross-section centroid:
+  `cad-bridge slice-center 15.0,-2.0,110.0 Z --json`
 * Launch viewer with active slice: `cad -s model.py --slice --slice-axis X --slice-offset 0.0`
 * Control running viewer via bridge: `cad-bridge section Z 5.0` or `cad-bridge section X 0.0 --flip`
 

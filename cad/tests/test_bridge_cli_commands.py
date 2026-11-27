@@ -54,6 +54,10 @@ def test_command_discovery_covers_all_expected_commands():
         "color", "tool", "measure", "translate", "rotate", "scale",
         "sweep", "polyline", "explode", "print-check", "auto-orient",
         "export", "topology", "inspect-topology", "section", "clip",
+        "slice-center", "center-point",
+        "scan-sections", "anatomy-scan",
+        "rig-check", "verify-rig",
+        "screenshot", "snapshot",
         "fill-cavity", "cavity", "solidify", "plug",
         "schema", "tree", "last-error", "diagnostics", "validate",
         "code", "get-code", "push-code", "load-code",
@@ -240,7 +244,7 @@ def test_build_action_map_rejects_duplicates():
 
 def test_request_discovery_and_router_resolution():
     classes = discover_request_classes()
-    assert len(classes) == 42
+    assert len(classes) == 46
     for cls in classes:
         assert issubclass(cls, BridgeRequest)
         assert cls.method in ("GET", "POST")
@@ -256,6 +260,8 @@ def test_request_discovery_and_router_resolution():
         "/measurements", "/measures", "/tools", "/tool",
         "/analysis/print_check", "/print_check", "/printability",
         "/analysis/topology", "/diagnostics/topology", "/topology",
+        "/analysis/scan_sections", "/scan_sections", "/scan-sections", "/analysis/anatomy",
+        "/analysis/rig_check", "/rig_check", "/rig-check", "/analysis/verify_rig",
         "/assembly/status", "/assembly", "/object",
         "/schema", "/schemas", "/scene/tree", "/tree",
         "/scene/code", "/code",
@@ -281,6 +287,8 @@ def test_request_discovery_and_router_resolution():
         "/scratchpad/to_polyline", "/scratchpad/polyline",
         "/assembly/explode", "/explode",
         "/analysis/auto_orient", "/auto_orient",
+        "/analysis/slice_center", "/slice_center", "/slice-center",
+        "/screenshot", "/snapshot", "/render/screenshot", "/viewport/screenshot",
         "/section", "/clip", "/section_plane", "/clipping_plane",
         "/model/fill_cavity", "/fill_cavity", "/cavity/fill", "/cavity",
         "/export", "/export_cad",
@@ -525,3 +533,472 @@ def test_viewer_auto_reloads_on_py_file_change_by_default(tmp_path):
     app._last_file_check_time = 0.0
     app.check_active_scene_file_changes()
     app.reload_active_scene.assert_not_called()
+
+
+def test_drawings_summary_includes_points_and_endpoints():
+    """SceneScratchpad.get_annotations_summary exposes start_point, end_point, and full points."""
+    import numpy as np
+    from cad.core.scratchpad.scratchpad import DrawStroke, SceneScratchpad
+
+    pad = SceneScratchpad()
+    stroke = DrawStroke(stroke_id=1, color=(255, 215, 0, 255))
+    assert stroke.start_point is None
+    assert stroke.end_point is None
+
+    pts = [
+        np.array([1.25, -2.5, 10.0], dtype=np.float32),
+        np.array([2.5, -1.0, 20.0], dtype=np.float32),
+        np.array([3.75, 0.5, 30.0], dtype=np.float32),
+    ]
+    for idx, pt in enumerate(pts):
+        stroke.add_point((float(idx * 10), float(idx * 5)), pt)
+    pad.strokes.append(stroke)
+
+    assert np.allclose(stroke.start_point, pts[0])
+    assert np.allclose(stroke.end_point, pts[-1])
+
+    summary = pad.get_annotations_summary()
+    assert summary["stroke_count"] == 1
+    s0 = summary["strokes"][0]
+    assert s0["start_point"] == [1.25, -2.5, 10.0]
+    assert s0["end_point"] == [3.75, 0.5, 30.0]
+    assert s0["points"] == [
+        [1.25, -2.5, 10.0],
+        [2.5, -1.0, 20.0],
+        [3.75, 0.5, 30.0],
+    ]
+    assert len(s0["sampled_points_3d"]) >= 2
+
+
+def test_bridge_drawings_json_and_text_output(capsys):
+    """cad-bridge drawings --json emits raw JSON with points/endpoints, and text mode prints endpoints."""
+    import json
+    from cad.core.bridge.bridge import run_commands
+    from cad.core.bridge.cli_parser import parse_bridge_args
+
+    mock_drawings = {
+        "stroke_count": 1,
+        "active_color_name": "yellow",
+        "strokes": [
+            {
+                "stroke_id": 1,
+                "color": [255, 215, 0, 255],
+                "color_name": "yellow",
+                "color_hex": "#FFD700",
+                "point_count": 2,
+                "length_mm": 10.0,
+                "closed": False,
+                "start_point": [0.0, 0.0, 10.0],
+                "end_point": [0.0, 0.0, 20.0],
+                "points": [[0.0, 0.0, 10.0], [0.0, 0.0, 20.0]],
+                "centroid_3d": [0.0, 0.0, 15.0],
+                "bounds_3d": {"min": [0.0, 0.0, 10.0], "max": [0.0, 0.0, 20.0], "size_mm": [0.0, 0.0, 10.0]},
+            }
+        ],
+    }
+
+    # 1. --json prints pure JSON (no human-readable header)
+    parsed = parse_bridge_args(["drawings", "--json"])
+    run_commands(parsed, query_status_fn=lambda port=8765: {"drawings": mock_drawings})
+    out = capsys.readouterr().out
+    assert "=== Scratchpad Annotations" not in out
+    payload = json.loads(out)
+    assert payload["stroke_count"] == 1
+    assert payload["strokes"][0]["start_point"] == [0.0, 0.0, 10.0]
+    assert payload["strokes"][0]["end_point"] == [0.0, 0.0, 20.0]
+    assert payload["strokes"][0]["points"] == [[0.0, 0.0, 10.0], [0.0, 0.0, 20.0]]
+
+    # 2. --json on empty drawings prints valid JSON
+    parsed_empty = parse_bridge_args(["drawings", "--json"])
+    run_commands(parsed_empty, query_status_fn=lambda port=8765: {})
+    empty_payload = json.loads(capsys.readouterr().out)
+    assert empty_payload == {"stroke_count": 0, "strokes": []}
+
+    # 3. --json on clear prints valid JSON
+    parsed_clear = parse_bridge_args(["drawings", "clear", "--json"])
+    run_commands(parsed_clear, send_command_fn=lambda ep, pl, port=8765: {"status": "queued", "endpoint": ep})
+    clear_payload = json.loads(capsys.readouterr().out)
+    assert clear_payload["status"] == "queued"
+
+    # 4. Human-readable mode shows Start -> End
+    parsed_text = parse_bridge_args(["drawings"])
+    run_commands(parsed_text, query_status_fn=lambda port=8765: {"drawings": mock_drawings})
+    text_out = capsys.readouterr().out
+    assert "Start -> End (3D):" in text_out
+    assert "[0.0, 0.0, 10.0] -> [0.0, 0.0, 20.0]" in text_out
+
+
+def test_slice_center_single_and_multi_contour_selection():
+    """slice_center projects a surface point onto its enclosing/nearest contour interior centroid."""
+    import numpy as np
+    from cad.core.analysis import slice_center
+    from cad.core.geometry.object import ObjectGroup
+    from cad.core.primitives import CylinderModel
+
+    # Two parallel cylinders (like two legs or two fingers) at X=-25 and X=+25
+    left_cyl = CylinderModel(radius=8.0, height=60.0, segments=32, name="LeftLeg").translate(-25.0, 4.0, 0.0)
+    right_cyl = CylinderModel(radius=6.0, height=60.0, segments=32, name="RightLeg").translate(25.0, -3.0, 0.0)
+    pair = ObjectGroup("Legs", [left_cyl, right_cyl])
+
+    # Surface hit on outer skin of LeftLeg (+X side, slightly outside skin like scratchpad raycast)
+    res_l = slice_center(pair, point=[-16.95, 4.0, 30.0], normal="Z")
+    assert res_l.found is True
+    assert res_l.loop_count == 2
+    assert np.allclose(res_l.centroid, [-25.0, 4.0, 30.0], atol=0.3)
+    assert res_l.is_inside is True
+    assert res_l.signed_distance_mm is not None and res_l.signed_distance_mm < -5.0
+    assert abs(res_l.radius_mm - 8.0) < 0.3
+
+    # Surface hit on RightLeg selects RightLeg contour, NOT LeftLeg
+    res_r = slice_center(pair, point=[31.05, -3.0, 20.0], normal=[0.0, 0.0, 1.0])
+    assert res_r.found is True
+    assert res_r.loop_count == 2
+    assert np.allclose(res_r.centroid, [25.0, -3.0, 20.0], atol=0.3)
+    assert abs(res_r.radius_mm - 6.0) < 0.3
+
+    # Slice along X normal (sagittal cut through a horizontal limb)
+    arm = CylinderModel(radius=5.0, height=40.0, segments=32, name="Arm").rotate_y(90.0).translate(0.0, 10.0, 50.0)
+    res_arm = slice_center(arm, point=[20.0, 15.05, 50.0], normal="X")
+    assert res_arm.found is True
+    assert np.allclose(res_arm.centroid, [20.0, 10.0, 50.0], atol=0.3)
+    assert "=== Slice Cross-Section Center ===" in res_arm.summary_text()
+
+    # Plane missing geometry returns found=False cleanly
+    res_miss = slice_center(pair, point=[0.0, 0.0, 200.0], normal="Z")
+    assert res_miss.found is False
+    assert "not found" in res_miss.summary_text().lower()
+
+
+def test_bridge_slice_center_request_and_cli_command(capsys):
+    """POST /analysis/slice_center and `cad-bridge slice-center` return centered interior coordinates."""
+    import json
+    from http import HTTPStatus
+    from unittest.mock import MagicMock
+
+    import numpy as np
+    from cad.core.bridge.bridge import run_commands
+    from cad.core.bridge.cli_parser import parse_bridge_args
+    from cad.core.bridge.requests.base import RequestContext
+    from cad.core.bridge.requests.post_slice_center import PostSliceCenterRequest
+    from cad.core.primitives import CylinderModel
+
+    cyl = CylinderModel(radius=10.0, height=40.0, segments=32, name="Torso").translate(5.0, -2.0, 0.0)
+    mock_bridge = MagicMock()
+    mock_bridge.get_active_model.return_value = cyl
+    mock_bridge._find_object_by_name.return_value = cyl
+
+    handler = PostSliceCenterRequest()
+    status, payload = handler.handle(
+        RequestContext(
+            bridge=mock_bridge,
+            method="POST",
+            path="/analysis/slice_center",
+            raw_path="/analysis/slice_center",
+            query={},
+            data={"point": [15.05, -2.0, 20.0], "normal": "Z"},
+        )
+    )
+    assert status == HTTPStatus.OK
+    assert payload["found"] is True
+    assert np.allclose(payload["centroid"], [5.0, -2.0, 20.0], atol=0.3)
+
+    # Bad input returns 400
+    bad_status, bad_payload = handler.handle(
+        RequestContext(
+            bridge=mock_bridge,
+            method="POST",
+            path="/slice-center",
+            raw_path="/slice-center",
+            query={},
+            data={"point": [1.0, 2.0]},
+        )
+    )
+    assert bad_status == HTTPStatus.BAD_REQUEST
+    assert "error" in bad_payload
+
+    # CLI --json mode and text mode
+    parsed_json = parse_bridge_args(["slice-center", "15.05,-2,20", "Z", "--json"])
+    run_commands(parsed_json, send_command_fn=lambda ep, pl, port=8765: payload)
+    cli_json = json.loads(capsys.readouterr().out)
+    assert cli_json["found"] is True
+    assert np.allclose(cli_json["centroid"], [5.0, -2.0, 20.0], atol=0.3)
+
+    parsed_txt = parse_bridge_args(["center-point", "15.05,-2,20"])
+    run_commands(parsed_txt, send_command_fn=lambda ep, pl, port=8765: payload)
+    cli_txt = capsys.readouterr().out
+    assert "Interior Centroid" in cli_txt
+
+
+def test_scan_sections_transitions_and_pinches():
+    """scan_sections detects 2->1 leg-to-pelvis transitions, neck pinch, and islands."""
+    from cad.core.analysis import scan_sections
+    from cad.core.geometry.object import ObjectGroup
+    from cad.core.primitives import BoxModel, CylinderModel
+
+    # Simple humanoid-like stack: two legs (Z=0..40) -> torso (Z=40..80) -> narrow neck (Z=80..90) -> head (Z=90..110)
+    leg_l = CylinderModel(radius=6.0, height=40.0, segments=20, name="LegL").translate(-10.0, 0.0, 0.0)
+    leg_r = CylinderModel(radius=6.0, height=40.0, segments=20, name="LegR").translate(10.0, 0.0, 0.0)
+    torso = BoxModel(32.0, 16.0, 40.0, name="Torso").translate(0.0, 0.0, 40.0)
+    neck = CylinderModel(radius=4.5, height=10.0, segments=20, name="Neck").translate(0.0, 0.0, 80.0)
+    head = CylinderModel(radius=10.0, height=20.0, segments=24, name="Head").translate(0.0, 0.0, 90.0)
+    fig = ObjectGroup("Figure", [leg_l, leg_r, torso, neck, head])
+
+    rep = scan_sections(fig, axis="Z", num_slices=22)
+    assert rep.axis == "Z"
+    assert rep.slice_count == 22
+    assert abs(rep.symmetry_x_mm) < 0.5
+    # Must detect 2 -> 1 loop transition where legs meet torso
+    assert any(tr["from_loops"] == 2 and tr["to_loops"] == 1 for tr in rep.transitions)
+    # Must detect local area minimum around neck (Z ~ 80..90)
+    assert any(75.0 <= m["coord_mm"] <= 95.0 for m in rep.area_minima)
+    assert len(rep.islands) == 5
+    assert "=== Mesh Cross-Section Scan" in rep.summary_text()
+
+
+def test_verify_rig_passes_and_flags_defects():
+    """verify_rig passes on clean symmetric interior rig and flags outside bones, drift, and leaks."""
+    import numpy as np
+    from cad.core.analysis import verify_rig
+    from cad.core.geometry.bone import Bone
+    from cad.core.geometry.object import ObjectGroup
+    from cad.core.geometry.skinning import compute_bone_weights
+    from cad.core.primitives import BoxModel
+
+    # 1. Clean interior symmetric rig
+    body = BoxModel(60.0, 24.0, 80.0, name="Body")
+    spine = Bone.from_points("Spine", [0.0, 0.0, 10.0], [0.0, 0.0, 70.0], radius=3.0)
+    arm_l = spine.add_child_bone_world("Arm_L", [10.0, 0.0, 60.0], [22.0, 0.0, 40.0], radius=2.0)
+    arm_r = spine.add_child_bone_world("Arm_R", [-10.0, 0.0, 60.0], [-22.0, 0.0, 40.0], radius=2.0)
+    bones = [spine, arm_l, arm_r]
+    W = compute_bone_weights(body, bones, method="distance", isolate_sides=True)
+    spine.skin(body, bones=bones, weights=W)
+
+    rig_group = ObjectGroup("CleanRig", [body, spine])
+    clean = verify_rig(rig_group)
+    assert clean.passed is True
+    assert clean.bone_count == 3
+    assert clean.outside_bones == []
+    assert len(clean.symmetry_pairs) == 1
+    assert clean.symmetry_pairs[0]["symmetric"] is True
+    assert clean.skinning_checks[0]["cross_side_leak_vertices"] == 0
+    assert "[PASSED]" in clean.summary_text()
+
+    # 2. Defective rig: Arm_R pokes outside box AND breaks symmetry
+    arm_r_bad = spine.add_child_bone_world("Arm_R", [-10.0, 0.0, 60.0], [-45.0, 0.0, 40.0], radius=2.0)
+    bad = verify_rig(body, bones=[spine, arm_l, arm_r_bad])
+    assert bad.passed is False
+    assert "Arm_R" in bad.outside_bones
+    assert len(bad.symmetry_warnings) >= 1
+    assert "[WARNINGS FOUND]" in bad.summary_text()
+
+
+def test_bridge_scan_sections_and_rig_check_requests_and_cli(capsys):
+    """GET /analysis/scan_sections, GET /analysis/rig_check, and their CLI commands work end-to-end."""
+    import json
+    from http import HTTPStatus
+    from unittest.mock import MagicMock
+
+    from cad.core.bridge.bridge import run_commands
+    from cad.core.bridge.cli_parser import parse_bridge_args
+    from cad.core.bridge.requests.base import RequestContext
+    from cad.core.bridge.requests.get_rig_check import GetRigCheckRequest
+    from cad.core.bridge.requests.get_scan_sections import GetScanSectionsRequest
+    from cad.core.geometry.bone import Bone
+    from cad.core.geometry.object import ObjectGroup
+    from cad.core.primitives import BoxModel
+
+    box = BoxModel(30.0, 20.0, 40.0, name="Torso")
+    spine = Bone.from_points("Spine", [0.0, 0.0, 5.0], [0.0, 0.0, 35.0])
+    scene_grp = ObjectGroup("RiggedTorso", [box, spine])
+
+    mock_bridge = MagicMock()
+    mock_bridge.get_active_model.return_value = scene_grp
+    mock_bridge._find_object_by_name.return_value = scene_grp
+
+    # Scan sections request
+    s_status, s_payload = GetScanSectionsRequest().handle(
+        RequestContext(
+            bridge=mock_bridge,
+            method="GET",
+            path="/analysis/scan_sections",
+            raw_path="/analysis/scan_sections?axis=Z&slices=6",
+            query={"axis": ["Z"], "slices": ["6"]},
+            data={},
+        )
+    )
+    assert s_status == HTTPStatus.OK
+    assert s_payload["slice_count"] == 6
+
+    # Rig check request
+    r_status, r_payload = GetRigCheckRequest().handle(
+        RequestContext(
+            bridge=mock_bridge,
+            method="GET",
+            path="/analysis/rig_check",
+            raw_path="/analysis/rig_check",
+            query={},
+            data={},
+        )
+    )
+    assert r_status == HTTPStatus.OK
+    assert r_payload["passed"] is True
+    assert r_payload["bone_count"] == 1
+
+    # CLI commands (--json)
+    from unittest.mock import patch
+
+    with patch("cad.core.bridge.commands.base.CommandContext.get_json", return_value=s_payload):
+        run_commands(parse_bridge_args(["scan-sections", "Z", "6", "--json"]))
+        assert json.loads(capsys.readouterr().out)["slice_count"] == 6
+
+    with patch("cad.core.bridge.commands.base.CommandContext.get_json", return_value=r_payload):
+        run_commands(parse_bridge_args(["rig-check", "--json"]))
+        assert json.loads(capsys.readouterr().out)["passed"] is True
+
+
+def test_render_xray_bones_and_multiview_contact_sheet(tmp_path):
+    """render_scene_to_image draws X-ray bone gizmos and render_multiview_to_file tiles contact sheets."""
+    import numpy as np
+    from PIL import Image
+    from cad.core.geometry.bone import Bone
+    from cad.core.geometry.object import ObjectGroup
+    from cad.core.primitives import BoxModel
+    from cad.core.rendering.image_renderer import (
+        render_multiview_to_file,
+        render_scene_to_image,
+    )
+
+    body = BoxModel(30.0, 20.0, 50.0, name="Body")
+    spine = Bone.from_points("Spine", [0.0, 0.0, 5.0], [0.0, 0.0, 45.0], radius=3.0)
+    arm = spine.add_child_bone_world("Arm_L", [5.0, 0.0, 35.0], [14.0, 0.0, 20.0], radius=2.0)
+    rig = ObjectGroup("Rig", [body, spine])
+
+    # 1. X-ray bones render visibly differs from plain mesh-only render
+    img_plain = render_scene_to_image(rig, width=200, height=200, show_bones=False)
+    img_xray = render_scene_to_image(rig, width=200, height=200, xray_bones=True, bone_labels=True)
+    assert img_xray.size == (200, 200)
+    assert not np.array_equal(np.asarray(img_plain), np.asarray(img_xray))
+
+    # 2. Bone-only scene (no mesh faces) still renders visible skeleton
+    img_bones_only = render_scene_to_image(spine, width=160, height=160, show_bones=True)
+    arr_bo = np.asarray(img_bones_only)
+    assert np.any(arr_bo != arr_bo[0, 0])
+
+    # 3. Multi-view contact sheet with focus_target produces tiled width (3 * panel_width)
+    sheet_path = tmp_path / "rig_sheet.png"
+    saved = render_multiview_to_file(
+        sheet_path,
+        rig,
+        views=("front", "side", "iso"),
+        panel_width=160,
+        panel_height=140,
+        focus_target=arm,
+        xray_bones=True,
+    )
+    assert saved.is_file()
+    with Image.open(saved) as im:
+        assert im.size == (480, 140)
+
+
+def test_bridge_screenshot_request_and_cli(tmp_path, capsys):
+    """POST /screenshot and `cad-bridge screenshot` write single and multi-view PNGs with X-ray bones."""
+    import json
+    from http import HTTPStatus
+    from unittest.mock import MagicMock
+
+    from PIL import Image
+    from cad.core.bridge.bridge import run_commands
+    from cad.core.bridge.cli_parser import parse_bridge_args
+    from cad.core.bridge.requests.base import RequestContext
+    from cad.core.bridge.requests.post_screenshot import PostScreenshotRequest
+    from cad.core.geometry.bone import Bone
+    from cad.core.geometry.object import ObjectGroup
+    from cad.core.primitives import BoxModel
+
+    body = BoxModel(30.0, 20.0, 50.0, name="Body")
+    spine = Bone.from_points("Spine", [0.0, 0.0, 5.0], [0.0, 0.0, 45.0], radius=3.0)
+    rig = ObjectGroup("Rig", [body, spine])
+
+    mock_bridge = MagicMock()
+    mock_bridge.get_active_model.return_value = rig
+    mock_bridge._find_object_by_name.return_value = spine
+
+    out_png = tmp_path / "shot.png"
+    status, payload = PostScreenshotRequest().handle(
+        RequestContext(
+            bridge=mock_bridge,
+            method="POST",
+            path="/screenshot",
+            raw_path="/screenshot",
+            query={},
+            data={
+                "filepath": str(out_png),
+                "views": "front,side",
+                "width": 160,
+                "height": 120,
+                "xray_bones": True,
+                "focus": "Spine",
+            },
+        )
+    )
+    assert status == HTTPStatus.OK
+    assert payload["status"] == "ok"
+    assert payload["bone_count"] == 1
+    assert payload["xray_bones"] is True
+    assert out_png.is_file()
+    with Image.open(out_png) as im:
+        assert im.size == (320, 120)
+
+    # CLI screenshot command parses --xray-bones, --focus, and views
+    captured = {}
+
+    def fake_send(ep, pl, port=8765):
+        captured["ep"] = ep
+        captured["pl"] = pl
+        return payload
+
+    parsed = parse_bridge_args(["screenshot", str(out_png), "front,side", "--xray-bones", "--focus", "Spine", "--json"])
+    run_commands(parsed, send_command_fn=fake_send)
+    assert captured["ep"] == "screenshot"
+    assert captured["pl"]["views"] == "front,side"
+    assert captured["pl"]["xray_bones"] is True
+    assert captured["pl"]["focus"] == "Spine"
+    assert json.loads(capsys.readouterr().out)["status"] == "ok"
+
+
+def test_cad_save_image_with_xray_bones_and_param(tmp_path):
+    """cad save -i supports --param overrides, --xray-bones, and --views contact sheets."""
+    from PIL import Image
+    from cad.save import main as save_main
+
+    scene_code = """\
+from cad.scene import BaseScene, BoxModel, Bone, ObjectGroup
+
+class PoseTestScene(BaseScene):
+    name = "PoseTest"
+    def __init__(self):
+        super().__init__()
+        self.bend = 0.0
+        self.model = self.construct_model()
+    def construct_model(self):
+        box = BoxModel(20.0, 20.0, 40.0, name="Arm")
+        b0 = Bone.from_points("Root", [0.0, 0.0, 0.0], [0.0, 0.0, 20.0])
+        b1 = b0.add_child_bone_world("Tip", [0.0, 0.0, 20.0], [0.0, 0.0, 40.0])
+        b0.skin(box)
+        b1.set_pose_offset(self.bend, 0.0, 0.0)
+        return ObjectGroup("RiggedArm", [box, b0])
+"""
+    out_img = tmp_path / "pose_sheet.png"
+    save_main([
+        "--code", scene_code,
+        "-i", str(out_img),
+        "--views", "front,side",
+        "--resolution", "160x120",
+        "--supersample", "1",
+        "--xray-bones",
+        "--param", "bend=45",
+        "--no-progress",
+    ])
+    assert out_img.is_file()
+    with Image.open(out_img) as im:
+        assert im.size == (320, 120)

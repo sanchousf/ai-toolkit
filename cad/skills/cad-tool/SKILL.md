@@ -49,10 +49,12 @@ This skill teaches agents how to design 3D parts, write parametric scenes, perfo
 | **Hole Sealing & Patching** | Targeted perimeter extrusion, `orient(poly, sign=1.0)`, `Bottom_Seal`, `Feet_Seal` | `cad.scene` / `cad.core.modeling` |
 | **Live Slicing & Cross-Section** | `cad --slice`, `cad-bridge section [axis] [offset]`, `set_clip_plane()` | `cad.view` / `cad.core.rendering` |
 | **Topology & Defect Diagnostics** | `obj.inspect_topology()`, `analyze_topology()`, `cad-bridge topology` | `cad.core.analysis.topology` |
+| **Anatomy, Centering & Rig QA** | `slice_center()`, `scan_sections()`, `verify_rig()`, `cad-bridge slice-center` / `scan-sections` / `rig-check` | `cad.core.analysis` |
 | **Geometry Memoization & Caching**| `@memoize_geometry()`, `self.memoize()`, `GeometryCache` | `cad.scene.cache` |
 | **Assemblies & Constraints** | `CADAssembly`, `CADPart`, mate constraints | `cad.scene` or `cad.core.modeling.assembly` |
 | **Procedural SDF Meshing** | `SDFModel`, `SDFGroup`, `SDFOps`, `SDFMesher` | `cad.scene` or `cad.core.sdf` |
-| **Skeletal Rigging & Skinning** | `Bone`, `SkinBinding`, `SkinnedMesh`, `SkinMethod` (`cad-rigging` skill) | `cad.scene` or `cad.core.geometry` |
+| **Skeletal Rigging & Skinning** | `Bone` (`from_points`, `add_child_bone_world`, `set_pose_offset`, `reset_pose`), `compute_bone_weights` (distance & geodesic), `SkinBinding`, `SkinMethod` (`cad-rigging` skill) | `cad.scene` or `cad.core.geometry` |
+| **Visual X-Ray & Multi-View QA** | `render_multiview_to_file()`, `cad save -i ... --xray-bones --views --focus --param`, `cad-bridge screenshot` | `cad.core.rendering` / `cad.save` / `cad-bridge` |
 | **In-Memory Scene Evaluation** | `load_scene_from_code(code, name)` | `cad.scene` or `cad.scene.loader` |
 | **Live 60 FPS Animation** | `is_animated = True`, dynamic VBO invalidation | `cad.scene.BaseScene` |
 | **Multi-Scene Management** | `register_in_memory_scene`, `switch_scene` | `cad.view` / `CollabBridge` |
@@ -181,12 +183,15 @@ cad --cpu
 - In-memory scenes are tagged as `[Memory] SceneName` and coexist peacefully with on-disk scenes (`scenes/*.py`). Switching between them retains all states.
 - Click **`+ New In-Memory Scene`** in the control panel to create a new blank in-memory scene without altering any files on disk.
 
-**Interactive 3D Scratchpad & Drawing Annotations**:
-- `Ctrl + Left Drag`: Draw 3D polyline annotations directly onto object surfaces or in 3D view space.
-- `C`: Cycle active stroke color (`Yellow`, `Red`, `Green`, `Blue`, `Cyan`, `Purple`, `Orange`, `White`).
-- `1` – `8`: Quick-select preset stroke colors (1: Yellow, 2: Red, 3: Green, 4: Blue, 5: Cyan, 6: Purple, 7: Orange, 8: White).
-- `Ctrl + Z`: Undo the last drawn stroke.
-- Scratchpad panel: Live color preview swatch, `0..255` RGBA color picker, `Recolor Last Stroke`, `Sweep to Solid`, and `Stroke to Polyline`.
+**Interactive Viewport Editing, Bones, Pivot & Scratchpad**:
+- **Mouse Bone Selection & Posing**: Click any visible skeleton bone joint/segment in the viewport to select it (with hover highlight and repeat-click cycling through overlapping bones/meshes), then pose it live with `W` (Move) / `E` (Rotate) / `R` (Scale) in `WORLD` or `LOCAL` space. Use the **Nearby Bones** distance slider in Display Settings (`0 = All`) to hide distant bones when inspecting dense hand/face rigs.
+- **Pickable 3D Orbit Pivot**: Press `P` (or click **Pivot (P)**), `Alt + Left Click`, or stationary **Middle Click** on any mesh surface or bone joint to pin that exact 3D point as the camera's orbit & zoom center (`Esc` or **Reset Pivot** clears it).
+- **3D Scratchpad & Individual Stroke Eraser**:
+  - `Ctrl + Left Drag`: Draw 3D polyline annotations onto object surfaces or in 3D view space.
+  - `Ctrl + Right Click/Drag` (or toggle **Eraser Mode** with adjustable pixel radius in the Scratchpad panel): Erase individual strokes with live hover highlight (`Esc` exits Eraser Mode).
+  - `C` / `1`–`8`: Cycle or quick-select active stroke color (`Yellow`, `Red`, `Green`, `Blue`, `Cyan`, `Purple`, `Orange`, `White`).
+  - Scratchpad panel: Live color swatch, `0..255` RGBA picker, `Recolor Last Stroke`, `Sweep to Solid`, and `Stroke to Polyline`.
+- **Global Undo / Redo**: `Ctrl + Z` (Undo) and `Ctrl + Y` / `Ctrl + Shift + Z` (Redo) — plus top-sidebar **Undo** / **Redo** buttons — work globally across object/bone transforms, pose resets, visibility, object parameters, SDF operators, scratchpad draw/erase/recolor/clear, measurements, and orbit pivots.
 
 ### 4. Headless Exporter (`cad-save` or `cad save`)
 Generate 3D files headlessly from scenes without opening any GUI window:
@@ -246,7 +251,7 @@ cad save -s my_scene -e output/model.stl --debug
 >   - Use `--merge` (or `-m`, `--boolean-merge`) for mechanical assemblies and solid CAD models. It performs an exact 2-manifold CSG boolean union using `manifold3d` with **zero voxelization**, zero precision loss, crisp edges, and near-instant execution.
 >   - Use `--sdf-merge [op]` (aliases: `--merge-sdf`, `--sdf-op`) for organic shapes or procedural smooth blending (e.g. `smooth_union`, `smooth_difference`) with `--sdf-k` blend radius. Set `--voxel-size` (e.g. `0.2` or `0.08`) for fine features.
 > - **Headless Snapshot Rendering**:
->   - Use `-i <path.png>` / `--image <path.png>` (e.g. `cad save -s my_scene -i preview.png --resolution 1280x720`) to render PNG/JPEG previews headlessly without opening the GUI. Supports `--camera-position`, `--camera-orientation`, `--camera-target`, `--render-mode`, `--show-bbox`, `--show-grid`, `--show-axes`, and `--code -`.
+>   - Use `-i <path.png>` / `--image <path.png>` (e.g. `cad save -s my_scene -i preview.png --resolution 1280x720`) to render PNG/JPEG previews headlessly without opening the GUI. Supports `--camera-position`, `--camera-orientation`, `--camera-target`, `--render-mode`, `--show-bbox`, `--show-grid`, `--show-axes`, `--show-bones`, `--xray-bones`, `--bone-labels`, `--views front,side,iso`, `--focus <name>`, `--param key=val`, and `--code -`.
 
 
 ### 5. Collab Bridge (`cad-bridge`)
@@ -322,8 +327,13 @@ cad-bridge solidify --algorithm linear_slice --step 0.4         # Solidify using
 cad-bridge plug "Housing" --plug-only                           # Extract cavity plug only without merging
 cad-bridge plug "Base" --plug-only --no-auto-cap --max-z 16.8   # Plug with targeted boundaries and preserved sockets
 
-# Deep topology & defect diagnostics
+# Deep topology, cross-section centering, anatomy scanning, rig QA, and X-ray screenshots
 cad-bridge topology --json
+cad-bridge slice-center 15.0,-2.0,110.0 Z --json
+cad-bridge scan-sections Z 24 --json
+cad-bridge rig-check --json
+cad-bridge screenshot rig_xray.png front,side,iso --xray-bones --bone-labels
+cad-bridge screenshot hand_check.png front,side --xray-bones --focus Hand_L
 ```
 
 ### 6. File Objects & External 3D Asset Loading (`FileModel`)
@@ -359,6 +369,7 @@ class CombinedEnclosureScene(CadScene):
 
 **Key Capabilities**:
 - **Automatic Multi-Object Grouping**: If a file contains multiple objects (such as 3MF files with multiple items/components), `FileModel` returns `FileGroupModel` (subclass of `ObjectGroup`). Children are preserved in `.children` with their relative transforms and names intact.
+- **FBX Material Groups & Disconnected Islands**: Loaded FBX meshes expose `mesh.material_groups` (face/vertex indices per FBX material name such as `Eyeballs`, `Teeth`, `Skin`), `mesh.get_material_vertex_mask("eyeball")`, optional `FileModel(path, split_by_material=True)`, and `mesh.split_islands()` / `mesh.get_islands_info()`.
 - **Exact Triangle Mesh Signed Distance Field (SDF)**: Evaluates exact Euclidean distance to triangle surfaces via 7-region Voronoi projection accelerated with `scipy.spatial.cKDTree`. Watertight meshes accurately determine interior points ($< 0$) vs exterior points ($> 0$). Open meshes evaluate unsigned distance ($\ge 0$).
 - **Path Resolution**: Relative paths resolve automatically relative to the caller script directory (`__file__`), the current working directory, or the workspace root.
 - **Direct CLI Opening & Conversion**: Open 3D files directly into the interactive viewer (`cad part.3mf` or `cad -f part.stl`) or convert formats headlessly (`cad save -s part.3mf -e output/part.stl`).

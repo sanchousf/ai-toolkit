@@ -608,27 +608,52 @@ CADExporter.export(model, "output/model_ascii.fbx", file_format="fbx_ascii")
 
 # Import via FileModel (or load_fbx)
 loaded = FileModel("output/model.fbx")
+# Per-material partitions & disconnected mesh islands (eyeballs, teeth, skin, hair)
+eye_mask = loaded.get_material_vertex_mask("eyeball")
+islands = loaded.split_islands()
+islands_summary = loaded.get_islands_info()
+# Or split multi-material FBX into separate MeshObjects automatically
+split_group = FileModel("output/model.fbx", split_by_material=True)
 ```
 
 ---
 
-## 12. Skeletal Rigging & Skinning (`Bone`, `SkinBinding`, `SkinnedMesh`)
+## 12. Skeletal Rigging, Geodesic Skinning & Analysis (`Bone`, `compute_bone_weights`, `slice_center`, `scan_sections`, `verify_rig`)
 
-Hierarchical bone chains and Dual Quaternion / Linear Blend Skinning (see the `cad-rigging` skill for full details):
+Hierarchical bone chains, world-space joint placement, relative pose offsets, vectorized/geodesic skinning, and anatomy/rig verification (see the `cad-rigging` skill for full details):
 
 ```python
-from cad.scene import Bone, SkinBinding, SkinnedMesh
+from cad.scene import Bone, SkinBinding, SkinnedMesh, compute_bone_weights
+from cad.core.analysis import slice_center, scan_sections, verify_rig
 
-root = Bone("Shoulder", length=25.0, radius=2.5)
-elbow = Bone("Elbow", length=25.0, radius=2.0)
-root.add_child_bone(elbow, position=[0.0, 0.0, 25.0])
+# 1. Inspect mesh structure & center joints inside limb cross-sections
+scan = scan_sections(char_mesh, axis="Z", num_slices=24)
+wrist_center = slice_center(char_mesh, point=[62.0, -8.0, 96.0], normal="Z").centroid
 
-# Bind deformable mesh or rigid accessory (transform_weights / transform_fn)
-root.skin(arm_mesh, skin_method="dual_quaternion")
-root.skin(watch_mesh, transform_weights=[0.3, 0.7])
+# 2. Place bones directly from world (head, tail) coordinates
+root = Bone.from_points("Shoulder_L", [18.0, 0.0, 140.0], [42.0, -3.0, 116.0], radius=2.5)
+elbow = root.add_child_bone_world("Forearm_L", [42.0, -3.0, 116.0], wrist_center, radius=2.0)
 
-# Pose bones; skinning evaluates lazily on get_vertices() / transform / position access
-elbow.rotation_euler = [45.0, 0.0, 0.0]
+# 3. Compute mesh-surface geodesic skinning weights (prevents finger/torso bleed)
+bones = root.skeleton_bones
+W = compute_bone_weights(
+    char_mesh,
+    bones,
+    method="geodesic",
+    power=4.0,
+    max_influences=4,
+    isolate_sides=True,
+    smooth_iters=2,
+)
+root.skin(char_mesh, bones=bones, weights=W, skin_method="dual_quaternion")
+
+# 4. Pose via non-cumulative rest-relative offsets & reset cleanly
+elbow.set_pose_offset(45.0, 0.0, 0.0)
+root.reset_pose()
+
+# 5. Quantitatively verify bone containment, symmetry, and skin weights
+report = verify_rig(rig_group)
+assert report.passed
 ```
 
 

@@ -8,7 +8,7 @@ semantic object intersection detection, and collaborative AI querying via Collab
 from __future__ import annotations
 import time
 import math
-from typing import List, Dict, Any, Optional, Tuple, Sequence, Union, TYPE_CHECKING
+from typing import List, Dict, Any, Optional, Tuple, Sequence, Union, Callable, TYPE_CHECKING
 import numpy as np
 
 if TYPE_CHECKING:
@@ -123,6 +123,16 @@ class DrawStroke:
     def point_count(self) -> int:
         return len(self.points_3d)
 
+    @property
+    def start_point(self) -> Optional[np.ndarray]:
+        """First 3D vertex of the stroke, or None if empty."""
+        return self.points_3d[0] if self.points_3d else None
+
+    @property
+    def end_point(self) -> Optional[np.ndarray]:
+        """Last 3D vertex of the stroke, or None if empty."""
+        return self.points_3d[-1] if self.points_3d else None
+
     def total_length_mm(self) -> float:
         """Calculate total Euclidean path length in 3D millimeters."""
         if len(self.points_3d) < 2:
@@ -207,6 +217,12 @@ class SceneScratchpad:
         self._next_stroke_id: int = 1
         self.is_drawing: bool = False
         self.is_enabled: bool = True
+        self.eraser_mode: bool = False
+        self.is_erasing: bool = False
+        self.eraser_radius_px: float = 14.0
+        self.hovered_stroke_id: Optional[int] = None
+        self.eraser_cursor_pos: Optional[Tuple[float, float]] = None
+        self.on_strokes_changed: Optional[Callable[[str, Any], None]] = None
         self.palette: Dict[str, Tuple[int, int, int, int]] = dict(DEFAULT_STROKE_PALETTE)
         self.stroke_color: Tuple[int, int, int, int] = self.DEFAULT_COLOR
         self.active_color_name: str = "yellow"
@@ -269,6 +285,23 @@ class SceneScratchpad:
         self.stroke_color = self.palette[next_name]
         return (self.active_color_name, self.stroke_color)
 
+    def _notify_strokes_changed(self, event: str, payload: Any = None) -> None:
+        """Invoke optional listener callback whenever strokes are added, removed, recolored, or cleared."""
+        cb = getattr(self, "on_strokes_changed", None)
+        if cb is not None:
+            try:
+                cb(event, payload)
+            except Exception:
+                pass
+
+    def set_eraser_mode(self, enabled: bool) -> None:
+        """Enable or disable interactive stroke eraser mode."""
+        self.eraser_mode = bool(enabled)
+        if not self.eraser_mode:
+            self.is_erasing = False
+            self.hovered_stroke_id = None
+            self.eraser_cursor_pos = None
+
     def recolor_stroke(self, stroke_idx_or_id: int, color: Any) -> bool:
         """
         Change the color of an existing stroke by index (0-based / negative) or stroke_id (1-based).
@@ -280,13 +313,17 @@ class SceneScratchpad:
         # 1. Try matching by index
         if -len(self.strokes) <= stroke_idx_or_id < len(self.strokes):
             idx = stroke_idx_or_id if stroke_idx_or_id >= 0 else len(self.strokes) + stroke_idx_or_id
+            old_color = self.strokes[idx].color
             self.strokes[idx].color = parsed
+            self._notify_strokes_changed("recolor", {"stroke": self.strokes[idx], "old_color": old_color, "new_color": parsed})
             return True
 
         # 2. Try matching by stroke_id
         for s in self.strokes:
             if s.stroke_id == stroke_idx_or_id:
+                old_color = s.color
                 s.color = parsed
+                self._notify_strokes_changed("recolor", {"stroke": s, "old_color": old_color, "new_color": parsed})
                 return True
         return False
 
@@ -504,21 +541,165 @@ class SceneScratchpad:
                         self.active_stroke.points_3d[-1] = self.active_stroke.points_3d[0].copy()
                         self.active_stroke.points_screen[-1] = self.active_stroke.points_screen[0]
 
-                self.strokes.append(self.active_stroke)
+                completed = self.active_stroke
+                self.strokes.append(completed)
+                self.active_stroke = None
+                self._notify_strokes_changed("add", {"stroke": completed, "index": len(self.strokes) - 1})
+                return
             self.active_stroke = None
+
+    def hit_test_stroke(
+        self,
+        screen_pos: Tuple[float, float],
+        camera: Any,
+        view_width: float,
+        view_height: float,
+        origin_x: float = 0.0,
+        origin_y: float = 0.0,
+        threshold_px: Optional[float] = None,
+    ) -> Optional[DrawStroke]:
+        """
+        Find the closest drawn stroke within ``threshold_px`` of ``screen_pos`` in viewport pixel coordinates.
+        Projects each stroke's 3D vertices through ``camera`` so hit-testing works from any orbit angle.
+        """
+        if not self.is_enabled or not self.strokes or camera is None:
+            return None
+
+        base_thresh = float(self.eraser_radius_px if threshold_px is None else threshold_px)
+        p2 = np.array([float(screen_pos[0]), float(screen_pos[1])], dtype=np.float64)
+
+        best_stroke: Optional[DrawStroke] = None
+        best_score: Tuple[float, float] = (float("inf"), float("inf"))
+
+        for stroke in self.strokes:
+            if stroke.point_count == 0:
+                continue
+            pts_3d = np.asarray(stroke.points_3d, dtype=np.float32)
+            screen_pts, depths, valid = camera.project_points(
+                pts_3d,
+                view_width=view_width,
+                view_height=view_height,
+                origin_x=origin_x,
+                origin_y=origin_y,
+            )
+            eff_thresh = base_thresh + float(stroke.thickness) * 0.5
+            n = len(screen_pts)
+
+            stroke_min_dist = float("inf")
+            stroke_min_depth = float("inf")
+
+            if n == 1:
+                if bool(valid[0]):
+                    d = float(np.linalg.norm(p2 - np.asarray(screen_pts[0], dtype=np.float64)))
+                    if d < stroke_min_dist:
+                        stroke_min_dist = d
+                        stroke_min_depth = float(depths[0])
+            else:
+                for i in range(n - 1):
+                    if not (bool(valid[i]) and bool(valid[i + 1])):
+                        continue
+                    a = np.asarray(screen_pts[i], dtype=np.float64)
+                    b = np.asarray(screen_pts[i + 1], dtype=np.float64)
+                    ab = b - a
+                    ab_len_sq = float(np.dot(ab, ab))
+                    if ab_len_sq < 1e-6:
+                        t = 0.0
+                        proj = a
+                    else:
+                        t = float(np.clip(np.dot(p2 - a, ab) / ab_len_sq, 0.0, 1.0))
+                        proj = a + t * ab
+                    d = float(np.linalg.norm(p2 - proj))
+                    if d < stroke_min_dist:
+                        stroke_min_dist = d
+                        stroke_min_depth = float(depths[i]) + t * (float(depths[i + 1]) - float(depths[i]))
+
+            if stroke_min_dist <= eff_thresh:
+                score = (stroke_min_dist, stroke_min_depth)
+                if score < best_score:
+                    best_score = score
+                    best_stroke = stroke
+
+        return best_stroke
+
+    def remove_stroke(self, stroke_or_id: Union[DrawStroke, int]) -> Optional[DrawStroke]:
+        """
+        Remove a specific stroke by ``DrawStroke`` instance, ``stroke_id``, or list index.
+        Returns the removed ``DrawStroke``, or ``None`` if not found.
+        """
+        if not self.strokes:
+            return None
+
+        target_idx: Optional[int] = None
+        if isinstance(stroke_or_id, DrawStroke):
+            for i, s in enumerate(self.strokes):
+                if s is stroke_or_id:
+                    target_idx = i
+                    break
+        else:
+            val = int(stroke_or_id)
+            # 1. Match by explicit stroke_id first
+            for i, s in enumerate(self.strokes):
+                if s.stroke_id == val:
+                    target_idx = i
+                    break
+            # 2. Fallback to list index (including negative indices)
+            if target_idx is None and -len(self.strokes) <= val < len(self.strokes):
+                target_idx = val if val >= 0 else len(self.strokes) + val
+
+        if target_idx is None:
+            return None
+
+        removed = self.strokes.pop(target_idx)
+        if self.hovered_stroke_id == removed.stroke_id:
+            self.hovered_stroke_id = None
+        self._notify_strokes_changed("remove", {"stroke": removed, "index": target_idx})
+        return removed
+
+    def erase_at_screen_pos(
+        self,
+        screen_pos: Tuple[float, float],
+        camera: Any,
+        view_width: float,
+        view_height: float,
+        origin_x: float = 0.0,
+        origin_y: float = 0.0,
+        threshold_px: Optional[float] = None,
+    ) -> Optional[DrawStroke]:
+        """Hit-test and remove the individual stroke closest to ``screen_pos``."""
+        hit = self.hit_test_stroke(
+            screen_pos=screen_pos,
+            camera=camera,
+            view_width=view_width,
+            view_height=view_height,
+            origin_x=origin_x,
+            origin_y=origin_y,
+            threshold_px=threshold_px,
+        )
+        if hit is None:
+            return None
+        return self.remove_stroke(hit)
 
     def undo_last_stroke(self) -> bool:
         """Remove the most recently drawn stroke."""
         if self.strokes:
-            self.strokes.pop()
+            idx = len(self.strokes) - 1
+            removed = self.strokes.pop()
+            if self.hovered_stroke_id == removed.stroke_id:
+                self.hovered_stroke_id = None
+            self._notify_strokes_changed("remove", {"stroke": removed, "index": idx})
             return True
         return False
 
     def clear(self) -> None:
         """Remove all drawn strokes."""
+        old_strokes = list(self.strokes)
         self.strokes.clear()
         self.active_stroke = None
         self.is_drawing = False
+        self.is_erasing = False
+        self.hovered_stroke_id = None
+        if old_strokes:
+            self._notify_strokes_changed("clear", {"strokes": old_strokes})
 
     # ---------------- Live Rendering ----------------
 
@@ -539,8 +720,11 @@ class SceneScratchpad:
         if self.active_stroke is not None:
             all_strokes.append(self.active_stroke)
 
-        if not all_strokes:
+        if not all_strokes and not (self.eraser_mode or self.is_erasing):
             return
+
+        hovered_id = getattr(self, "hovered_stroke_id", None)
+        eraser_highlight = (255, 70, 90, 235)
 
         for stroke in all_strokes:
             if stroke.point_count < 2:
@@ -556,12 +740,24 @@ class SceneScratchpad:
                 origin_y=origin_y
             )
 
+            is_hovered_erase = (hovered_id is not None and stroke.stroke_id == hovered_id)
+
             # Draw stroke segments
             n = len(screen_pts)
             for i in range(n - 1):
                 if valid[i] and valid[i + 1]:
                     p0 = (float(screen_pts[i][0]), float(screen_pts[i][1]))
                     p1 = (float(screen_pts[i + 1][0]), float(screen_pts[i + 1][1]))
+
+                    if is_hovered_erase:
+                        # Vivid coral/red outer halo showing which stroke will be erased
+                        dpg.draw_line(
+                            p0,
+                            p1,
+                            color=eraser_highlight,
+                            thickness=stroke.thickness + 5.0,
+                            parent=drawlist_tag
+                        )
 
                     # 1. Subtle drop-shadow / border outline for high contrast on any floor color
                     dpg.draw_line(
@@ -576,8 +772,8 @@ class SceneScratchpad:
                     dpg.draw_line(
                         p0,
                         p1,
-                        color=stroke.color,
-                        thickness=stroke.thickness,
+                        color=(255, 130, 140, 255) if is_hovered_erase else stroke.color,
+                        thickness=stroke.thickness + (1.0 if is_hovered_erase else 0.0),
                         parent=drawlist_tag
                     )
 
@@ -599,6 +795,15 @@ class SceneScratchpad:
                     parent=drawlist_tag
                 )
 
+        # Draw circular eraser brush ring when eraser mode or Ctrl+Right erasing is active
+        cursor_pos = getattr(self, "eraser_cursor_pos", None)
+        if cursor_pos is not None and (self.eraser_mode or self.is_erasing):
+            cx = float(cursor_pos[0]) + origin_x
+            cy = float(cursor_pos[1]) + origin_y
+            rad = float(getattr(self, "eraser_radius_px", 14.0))
+            dpg.draw_circle((cx, cy), radius=rad, color=(0, 0, 0, 180), thickness=3.0, parent=drawlist_tag)
+            dpg.draw_circle((cx, cy), radius=rad, color=eraser_highlight, thickness=1.5, parent=drawlist_tag)
+
     # ---------------- Semantic Spatial Analysis for AI ----------------
 
     def get_annotations_summary(self, active_scene: Optional[Any] = None) -> Dict[str, Any]:
@@ -619,8 +824,11 @@ class SceneScratchpad:
             dim_y = float(max_p[1] - min_p[1])
             dim_z = float(max_p[2] - min_p[2])
 
-            # Sample 3D points along the stroke for AI visualization
+            # Full and sampled 3D points along the stroke for AI geometry & rigging queries
             pts = stroke.points_3d
+            full_points = [[round(float(p[0]), 3), round(float(p[1]), 3), round(float(p[2]), 3)] for p in pts]
+            start_point = full_points[0]
+            end_point = full_points[-1]
             step = max(1, len(pts) // 15)
             sampled = [[round(float(p[0]), 2), round(float(p[1]), 2), round(float(p[2]), 2)] for p in pts[::step]]
             if len(sampled) == 0 or sampled[-1] != [round(float(pts[-1][0]), 2), round(float(pts[-1][1]), 2), round(float(pts[-1][2]), 2)]:
@@ -650,6 +858,8 @@ class SceneScratchpad:
                 "point_count": stroke.point_count,
                 "length_mm": round(stroke.total_length_mm(), 2),
                 "closed": stroke.closed,
+                "start_point": start_point,
+                "end_point": end_point,
                 "bounds_3d": {
                     "min": [round(float(min_p[0]), 2), round(float(min_p[1]), 2), round(float(min_p[2]), 2)],
                     "max": [round(float(max_p[0]), 2), round(float(max_p[1]), 2), round(float(max_p[2]), 2)],
@@ -657,6 +867,7 @@ class SceneScratchpad:
                 },
                 "centroid_3d": [round(float(centroid[0]), 2), round(float(centroid[1]), 2), round(float(centroid[2]), 2)],
                 "normal_3d": normal_3d,
+                "points": full_points,
                 "sampled_points_3d": sampled,
             }
 

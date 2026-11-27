@@ -759,10 +759,130 @@ def inspect_mesh_file(file_path: Union[str, Path]) -> Dict[str, Any]:
             "build_items": build_items,
         }
 
+    if ext in (".fbx", ".fbx_ascii"):
+        import trimesh
+        from .io.fbx import load_fbx
+        from .geometry.bone import Bone
+        from .geometry.object import ObjectGroup
+
+        loaded_cad = load_fbx(path)
+        objects_info: List[Dict[str, Any]] = []
+        bones_info: List[Dict[str, Any]] = []
+        all_mins: List[np.ndarray] = []
+        all_maxs: List[np.ndarray] = []
+        total_verts = 0
+        total_tris = 0
+
+        def _walk_fbx(node: Any) -> None:
+            nonlocal total_verts, total_tris
+            if node is None:
+                return
+            if isinstance(node, Bone):
+                M = np.asarray(node.world_transform_matrix, dtype=np.float64)
+                head = M[:3, 3]
+                tail = (M @ np.array([0.0, 0.0, float(node.length), 1.0], dtype=np.float64))[:3]
+                parent_b = node.parent_bone
+                bones_info.append({
+                    "name": node.name,
+                    "parent": parent_b.name if parent_b is not None else None,
+                    "length_mm": round(float(node.length), 4),
+                    "head_mm": [round(float(x), 4) for x in head],
+                    "tail_mm": [round(float(x), 4) for x in tail],
+                })
+                for child in getattr(node, "children", []):
+                    _walk_fbx(child)
+                return
+
+            if isinstance(node, ObjectGroup):
+                for child in getattr(node, "children", []):
+                    _walk_fbx(child)
+                return
+
+            verts = node.get_vertices()
+            faces = node.get_faces()
+            if len(verts) == 0 or len(faces) == 0:
+                return
+
+            total_verts += int(len(verts))
+            total_tris += int(len(faces))
+            bmin = verts.min(axis=0)
+            bmax = verts.max(axis=0)
+            all_mins.append(bmin)
+            all_maxs.append(bmax)
+            ext_mm = (bmax - bmin).round(4).tolist()
+            center_mm = ((bmin + bmax) * 0.5).round(4).tolist()
+
+            tm = trimesh.Trimesh(vertices=verts, faces=faces, process=False)
+            mat_list: List[Dict[str, Any]] = []
+            for m_name, minfo in getattr(node, "material_groups", {}).items():
+                v_idx = np.asarray(minfo.get("vertex_indices", ()), dtype=np.int64)
+                valid_v = v_idx[(v_idx >= 0) & (v_idx < len(verts))]
+                if len(valid_v) > 0:
+                    m_pts = verts[valid_v]
+                    m_min = m_pts.min(axis=0).round(4).tolist()
+                    m_max = m_pts.max(axis=0).round(4).tolist()
+                    m_ctr = m_pts.mean(axis=0).round(4).tolist()
+                else:
+                    m_min = m_max = m_ctr = [0.0, 0.0, 0.0]
+                mat_list.append({
+                    "name": m_name,
+                    "material_index": int(minfo.get("material_index", 0)),
+                    "color": list(minfo.get("color", [180, 180, 180, 255])),
+                    "face_count": int(minfo.get("face_count", 0)),
+                    "vertex_count": int(minfo.get("vertex_count", 0)),
+                    "bounds_min_mm": m_min,
+                    "bounds_max_mm": m_max,
+                    "center_mm": m_ctr,
+                })
+
+            islands = node.get_islands_info()
+            skin = getattr(node, "skin_binding", None)
+            objects_info.append({
+                "name": node.name,
+                "vertices": int(len(verts)),
+                "triangles": int(len(faces)),
+                "is_watertight": bool(tm.is_watertight),
+                "bounds_min_mm": bmin.round(4).tolist(),
+                "bounds_max_mm": bmax.round(4).tolist(),
+                "extents_mm": ext_mm,
+                "center_mm": center_mm,
+                "materials": mat_list,
+                "island_count": len(islands),
+                "islands": islands,
+                "has_skin_binding": skin is not None,
+                "skinned_bone_count": len(skin.bones) if skin is not None else 0,
+            })
+
+        _walk_fbx(loaded_cad)
+
+        if all_mins:
+            g_min = np.min(np.vstack(all_mins), axis=0)
+            g_max = np.max(np.vstack(all_maxs), axis=0)
+            g_ext = (g_max - g_min).round(4).tolist()
+            g_ctr = ((g_min + g_max) * 0.5).round(4).tolist()
+            g_min_l = g_min.round(4).tolist()
+            g_max_l = g_max.round(4).tolist()
+        else:
+            g_min_l = g_max_l = g_ext = g_ctr = [0.0, 0.0, 0.0]
+
+        return {
+            "file": str(path),
+            "format": "fbx",
+            "vertices": total_verts,
+            "triangles": total_tris,
+            "bounds_min_mm": g_min_l,
+            "bounds_max_mm": g_max_l,
+            "extents_mm": g_ext,
+            "center_mm": g_ctr,
+            "objects": objects_info,
+            "bones": bones_info,
+        }
+
     import trimesh
-    if ext == ".fbx":
-        from .io import fbx as _fbx_io  # noqa: F401 - ensures trimesh FBX handlers are registered
     loaded = trimesh.load(str(path), force="mesh")
+    if isinstance(loaded, trimesh.Scene):
+        dumped = loaded.dump(concatenate=True)
+        loaded = dumped if isinstance(dumped, trimesh.Trimesh) else trimesh.Trimesh()
     bmin = loaded.bounds[0].round(4).tolist()
     bmax = loaded.bounds[1].round(4).tolist()
     ext_mm = loaded.extents.round(4).tolist()
@@ -817,6 +937,19 @@ def run_introspection_cli(argv: Optional[List[str]] = None) -> int:
                     print(f"  Objects: {len(mesh_info['objects'])}, Build Items: {len(mesh_info['build_items'])}")
                     for obj in mesh_info["objects"]:
                         print(f"    * id={obj['id']} ({obj['file']}): verts={obj['vertices']}, tris={obj['triangles']}, extents={obj['extents_mm']}")
+                elif mesh_info["format"] == "fbx":
+                    print(
+                        f"  Objects: {len(mesh_info['objects'])}, Bones: {len(mesh_info['bones'])}, "
+                        f"Total Vertices: {mesh_info['vertices']}, Total Triangles: {mesh_info['triangles']}"
+                    )
+                    print(f"  Extents (mm): {mesh_info['extents_mm']}, Center (mm): {mesh_info['center_mm']}")
+                    for obj in mesh_info["objects"]:
+                        mat_names = [m["name"] for m in obj.get("materials", [])]
+                        mat_str = f", materials={mat_names}" if mat_names else ""
+                        print(
+                            f"    * {obj['name']}: verts={obj['vertices']}, tris={obj['triangles']}, "
+                            f"islands={obj['island_count']}, extents={obj['extents_mm']}{mat_str}"
+                        )
                 else:
                     print(f"  Vertices: {mesh_info['vertices']}, Triangles: {mesh_info['triangles']}, Watertight: {mesh_info['is_watertight']}")
                     print(f"  Extents (mm): {mesh_info['extents_mm']}, Center (mm): {mesh_info['center_mm']}")

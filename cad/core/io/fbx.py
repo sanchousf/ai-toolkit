@@ -1283,16 +1283,21 @@ def _clean_fbx_name(raw_name: str, fallback: str = "Mesh") -> str:
     return s if s else fallback
 
 
-def _triangulate_polygon_vertex_index(poly_indices: np.ndarray) -> np.ndarray:
+def _triangulate_polygon_vertex_index_with_poly_ids(
+    poly_indices: np.ndarray,
+) -> Tuple[np.ndarray, np.ndarray]:
     """
     Convert FBX PolygonVertexIndex array (where each polygon ends with a negative
-    bitwise-NOT index ~idx == -(idx + 1)) into (N, 3) triangle indices via fan triangulation.
+    bitwise-NOT index ~idx == -(idx + 1)) into ((N, 3) triangle indices, (N,) source polygon indices)
+    via fan triangulation.
     """
     if len(poly_indices) == 0:
-        return np.empty((0, 3), dtype=np.int32)
+        return np.empty((0, 3), dtype=np.int32), np.empty(0, dtype=np.int32)
 
     tris: List[Tuple[int, int, int]] = []
+    tri_poly_ids: List[int] = []
     poly: List[int] = []
+    poly_idx = 0
     for raw_idx in poly_indices:
         idx = int(raw_idx)
         if idx < 0:
@@ -1301,13 +1306,56 @@ def _triangulate_polygon_vertex_index(poly_indices: np.ndarray) -> np.ndarray:
                 v0 = poly[0]
                 for k in range(1, len(poly) - 1):
                     tris.append((v0, poly[k], poly[k + 1]))
+                    tri_poly_ids.append(poly_idx)
             poly.clear()
+            poly_idx += 1
         else:
             poly.append(idx)
 
     if not tris:
-        return np.empty((0, 3), dtype=np.int32)
-    return np.array(tris, dtype=np.int32)
+        return np.empty((0, 3), dtype=np.int32), np.empty(0, dtype=np.int32)
+    return np.array(tris, dtype=np.int32), np.array(tri_poly_ids, dtype=np.int32)
+
+
+def _triangulate_polygon_vertex_index(poly_indices: np.ndarray) -> np.ndarray:
+    """
+    Convert FBX PolygonVertexIndex array (where each polygon ends with a negative
+    bitwise-NOT index ~idx == -(idx + 1)) into (N, 3) triangle indices via fan triangulation.
+    """
+    faces, _ = _triangulate_polygon_vertex_index_with_poly_ids(poly_indices)
+    return faces
+
+
+def _parse_layer_element_material(
+    geom_node: _FBXNode,
+    tri_poly_ids: np.ndarray,
+    n_faces: int,
+) -> Optional[np.ndarray]:
+    """Parse FBX LayerElementMaterial into per-triangle material slot indices of shape (n_faces,)."""
+    if n_faces <= 0:
+        return None
+    lem = geom_node.find_first("LayerElementMaterial")
+    if lem is None:
+        return None
+    mats_node = lem.find_first("Materials")
+    if mats_node is None or not mats_node.properties:
+        return None
+
+    raw_mats = np.asarray(mats_node.properties[0][1], dtype=np.int32).reshape(-1)
+    if len(raw_mats) == 0:
+        return None
+
+    map_node = lem.find_first("MappingInformationType")
+    mapping_type = str(map_node.properties[0][1]).strip() if (map_node is not None and map_node.properties) else "ByPolygon"
+
+    if mapping_type.lower() == "allsame":
+        return np.full(n_faces, int(raw_mats[0]), dtype=np.int32)
+
+    if len(tri_poly_ids) == n_faces and len(raw_mats) > 0:
+        clipped = np.clip(tri_poly_ids, 0, len(raw_mats) - 1)
+        return raw_mats[clipped].astype(np.int32)
+
+    return None
 
 
 def _extract_properties70(node: _FBXNode) -> Dict[str, Tuple[Any, ...]]:
@@ -1352,9 +1400,15 @@ def _parse_geometry_node(obj: _FBXNode, unit_to_mm_scale: float) -> Optional[Tup
     if abs(unit_to_mm_scale - 1.0) > UNIT_SCALE_TOLERANCE:
         verts = verts * np.float32(unit_to_mm_scale)
     poly_idx = np.asarray(i_node.properties[0][1], dtype=np.int32).reshape(-1)
-    faces = _triangulate_polygon_vertex_index(poly_idx)
+    faces, tri_poly_ids = _triangulate_polygon_vertex_index_with_poly_ids(poly_idx)
+    face_mat_idx = _parse_layer_element_material(obj, tri_poly_ids, len(faces))
     gname = _clean_fbx_name(obj.properties[1][1] if len(obj.properties) > 1 else "", "Geometry")
-    return gid, {"name": gname, "vertices": verts, "faces": faces}
+    return gid, {
+        "name": gname,
+        "vertices": verts,
+        "faces": faces,
+        "face_material_indices": face_mat_idx,
+    }
 
 
 def _parse_model_node(obj: _FBXNode, unit_to_mm_scale: float) -> Tuple[Any, Dict[str, Any]]:
@@ -1424,8 +1478,9 @@ def _parse_deformer_node(obj: _FBXNode, unit_to_mm_scale: float) -> Tuple[Any, D
     }
 
 
-def _parse_material_node(obj: _FBXNode, _unit_to_mm_scale: float) -> Tuple[Any, Tuple[int, int, int, int]]:
+def _parse_material_node(obj: _FBXNode, _unit_to_mm_scale: float) -> Tuple[Any, Dict[str, Any]]:
     mat_id = obj.properties[0][1] if obj.properties else None
+    mat_name = _clean_fbx_name(obj.properties[1][1] if len(obj.properties) > 1 else "", "Material")
     mprops = _extract_properties70(obj)
     r, g, b, a = _color_to_rgba_float(DEFAULT_CAD_COLOR)
     if len(mprops.get("DiffuseColor", ())) >= 3:
@@ -1434,19 +1489,74 @@ def _parse_material_node(obj: _FBXNode, _unit_to_mm_scale: float) -> Tuple[Any, 
         a = float(mprops["Opacity"][0])
     elif len(mprops.get("TransparencyFactor", ())) >= 1:
         a = max(0.0, min(1.0, 1.0 - float(mprops["TransparencyFactor"][0])))
-    return mat_id, _rgba_float_to_int(r, g, b, a)
+    return mat_id, {"name": mat_name, "color": _rgba_float_to_int(r, g, b, a)}
+
+
+def _build_material_groups(
+    faces: np.ndarray,
+    face_mat_idx: Optional[np.ndarray],
+    model_mat_ids: List[Any],
+    materials: Dict[Any, Dict[str, Any]],
+) -> Tuple[Optional[Tuple[int, int, int, int]], Dict[str, Dict[str, Any]], Optional[np.ndarray]]:
+    """Build per-material face/vertex partitions for a loaded FBX mesh."""
+    n_faces = len(faces)
+    if n_faces == 0 or not model_mat_ids:
+        return None, {}, face_mat_idx
+
+    mat_entries = [materials[mid] for mid in model_mat_ids if mid in materials]
+    if not mat_entries:
+        return None, {}, face_mat_idx
+
+    primary_color = mat_entries[0]["color"]
+
+    if face_mat_idx is None or len(face_mat_idx) != n_faces:
+        resolved_fmi = np.zeros(n_faces, dtype=np.int32)
+    else:
+        resolved_fmi = np.asarray(face_mat_idx, dtype=np.int32)
+
+    groups: Dict[str, Dict[str, Any]] = {}
+    unique_slots = np.unique(resolved_fmi)
+    for slot in unique_slots:
+        slot_int = int(slot)
+        f_idx = np.where(resolved_fmi == slot_int)[0].astype(np.int32)
+        if len(f_idx) == 0:
+            continue
+        if 0 <= slot_int < len(mat_entries):
+            m_info = mat_entries[slot_int]
+            base_name = m_info["name"]
+            m_color = m_info["color"]
+        else:
+            base_name = f"Material_{slot_int}"
+            m_color = primary_color
+
+        key = base_name
+        if key in groups:
+            key = f"{base_name}_{slot_int}"
+        v_idx = np.unique(faces[f_idx].reshape(-1)).astype(np.int32)
+        groups[key] = {
+            "name": key,
+            "material_index": slot_int,
+            "color": list(m_color),
+            "face_indices": f_idx,
+            "vertex_indices": v_idx,
+            "face_count": int(len(f_idx)),
+            "vertex_count": int(len(v_idx)),
+        }
+
+    return primary_color, groups, resolved_fmi
 
 
 def _nodes_to_cad(
     nodes: List[_FBXNode],
     name: str = "imported_fbx",
+    split_by_material: bool = False,
 ) -> Union[MeshObject, ObjectGroup]:
     """Convert parsed FBX node tree into CAD MeshObject or ObjectGroup."""
     unit_to_mm_scale = _extract_unit_to_mm_scale(nodes)
 
     geometries: Dict[Any, Dict[str, Any]] = {}
     models: Dict[Any, Dict[str, Any]] = {}
-    materials: Dict[Any, Tuple[int, int, int, int]] = {}
+    materials: Dict[Any, Dict[str, Any]] = {}
     node_attrs: Dict[Any, Dict[str, Any]] = {}
     deformers: Dict[Any, Dict[str, Any]] = {}
     object_parsers = {
@@ -1471,7 +1581,7 @@ def _nodes_to_cad(
 
     # Parse Connections
     model_to_geom: Dict[Any, Any] = {}
-    model_to_mat: Dict[Any, Any] = {}
+    model_to_mats: Dict[Any, List[Any]] = {}
     model_to_attr: Dict[Any, Any] = {}
     model_parent: Dict[Any, Any] = {}
     geom_to_skin: Dict[Any, Any] = {}
@@ -1488,7 +1598,9 @@ def _nodes_to_cad(
             if child_id in geometries and parent_id in models:
                 model_to_geom[parent_id] = child_id
             elif child_id in materials and parent_id in models:
-                model_to_mat.setdefault(parent_id, child_id)
+                mat_list = model_to_mats.setdefault(parent_id, [])
+                if child_id not in mat_list:
+                    mat_list.append(child_id)
             elif child_id in node_attrs and parent_id in models:
                 model_to_attr[parent_id] = child_id
             elif child_id in models and (parent_id in models or parent_id == FBX_ROOT_NODE_ID):
@@ -1561,12 +1673,45 @@ def _nodes_to_cad(
             verts = gdata["vertices"]
             faces = gdata["faces"]
             if len(verts) > 0 and len(faces) > 0:
-                mat_id = model_to_mat.get(mid)
-                color = materials.get(mat_id) if mat_id is not None else None
+                model_mat_ids = model_to_mats.get(mid, [])
+                color, mat_groups, face_mat_idx = _build_material_groups(
+                    faces,
+                    gdata.get("face_material_indices"),
+                    model_mat_ids,
+                    materials,
+                )
                 obj_name = mdata["name"] or gdata["name"] or "Mesh"
-                leaf_mesh = MeshObject(name=obj_name, vertices=verts, faces=faces, color=color)
-                if gid in geom_to_skin:
-                    pending_skins.append((leaf_mesh, geom_to_skin[gid]))
+                if split_by_material and len(mat_groups) > 1:
+                    mat_parts: List[MeshObject] = []
+                    for mat_name, minfo in mat_groups.items():
+                        v_idx = minfo["vertex_indices"]
+                        f_idx = minfo["face_indices"]
+                        sub_verts = verts[v_idx].copy()
+                        remap = np.full(len(verts), -1, dtype=np.int32)
+                        remap[v_idx] = np.arange(len(v_idx), dtype=np.int32)
+                        sub_faces = remap[faces[f_idx]]
+                        part = MeshObject(
+                            name=f"{obj_name}_{mat_name}",
+                            vertices=sub_verts,
+                            faces=sub_faces,
+                            color=tuple(minfo["color"]),
+                            user_data={
+                                "material_name": mat_name,
+                                "material_index": minfo["material_index"],
+                                "source_vertex_indices": v_idx,
+                                "source_face_indices": f_idx,
+                            },
+                        )
+                        mat_parts.append(part)
+                    leaf_mesh = ObjectGroup(name=obj_name, objects=mat_parts)
+                else:
+                    leaf_mesh = MeshObject(name=obj_name, vertices=verts, faces=faces, color=color)
+                    if mat_groups:
+                        leaf_mesh.material_groups = mat_groups
+                    if face_mat_idx is not None:
+                        leaf_mesh.face_material_indices = face_mat_idx
+                    if gid in geom_to_skin:
+                        pending_skins.append((leaf_mesh, geom_to_skin[gid]))
 
         child_objs: List[MeshObject] = []
         for child_mid in children_by_parent.get(mid, []):
@@ -1734,6 +1879,7 @@ def export_fbx(
 def load_fbx_from_bytes(
     data: bytes,
     name: str = "imported_fbx",
+    split_by_material: bool = False,
     **kwargs: Any,
 ) -> Union[MeshObject, ObjectGroup]:
     """
@@ -1742,6 +1888,8 @@ def load_fbx_from_bytes(
     Args:
         data: Raw bytes of the .fbx file.
         name: Fallback name for the imported model or group.
+        split_by_material: If True, split multi-material meshes into an ObjectGroup
+            with one child MeshObject per FBX material group.
 
     Returns:
         MeshObject (single mesh) or ObjectGroup (multi-mesh scene/assembly).
@@ -1761,7 +1909,7 @@ def load_fbx_from_bytes(
             if "FBXHeaderExtension" not in text and "Objects:" not in text:
                 raise ValueError("Input does not appear to be a valid Binary or ASCII FBX file.")
             nodes = _parse_fbx_ascii(text)
-        return _nodes_to_cad(nodes, name=name)
+        return _nodes_to_cad(nodes, name=name, split_by_material=split_by_material)
     except Exception as e:
         raise CADDomainError(
             code=FBX_IMPORT_ERROR_CODE,
@@ -1772,6 +1920,7 @@ def load_fbx_from_bytes(
 
 def load_fbx(
     file_path: Union[str, Path],
+    split_by_material: bool = False,
     **kwargs: Any,
 ) -> Union[MeshObject, ObjectGroup]:
     """
@@ -1779,6 +1928,7 @@ def load_fbx(
 
     Args:
         file_path: Path to the .fbx file.
+        split_by_material: If True, split multi-material meshes into per-material MeshObjects.
 
     Returns:
         MeshObject or ObjectGroup representation of the 3D model.
@@ -1787,7 +1937,7 @@ def load_fbx(
     if not p.is_file():
         raise FileNotFoundError(f"FBX file not found: {p}")
     data = p.read_bytes()
-    return load_fbx_from_bytes(data, name=p.stem, **kwargs)
+    return load_fbx_from_bytes(data, name=p.stem, split_by_material=split_by_material, **kwargs)
 
 
 def is_fbx_file(source: Union[str, Path, bytes, io.BytesIO]) -> bool:
@@ -1847,24 +1997,13 @@ def register_trimesh_fbx_handlers() -> None:
                     return {}
                 cad_obj = load_fbx_from_bytes(raw, **kwargs)
                 if isinstance(cad_obj, ObjectGroup):
-                    scene = trimesh.Scene()
-
-                    def _add_group_to_scene(grp: Any) -> None:
-                        for child in getattr(grp, "children", []):
-                            if child is None:
-                                continue
-                            if isinstance(child, ObjectGroup):
-                                _add_group_to_scene(child)
-                            elif len(child.faces) > 0:
-                                tm_part = trimesh.Trimesh(
-                                    vertices=child.get_vertices(),
-                                    faces=child.get_faces(),
-                                    process=False,
-                                )
-                                scene.add_geometry(tm_part, geom_name=child.name)
-
-                    _add_group_to_scene(cad_obj)
-                    return scene
+                    verts = cad_obj.get_vertices()
+                    faces = cad_obj.get_faces()
+                    return {
+                        "vertices": verts,
+                        "faces": faces,
+                        "metadata": {"name": cad_obj.name},
+                    }
                 elif isinstance(cad_obj, MeshObject):
                     return {
                         "vertices": cad_obj.vertices,

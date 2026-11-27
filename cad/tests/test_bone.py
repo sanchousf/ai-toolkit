@@ -413,3 +413,336 @@ class TestSkeletonOverlayRendering:
             with patch.object(child, "draw_gizmos", wraps=child.draw_gizmos) as mock_child_draw:
                 renderer.draw_gizmos(model=parent)
                 assert mock_child_draw.call_count == 1
+
+
+class TestBoneWorldPlacementAndPoseOffsets:
+    """Tests for Bone.from_points, add_child_bone_world, set_pose_offset, and reset_pose."""
+
+    def test_from_points_and_add_child_bone_world_chain(self):
+        """A multi-level diagonal A-pose chain built from world points matches exact head/tail coords."""
+        pelvis_h, pelvis_t = [0.0, 0.0, 95.0], [0.0, 0.0, 115.0]
+        shoulder_h, elbow_h = [18.0, 2.0, 140.0], [42.0, -3.0, 116.0]
+        wrist_h, hand_t = [62.0, -10.0, 96.0], [70.0, -12.0, 88.0]
+        finger_t = [76.0, -14.0, 82.0]
+
+        pelvis = Bone.from_points("Pelvis", pelvis_h, pelvis_t, radius=4.0)
+        upper_arm = Bone.from_points("UpperArm_L", shoulder_h, elbow_h, radius=3.0, parent=pelvis, roll=15.0)
+        forearm = upper_arm.add_child_bone_world("Forearm_L", elbow_h, wrist_h, radius=2.5)
+        hand_obj = Bone("Hand_L", length=1.0, radius=2.0)
+        hand = forearm.add_child_bone_world(hand_obj, wrist_h, hand_t)
+        finger = hand.add_child_bone_world("Index_01_L", hand_t, finger_t, radius=0.8)
+
+        for bone, exp_h, exp_t in [
+            (pelvis, pelvis_h, pelvis_t),
+            (upper_arm, shoulder_h, elbow_h),
+            (forearm, elbow_h, wrist_h),
+            (hand, wrist_h, hand_t),
+            (finger, hand_t, finger_t),
+        ]:
+            np.testing.assert_allclose(bone.world_head, exp_h, atol=1e-3)
+            np.testing.assert_allclose(bone.world_tail, exp_t, atol=1e-3)
+            assert abs(bone.length - float(np.linalg.norm(np.array(exp_t) - np.array(exp_h)))) < 1e-3
+
+        assert upper_arm.parent_bone is pelvis
+        assert forearm.parent_bone is upper_arm
+        assert hand is hand_obj
+        assert hand.parent_bone is forearm
+        assert finger.parent_bone is hand
+
+    def test_set_pose_offset_and_reset_pose_on_skinned_mesh(self):
+        """set_pose_offset applies non-cumulative offsets relative to rest_transform; reset_pose restores."""
+        from cad.core.primitives import CylinderModel
+
+        root = Bone.from_points("Shoulder", [0.0, 0.0, 0.0], [20.0, 0.0, 20.0], radius=2.5)
+        elbow = root.add_child_bone_world("Elbow", [20.0, 0.0, 20.0], [40.0, 0.0, 20.0], radius=2.0)
+
+        mesh = CylinderModel(radius=4.0, height=40.0, segments=16, name="ArmMesh").rotate_y(65.0)
+        rest_verts = mesh.get_vertices().copy()
+        root.skin(mesh, skin_method="dual_quaternion")
+
+        rest_elbow_tail = elbow.world_tail.copy()
+
+        # Apply pose offset twice with same value -> must be idempotent (relative to rest_transform)
+        elbow.set_pose_offset(45.0, 0.0, 0.0)
+        posed_tail_1 = elbow.world_tail.copy()
+        posed_verts_1 = mesh.get_vertices().copy()
+        assert not np.allclose(posed_tail_1, rest_elbow_tail, atol=1.0)
+        assert not np.allclose(posed_verts_1, rest_verts, atol=0.5)
+
+        elbow.set_pose_offset([45.0, 0.0, 0.0])
+        np.testing.assert_allclose(elbow.world_tail, posed_tail_1, atol=1e-4)
+
+        # Optional translation offset relative to rest position
+        root.set_pose_offset(0.0, 0.0, 0.0, translation=[0.0, 5.0, 0.0])
+        np.testing.assert_allclose(root.world_head, [0.0, 5.0, 0.0], atol=1e-4)
+
+        # reset_pose restores entire skeleton and skinned mesh back to rest pose
+        root.reset_pose()
+        np.testing.assert_allclose(root.world_head, [0.0, 0.0, 0.0], atol=1e-4)
+        np.testing.assert_allclose(elbow.world_tail, rest_elbow_tail, atol=1e-3)
+        np.testing.assert_allclose(mesh.get_vertices(), rest_verts, atol=1e-3)
+
+    def test_skin_auto_captures_rest_pose_for_manual_bones(self):
+        """Manual Bone(...) instances without explicit capture_rest_pose auto-capture on skin()."""
+        root = Bone("Root", length=15.0)
+        child = Bone("Child", length=15.0)
+        child.rotation_euler = [0.0, 30.0, 0.0]
+        root.add_child_bone(child, position=[0.0, 0.0, 15.0])
+
+        box = BoxModel(8.0, 8.0, 30.0)
+        root.skin(box)
+        assert root.rest_transform is not None
+        assert child.rest_transform is not None
+
+        orig_tail = child.world_tail.copy()
+        child.set_pose_offset(0.0, 25.0, 0.0)
+        assert not np.allclose(child.world_tail, orig_tail, atol=1.0)
+
+        root.reset_pose()
+        np.testing.assert_allclose(child.world_tail, orig_tail, atol=1e-3)
+
+
+class TestBoneDistanceCulling:
+    """Verify Bone.distance_to_point, distance-based skeleton culling, and PreviewRenderer forwarding."""
+
+    def test_distance_to_point_head_mid_tail_and_offset(self):
+        bone = Bone.from_points("Seg", [0.0, 0.0, 0.0], [0.0, 0.0, 20.0])
+        assert bone.distance_to_point([0.0, 0.0, 0.0]) == pytest.approx(0.0, abs=1e-5)
+        assert bone.distance_to_point([0.0, 0.0, 10.0]) == pytest.approx(0.0, abs=1e-5)
+        assert bone.distance_to_point([0.0, 0.0, 20.0]) == pytest.approx(0.0, abs=1e-5)
+        # Perpendicular 5 mm from midpoint
+        assert bone.distance_to_point([3.0, 4.0, 10.0]) == pytest.approx(5.0, abs=1e-5)
+        # Beyond tail by 10 mm
+        assert bone.distance_to_point([0.0, 0.0, 30.0]) == pytest.approx(10.0, abs=1e-5)
+        # Before head by 7 mm
+        assert bone.distance_to_point([0.0, 0.0, -7.0]) == pytest.approx(7.0, abs=1e-5)
+
+    def test_render_skeleton_overlay_culls_far_bones_and_keeps_selected(self):
+        near_bone = Bone.from_points("NearBone", [0.0, 0.0, 10.0], [0.0, 0.0, 20.0])
+        far_bone = near_bone.add_child_bone_world("FarBone", [0.0, 0.0, 120.0], [0.0, 0.0, 140.0])
+
+        mock_cam = MagicMock()
+        mock_cam.eye = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+
+        def fake_project(pts, view_width, view_height, origin_x=0.0, origin_y=0.0):
+            pts_arr = np.asarray(pts, dtype=np.float32)
+            # Encode Z into screen Y so we can identify which bone was drawn!
+            screen = np.column_stack([pts_arr[:, 0] + 100.0, pts_arr[:, 2]])
+            depth = pts_arr[:, 2]
+            valid = np.ones(len(pts_arr), dtype=bool)
+            return screen, depth, valid
+
+        mock_cam.project_points.side_effect = fake_project
+
+        mock_dpg = MagicMock()
+        mock_dpg.does_item_exist.return_value = True
+
+        with patch("cad.core.geometry.bone.dpg", mock_dpg):
+            # 1) max_distance=50 -> only NearBone (at z=10..20) should draw joint circle; FarBone (z=120) culled
+            near_bone.render_skeleton_overlay(mock_cam, 800, 600, max_distance=50.0)
+            circle_ys = [call.args[0][1] for call in mock_dpg.draw_circle.call_args_list]
+            assert 10.0 in circle_ys
+            assert 120.0 not in circle_ys
+
+            # 2) max_distance=0.0 -> show all bones (FarBone drawn before NearBone due to back-to-front sort!)
+            mock_dpg.reset_mock()
+            near_bone.render_skeleton_overlay(mock_cam, 800, 600, max_distance=0.0)
+            circle_ys = [call.args[0][1] for call in mock_dpg.draw_circle.call_args_list]
+            assert 10.0 in circle_ys
+            assert 120.0 in circle_ys
+            assert circle_ys.index(120.0) < circle_ys.index(10.0)
+
+            # 3) max_distance=50 with selected_object=far_bone -> FarBone is still drawn (and on top!)
+            mock_dpg.reset_mock()
+            near_bone.render_skeleton_overlay(
+                mock_cam, 800, 600, selected_object=far_bone, max_distance=50.0
+            )
+            circle_ys = [call.args[0][1] for call in mock_dpg.draw_circle.call_args_list]
+            assert 10.0 in circle_ys
+            assert 120.0 in circle_ys
+            # Selected bone drawn last (on top)
+            assert circle_ys[-1] == 120.0
+
+    def test_preview_renderer_forwards_bone_max_distance(self):
+        from cad.core.rendering.preview import PreviewRenderer
+
+        renderer = PreviewRenderer(use_opengl=False)
+        assert renderer.bone_max_distance == 0.0
+
+        mock_model = MagicMock()
+        mock_dpg = MagicMock()
+        mock_dpg.does_item_exist.return_value = True
+
+        with patch("cad.core.rendering.preview.dpg", mock_dpg):
+            # Default 0.0 forwards max_distance=None
+            renderer.draw_gizmos(model=mock_model)
+            assert mock_model.draw_gizmos.call_args.kwargs["max_distance"] is None
+
+            # Positive value forwards float distance
+            mock_model.reset_mock()
+            renderer.set_bone_max_distance(75.0)
+            assert renderer.bone_max_distance == 75.0
+            renderer.draw_gizmos(model=mock_model)
+            assert mock_model.draw_gizmos.call_args.kwargs["max_distance"] == 75.0
+
+            # Negative clamps to 0.0 -> None
+            mock_model.reset_mock()
+            renderer.set_bone_max_distance(-10.0)
+            assert renderer.bone_max_distance == 0.0
+            renderer.draw_gizmos(model=mock_model)
+            assert mock_model.draw_gizmos.call_args.kwargs["max_distance"] is None
+
+
+class TestBoneMouseSelectionAndManipulation:
+    """Verify viewport mouse picking of Bone gizmos and TransformGizmo manipulation."""
+
+    def test_bone_head_tail_aliases_and_skinned_mesh_belongs_to_skeleton(self):
+        root = Bone.from_points("Root", [0.0, 0.0, 0.0], [0.0, 0.0, 20.0])
+        child = root.add_child_bone_world("Child", [0.0, 0.0, 20.0], [0.0, 0.0, 40.0])
+        np.testing.assert_allclose(root.head, root.world_head, atol=1e-5)
+        np.testing.assert_allclose(child.tail, child.world_tail, atol=1e-5)
+
+        # Sibling mesh skinned to skeleton (not parented under any bone)
+        body = CylinderModel(radius=5.0, height=40.0, segments=12, name="Body")
+        root.skin(body)
+        scene = ObjectGroup(objects=[body, root], name="RigScene")
+        assert scene is not None
+        assert root.belongs_to_skeleton(body) is True
+        unrelated = BoxModel(5.0, 5.0, 5.0, name="Prop")
+        assert root.belongs_to_skeleton(unrelated) is False
+
+    def test_pick_at_screen_selects_bones_respects_distance_and_cycles_to_mesh(self):
+        from cad.core.rendering.preview import PreviewRenderer
+        from cad.core.rendering.camera import FlyingCamera
+
+        cam = FlyingCamera(eye=np.array([0.0, -120.0, 20.0], dtype=np.float32), target=np.array([0.0, 0.0, 20.0], dtype=np.float32))
+        renderer = PreviewRenderer(camera=cam, width=800, height=600, use_opengl=False)
+
+        pelvis = Bone.from_points("Pelvis", [0.0, 0.0, 0.0], [0.0, 0.0, 20.0], radius=2.5)
+        spine = pelvis.add_child_bone_world("Spine", [0.0, 0.0, 20.0], [0.0, 0.0, 40.0], radius=2.5)
+        body = BoxModel(length=20.0, width=20.0, height=40.0, name="Torso").translate(0.0, 0.0, 20.0)
+        pelvis.skin(body)
+        scene = ObjectGroup(objects=[body, pelvis], name="Character")
+        renderer._current_model = scene
+
+        # Project Spine's joint (shared with Pelvis tail) to screen
+        sc_spine, _, val = cam.project_points(spine.world_head.reshape(1, 3), 800, 600)
+        assert bool(val[0])
+        sx, sy = float(sc_spine[0][0]), float(sc_spine[0][1])
+
+        # 1st click at Spine joint picks Spine (joint priority over Pelvis segment & Torso mesh!)
+        picked1 = renderer.pick_at_screen(sx, sy)
+        assert picked1 is spine
+        assert renderer.selected_object is spine
+
+        # Clicking repeatedly cycles through overlapping candidates (Pelvis / Torso)
+        seen = {picked1}
+        for _ in range(3):
+            seen.add(renderer.pick_at_screen(sx, sy))
+        assert body in seen
+
+        # Distance culling hides far bones from picking too
+        renderer.deselect()
+        renderer.set_bone_max_distance(50.0)  # camera is ~120 mm away -> bones culled
+        picked_culled = renderer.pick_at_screen(sx, sy)
+        assert picked_culled is body
+
+        # Disabling skeleton gizmos prevents bone picking
+        renderer.deselect()
+        renderer.set_bone_max_distance(0.0)
+        renderer.show_skeleton_gizmos = False
+        picked_hidden = renderer.pick_at_screen(sx, sy)
+        assert picked_hidden is body
+
+    def test_gizmo_translate_and_local_rotate_bone_deforms_skinned_mesh(self):
+        from cad.core.rendering.gizmo import TransformGizmo, GizmoMode, GizmoSpace
+        from cad.core.rendering.camera import FlyingCamera
+
+        cam = FlyingCamera(eye=np.array([0.0, -100.0, 20.0], dtype=np.float32), target=np.array([0.0, 0.0, 20.0], dtype=np.float32))
+
+        root = Bone.from_points("Shoulder", [0.0, 0.0, 0.0], [0.0, 0.0, 20.0], radius=2.5)
+        elbow = root.add_child_bone_world("Elbow", [0.0, 0.0, 20.0], [0.0, 0.0, 40.0], radius=2.0)
+        arm_mesh = CylinderModel(radius=4.0, height=40.0, segments=16, name="Arm").translate(0.0, 0.0, 20.0)
+        root.skin(arm_mesh, skin_method="dual_quaternion")
+        rest_verts = arm_mesh.get_vertices().copy()
+
+        # 1) LOCAL rotation drag across multiple frames must rotate smoothly & monotonically (no axis feedback bug)
+        gizmo = TransformGizmo(mode=GizmoMode.ROTATE, space=GizmoSpace.LOCAL)
+        center = gizmo.get_target_world_position(elbow)
+        world_len = gizmo.compute_world_scale(center, cam, 800, 600)
+        ux, uy, uz = gizmo.get_axes(elbow)
+        ring_r = world_len * 0.85
+
+        # Grab rot_y ring (in uz-ux plane) at angle = 0 -> point = center + uz * ring_r
+        p0_3d = center + uz * ring_r
+        p1_3d = center + (uz * math.cos(math.radians(20.0)) + ux * math.sin(math.radians(20.0))) * ring_r
+        p2_3d = center + (uz * math.cos(math.radians(40.0)) + ux * math.sin(math.radians(40.0))) * ring_r
+        pts_sc, _, valid = cam.project_points(np.vstack([p0_3d, p1_3d, p2_3d]), 800, 600)
+        assert np.all(valid)
+
+        grabbed = gizmo.on_mouse_down(tuple(pts_sc[0]), elbow, cam, 800, 600)
+        assert grabbed is True
+        assert gizmo.active_handle == "rot_y"
+
+        fb1 = gizmo.on_mouse_drag(tuple(pts_sc[1]), elbow, cam, 800, 600)
+        fb2 = gizmo.on_mouse_drag(tuple(pts_sc[2]), elbow, cam, 800, 600)
+        gizmo.on_mouse_up()
+
+        assert fb1 is not None and fb2 is not None
+        assert fb1["delta_deg"] == pytest.approx(20.0, abs=2.0)
+        assert fb2["delta_deg"] == pytest.approx(40.0, abs=2.0)
+
+        # Reactive skinning must have deformed the arm mesh vertices!
+        deformed_verts = arm_mesh.get_vertices()
+        assert np.max(np.linalg.norm(deformed_verts - rest_verts, axis=1)) > 2.0
+
+        # 2) TRANSLATE drag moves elbow cleanly in parent-local coordinates
+        gizmo_t = TransformGizmo(mode=GizmoMode.TRANSLATE, space=GizmoSpace.WORLD)
+        c_t = gizmo_t.get_target_world_position(elbow)
+        wlen_t = gizmo_t.compute_world_scale(c_t, cam, 800, 600)
+        start_x = c_t + np.array([wlen_t * 0.5, 0.0, 0.0], dtype=np.float32)
+        end_x = start_x + np.array([15.0, 0.0, 0.0], dtype=np.float32)
+        sc_t, _, val_t = cam.project_points(np.vstack([start_x, end_x]), 800, 600)
+        assert np.all(val_t)
+
+        assert gizmo_t.on_mouse_down(tuple(sc_t[0]), elbow, cam, 800, 600) is True
+        assert gizmo_t.active_handle == "x"
+        gizmo_t.on_mouse_drag(tuple(sc_t[1]), elbow, cam, 800, 600)
+        gizmo_t.on_mouse_up()
+
+        np.testing.assert_allclose(elbow.world_head[0], c_t[0] + 15.0, atol=1.0)
+
+    def test_dynamic_properties_ui_uses_actual_enum_values_for_euler_order(self):
+        """Enum properties like EulerOrder must populate their real enum options, not ['ground', 'center']."""
+        from cad.core.geometry.enums import EulerOrder
+        from cad.view import SceneViewerApp
+
+        box = BoxModel(10.0, 10.0, 10.0, name="TestBox")
+        app = SceneViewerApp.__new__(SceneViewerApp)
+        app.renderer = MagicMock()
+        app.renderer.selected_object = box
+        app.active_scene = None
+        app.on_model_modified = MagicMock()
+        app._update_selected_info_labels = MagicMock()
+
+        mock_dpg = MagicMock()
+        mock_dpg.does_item_exist.return_value = True
+
+        with patch("cad.view.dpg", mock_dpg):
+            app._build_dynamic_properties_ui(box)
+
+        euler_combo_calls = [
+            c for c in mock_dpg.add_combo.call_args_list
+            if c.kwargs.get("label") == "Euler Order"
+        ]
+        assert len(euler_combo_calls) == 1
+        items = euler_combo_calls[0].kwargs["items"]
+        assert items == [m.value for m in EulerOrder]
+        assert "ground" not in items and "center" not in items
+        assert euler_combo_calls[0].kwargs["default_value"] == "XYZ"
+
+        # Changing the combo updates box.euler_order to EulerOrder.ZYX
+        user_data = euler_combo_calls[0].kwargs["user_data"]
+        with patch("cad.view.dpg", mock_dpg):
+            app._on_dynamic_prop_changed(None, "ZYX", user_data)
+        assert box.euler_order == EulerOrder.ZYX

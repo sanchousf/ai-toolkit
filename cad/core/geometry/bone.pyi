@@ -1,5 +1,5 @@
 from __future__ import annotations
-from typing import Optional, List, Tuple, Union, Sequence, Any
+from typing import Optional, List, Tuple, Union, Sequence, Set, Any
 import numpy as np
 
 from .object import MeshObject, ObjectGroup
@@ -65,6 +65,45 @@ class Bone(ObjectGroup):
     def belongs_to_skeleton(self, obj: Any) -> bool: ...
 
     def add_child_bone(self, bone: Bone, position: Optional[Sequence[float]] = ...) -> Bone: ...
+    @classmethod
+    def from_points(
+        cls,
+        name: str,
+        head: Sequence[float],
+        tail: Sequence[float],
+        radius: float = ...,
+        roll: float = ...,
+        hint_up: Sequence[float] = ...,
+        parent: Optional[Bone] = ...,
+        color: Tuple[int, int, int, int] = ...,
+        show_gizmo: bool = ...,
+        **kwargs: Any,
+    ) -> Bone: ...
+    def add_child_bone_world(
+        self,
+        child: Union[Bone, str],
+        head: Sequence[float],
+        tail: Sequence[float],
+        radius: Optional[float] = ...,
+        roll: float = ...,
+        hint_up: Sequence[float] = ...,
+        **kwargs: Any,
+    ) -> Bone: ...
+    @property
+    def world_head(self) -> np.ndarray: ...
+    @property
+    def world_tail(self) -> np.ndarray: ...
+    def capture_rest_pose(self, recursive: bool = ...) -> Bone: ...
+    def set_pose_offset(
+        self,
+        rx: Union[float, Sequence[float]] = ...,
+        ry: float = ...,
+        rz: float = ...,
+        *,
+        translation: Optional[Sequence[float]] = ...,
+        order: str = ...,
+    ) -> Bone: ...
+    def reset_pose(self, recursive: bool = ...) -> None: ...
     def attach_mesh(self, mesh: MeshObject) -> Bone: ...
 
     def get_barycentric_coordinate(self, point: np.ndarray, world_space: bool = ...) -> float: ...
@@ -117,26 +156,51 @@ class Bone(ObjectGroup):
     def get_gizmo_mesh(self, world_space: bool = ...) -> MeshObject: ...
     def get_skeleton_mesh(self, world_space: bool = ...) -> MeshObject: ...
 
+    @property
+    def head(self) -> np.ndarray: ...
+
+    @property
+    def tail(self) -> np.ndarray: ...
+
+    def distance_to_point(self, point: Sequence[float]) -> float: ...
+
+    def hit_test_screen(
+        self,
+        screen_pos: Sequence[float],
+        camera: Any,
+        view_width: float,
+        view_height: float,
+        origin_x: float = ...,
+        origin_y: float = ...,
+        joint_radius_px: float = ...,
+        segment_radius_px: float = ...,
+    ) -> Optional[Tuple[float, float, bool]]: ...
+
     def draw_gizmos(
         self,
         camera: Any,
-        width: int,
-        height: int,
-        drawlist_tag: Any,
-        origin_x: float,
-        origin_y: float,
-        is_selected: bool = ...,
-        custom_color: Optional[Tuple[int, int, int, int]] = ...,
+        view_width: float,
+        view_height: float,
+        drawlist_tag: str = ...,
+        selected_object: Optional[Any] = ...,
+        origin_x: float = ...,
+        origin_y: float = ...,
+        visited: Optional[Set[int]] = ...,
+        max_distance: Optional[float] = ...,
+        hovered_bone: Optional[Any] = ...,
+        **kwargs: Any,
     ) -> None: ...
 
     def render_skeleton_overlay(
         self,
         camera: Any,
-        width: int,
-        height: int,
-        drawlist_tag: Any,
-        origin_x: float,
-        origin_y: float,
-        selected_bone: Optional[Bone] = ...,
+        view_width: float,
+        view_height: float,
+        drawlist_tag: str = ...,
+        selected_object: Optional[Any] = ...,
+        origin_x: float = ...,
+        origin_y: float = ...,
+        max_distance: Optional[float] = ...,
+        hovered_bone: Optional[Any] = ...,
     ) -> None: ...
 

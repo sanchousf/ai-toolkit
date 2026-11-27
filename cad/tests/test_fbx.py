@@ -375,3 +375,164 @@ def test_bpy_fbx_interoperability(tmp_path: Path):
     assert isinstance(loaded, MeshObject)
     assert loaded.vertex_count == 8
     assert loaded.face_count == 12
+
+
+def _make_multi_material_ascii_fbx() -> str:
+    """Build a minimal valid ASCII FBX containing 1 mesh with 2 ByPolygon materials (Skin & Eyeballs)."""
+    return """\
+; FBX 7.4.0 project file
+FBXHeaderExtension:  {
+    FBXHeaderVersion: 1003
+    FBXVersion: 7400
+}
+GlobalSettings:  {
+    Version: 1000
+    Properties70:  {
+        P: "UnitScaleFactor", "double", "Number", "", 0.1
+    }
+}
+Objects:  {
+    Geometry: 100, "Geometry::CharGeo", "Mesh" {
+        Vertices: *24 {
+            a: 0,0,0, 10,0,0, 10,10,0, 0,10,0, 20,0,50, 24,0,50, 24,4,50, 20,4,50
+        }
+        PolygonVertexIndex: *8 {
+            a: 0,1,2,-4, 4,5,6,-8
+        }
+        LayerElementMaterial: 0 {
+            Version: 101
+            Name: ""
+            MappingInformationType: "ByPolygon"
+            ReferenceInformationType: "IndexToDirect"
+            Materials: *2 {
+                a: 0,1
+            }
+        }
+    }
+    Model: 200, "Model::CharacterMesh", "Mesh" {
+        Version: 232
+        Properties70:  {
+            P: "Lcl Translation", "Lcl Translation", "", "A", 0, 0, 0
+            P: "Lcl Rotation", "Lcl Rotation", "", "A", 0, 0, 0
+            P: "Lcl Scaling", "Lcl Scaling", "", "A", 1, 1, 1
+        }
+    }
+    Material: 301, "Material::Skin", "" {
+        Version: 102
+        Properties70:  {
+            P: "DiffuseColor", "Color", "", "A", 0.9, 0.7, 0.6
+        }
+    }
+    Material: 302, "Material::Eyeballs", "" {
+        Version: 102
+        Properties70:  {
+            P: "DiffuseColor", "Color", "", "A", 1.0, 1.0, 1.0
+        }
+    }
+}
+Connections:  {
+    C: "OO", 100, 200
+    C: "OO", 301, 200
+    C: "OO", 302, 200
+    C: "OO", 200, 0
+}
+"""
+
+
+def test_fbx_material_groups_and_split_by_material(tmp_path: Path):
+    """FBX loader exposes ByPolygon material groups and optional split_by_material=True."""
+    from cad.core.geometry.file_model import FileModel
+
+    fbx_path = tmp_path / "character_mats.fbx"
+    fbx_path.write_text(_make_multi_material_ascii_fbx(), encoding="utf-8")
+
+    # 1. Default load preserves single mesh + exposes material_groups & vertex masks
+    mesh = FileModel(fbx_path)
+    assert isinstance(mesh, MeshObject)
+    assert set(mesh.material_groups.keys()) == {"Skin", "Eyeballs"}
+    assert mesh.material_groups["Skin"]["face_count"] == 2
+    assert mesh.material_groups["Eyeballs"]["face_count"] == 2
+
+    eye_mask = mesh.get_material_vertex_mask("eyeball")
+    assert eye_mask.shape == (8,)
+    assert int(eye_mask.sum()) == 4
+    assert np.all(eye_mask[4:])
+    assert not np.any(eye_mask[:4])
+    assert int(mesh.get_material_vertex_mask("eyeball", exact=True).sum()) == 0
+    assert int(mesh.get_material_vertex_mask("Eyeballs", exact=True).sum()) == 4
+
+    # 2. split_by_material=True produces an ObjectGroup of compact per-material meshes
+    split_grp = FileModel(fbx_path, split_by_material=True)
+    assert isinstance(split_grp, ObjectGroup)
+    child_names = {c.name for c in split_grp.children}
+    assert "CharacterMesh_Skin" in child_names
+    assert "CharacterMesh_Eyeballs" in child_names
+    for child in split_grp.children:
+        assert child.vertex_count == 4
+        assert child.face_count == 2
+
+
+def test_mesh_split_islands_and_info():
+    """MeshObject.split_islands and get_islands_info separate disconnected shells largest-first."""
+    body = BoxModel(40.0, 20.0, 80.0, name="Body")
+    eye_l = BoxModel(4.0, 4.0, 4.0, name="EyeL").translate(-8.0, -10.0, 70.0)
+    eye_r = BoxModel(4.0, 4.0, 4.0, name="EyeR").translate(8.0, -10.0, 70.0)
+
+    v_list = [body.get_vertices(), eye_l.get_vertices(), eye_r.get_vertices()]
+    f_list = []
+    offset = 0
+    for m, v in zip([body, eye_l, eye_r], v_list):
+        f_list.append(m.get_faces() + offset)
+        offset += len(v)
+    merged = MeshObject(name="MergedChar", vertices=np.vstack(v_list), faces=np.vstack(f_list))
+
+    infos = merged.get_islands_info()
+    assert len(infos) == 3
+    islands = merged.split_islands()
+    assert len(islands) == 3
+    for isl in islands:
+        assert isl.vertex_count == 8
+        assert isl.face_count == 12
+        assert "source_vertex_indices" in isl.user_data
+
+
+def test_inspect_mesh_file_multi_mesh_fbx_and_cli(tmp_path: Path, capsys):
+    """cad info --mesh handles multi-mesh & rigged FBX without 'Scene object is not iterable'."""
+    import json
+    import trimesh
+    from cad.core.geometry.bone import Bone
+    from cad.core.introspection import inspect_mesh_file, run_introspection_cli
+
+    body = BoxModel(30.0, 20.0, 60.0, name="Doug_Body")
+    hair = BoxModel(22.0, 22.0, 12.0, name="Doug_Hair").translate(0.0, 0.0, 62.0)
+    root = Bone("Pelvis", length=20.0)
+    spine = Bone("Spine", length=25.0)
+    root.add_child_bone(spine, position=[0.0, 0.0, 20.0])
+    root.skin(body, skin_method="dual_quaternion")
+
+    grp = ObjectGroup("DougScene", [body, hair, root])
+    fbx_path = tmp_path / "doug_multi.fbx"
+    export_fbx(grp, fbx_path)
+
+    # 1. Direct trimesh.load(..., force="mesh") must not fail with 'Scene object is not iterable'
+    tm_loaded = trimesh.load(str(fbx_path), force="mesh")
+    assert len(tm_loaded.faces) == body.face_count + hair.face_count
+
+    # 2. inspect_mesh_file reports per-object details, islands, and bones
+    info = inspect_mesh_file(fbx_path)
+    assert info["format"] == "fbx"
+    assert len(info["objects"]) == 2
+    assert {o["name"] for o in info["objects"]} == {"Doug_Body", "Doug_Hair"}
+    assert len(info["bones"]) == 2
+    assert [b["name"] for b in info["bones"]] == ["Pelvis", "Spine"]
+
+    # 3. CLI --json and human-readable modes both succeed with exit code 0
+    assert run_introspection_cli(["info", "--mesh", str(fbx_path), "--json"]) == 0
+    parsed = json.loads(capsys.readouterr().out)
+    assert parsed["format"] == "fbx"
+    assert len(parsed["objects"]) == 2
+
+    assert run_introspection_cli(["info", "--mesh", str(fbx_path)]) == 0
+    text_out = capsys.readouterr().out
+    assert "Doug_Body" in text_out
+    assert "Bones: 2" in text_out

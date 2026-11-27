@@ -328,11 +328,21 @@ class FlyingCamera:
 
     def zoom(self, delta_scroll: float) -> None:
         """
-        Zoom camera in or out (modifies distance to target).
+        Zoom camera in or out (modifies distance to orbit_pivot if set, otherwise target).
         """
         zoom_factor = DEFAULT_CAMERA_ZOOM_IN_FACTOR if delta_scroll > 0 else DEFAULT_CAMERA_ZOOM_OUT_FACTOR
         min_dist = max(1e-5, float(self.near_clip * 1.2))
         max_dist = max(DEFAULT_CAMERA_FAR_CLIP, float(self.far_clip * 0.8))
+        if self.orbit_pivot is not None:
+            pivot = np.asarray(self.orbit_pivot, dtype=np.float32)
+            offset = self.eye - pivot
+            curr_dist = float(np.linalg.norm(offset))
+            if curr_dist > 1e-6:
+                new_dist = max(min_dist, min(max_dist, curr_dist * zoom_factor))
+                self.eye = (pivot + offset * (new_dist / curr_dist)).astype(np.float32)
+                self.update_target_from_look()
+                self._notify_change()
+                return
         self.distance = max(min_dist, min(max_dist, self.distance * zoom_factor))
         self.update_eye_from_orbit()
         self._notify_change()

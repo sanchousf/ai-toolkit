@@ -1536,3 +1536,157 @@ def test_slice_whole_scene_when_no_object_selected():
         assert mock_draw_tri.call_count == 0
 
 
+def test_pick_custom_orbit_pivot_surface_bone_orbit_and_zoom():
+    """Verify pointing on a 3D mesh surface or bone pins the camera's orbit/zoom pivot cleanly."""
+    from cad.core.rendering.preview import PreviewRenderer
+    from cad.core.rendering.camera import FlyingCamera
+    from cad.core.primitives import BoxModel
+    from cad.core.geometry import Bone, ObjectGroup
+
+    cam = FlyingCamera(
+        eye=np.array([0.0, -150.0, 30.0], dtype=np.float32),
+        target=np.array([0.0, 0.0, 20.0], dtype=np.float32),
+    )
+    renderer = PreviewRenderer(camera=cam, width=800, height=600, use_opengl=False)
+
+    # Box centered at (40, 0, 20) with extents 20x20x20 -> front face is at y=-10, x in [30, 50], z in [10, 30]
+    box = BoxModel(20.0, 20.0, 20.0, name="TargetBox").translate(40.0, 0.0, 20.0)
+    bone = Bone.from_points("PinBone", [-35.0, 0.0, 15.0], [-35.0, 0.0, 35.0], radius=2.5)
+    scene = ObjectGroup(objects=[box, bone], name="PivotScene")
+    renderer._current_model = scene
+
+    cb_events = []
+    renderer.on_pivot_changed = lambda pt: cb_events.append(None if pt is None else pt.copy())
+
+    # 1. Pick pivot directly on box front surface at (45, -10, 25)
+    surf_pt = np.array([45.0, -10.0, 25.0], dtype=np.float32)
+    sc_surf, _, val_surf = cam.project_points(surf_pt.reshape(1, 3), 800, 600)
+    assert bool(val_surf[0])
+
+    picked = renderer.pick_orbit_pivot_at_screen(float(sc_surf[0][0]), float(sc_surf[0][1]))
+    assert picked is not None
+    np.testing.assert_allclose(picked, surf_pt, atol=1.0)
+    np.testing.assert_allclose(renderer.custom_orbit_pivot, picked, atol=1e-4)
+    np.testing.assert_allclose(cam.orbit_pivot, picked, atol=1e-4)
+    assert len(cb_events) == 1
+
+    # 2. Orbiting preserves constant distance to custom_orbit_pivot even when another object is selected/deselected!
+    renderer.select_by_object(box)
+    renderer.sync_camera_target_to_selection()
+    np.testing.assert_allclose(cam.orbit_pivot, picked, atol=1e-4)
+
+    dist_before = float(np.linalg.norm(cam.eye - picked))
+    cam.orbit(60.0, 25.0)
+    dist_after = float(np.linalg.norm(cam.eye - picked))
+    assert dist_after == pytest.approx(dist_before, rel=1e-3)
+
+    # 3. Zooming moves camera directly toward custom_orbit_pivot (preserving direction from pivot to eye)
+    eye_dir_before = (cam.eye - picked) / np.linalg.norm(cam.eye - picked)
+    cam.zoom(1.0)
+    dist_zoomed = float(np.linalg.norm(cam.eye - picked))
+    eye_dir_after = (cam.eye - picked) / np.linalg.norm(cam.eye - picked)
+    assert dist_zoomed < dist_before
+    np.testing.assert_allclose(eye_dir_after, eye_dir_before, atol=1e-4)
+
+    # 4. Deselecting does NOT wipe out the user-pinned custom pivot
+    renderer.deselect()
+    np.testing.assert_allclose(renderer.custom_orbit_pivot, picked, atol=1e-4)
+    np.testing.assert_allclose(cam.orbit_pivot, picked, atol=1e-4)
+
+    # 5. Pick pivot on a Bone joint head snaps cleanly to bone.world_head
+    sc_bone, _, val_bone = cam.project_points(bone.world_head.reshape(1, 3), 800, 600)
+    assert bool(val_bone[0])
+    picked_bone = renderer.pick_orbit_pivot_at_screen(float(sc_bone[0][0]), float(sc_bone[0][1]))
+    assert picked_bone is not None
+    np.testing.assert_allclose(picked_bone, bone.world_head, atol=1e-3)
+
+    # 6. Visual marker renders cleanly via mocked dpg
+    mock_dpg = MagicMock()
+    mock_dpg.does_item_exist.return_value = True
+    with patch("cad.core.rendering.preview.dpg", mock_dpg):
+        renderer.draw_orbit_pivot_marker()
+    assert mock_dpg.draw_circle.call_count >= 2
+    assert mock_dpg.draw_line.call_count >= 4
+
+    # 7. Clearing custom pivot restores automatic behavior
+    renderer.clear_custom_orbit_pivot()
+    assert renderer.custom_orbit_pivot is None
+    assert cam.orbit_pivot is None
+    assert cb_events[-1] is None
+
+
+def test_scratchpad_eraser_removes_individual_strokes_and_renders_cursor():
+    """Verify hit_test_stroke, remove_stroke, erase_at_screen_pos, and eraser hover/cursor rendering."""
+    from cad.core.scratchpad import SceneScratchpad, DrawStroke
+    from cad.core.rendering.camera import FlyingCamera
+
+    cam = FlyingCamera(
+        eye=np.array([0.0, -150.0, 20.0], dtype=np.float32),
+        target=np.array([0.0, 0.0, 20.0], dtype=np.float32),
+    )
+    sp = SceneScratchpad()
+    events = []
+    sp.on_strokes_changed = lambda ev, payload: events.append((ev, payload))
+
+    # Build 3 distinct 3D strokes spaced along X: left (-40), middle (0), right (+40)
+    def _make_stroke(sid, x_coord):
+        s = DrawStroke(stroke_id=sid)
+        s.add_point((0.0, 0.0), np.array([x_coord, 0.0, 10.0], dtype=np.float32))
+        s.add_point((0.0, 0.0), np.array([x_coord, 0.0, 30.0], dtype=np.float32))
+        return s
+
+    s1 = _make_stroke(1, -40.0)
+    s2 = _make_stroke(2, 0.0)
+    s3 = _make_stroke(3, 40.0)
+    sp.strokes = [s1, s2, s3]
+
+    # Project midpoint of middle stroke s2 (0, 0, 20)
+    sc_mid, _, val = cam.project_points(np.array([[0.0, 0.0, 20.0]], dtype=np.float32), 800, 600)
+    assert bool(val[0])
+    mx, my = float(sc_mid[0][0]), float(sc_mid[0][1])
+
+    # 1. Hit-test at s2 midpoint hits ONLY s2
+    hit = sp.hit_test_stroke((mx, my), cam, 800, 600)
+    assert hit is s2
+
+    # Hit-test far away returns None
+    assert sp.hit_test_stroke((10.0, 10.0), cam, 800, 600) is None
+
+    # 2. Hover highlight + eraser cursor ring render cleanly via mocked dpg
+    sp.set_eraser_mode(True)
+    sp.hovered_stroke_id = s2.stroke_id
+    sp.eraser_cursor_pos = (mx, my)
+    mock_dpg = MagicMock()
+    mock_dpg.does_item_exist.return_value = True
+    with patch("cad.core.scratchpad.scratchpad.dpg", mock_dpg):
+        sp.render(cam, 800, 600)
+    # Hovered stroke draws extra highlight halo line + 2 circles for eraser brush ring
+    assert mock_dpg.draw_line.call_count >= 7
+    assert mock_dpg.draw_circle.call_count >= 8
+
+    # 3. Erase middle stroke by screen pos -> only s2 removed; s1 and s3 preserved intact!
+    erased = sp.erase_at_screen_pos((mx, my), cam, 800, 600)
+    assert erased is s2
+    assert sp.strokes == [s1, s3]
+    assert sp.hovered_stroke_id is None
+    assert events[-1][0] == "remove"
+    assert events[-1][1]["stroke"] is s2
+    assert events[-1][1]["index"] == 1
+
+    # 4. Removing again at same empty screen pos returns None
+    assert sp.erase_at_screen_pos((mx, my), cam, 800, 600) is None
+
+    # 5. Remove by explicit stroke_id removes s3 without touching s1
+    removed_s3 = sp.remove_stroke(3)
+    assert removed_s3 is s3
+    assert sp.strokes == [s1]
+
+    # 6. Disabling eraser mode resets hover & cursor state
+    sp.set_eraser_mode(False)
+    assert sp.eraser_mode is False
+    assert sp.eraser_cursor_pos is None
+    assert sp.hovered_stroke_id is None
+
+
+
+

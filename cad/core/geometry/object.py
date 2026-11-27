@@ -7,6 +7,7 @@ and the ObjectGroup container.
 from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import (
+    Dict,
     Tuple,
     Optional,
     List,
@@ -109,6 +110,8 @@ class MeshObject(ABC):
         self._show_weights: bool = bool(show_weights)
         self._weight_bone_index: Optional[int] = weight_bone_index
         self._cached_weight_face_colors: Optional[np.ndarray] = None
+        self._material_groups: Dict[str, Dict[str, Any]] = {}
+        self._face_material_indices: Optional[np.ndarray] = None
 
         if base_mesh is not None:
             if vertices is None and base_mesh.get_vertices() is not None:
@@ -1016,6 +1019,134 @@ class MeshObject(ABC):
         """Analyze watertightness, 2-manifold integrity, Euler number, genus, shells, and debris."""
         from ..analysis.topology import analyze_topology
         return analyze_topology(self, min_debris_volume=min_debris_volume)
+
+    # ---------------- Material Groups & Disconnected Mesh Islands ----------------
+
+    @property
+    def material_groups(self) -> Dict[str, Dict[str, Any]]:
+        """Per-material face/vertex partitions (e.g. from FBX LayerElementMaterial)."""
+        return getattr(self, "_material_groups", {})
+
+    @material_groups.setter
+    def material_groups(self, value: Optional[Dict[str, Dict[str, Any]]]) -> None:
+        self._material_groups = dict(value) if value else {}
+
+    @property
+    def face_material_indices(self) -> Optional[np.ndarray]:
+        """Optional per-face integer material slot index array of shape (N_faces,)."""
+        return getattr(self, "_face_material_indices", None)
+
+    @face_material_indices.setter
+    def face_material_indices(self, value: Optional[np.ndarray]) -> None:
+        self._face_material_indices = (
+            np.asarray(value, dtype=np.int32) if value is not None else None
+        )
+
+    def get_material_vertex_mask(self, material_name: str, exact: bool = False) -> np.ndarray:
+        """Return a boolean vertex mask for vertices belonging to matching material group(s)."""
+        verts = self.get_vertices()
+        n_verts = len(verts)
+        mask = np.zeros(n_verts, dtype=bool)
+        groups = self.material_groups
+        if not groups or n_verts == 0:
+            return mask
+
+        query = str(material_name).strip()
+        q_low = query.lower()
+        matched: List[Dict[str, Any]] = []
+        if query in groups:
+            matched.append(groups[query])
+        else:
+            for key, info in groups.items():
+                k_low = str(key).lower()
+                if k_low == q_low or (not exact and q_low in k_low):
+                    matched.append(info)
+
+        for info in matched:
+            v_idx = np.asarray(info.get("vertex_indices", ()), dtype=np.int64).reshape(-1)
+            if len(v_idx) > 0:
+                valid = v_idx[(v_idx >= 0) & (v_idx < n_verts)]
+                mask[valid] = True
+        return mask
+
+    def _compute_mesh_islands(self, min_faces: int = 1) -> List[Tuple[np.ndarray, np.ndarray]]:
+        """Partition faces into disconnected vertex-connected components sorted largest-first."""
+        verts = self.get_vertices()
+        faces = self.get_faces()
+        if len(verts) == 0 or len(faces) == 0:
+            return []
+
+        from scipy.sparse import coo_matrix
+        from scipy.sparse.csgraph import connected_components
+
+        n_verts = len(verts)
+        f0 = faces[:, 0]
+        f1 = faces[:, 1]
+        f2 = faces[:, 2]
+        rows = np.concatenate([f0, f1, f2, f1, f2, f0])
+        cols = np.concatenate([f1, f2, f0, f0, f1, f2])
+        data = np.ones(len(rows), dtype=np.int8)
+        adj = coo_matrix((data, (rows, cols)), shape=(n_verts, n_verts))
+        n_comp, labels = connected_components(adj, directed=False)
+
+        face_labels = labels[f0]
+        islands: List[Tuple[np.ndarray, np.ndarray]] = []
+        for comp_id in range(n_comp):
+            f_idx = np.where(face_labels == comp_id)[0].astype(np.int32)
+            if len(f_idx) < min_faces:
+                continue
+            v_idx = np.unique(faces[f_idx].reshape(-1)).astype(np.int32)
+            islands.append((v_idx, f_idx))
+
+        islands.sort(key=lambda item: len(item[1]), reverse=True)
+        return islands
+
+    def split_islands(self, min_faces: int = 1) -> List[MeshObject]:
+        """Split disconnected mesh components (e.g. eyeballs, teeth, hair) into compact MeshObjects."""
+        verts = self.get_vertices()
+        faces = self.get_faces()
+        islands = self._compute_mesh_islands(min_faces=min_faces)
+        result: List[MeshObject] = []
+        for idx, (v_idx, f_idx) in enumerate(islands):
+            sub_verts = verts[v_idx].copy()
+            remap = np.full(len(verts), -1, dtype=np.int32)
+            remap[v_idx] = np.arange(len(v_idx), dtype=np.int32)
+            sub_faces = remap[faces[f_idx]]
+            part = MeshObject(
+                name=f"{self.name}_island_{idx}",
+                vertices=sub_verts,
+                faces=sub_faces,
+                color=self.color,
+                user_data={
+                    "island_index": idx,
+                    "source_vertex_indices": v_idx,
+                    "source_face_indices": f_idx,
+                },
+            )
+            result.append(part)
+        return result
+
+    def get_islands_info(self, min_faces: int = 1) -> List[Dict[str, Any]]:
+        """Return JSON-serializable bounding box, centroid, and counts for each disconnected island."""
+        verts = self.get_vertices()
+        islands = self._compute_mesh_islands(min_faces=min_faces)
+        infos: List[Dict[str, Any]] = []
+        for idx, (v_idx, f_idx) in enumerate(islands):
+            pts = verts[v_idx]
+            bmin = pts.min(axis=0)
+            bmax = pts.max(axis=0)
+            ext = bmax - bmin
+            centroid = pts.mean(axis=0)
+            infos.append({
+                "island_index": idx,
+                "vertex_count": int(len(v_idx)),
+                "face_count": int(len(f_idx)),
+                "bounds_min_mm": [round(float(x), 4) for x in bmin],
+                "bounds_max_mm": [round(float(x), 4) for x in bmax],
+                "extents_mm": [round(float(x), 4) for x in ext],
+                "centroid_mm": [round(float(x), 4) for x in centroid],
+            })
+        return infos
 
     def __sub__(self, other: MeshObject) -> MeshObject:
         return self.cut(other)

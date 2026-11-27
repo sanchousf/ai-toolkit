@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 from typing import Any
 
 from .base import BridgeCommand, CommandContext
@@ -13,16 +14,25 @@ class DrawingsCommand(BridgeCommand):
     aliases = ("annotations",)
     category = "3D Scratchpad & Annotations"
     usage = "drawings"
-    help = "List 3D drawn strokes, bounds, lengths, and colors"
+    help = "List 3D drawn strokes, endpoints, points, bounds, lengths, and colors"
 
     def execute(self, args: argparse.Namespace, ctx: CommandContext) -> Any:
+        as_json = bool(getattr(args, "json", False))
+
         if args.target in ("clear", "reset"):
             res = ctx.send_command("drawings/clear", {})
-            print(f"Result: {res}")
+            if as_json:
+                print(json.dumps(res, indent=2))
+            else:
+                print(f"Result: {res}")
             return res
 
         res = ctx.query_status()
-        drawings = res.get("drawings", {})
+        drawings = res.get("drawings", {"stroke_count": 0, "strokes": []})
+        if as_json:
+            print(json.dumps(drawings, indent=2))
+            return drawings
+
         cnt = drawings.get("stroke_count", 0)
         if cnt == 0:
             print("(No scratchpad drawings currently on scene. Hold Ctrl+LMouse in viewer to draw.)")
@@ -35,6 +45,8 @@ class DrawingsCommand(BridgeCommand):
                 bounds = s.get("bounds_3d", {})
                 size = bounds.get("size_mm", [0, 0, 0])
                 centroid = s.get("centroid_3d", [0, 0, 0])
+                start_pt = s.get("start_point")
+                end_pt = s.get("end_point")
                 uv = s.get("floor_uv", {})
                 zones = s.get("intersected_zones", [])
                 closed_str = " (closed loop)" if s.get("closed") else ""
@@ -44,11 +56,17 @@ class DrawingsCommand(BridgeCommand):
                 print(f"  Points: {pts} | Length: {length} mm")
                 print(f"  Size (dx, dy): {size[0]} x {size[1]} mm")
                 print(f"  Centroid (3D): X={centroid[0]}, Y={centroid[1]}, Z={centroid[2]} mm")
-                print(
-                    f"  Floor UV: U=[{uv.get('u_min')}..{uv.get('u_max')}], "
-                    f"V=[{uv.get('v_min')}..{uv.get('v_max')}], "
-                    f"Centroid=[{uv.get('u_centroid')}, {uv.get('v_centroid')}]"
-                )
+                if start_pt and end_pt:
+                    print(
+                        f"  Start -> End (3D): [{start_pt[0]}, {start_pt[1]}, {start_pt[2]}] "
+                        f"-> [{end_pt[0]}, {end_pt[1]}, {end_pt[2]}] mm"
+                    )
+                if uv:
+                    print(
+                        f"  Floor UV: U=[{uv.get('u_min')}..{uv.get('u_max')}], "
+                        f"V=[{uv.get('v_min')}..{uv.get('v_max')}], "
+                        f"Centroid=[{uv.get('u_centroid')}, {uv.get('v_centroid')}]"
+                    )
                 if zones:
                     print(f"  Intersected/Enclosed Floor Zones: {', '.join(zones)}")
                 print()

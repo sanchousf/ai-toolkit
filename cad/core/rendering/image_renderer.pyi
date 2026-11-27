@@ -27,21 +27,54 @@ def setup_camera_for_scene(
     fov_degrees: Optional[float] = ...,
 ) -> None: ...
 
-def render_scene_to_file(
+def render_scene_to_image(
     model: MeshObject,
-    output_path: Union[str, Path],
+    camera: Optional[FlyingCamera] = ...,
     width: int = ...,
     height: int = ...,
-    camera_position: Optional[Sequence[float]] = ...,
-    camera_orientation: Optional[Union[str, Sequence[float]]] = ...,
-    camera_target: Optional[Sequence[float]] = ...,
-    fov: float = ...,
     render_mode: str = ...,
-    background: Union[str, Tuple[int, int, int, int]] = ...,
-    show_bbox: bool = ...,
+    bg_color: Optional[Tuple[int, int, int, int]] = ...,
     supersample: int = ...,
+    light_dir: Optional[np.ndarray] = ...,
+    ambient_intensity: float = ...,
+    diffuse_intensity: float = ...,
+    cull_backfaces: bool = ...,
+    show_bbox: bool = ...,
     show_grid: bool = ...,
     show_axes: bool = ...,
+    show_bones: bool = ...,
+    xray_bones: bool = ...,
+    bone_labels: bool = ...,
+) -> Image.Image: ...
+
+def render_scene_to_file(
+    filepath: Union[str, Path],
+    model: MeshObject,
+    camera: Optional[FlyingCamera] = ...,
+    width: int = ...,
+    height: int = ...,
+    **kwargs: Any,
+) -> Path: ...
+
+def render_multiview_to_image(
+    model: MeshObject,
+    views: Sequence[str] = ...,
+    panel_width: int = ...,
+    panel_height: int = ...,
+    focus_target: Optional[MeshObject] = ...,
+    fov_degrees: float = ...,
+    **kwargs: Any,
+) -> Image.Image: ...
+
+def render_multiview_to_file(
+    filepath: Union[str, Path],
+    model: MeshObject,
+    views: Sequence[str] = ...,
+    panel_width: int = ...,
+    panel_height: int = ...,
+    focus_target: Optional[MeshObject] = ...,
+    fov_degrees: float = ...,
+    **kwargs: Any,
 ) -> Path: ...
 
 __all__: Sequence[str]

@@ -872,3 +872,126 @@ class TestAutomaticSkinningOnBoneMoveAndObjectGroupPropagation:
         # reset_pose on group must reset mesh to rest pose
         group.reset_pose()
         assert np.allclose(mesh.vertices, v_rest), "ObjectGroup.reset_pose must propagate to children"
+
+
+class TestComputeBoneWeights:
+    """Tests for vectorized anatomical & geodesic compute_bone_weights helper."""
+
+    def test_distance_weights_side_isolation_and_max_influences(self):
+        """isolate_sides prevents _L/_R weight bleeding across symmetry plane and respects max_influences."""
+        from cad.core.geometry.bone import Bone
+        from cad.core.geometry.skinning import compute_bone_weights
+
+        spine = Bone.from_points("Spine", [0.0, 0.0, 0.0], [0.0, 0.0, 40.0])
+        arm_l = Bone.from_points("Arm_L", [5.0, 0.0, 35.0], [20.0, 0.0, 15.0], parent=spine)
+        arm_r = Bone.from_points("Arm_R", [-5.0, 0.0, 35.0], [-20.0, 0.0, 15.0], parent=spine)
+        leg_l = Bone.from_points("Leg_L", [5.0, 0.0, 0.0], [5.0, 0.0, -30.0], parent=spine)
+        leg_r = Bone.from_points("Leg_R", [-5.0, 0.0, 0.0], [-5.0, 0.0, -30.0], parent=spine)
+        bones = [spine, arm_l, arm_r, leg_l, leg_r]
+
+        # Test vertices strictly on right side (-X), left side (+X), and midline
+        pts = np.array([
+            [18.0, 0.0, 20.0],   # Left arm
+            [-18.0, 0.0, 20.0],  # Right arm
+            [5.0, 0.0, -20.0],   # Left leg
+            [-5.0, 0.0, -20.0],  # Right leg
+            [0.0, 0.0, 20.0],    # Midline spine
+        ], dtype=np.float32)
+
+        W = compute_bone_weights(pts, bones, method="distance", power=4.0, max_influences=2, isolate_sides=True)
+        assert W.shape == (5, 5)
+        assert W.dtype == np.float32
+        np.testing.assert_allclose(W.sum(axis=1), 1.0, atol=1e-5)
+        assert np.all((W > 0).sum(axis=1) <= 2)
+
+        # Left-side vertices must have zero weight on _R bones (indices 2, 4)
+        assert W[0, 2] == 0.0 and W[0, 4] == 0.0
+        assert W[2, 2] == 0.0 and W[2, 4] == 0.0
+        # Right-side vertices must have zero weight on _L bones (indices 1, 3)
+        assert W[1, 1] == 0.0 and W[1, 3] == 0.0
+        assert W[3, 1] == 0.0 and W[3, 3] == 0.0
+        # Dominant bone matches each vertex's region
+        assert int(np.argmax(W[0])) == 1  # Arm_L
+        assert int(np.argmax(W[1])) == 2  # Arm_R
+        assert int(np.argmax(W[4])) == 0  # Spine
+
+    def test_geodesic_weights_prevent_cross_finger_bleed(self):
+        """Geodesic surface distance prevents adjacent fingers separated by a narrow gap from bleeding."""
+        from cad.core.geometry.bone import Bone
+        from cad.core.geometry.object import MeshObject
+        from cad.core.geometry.skinning import compute_bone_weights
+
+        # Build a U-shaped two-finger strip mesh:
+        # Finger A runs along X=-2 from Z=0..30, Finger B runs along X=+2 from Z=0..30,
+        # connected ONLY across the bottom palm edge at Z=0 (air gap = 4mm vs geodesic path ~64mm).
+        n_steps = 16
+        zs = np.linspace(0.0, 30.0, n_steps)
+        verts = []
+        # Finger A strip (y=0 and y=1): indices 0..2*n_steps-1
+        for z in zs:
+            verts.append([-2.0, 0.0, z])
+            verts.append([-2.0, 1.0, z])
+        # Finger B strip (y=0 and y=1): indices 2*n_steps..4*n_steps-1
+        off_b = 2 * n_steps
+        for z in zs:
+            verts.append([2.0, 0.0, z])
+            verts.append([2.0, 1.0, z])
+
+        faces = []
+        for i in range(n_steps - 1):
+            a0, a1, a2, a3 = 2 * i, 2 * i + 1, 2 * (i + 1), 2 * (i + 1) + 1
+            faces.extend([[a0, a1, a2], [a1, a3, a2]])
+            b0, b1, b2, b3 = off_b + 2 * i, off_b + 2 * i + 1, off_b + 2 * (i + 1), off_b + 2 * (i + 1) + 1
+            faces.extend([[b0, b1, b2], [b1, b3, b2]])
+        # Connect palm bridge only at Z=0 (indices 0,1 <-> off_b, off_b+1)
+        faces.extend([[0, 1, off_b], [1, off_b + 1, off_b]])
+
+        hand_mesh = MeshObject(
+            "TwoFingers",
+            vertices=np.array(verts, dtype=np.float32),
+            faces=np.array(faces, dtype=np.int32),
+        )
+        finger_a = Bone.from_points("Index_L", [-2.0, 0.5, 2.0], [-2.0, 0.5, 28.0], radius=1.0)
+        finger_b = Bone.from_points("Middle_L", [2.0, 0.5, 2.0], [2.0, 0.5, 28.0], radius=1.0)
+
+        W_euclid = compute_bone_weights(
+            hand_mesh, [finger_a, finger_b], method="distance", power=2.0, isolate_sides=False
+        )
+        W_geo = compute_bone_weights(
+            hand_mesh, [finger_a, finger_b], method="geodesic", power=2.0, isolate_sides=False, smooth_iters=1
+        )
+
+        # At tip of Finger A (index 2*(n_steps-1)), geodesic must have FAR less bleed from Finger B than Euclidean
+        tip_a = 2 * (n_steps - 1)
+        assert W_geo[tip_a, 0] > 0.98
+        assert W_geo[tip_a, 1] < 0.02
+        assert W_geo[tip_a, 1] < W_euclid[tip_a, 1]
+
+    def test_region_masks_and_bone_radii_with_skin_binding(self):
+        """region_masks and bone_radii restrict weights cleanly and bind with dual_quaternion."""
+        from cad.scene import Bone, BoxModel, compute_bone_weights
+
+        head = Bone.from_points("Head", [0.0, 0.0, 0.0], [0.0, 0.0, 20.0])
+        eye = head.add_child_bone_world("Eye_L", [4.0, -8.0, 12.0], [4.0, -11.0, 12.0], radius=2.0)
+
+        mesh = BoxModel(20.0, 20.0, 20.0)
+        verts = mesh.get_vertices()
+        eye_mask = (verts[:, 0] > 0.0) & (verts[:, 1] < 0.0) & (verts[:, 2] > 5.0)
+
+        W = compute_bone_weights(
+            mesh,
+            [head, eye],
+            method="distance",
+            isolate_sides=False,
+            region_masks={"Eye_L": eye_mask},
+            bone_radii={"Eye_L": 25.0},
+        )
+        # Vertices outside eye_mask must have strictly 0 weight on Eye_L
+        assert np.all(W[~eye_mask, 1] == 0.0)
+        assert np.all(W[eye_mask, 1] > 0.0)
+
+        binding = head.skin(mesh, bones=[head, eye], weights=W, skin_method="dual_quaternion")
+        assert binding.weights.shape == (len(verts), 2)
+        eye.set_pose_offset(20.0, 0.0, 0.0)
+        deformed = mesh.get_vertices()
+        np.testing.assert_allclose(deformed[~eye_mask], verts[~eye_mask], atol=1e-4)

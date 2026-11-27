@@ -676,6 +676,42 @@ class TestSkillInstaller:
         assert "claude" in out
         assert "cursor" in out
 
+    def test_view_cli_list_skills_and_install_all_or_single(self, tmp_path, capsys, monkeypatch):
+        """cad --list-skills, --install-skills, and --skill cad-rigging install bundled skills."""
+        from cad.view import main as view_main
+        from cad.skills import install as install_mod, list_bundled_skills
+
+        bundled = list_bundled_skills()
+        assert "cad-tool" in bundled
+        assert "cad-rigging" in bundled
+
+        view_main(["--list-skills"])
+        out = capsys.readouterr().out
+        assert "cad-tool" in out
+        assert "cad-rigging" in out
+
+        # Single skill install via --skill
+        ws_single = tmp_path / "single"
+        ws_single.mkdir()
+        monkeypatch.setattr(install_mod, "find_workspace_root", lambda *a, **kw: ws_single)
+        view_main(["--install-skill", "workspace", "--skill", "cad-rigging"])
+        assert (ws_single / ".agents" / "skills" / "cad-rigging" / "SKILL.md").exists()
+        assert not (ws_single / ".agents" / "skills" / "cad-tool").exists()
+
+        # Default / --install-skills / --all installs all bundled skills
+        ws_all = tmp_path / "all"
+        ws_all.mkdir()
+        monkeypatch.setattr(install_mod, "find_workspace_root", lambda *a, **kw: ws_all)
+        view_main(["--install-skills", "workspace", "--agent", "claude"])
+        for sk in bundled:
+            assert (ws_all / ".claude" / "skills" / sk / "SKILL.md").exists()
+
+    def test_pyproject_bundles_all_cad_skills(self):
+        """Ensure cad/pyproject.toml package-data includes all bundled skills, not only cad-tool."""
+        pyproject_text = (Path(__file__).resolve().parent.parent / "pyproject.toml").read_text(encoding="utf-8")
+        assert '"skills/**/*"' in pyproject_text
+        assert '"skills/cad-tool/**/*"' not in pyproject_text
+
 
 # ==============================================================================
 # Runtime Introspection CLI and Schema Coverage
