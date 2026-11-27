@@ -1615,4 +1615,78 @@ def test_pick_custom_orbit_pivot_surface_bone_orbit_and_zoom():
     assert cb_events[-1] is None
 
 
+def test_scratchpad_eraser_removes_individual_strokes_and_renders_cursor():
+    """Verify hit_test_stroke, remove_stroke, erase_at_screen_pos, and eraser hover/cursor rendering."""
+    from cad.core.scratchpad import SceneScratchpad, DrawStroke
+    from cad.core.rendering.camera import FlyingCamera
+
+    cam = FlyingCamera(
+        eye=np.array([0.0, -150.0, 20.0], dtype=np.float32),
+        target=np.array([0.0, 0.0, 20.0], dtype=np.float32),
+    )
+    sp = SceneScratchpad()
+    events = []
+    sp.on_strokes_changed = lambda ev, payload: events.append((ev, payload))
+
+    # Build 3 distinct 3D strokes spaced along X: left (-40), middle (0), right (+40)
+    def _make_stroke(sid, x_coord):
+        s = DrawStroke(stroke_id=sid)
+        s.add_point((0.0, 0.0), np.array([x_coord, 0.0, 10.0], dtype=np.float32))
+        s.add_point((0.0, 0.0), np.array([x_coord, 0.0, 30.0], dtype=np.float32))
+        return s
+
+    s1 = _make_stroke(1, -40.0)
+    s2 = _make_stroke(2, 0.0)
+    s3 = _make_stroke(3, 40.0)
+    sp.strokes = [s1, s2, s3]
+
+    # Project midpoint of middle stroke s2 (0, 0, 20)
+    sc_mid, _, val = cam.project_points(np.array([[0.0, 0.0, 20.0]], dtype=np.float32), 800, 600)
+    assert bool(val[0])
+    mx, my = float(sc_mid[0][0]), float(sc_mid[0][1])
+
+    # 1. Hit-test at s2 midpoint hits ONLY s2
+    hit = sp.hit_test_stroke((mx, my), cam, 800, 600)
+    assert hit is s2
+
+    # Hit-test far away returns None
+    assert sp.hit_test_stroke((10.0, 10.0), cam, 800, 600) is None
+
+    # 2. Hover highlight + eraser cursor ring render cleanly via mocked dpg
+    sp.set_eraser_mode(True)
+    sp.hovered_stroke_id = s2.stroke_id
+    sp.eraser_cursor_pos = (mx, my)
+    mock_dpg = MagicMock()
+    mock_dpg.does_item_exist.return_value = True
+    with patch("cad.core.scratchpad.scratchpad.dpg", mock_dpg):
+        sp.render(cam, 800, 600)
+    # Hovered stroke draws extra highlight halo line + 2 circles for eraser brush ring
+    assert mock_dpg.draw_line.call_count >= 7
+    assert mock_dpg.draw_circle.call_count >= 8
+
+    # 3. Erase middle stroke by screen pos -> only s2 removed; s1 and s3 preserved intact!
+    erased = sp.erase_at_screen_pos((mx, my), cam, 800, 600)
+    assert erased is s2
+    assert sp.strokes == [s1, s3]
+    assert sp.hovered_stroke_id is None
+    assert events[-1][0] == "remove"
+    assert events[-1][1]["stroke"] is s2
+    assert events[-1][1]["index"] == 1
+
+    # 4. Removing again at same empty screen pos returns None
+    assert sp.erase_at_screen_pos((mx, my), cam, 800, 600) is None
+
+    # 5. Remove by explicit stroke_id removes s3 without touching s1
+    removed_s3 = sp.remove_stroke(3)
+    assert removed_s3 is s3
+    assert sp.strokes == [s1]
+
+    # 6. Disabling eraser mode resets hover & cursor state
+    sp.set_eraser_mode(False)
+    assert sp.eraser_mode is False
+    assert sp.eraser_cursor_pos is None
+    assert sp.hovered_stroke_id is None
+
+
+
 

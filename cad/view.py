@@ -2301,8 +2301,17 @@ class InMemScene(CadScene):
             dpg.set_value("text_status", self.status_message)
 
     def _on_key_escape_pressed(self) -> None:
-        """Handler for Escape / Delete key to cancel pivot/measurement or clear custom pivot."""
+        """Handler for Escape / Delete key to cancel eraser/pivot/measurement or clear custom pivot."""
         if self._is_text_input_or_modifier():
+            return
+        if hasattr(self.renderer, "scratchpad") and getattr(self.renderer.scratchpad, "eraser_mode", False):
+            self.renderer.scratchpad.set_eraser_mode(False)
+            if dpg.does_item_exist("chk_scratchpad_eraser"):
+                dpg.set_value("chk_scratchpad_eraser", False)
+            self.renderer.mark_dirty(False)
+            self.status_message = "Exited Scratchpad Eraser Mode."
+            if dpg.does_item_exist("text_status"):
+                dpg.set_value("text_status", self.status_message)
             return
         if getattr(self.renderer, "tool_mode", "") == "pivot":
             prev_mode = getattr(self.renderer, "_prev_tool_mode_before_pivot", "translate")
@@ -3708,11 +3717,32 @@ class InMemScene(CadScene):
 
                     # 5. Scratchpad / Polyline Annotations
                     with dpg.collapsing_header(label="✏  Scratchpad / Annotations", tag="header_scratchpad", default_open=True):
-                        dpg.add_text("Hold Ctrl + Left Mouse to draw freehand polylines directly on the 3D scene.", color=(170, 190, 215, 255), wrap=340)
+                        dpg.add_text("Ctrl+Left Drag: draw 3D polylines | Ctrl+Right Drag: erase individual strokes.", color=(170, 190, 215, 255), wrap=340)
                         with dpg.group(horizontal=True):
                             dpg.add_text("Strokes: 0", tag="text_scratchpad_count", color=(255, 220, 100, 255))
                             dpg.add_button(label="Clear All", callback=self._on_clear_scratchpad_clicked)
                             dpg.add_button(label="Undo (Ctrl+Z)", callback=self._on_undo_scratchpad_clicked)
+
+                        with dpg.group(horizontal=True):
+                            dpg.add_checkbox(
+                                label="Eraser Mode",
+                                tag="chk_scratchpad_eraser",
+                                default_value=False,
+                                callback=lambda s, v: (
+                                    self.renderer.scratchpad.set_eraser_mode(bool(v)),
+                                    self.renderer.mark_dirty(False),
+                                )
+                            )
+                            dpg.add_text("Radius:", color=(180, 200, 220, 255))
+                            dpg.add_slider_float(
+                                tag="sld_scratchpad_eraser_size",
+                                default_value=float(getattr(self.renderer.scratchpad, "eraser_radius_px", 14.0)),
+                                min_value=6.0,
+                                max_value=36.0,
+                                format="%.0f px",
+                                width=120,
+                                callback=lambda s, v: (setattr(self.renderer.scratchpad, "eraser_radius_px", float(v)), self.renderer.mark_dirty(False))
+                            )
 
                         # Color Palette & Active Swatch
                         with dpg.group(horizontal=True):

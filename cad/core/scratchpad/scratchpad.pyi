@@ -1,5 +1,5 @@
 from __future__ import annotations
-from typing import Any, Dict, List, Optional, Sequence, Tuple, TYPE_CHECKING
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union, TYPE_CHECKING
 import numpy as np
 
 if TYPE_CHECKING:
@@ -55,6 +55,12 @@ class SceneScratchpad:
     active_stroke: Optional[DrawStroke]
     is_drawing: bool
     is_enabled: bool
+    eraser_mode: bool
+    is_erasing: bool
+    eraser_radius_px: float
+    hovered_stroke_id: Optional[int]
+    eraser_cursor_pos: Optional[Tuple[float, float]]
+    on_strokes_changed: Optional[Callable[[str, Any], None]]
     ground_z: float
     palette: Dict[str, Tuple[int, int, int, int]]
     stroke_color: Tuple[int, int, int, int]
@@ -92,6 +98,28 @@ class SceneScratchpad:
         model: Optional[Any] = ...,
     ) -> bool: ...
     def on_mouse_up(self) -> None: ...
+    def set_eraser_mode(self, enabled: bool) -> None: ...
+    def hit_test_stroke(
+        self,
+        screen_pos: Tuple[float, float],
+        camera: Any,
+        view_width: float,
+        view_height: float,
+        origin_x: float = ...,
+        origin_y: float = ...,
+        threshold_px: Optional[float] = ...,
+    ) -> Optional[DrawStroke]: ...
+    def remove_stroke(self, stroke_or_id: Union[DrawStroke, int]) -> Optional[DrawStroke]: ...
+    def erase_at_screen_pos(
+        self,
+        screen_pos: Tuple[float, float],
+        camera: Any,
+        view_width: float,
+        view_height: float,
+        origin_x: float = ...,
+        origin_y: float = ...,
+        threshold_px: Optional[float] = ...,
+    ) -> Optional[DrawStroke]: ...
     def clear(self) -> None: ...
     def undo_last_stroke(self) -> bool: ...
     def render(

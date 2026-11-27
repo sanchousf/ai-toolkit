@@ -1694,11 +1694,27 @@ class PreviewRenderer:
                 parent=self.drawlist_tag
             )
 
-        # Highlight scratchpad mode when Ctrl is held down or actively drawing
-        if getattr(self, "is_ctrl_down", False) or getattr(self.scratchpad, "is_drawing", False):
+        # Highlight scratchpad eraser mode or drawing mode banner
+        if getattr(self.scratchpad, "eraser_mode", False) or getattr(self.scratchpad, "is_erasing", False):
             dpg.draw_rectangle(
                 (origin_x + 12, origin_y + 12 + hud_h + 8),
-                (origin_x + 360, origin_y + 12 + hud_h + 38),
+                (origin_x + 430, origin_y + 12 + hud_h + 38),
+                color=(255, 80, 100, 240),
+                fill=(65, 18, 24, 230),
+                rounding=6,
+                parent=self.drawlist_tag
+            )
+            dpg.draw_text(
+                (origin_x + 22, origin_y + hud_h + 23),
+                "🧹 ERASER MODE: Click or Drag over strokes to erase (Esc to exit)",
+                color=(255, 160, 170, 255),
+                size=12,
+                parent=self.drawlist_tag
+            )
+        elif getattr(self, "is_ctrl_down", False) or getattr(self.scratchpad, "is_drawing", False):
+            dpg.draw_rectangle(
+                (origin_x + 12, origin_y + 12 + hud_h + 8),
+                (origin_x + 410, origin_y + 12 + hud_h + 38),
                 color=(255, 215, 0, 240),
                 fill=(40, 32, 10, 230),
                 rounding=6,
@@ -1706,7 +1722,7 @@ class PreviewRenderer:
             )
             dpg.draw_text(
                 (origin_x + 22, origin_y + hud_h + 23),
-                "✏️ SCRATCHPAD MODE: Drag Left Mouse to Draw",
+                "✏️ SCRATCHPAD MODE: Ctrl+LDrag Draw | Ctrl+RDrag Erase",
                 color=(255, 225, 50, 255),
                 size=12,
                 parent=self.drawlist_tag
@@ -2000,8 +2016,43 @@ class PreviewRenderer:
             self.is_ctrl_down = ctrl_down
             self.is_dirty = True
 
+        # ---------------- SCRATCHPAD ERASER MODE (Eraser Mode + Left Mouse, or Ctrl + Right Mouse) ----------------
+        eraser_mode_on = bool(getattr(self.scratchpad, "eraser_mode", False))
+        is_erasing_now = bool(getattr(self.scratchpad, "is_erasing", False))
+        trigger_ctrl_right_erase = (ctrl_down and right_down and is_in_viewport and not self.is_dragging)
+        trigger_mode_left_erase = (eraser_mode_on and left_down and not right_down and not middle_down and is_in_viewport and not self.is_dragging)
+        if is_erasing_now or trigger_ctrl_right_erase or trigger_mode_left_erase:
+            local_x = mouse_pos[0] - vx
+            local_y = mouse_pos[1] - vy
+            still_erasing = (left_down if eraser_mode_on else right_down) or (ctrl_down and right_down)
+            if still_erasing:
+                self.scratchpad.is_erasing = True
+                self.scratchpad.eraser_cursor_pos = (local_x, local_y)
+                removed = self.scratchpad.erase_at_screen_pos(
+                    (local_x, local_y),
+                    self.camera,
+                    self.width,
+                    self.height,
+                    origin_x=0.0,
+                    origin_y=0.0,
+                )
+                if removed is not None or self.last_mouse_pos != mouse_pos:
+                    self.is_dirty = True
+            else:
+                self.scratchpad.is_erasing = False
+                if not eraser_mode_on:
+                    self.scratchpad.eraser_cursor_pos = None
+                    self.scratchpad.hovered_stroke_id = None
+                self._click_start_pos = None
+                self._click_max_drag = 0.0
+                self.is_dirty = True
+
+            self._was_left_down = left_down
+            self.last_mouse_pos = mouse_pos
+            return
+
         # ---------------- SCRATCHPAD DRAWING MODE (Ctrl + Left Mouse) ----------------
-        if getattr(self.scratchpad, "is_drawing", False) or (ctrl_down and left_down and is_in_viewport and not self.is_dragging):
+        if getattr(self.scratchpad, "is_drawing", False) or (not eraser_mode_on and ctrl_down and left_down and is_in_viewport and not self.is_dragging):
             local_x = mouse_pos[0] - vx
             local_y = mouse_pos[1] - vy
             active_model = getattr(self, "_current_model", None) or self._cached_model_ref
@@ -2106,9 +2157,39 @@ class PreviewRenderer:
             if new_hovered_bone is not getattr(self, "hovered_bone", None):
                 self.hovered_bone = new_hovered_bone
                 self.is_dirty = True
-        elif getattr(self, "hovered_bone", None) is not None and not is_in_viewport:
-            self.hovered_bone = None
-            self.is_dirty = True
+
+            # Hover highlight & brush cursor for scratchpad eraser
+            if eraser_mode_on or (ctrl_down and len(getattr(self.scratchpad, "strokes", [])) > 0):
+                hit_s = self.scratchpad.hit_test_stroke(
+                    local_pos, self.camera, self.width, self.height, origin_x=0.0, origin_y=0.0
+                )
+                new_hover_sid = hit_s.stroke_id if hit_s is not None else None
+                new_cursor = local_pos if eraser_mode_on else None
+                if (
+                    new_hover_sid != getattr(self.scratchpad, "hovered_stroke_id", None)
+                    or new_cursor != getattr(self.scratchpad, "eraser_cursor_pos", None)
+                ):
+                    self.scratchpad.hovered_stroke_id = new_hover_sid
+                    self.scratchpad.eraser_cursor_pos = new_cursor
+                    self.is_dirty = True
+            elif (
+                getattr(self.scratchpad, "hovered_stroke_id", None) is not None
+                or getattr(self.scratchpad, "eraser_cursor_pos", None) is not None
+            ):
+                self.scratchpad.hovered_stroke_id = None
+                self.scratchpad.eraser_cursor_pos = None
+                self.is_dirty = True
+        elif not is_in_viewport:
+            if getattr(self, "hovered_bone", None) is not None:
+                self.hovered_bone = None
+                self.is_dirty = True
+            if (
+                getattr(self.scratchpad, "hovered_stroke_id", None) is not None
+                or getattr(self.scratchpad, "eraser_cursor_pos", None) is not None
+            ):
+                self.scratchpad.hovered_stroke_id = None
+                self.scratchpad.eraser_cursor_pos = None
+                self.is_dirty = True
 
         # 1. Left Mouse Down - Record click origin
         if left_down and not self._was_left_down:
