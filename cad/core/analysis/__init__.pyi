@@ -8,6 +8,10 @@ from .printability import (
     analyze_printability as analyze_printability,
     find_optimal_print_orientation as find_optimal_print_orientation,
 )
+from .slice import (
+    SliceCenterResult as SliceCenterResult,
+    slice_center as slice_center,
+)
 from .topology import (
     TopologyReport as TopologyReport,
     analyze_topology as analyze_topology,

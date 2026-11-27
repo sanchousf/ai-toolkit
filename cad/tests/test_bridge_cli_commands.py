@@ -54,6 +54,7 @@ def test_command_discovery_covers_all_expected_commands():
         "color", "tool", "measure", "translate", "rotate", "scale",
         "sweep", "polyline", "explode", "print-check", "auto-orient",
         "export", "topology", "inspect-topology", "section", "clip",
+        "slice-center", "center-point",
         "fill-cavity", "cavity", "solidify", "plug",
         "schema", "tree", "last-error", "diagnostics", "validate",
         "code", "get-code", "push-code", "load-code",
@@ -240,7 +241,7 @@ def test_build_action_map_rejects_duplicates():
 
 def test_request_discovery_and_router_resolution():
     classes = discover_request_classes()
-    assert len(classes) == 42
+    assert len(classes) == 43
     for cls in classes:
         assert issubclass(cls, BridgeRequest)
         assert cls.method in ("GET", "POST")
@@ -281,6 +282,7 @@ def test_request_discovery_and_router_resolution():
         "/scratchpad/to_polyline", "/scratchpad/polyline",
         "/assembly/explode", "/explode",
         "/analysis/auto_orient", "/auto_orient",
+        "/analysis/slice_center", "/slice_center", "/slice-center",
         "/section", "/clip", "/section_plane", "/clipping_plane",
         "/model/fill_cavity", "/fill_cavity", "/cavity/fill", "/cavity",
         "/export", "/export_cad",
@@ -618,3 +620,104 @@ def test_bridge_drawings_json_and_text_output(capsys):
     text_out = capsys.readouterr().out
     assert "Start -> End (3D):" in text_out
     assert "[0.0, 0.0, 10.0] -> [0.0, 0.0, 20.0]" in text_out
+
+
+def test_slice_center_single_and_multi_contour_selection():
+    """slice_center projects a surface point onto its enclosing/nearest contour interior centroid."""
+    import numpy as np
+    from cad.core.analysis import slice_center
+    from cad.core.geometry.object import ObjectGroup
+    from cad.core.primitives import CylinderModel
+
+    # Two parallel cylinders (like two legs or two fingers) at X=-25 and X=+25
+    left_cyl = CylinderModel(radius=8.0, height=60.0, segments=32, name="LeftLeg").translate(-25.0, 4.0, 0.0)
+    right_cyl = CylinderModel(radius=6.0, height=60.0, segments=32, name="RightLeg").translate(25.0, -3.0, 0.0)
+    pair = ObjectGroup("Legs", [left_cyl, right_cyl])
+
+    # Surface hit on outer skin of LeftLeg (+X side, slightly outside skin like scratchpad raycast)
+    res_l = slice_center(pair, point=[-16.95, 4.0, 30.0], normal="Z")
+    assert res_l.found is True
+    assert res_l.loop_count == 2
+    assert np.allclose(res_l.centroid, [-25.0, 4.0, 30.0], atol=0.3)
+    assert res_l.is_inside is True
+    assert res_l.signed_distance_mm is not None and res_l.signed_distance_mm < -5.0
+    assert abs(res_l.radius_mm - 8.0) < 0.3
+
+    # Surface hit on RightLeg selects RightLeg contour, NOT LeftLeg
+    res_r = slice_center(pair, point=[31.05, -3.0, 20.0], normal=[0.0, 0.0, 1.0])
+    assert res_r.found is True
+    assert res_r.loop_count == 2
+    assert np.allclose(res_r.centroid, [25.0, -3.0, 20.0], atol=0.3)
+    assert abs(res_r.radius_mm - 6.0) < 0.3
+
+    # Slice along X normal (sagittal cut through a horizontal limb)
+    arm = CylinderModel(radius=5.0, height=40.0, segments=32, name="Arm").rotate_y(90.0).translate(0.0, 10.0, 50.0)
+    res_arm = slice_center(arm, point=[20.0, 15.05, 50.0], normal="X")
+    assert res_arm.found is True
+    assert np.allclose(res_arm.centroid, [20.0, 10.0, 50.0], atol=0.3)
+    assert "=== Slice Cross-Section Center ===" in res_arm.summary_text()
+
+    # Plane missing geometry returns found=False cleanly
+    res_miss = slice_center(pair, point=[0.0, 0.0, 200.0], normal="Z")
+    assert res_miss.found is False
+    assert "not found" in res_miss.summary_text().lower()
+
+
+def test_bridge_slice_center_request_and_cli_command(capsys):
+    """POST /analysis/slice_center and `cad-bridge slice-center` return centered interior coordinates."""
+    import json
+    from http import HTTPStatus
+    from unittest.mock import MagicMock
+
+    import numpy as np
+    from cad.core.bridge.bridge import run_commands
+    from cad.core.bridge.cli_parser import parse_bridge_args
+    from cad.core.bridge.requests.base import RequestContext
+    from cad.core.bridge.requests.post_slice_center import PostSliceCenterRequest
+    from cad.core.primitives import CylinderModel
+
+    cyl = CylinderModel(radius=10.0, height=40.0, segments=32, name="Torso").translate(5.0, -2.0, 0.0)
+    mock_bridge = MagicMock()
+    mock_bridge.get_active_model.return_value = cyl
+    mock_bridge._find_object_by_name.return_value = cyl
+
+    handler = PostSliceCenterRequest()
+    status, payload = handler.handle(
+        RequestContext(
+            bridge=mock_bridge,
+            method="POST",
+            path="/analysis/slice_center",
+            raw_path="/analysis/slice_center",
+            query={},
+            data={"point": [15.05, -2.0, 20.0], "normal": "Z"},
+        )
+    )
+    assert status == HTTPStatus.OK
+    assert payload["found"] is True
+    assert np.allclose(payload["centroid"], [5.0, -2.0, 20.0], atol=0.3)
+
+    # Bad input returns 400
+    bad_status, bad_payload = handler.handle(
+        RequestContext(
+            bridge=mock_bridge,
+            method="POST",
+            path="/slice-center",
+            raw_path="/slice-center",
+            query={},
+            data={"point": [1.0, 2.0]},
+        )
+    )
+    assert bad_status == HTTPStatus.BAD_REQUEST
+    assert "error" in bad_payload
+
+    # CLI --json mode and text mode
+    parsed_json = parse_bridge_args(["slice-center", "15.05,-2,20", "Z", "--json"])
+    run_commands(parsed_json, send_command_fn=lambda ep, pl, port=8765: payload)
+    cli_json = json.loads(capsys.readouterr().out)
+    assert cli_json["found"] is True
+    assert np.allclose(cli_json["centroid"], [5.0, -2.0, 20.0], atol=0.3)
+
+    parsed_txt = parse_bridge_args(["center-point", "15.05,-2,20"])
+    run_commands(parsed_txt, send_command_fn=lambda ep, pl, port=8765: payload)
+    cli_txt = capsys.readouterr().out
+    assert "Interior Centroid" in cli_txt
