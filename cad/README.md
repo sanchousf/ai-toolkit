@@ -1,45 +1,57 @@
 # 3D CAD Toolkit
 
-A high-performance, modular 3D Computer-Aided Design (CAD), procedural modeling, and visualization engine engineered for both interactive human workflows and autonomous AI agent collaboration.
+A high-performance, modular 3D Computer-Aided Design (CAD), procedural modeling, skeletal rigging, and visualization engine engineered for both interactive human workflows and autonomous AI agent collaboration.
 
 ---
 
 ## Key Features
 
-- **Interactive 3D Viewport**:
-  - Built with [Dear PyGui](https://github.com/hoffstadt/DearPyGui) for responsive, lightweight cross-platform GUI.
-  - Hardware-accelerated OpenGL offscreen rendering with true per-pixel depth buffering (Z-buffer), polygon offset shaded-wireframe overlays, and automatic CPU rasterizer fallback.
-  - 3D translation/rotation/scale manipulator gizmos, flying and orbit camera controls, RGB coordinate axes, and build-plate grid.
-  - Interactive measurement tools (point-to-point distance, angles, surface area).
+- **Interactive 3D Viewport (`cad` / `cad-view`)**:
+  - Built with [Dear PyGui](https://github.com/hoffstadt/DearPyGui) for a responsive, lightweight cross-platform GUI.
+  - Hardware-accelerated OpenGL offscreen rendering with per-pixel depth buffering (Z-buffer), polygon-offset shaded-wireframe overlays, and automatic CPU rasterizer fallback.
+  - Adaptive camera speed, orbit pivot around the selected object, first-person fly mode (WASD + Q/E), 3D translate/rotate/scale manipulator gizmos, RGB coordinate axes, and build-plate grid.
+  - **Live Cross-Section Slicing**: Interactive Z/X/Y clipping planes with hollow-aware capped cuts, relative bounding-box centering, and `--slice` startup support.
+  - **3D Scratchpad & Measurements**: Freehand 3D surface polyline annotations with an 8-color palette, sweep-to-solid / stroke-to-polyline conversion, and interactive point-to-point distance, angle, and surface area calipers.
+  - **In-Memory Multi-Scene Workspace**: Edit and preview scenes with zero disk footprint (`--code`), switch seamlessly between on-disk and `[Memory]` tabs, and load/export all supported CAD formats from the sidebar.
 
-- **AI Agent CollabBridge (HTTP & CLI)**:
-  - Built-in HTTP JSON API (`port 8765`) and CLI (`bridge.py`) designed specifically for AI pair programmers and autonomous agents.
-  - Allows external processes to query scene state, select/inspect objects, trigger parametric tweaks, draw temporary 3D debug overlays, and command camera movements in real time without restarting the viewer.
+- **AI Agent CollabBridge (HTTP API & Modular `cad-bridge` CLI)**:
+  - Built-in HTTP JSON API (`port 8765`) and modular CLI (`cad-bridge`) built for autonomous AI agents and live pair-programming.
+  - Supports `--then` command chaining, live in-memory scene injection (`push-code`, `new-scene`, `push-project`), scene/tree/schema inspection, object transforms, camera control, cross-section slicing, cavity solidification (`solidify`, `plug`), topology diagnostics, scratchpad queries, and file/in-memory export.
 
 - **Procedural & Parametric Modeling**:
-  - **Primitives**: Box, Sphere, Cylinder, Capsule, Cone, Torus, Extruded Text, and 3D Polylines.
-  - **File Asset Loading**: Universal polymorphic asset importing (`FileModel`, `MeshFileModel`, `FileGroupModel`) supporting 3MF, STL, OBJ, PLY, GLB, GLTF, BLEND, and Python scene files (.py) with full multi-part hierarchy grouping and exact triangle mesh Signed Distance Field (SDF) evaluation.
-  - **CSG Operations**: Exact Boolean Union, Difference, Intersection, Chamfer, Fillet, Sweep, and Loft via [Manifold3D](https://github.com/elalish/manifold).
-  - **Assembly Management**: Hierarchical object groups, transformation hierarchies, and interactive exploded views.
+  - **Primitives**: `BoxModel`, `RoundedBoxModel`, `SphereModel`, `CylinderModel`, `ConeModel`, `TorusModel`, `WedgeModel`, `RegularPrismModel`, `TextModel`, and `PolylineModel`.
+  - **2D Sketches & 3D Operations**: `Sketch2D` (rectangles, circles, polygons, fillets, chamfers, offsets, 2D booleans) with `ExtrusionModel`, `RevolveModel`, `SweepModel`, `LoftModel`, linear/circular patterns, and mirroring.
+  - **Exact & Fuzzy CSG Booleans**: Exact 2-manifold Boolean Union, Difference, and Intersection via [Manifold3D](https://github.com/elalish/manifold), plus penetrating `fuse()` / `fuzzy_union()` and sliver cleanup.
+  - **Universal File Asset Loading (`FileModel`)**: Polymorphic importing (`MeshFileModel`, `FileGroupModel`, `SceneFileModel`) supporting **3MF, FBX, STL, OBJ, PLY, GLB, GLTF, BLEND**, and external Python scene scripts (`.py`) with multi-part hierarchy preservation and exact triangle mesh SDF evaluation.
+  - **Assemblies & Geometry Caching**: Hierarchical `ObjectGroup` / `CADAssembly` with mate constraints, interactive exploded views, and `@memoize_geometry()` caching.
 
-- **Signed Distance Fields (SDF) & Meshing**:
-  - Mathematical SDF representation with smooth polynomial CSG blending (`smooth_union`, `smooth_difference`, `smooth_intersection`).
-  - Exact Euclidean triangle distance with Voronoi region projection and watertight interior/exterior parity evaluation for arbitrary mesh files (`TriangleMeshSDF`).
-  - High-resolution Marching Cubes and Dual Contouring meshing with integrated quadric mesh decimation/simplification.
+- **Skeletal Rigging & Skinning**:
+  - Hierarchical `Bone` nodes (`ObjectGroup` subclass whose gizmo is isolated from mesh/SDF/CSG geometry).
+  - **Dual Quaternion Skinning (DQS)** (default, volume-preserving) and **Linear Blend Skinning (LBS)** via `SkinBinding`, `SkinnedMesh`, and `SkinMethod`, plus rigid accessory attachment (`bone.attach_mesh()`), custom weight lambdas, and bone weight heatmap visualization.
+  - 60 FPS live animation (`is_animated = True`) with pure-Python Binary (7.1–7.7) and ASCII **FBX** skeletal import/export.
+
+- **Signed Distance Fields (SDF), Cavity Detection & Solidification**:
+  - Mathematical SDF representation with smooth polynomial CSG blending (`smooth_union`, `smooth_difference`, `smooth_intersection`) and exact Euclidean triangle mesh SDF (`TriangleMeshSDF`).
+  - High-resolution Marching Cubes and Dual Contouring meshing with optional quadric mesh decimation (`pyvista` / custom fallback).
+  - Enclosed hollow cavity detection (`detect_hollow_spaces()`) with `manifold` (exact B-Rep), `linear_slice` (ruled loft), and `step_slice` algorithms, plus declarative `SolidifyOp`, `CavitiesOp`, `PlugOp`, and composite operators (`UnionOp() + SolidifyOp()`).
 
 - **3D Printability Analysis**:
-  - Watertight / manifold topology validation.
-  - Critical overhang detection and support volume estimation.
-  - Build-volume verification against popular printer presets (Bambu Lab, Prusa MK3/MK4, Ender 3, Voron 2.4/350).
-  - Automatic print orientation optimization (`--auto-orient`) to minimize support requirements and maximize build-plate contact area.
+  - Watertight, manifold, Euler/genus topology diagnostics, critical overhang detection, thin-wall estimation, and support volume calculation.
+  - **30+ Printer Build-Volume Presets**: Creality (K1/K1C/K1 SE/K1 Max, K2/K2 Pro/K2 Plus, K3, Hi, SparkX i7, Ender-3/5 series, CR-10/CR-M4), Bambu Lab (X1/P1/A1, A1 Mini, H2D), Prusa (MK3/MK4, CORE One, Mini, XL), Voron (0.2, 2.4/Trident 250/300/350), Elegoo (Centauri Carbon, Neptune 4 series), Anycubic Kobra 3/Max, Qidi Plus 4, Sovol SV08, Flashforge AD5M, and RatRig V-Core 400 (plus custom `WxDxH` dimensions).
+  - Automatic print orientation optimization (`--auto-orient`) to reduce support volume and improve build-plate contact.
 
-- **Multi-Format Export & Rendering**:
-  - **3D Formats**: 3MF (3D Manufacturing Format with multi-object metadata), Binary/ASCII STL, OBJ, PLY, GLB, and DXF.
-  - **High-Resolution Snapshots**: Anti-aliased (SSAA 1x/2x/4x) image snapshots in PNG (with alpha transparency), JPEG, WebP, TIFF, and BMP with customizable camera angles and backgrounds.
+- **Multi-Format Export & Headless Rendering (`cad-save`)**:
+  - **3D Formats**: 3MF, Binary/ASCII FBX, Binary/ASCII STL, OBJ, PLY, GLB, GLTF, and BLEND (with optional `bpy`).
+  - **2D Formats**: DXF and SVG.
+  - **In-Memory & Stdout Streaming**: `--memory` (raw bytes / base64 JSON) and `-o -` (`--stdout`) with zero disk writes.
+  - **High-Resolution Snapshots**: Anti-aliased (SSAA 1x/2x/4x) headless PNG (with alpha), JPEG, WebP, TIFF, and BMP renders.
+
+- **Bundled AI Agent Skills & Type Stubs**:
+  - Ships 6 installable agent skills (`cad-tool`, `cad-rigging`, `cad-macro-automator`, `cad-mesh-surgery`, `cad-slicer-sandbox`, `cad-visual-inspector`) via `cad --install-skill`.
+  - PEP 561 typed (`py.typed` + `.pyi` stubs across all modules).
 
 - **Cross-Platform & Headless Compatibility**:
-  - Tested and supported across Linux (Ubuntu, Debian, and Android Termux/PRoot), macOS, and Windows.
-  - Intelligent OpenGL driver probe and caching system to handle headless virtual machines and software rasterization environments.
+  - Tested on Linux (including headless Xvfb and Android Termux/PRoot), Windows, and macOS, with an automated OpenGL driver probe and cache.
 
 ---
 
@@ -47,75 +59,103 @@ A high-performance, modular 3D Computer-Aided Design (CAD), procedural modeling,
 
 ```text
 cad/
-├── view.py                  # Main interactive 3D CAD viewer application
-├── save.py                  # Headless scene exporter, snapshot generator & CLI
-├── check.py                 # Dedicated headless scene validator & health analyzer
-├── bridge.py                # CollabBridge CLI for external & AI agent control
+├── pyproject.toml           # `sanchousf-ai-toolkit-cad` package metadata & console scripts
+├── view.py                  # Interactive 3D CAD viewer & unified CLI (`cad`, `cad-view`)
+├── save.py                  # Headless exporter & snapshot generator (`cad-save`)
+├── check.py                 # Headless scene validator & printability analyzer (`cad-check`)
 ├── remesh.py                # Standalone mesh decimation & remeshing tool
-├── check.sh / check.bat     # Shell launchers for headless validation
+├── view.sh / view.bat       # Repo-local launchers for the interactive viewer
+├── run.sh / run.bat         # Repo-local launchers for bundled example scenes
+├── save.sh / save.bat       # Repo-local launchers for headless export
+├── check.sh / check.bat     # Repo-local launchers for headless validation
+├── bridge.sh / bridge.bat   # Repo-local launchers for CollabBridge CLI
 ├── requirements.txt         # Core runtime dependencies
 ├── requirements-dev.txt     # Development and testing dependencies
-├── pytest.ini               # Pytest configuration (90% coverage enforcement)
+├── pytest.ini               # Pytest configuration (90% coverage enforcement on `core/`)
 │
 ├── core/                    # Core engine implementation
-│   ├── analysis/            # 3D printability, overhangs, bed envelopes
-│   ├── bridge/              # HTTP CollabBridge server & protocol
+│   ├── analysis/            # Printability, printer presets, overhangs & cavity topology
+│   ├── bridge/              # Modular CollabBridge server, CLI parser, actions, commands & requests
 │   ├── common/              # Global constants and progress reporting
-│   ├── config.py            # Workspace configuration loader & schema
-│   ├── init.py              # Project scaffolder (cad init / cad config)
-│   ├── introspection.py     # Schema introspection & scene template generator
-│   ├── geometry/            # Mesh representations, transforms, STL I/O
-│   ├── io/                  # Multi-format mesh exporters (STL, OBJ, GLB, etc.)
-│   ├── modeling/            # CSG booleans, assemblies, sketches, remeshing
-│   ├── primitives/          # Parametric shapes, text, polyline sweeps
-│   ├── rendering/           # OpenGL FBO renderer, DPG viewport, gizmo, camera
-│   ├── scratchpad/          # Temporary geometric canvas for experiments
-│   ├── sdf/                 # Mathematical SDF models and Marching Cubes mesher
-│   └── spatial/             # Raycasting, BVH, and screen-space object picking
+│   ├── config.py            # Workspace configuration loader & schema (`.cadrc`, `cad.config.json`)
+│   ├── init.py              # Project scaffolder (`cad init` / `cad config`)
+│   ├── introspection.py     # Schema introspection & scene template generator (`cad info` / `cad schema`)
+│   ├── geometry/            # MeshObject, CADPart, FileModel, Bone, Skinning, transforms & vectors
+│   ├── io/                  # Exporters & loaders (3MF, FBX, BLEND, STL, OBJ, PLY, GLB, DXF, SVG)
+│   ├── modeling/            # CSG booleans, sketches, extrude/revolve/sweep/loft, assemblies & remesh
+│   ├── primitives/          # Parametric shapes, extruded text & 3D polyline sweeps
+│   ├── rendering/           # OpenGL FBO renderer, DPG viewport, camera, gizmo, grid, measure & snapshots
+│   ├── scratchpad/          # Interactive 3D polyline annotation canvas
+│   ├── sdf/                 # Analytical & triangle mesh SDF models, solidify ops & Marching Cubes mesher
+│   └── spatial/             # Raycasting, BVH and screen-space object picking
 │
-├── scenes/                  # Ready-to-run procedural scene definitions
+├── scene/                   # Scene authoring framework
+│   ├── base.py              # `BaseScene` / `CadScene` lifecycle contract
+│   ├── cache.py             # Geometry memoization cache (`@memoize_geometry`)
+│   ├── loader.py            # Disk & in-memory (`load_scene_from_code`) scene loader
+│   └── mock_ui.py           # Headless Dear PyGui mock context for `cad check`
+│
+├── scenes/                  # Ready-to-run demo scene definitions
 │   ├── assembly_demo.py     # Multi-part mechanical assembly with exploded view
 │   ├── parametric_demo.py   # Live slider-driven parametric model
 │   ├── polyline.py          # Complex 3D swept path demonstrations
+│   ├── skinning_demo.py     # Articulated skeletal rigging & DQS/LBS skinning demo
 │   └── test.py              # 3D primitives, text, and SDF CSG / Gyroid models
+│
+├── skills/                  # Bundled AI agent skills & installer (`cad --install-skill`)
+│   ├── cad-tool/            # Core modeling, scene authoring & CLI skill
+│   ├── cad-rigging/         # Skeletal rigging, DQS/LBS skinning & FBX skill
+│   ├── cad-macro-automator/ # Headless macro & bridge automation skill
+│   ├── cad-mesh-surgery/    # External mesh repair & healing sidecar skill
+│   ├── cad-slicer-sandbox/  # Layer cross-section & printability audit skill
+│   └── cad-visual-inspector/# Multi-view visual QA & clipping inspection skill
 │
 ├── scripts/                 # Modular helper scripts
 │   ├── env.sh / env.bat     # Dynamic virtual environment and path discovery
-│   ├── setup_base.sh/.bat   # Unified 5-step installer backend
+│   ├── setup_base.sh/.bat   # Unified installer backend
 │   ├── check_gl.sh          # Self-testing OpenGL compatibility probe & cache
 │   └── probe_gl.py          # Micro-probe for OpenGL rasterization validation
 │
 ├── ci/                      # Continuous Integration
 │   └── action.yml           # GitHub Actions composite action for CAD
 │
-└── tests/                   # Test suite (314 unit & integration tests)
+└── tests/                   # Comprehensive unit & integration test suite (>=90% coverage)
 ```
 
 ---
 
 ## Installation & Setup
 
-Automated setup scripts create an isolated `.venv`, upgrade `pip`, install all requirements, and verify core library imports.
+### Install via PyPI or `ai-toolkit` (Recommended for Users)
 
-### Runtime Installation (Users)
-- **Linux / macOS / Termux**:
-  ```bash
-  ./setup.sh
-  ```
-- **Windows**:
-  ```cmd
-  setup.bat
-  ```
+```bash
+# Install directly from PyPI
+pip install sanchousf-ai-toolkit-cad
 
-### Developer Installation (Includes Testing & Coverage Tools)
-- **Linux / macOS / Termux**:
-  ```bash
-  ./setup_dev.sh
-  ```
-- **Windows**:
-  ```cmd
-  setup_dev.bat
-  ```
+# Optional extras:
+pip install "sanchousf-ai-toolkit-cad[remesh]"   # PyVista / VTK mesh simplification
+pip install "sanchousf-ai-toolkit-cad[blender]"  # Blender (.blend) support via bpy
+pip install "sanchousf-ai-toolkit-cad[all]"      # All optional features
+
+# Or via the AI-Toolkit manager CLI:
+ai-toolkit install cad
+ai-toolkit install "cad[all]"
+```
+
+This installs the console scripts `cad`, `cad-view`, `cad-save`, `cad-bridge`, and `cad-check` onto your `PATH`.
+
+### Local Source Setup (Repository Checkout / Contributors)
+
+Automated setup scripts create an isolated `.venv`, upgrade `pip`, install requirements, and verify core imports:
+
+- **Runtime Setup**:
+  - Linux / macOS / Termux: `./setup.sh`
+  - Windows: `setup.bat`
+- **Developer Setup (includes `pytest`, `pytest-cov`, and `pyvista`)**:
+  - Linux / macOS / Termux: `./setup_dev.sh`
+  - Windows: `setup_dev.bat`
+
+> When working directly from a repository checkout without activating `.venv`, you can also use the wrapper scripts (`./view.sh`, `./run.sh`, `./save.sh`, `./bridge.sh`, `./check.sh` on Linux/macOS, or `.bat` equivalents on Windows).
 
 ---
 
@@ -123,7 +163,7 @@ Automated setup scripts create an isolated `.venv`, upgrade `pip`, install all r
 
 ### 1. Project Initialization & Scaffolding (`cad init`)
 
-Initialize a new CAD modeling workspace with auto-detected directories, workspace configuration, starter scene, and convenience launchers:
+Initialize a new CAD modeling workspace with auto-detected directories, configuration, starter scene, and convenience launchers:
 
 ```bash
 # Initialize current directory with auto-detected scenes/ and output/
@@ -137,199 +177,215 @@ cad init path/to/project --bed voron350 --json
 ```
 
 **Generated Project Artifacts:**
-- `cad.config.json` & `.cadrc`: Workspace configuration defining `scenes_dir`, `export_dir`, `default_scene`, and `printer_bed`.
+- `cad.config.json` & `.cadrc`: Workspace configuration defining `scenes_dir`, `export_dir`, `default_scene`, and `printer_bed` (also supports `[tool.cad]` in `pyproject.toml`).
 - `scenes/`: Dedicated scene folder with an auto-generated starter template (if empty).
-- `output/`: Default target for headless STL/GLB exports.
-- Convenience Launchers:
-  - `view.bat` / `view.sh` (or `run.bat` / `run.sh`): Interactive 3D CAD viewport.
-  - `check.bat` / `check.sh`: Headless manifold and printability validator.
-  - `export.bat` / `export.sh`: Headless 3D mesh exporter.
-  - `new_scene.bat`: Scene template generator (`cad new-scene`).
-  - `bridge.bat` / `bridge.sh`: AI agent CollabBridge CLI.
+- `output/`: Default target for headless exports.
+- Convenience Launchers: `view`, `check`, `export`, `new_scene`, and `bridge` wrapper scripts.
 
 ---
 
-### 2. Workspace Configuration & Schema (`cad config` & `cad schema`)
+### 2. Workspace Configuration, Introspection & Templates (`cad config`, `cad info`, `cad schema`, `cad new-scene`)
 
-Inspect, validate, or introspect workspace settings:
+Inspect workspace settings, discover primitive/operation APIs, inspect external 3D meshes, or scaffold new scenes:
 
 ```bash
-# Print active workspace configuration and resolved directory paths
-cad config show
+# Inspect and validate active workspace configuration
 cad config show --json
-
-# Validate workspace configuration syntax, scenes directory, and printer bed settings
 cad config validate
-
-# Dump full JSON schema for workspace configuration
 cad schema config --json
-cad config schema
+
+# Introspect primitives, modeling operations, and class schemas
+cad info --primitives
+cad info --operations
+cad info --mesh model.3mf --json
+cad schema BoxModel
+
+# Generate a ready-to-run scene template (parametric, basic, assembly, sdf, sketch)
+cad new-scene --type parametric --output scenes/my_param_scene.py
 ```
 
 ---
 
 ### 3. Launching the Interactive 3D Viewer
 
-**Viewing scenes in your active project folder or custom path (`view.sh` / `view.bat`):**
 ```bash
-# By default, discovers scenes in the current terminal directory:
-./view.sh
+# Launch viewer discovering scenes in the current workspace
+cad
+# (or repo-local wrappers: ./view.sh / view.bat, or ./run.sh / run.bat for bundled demos)
 
-# Or specify a target directory, relative or absolute path, or standalone scene file:
-./view.sh path/to/scenes/
-./view.sh path/to/my_scene.py
-# Windows: view.bat [path]
+# Open a specific Python scene or 3D file directly (.3mf, .fbx, .stl, .obj, .ply, .glb, .blend)
+cad scenes/assembly_demo.py
+cad scenes/skinning_demo.py
+cad assets/part.3mf
+
+# Launch an in-memory scene with zero files written to disk (or pipe via stdin)
+cad --code "from cad.scene import BoxModel; model = BoxModel(20, 20, 20)"
+cat my_scene.py | cad --code -
+
+# Start with a live cross-section clipping plane or cavity solidification enabled
+cad -s assembly_demo --slice --slice-axis X --slice-offset 0.0
+cad -s housing --solidify
+
+# Force hardware OpenGL or CPU software rendering
+cad --opengl
+cad --cpu
 ```
 
-**Running bundled repository example scenes (`run.sh` / `run.bat`):**
-```bash
-./run.sh
-# Windows: run.bat
-```
-
-Load a specific scene:
-```bash
-./run.sh -s scenes/assembly_demo.py
-./run.sh -s scenes/parametric_demo.py
-```
-
-#### Viewport Navigation Controls:
-- **Left Mouse Click / Drag**: Rotate camera around focal point / select objects in pick mode.
-- **Right Mouse Drag**: First-person look / pan-tilt camera in place (WASD + Q/E to fly in 3D).
-- **Middle Mouse Drag**: Pan camera horizontally and vertically in view plane.
-- **Mouse Wheel / Scroll**: Zoom in and out.
-- **Ctrl + Left Mouse Drag**: Draw 3D polyline annotations directly onto object surfaces or in 3D scene space.
-- **C**: Cycle active stroke color through palette (`Yellow`, `Red`, `Green`, `Blue`, `Cyan`, `Purple`, `Orange`, `White`).
-- **1 – 8**: Quick-select stroke colors (1: Yellow, 2: Red, 3: Green, 4: Blue, 5: Cyan, 6: Purple, 7: Orange, 8: White).
-- **Ctrl + Z**: Undo the last drawn scratchpad stroke.
-- **Toolbar & Panels**: Switch between Move, Rotate, Scale, and Measure tools; toggle shaded and wireframe modes; inspect object geometry; recolor strokes; sweep strokes to solid tubes (`Sweep to Solid`) or polylines.
+#### Viewport Navigation & Controls
+- **Left Mouse Drag**: Orbit camera around focal point (or selected object's pivot) / click to select objects.
+- **Right Mouse Drag**: First-person look / pan-tilt in place (**WASD + Q/E** to fly with adaptive camera speed).
+- **Middle Mouse Drag**: Pan camera laterally in the view plane.
+- **Mouse Wheel**: Zoom smoothly in and out.
+- **Double-Click Mesh**: Focus camera directly on the clicked object.
+- **R / Space**: Reset camera to default isometric framing.
+- **W / G / A / M / S**: Toggle Wireframe, Ground Grid, Axes Gizmo, 3D Measurement Calipers, and Live Cross-Section Slicing.
+- **Ctrl + Left Mouse Drag**: Draw 3D polyline annotations onto surfaces or in 3D space (`C` cycles color, `1`–`8` quick-selects palette colors, `Ctrl + Z` undoes last stroke).
 
 ---
 
-### 4. Headless Scene Exporting & Snapshot Generation (`save.py`)
-
-Export a scene directly to binary STL:
-```bash
-./save.sh -s scenes/assembly_demo.py -o output.stl
-```
-
-Export to OBJ, GLB, or PLY format:
-```bash
-./save.sh -s scenes/parametric_demo.py -e model.glb
-```
-
-Generate a high-resolution 4K isometric preview image with anti-aliasing:
-```bash
-./save.sh -s scenes/assembly_demo.py -i preview.png --resolution 3840x2160 --cam-ori iso --supersample 4
-```
-
-Analyze 3D printability and optimize print orientation for a Bambu Lab bed:
-```bash
-./save.sh -s scenes/assembly_demo.py --analyze-print --printer-bed bambu --auto-orient
-```
-
-Merge scene objects using Smooth Boolean Union (SDF Marching Cubes):
-```bash
-./save.sh -s scenes/assembly_demo.py --sdf-merge smooth_union --sdf-k 3.0 -o merged.stl
-```
-
----
-
-### 5. AI Agent CollabBridge (`bridge.py`)
-
-When `view.py` is running, the viewer hosts an HTTP JSON endpoint on port `8765`. AI agents or terminal users can query and control the application live via `./bridge.sh`:
+### 4. Headless Scene Exporting & Snapshot Generation (`cad-save` / `cad save`)
 
 ```bash
-# Check viewer status and active scene
-./bridge.sh status
+# Exact 2-manifold CSG boolean merge to STL (no voxelization, instant via Manifold3D)
+cad save -s scenes/assembly_demo.py -o output/assembly.stl --merge
 
-# List all available scenes
-./bridge.sh scenes
+# Export to 3MF, FBX, GLB, OBJ, PLY, BLEND, DXF, or SVG (auto-detected from extension)
+cad save -s scenes/parametric_demo.py -e output/model.glb
+cad save -s scenes/skinning_demo.py -e output/rigged.fbx
+cad save -s scenes/assembly_demo.py -e output/model.stl --ascii
 
-# Load a new scene dynamically
-./bridge.sh scene scenes/assembly_demo.py
+# Export directly from an in-memory script to disk, stdout, or base64 JSON memory buffer
+cad save --code "from cad.scene import BoxModel; model = BoxModel(20, 20, 10)" -o output/box.stl
+cad save --code "from cad.scene import BoxModel; model = BoxModel(20, 20, 10)" --memory --format stl --json
+cad save --code "from cad.scene import BoxModel; model = BoxModel(20, 20, 10)" -o - --format stl > box.stl
 
-# Select an object by name
-./bridge.sh select "BasePlate"
+# Volumetric SDF merge with smooth blending (Marching Cubes)
+cad save -s scenes/assembly_demo.py --sdf-merge smooth_union --sdf-k 3.0 --voxel-size 0.2 -o output/merged.stl
 
-# Translate selected object by [+10mm X, 0mm Y, +5mm Z]
-./bridge.sh translate "10,0,5"
+# Detect and solidify internal hollow cavities before export
+cad save -s hollow_part.stl -o output/solid_part.stl --solidify --cavity-algorithm manifold
 
-# Adjust exploded view ratio (0.0 = assembled, 1.0 = exploded)
-./bridge.sh explode 0.5
+# Generate a 4K anti-aliased isometric preview image
+cad save -s scenes/assembly_demo.py -i preview.png --resolution 3840x2160 --cam-ori iso --supersample 4
 
-# Request a 3D printability check
-./bridge.sh print-check
-
-# Query scratchpad 3D drawings with lengths, bounds, and colors
-./bridge.sh drawings --json
-
-# Query or set active stroke color
-./bridge.sh color
-./bridge.sh color red
-./bridge.sh color green 0   # Recolor stroke #0 to green
-
-# Clear all annotations
-./bridge.sh clear-drawings
-
-# Sweep last stroke to a 3D solid tube or PolylineModel
-./bridge.sh sweep -1 2.5
-./bridge.sh polyline -1 1.5
-
-# Export current viewer model to disk
-./bridge.sh export "exported_model.stl"
+# Analyze 3D printability and auto-orient for a printer preset
+cad save -s scenes/assembly_demo.py --analyze-print --printer-bed bambu --auto-orient
 ```
 
 ---
 
-### 6. Headless Scene Validation & Health Analyzer (`check.py` / `check.sh` / `check.bat`)
+### 5. AI Agent CollabBridge (`cad-bridge`)
 
-Verify CAD scene files headlessly without opening an OS window. Performs import validation, scene instantiation, UI dry-run via mock DearPyGui context, geometric evaluation, and 3D printability diagnostics:
+When the viewer is running, it hosts an HTTP JSON API on port `8765`. External processes and AI agents can query and manipulate the live viewport using `cad-bridge` (or `./bridge.sh` / `bridge.bat`), including chaining multiple actions in a single invocation with `--then`:
 
 ```bash
-# Validate a specific scene:
-./check.sh scenes/parametric_demo.py
-# Windows: check.bat scenes\parametric_demo.py
+# Inspect viewer status, scenes, hierarchy tree, or latest runtime error
+cad-bridge status --json
+cad-bridge scenes
+cad-bridge tree --json
+cad-bridge last-error
 
-# Emit machine-parseable structured JSON output:
-./check.sh scenes/parametric_demo.py --json
+# Create an in-memory scene tab or hot-reload Python code directly (zero files on disk)
+cad-bridge new-scene "Prototype Bracket"
+cad-bridge push-code "from cad.scene import CylinderModel; model = CylinderModel(10, 30)" my_part
+cat scene.py | cad-bridge push-code - my_part
+cad-bridge push-project .
 
-# Validate all scenes in the workspace or custom directory:
-./check.sh --all --json
+# Switch scenes, read active source code, or validate a script
+cad-bridge scene parametric_demo
+cad-bridge code
+cad-bridge validate scenes/parametric_demo.py
 
-# Override scene parameters for validation:
-./check.sh scenes/parametric_demo.py --param length=120 --param width=80
+# Select, transform, explode, and chain commands with --then
+cad-bridge select "BasePlate" --then translate 10,0,5 --then camera reset
+cad-bridge explode 0.5
 
-# Strict mode (exit with code 1 on non-watertight geometry or bed limit violation):
-./check.sh scenes/parametric_demo.py --strict --bed 300x300x400
+# Live cross-section slicing, cavity solidification, and topology diagnostics
+cad-bridge section Z 5.0
+cad-bridge section X 0.0 --flip
+cad-bridge section clear
+cad-bridge solidify
+cad-bridge plug "Housing" --plug-only --no-auto-cap --max-z 16.8
+cad-bridge topology --json
+cad-bridge print-check
+
+# Query and convert 3D scratchpad annotations
+cad-bridge drawings --json
+cad-bridge color red
+cad-bridge color green 0        # Recolor stroke #0 to green
+cad-bridge sweep -1 2.5         # Sweep last stroke into a 3D solid tube
+cad-bridge polyline -1 1.5      # Convert last stroke into a PolylineModel
+cad-bridge clear-drawings
+
+# Export active viewer model to disk or in-memory base64 JSON
+cad-bridge export output/exported_model.stl
+cad-bridge export memory --format stl --json
 ```
 
 ---
 
-### 7. Running Tests & Code Coverage
+### 6. Headless Scene Validation & Health Analyzer (`cad check` / `cad-check`)
 
-Execute the complete test suite:
+Validate scene scripts headlessly without opening a GUI window (import checks, instantiation, headless UI dry-run, geometry checks, cavity detection, and 3D printability diagnostics):
+
+```bash
+# Validate a single scene or all workspace scenes with JSON output
+cad check scenes/parametric_demo.py --json
+cad check --all --json
+
+# Validate in-memory scene code (or piped stdin) with zero files created on disk
+cad check --code "from cad.scene import BoxModel; model = BoxModel(20, 20, 20)" --json
+cat my_scene.py | cad check --code - --strict
+
+# Override scene parameters, inspect cavities, and enforce strict printer bed checks
+cad check scenes/parametric_demo.py --param length=120 --param width=80
+cad check scenes/assembly_demo.py --cavities --strict --bed k1_max
+```
+
+---
+
+### 7. Installing Bundled AI Agent Skills
+
+Install any or all of the 6 bundled CAD skills (`cad-tool`, `cad-rigging`, `cad-macro-automator`, `cad-mesh-surgery`, `cad-slicer-sandbox`, `cad-visual-inspector`) for your AI coding agent:
+
+```bash
+# Install default cad-tool skill into the active workspace (.agents/skills/)
+cad --install-skill
+
+# Install globally or target another agent convention (antigravity, claude, cursor, windsurf, copilot)
+cad --install-skill global --agent claude
+
+# Or install skills across all installed AI-Toolkit subprojects via the manager CLI
+ai-toolkit install-skills
+```
+
+---
+
+### 8. Running Tests & Code Coverage
+
+Execute the test suite from `cad/`:
+
 ```bash
 ./run_tests.sh
 # Windows: run_tests.bat
+# Or inside your activated environment: pytest
 ```
 
-- **Enforced Coverage**: [pytest.ini](pytest.ini) requires a minimum of **90% test coverage** across the `core/` package; test runs below this threshold automatically fail.
+- **Enforced Coverage**: [pytest.ini](pytest.ini) enforces a minimum of **90% test coverage** across `core/`; test runs below this threshold fail automatically.
 - **Coverage Reports**: HTML reports are generated at `cad/htmlcov/index.html` and XML reports at `cad/coverage.xml`.
 
 ---
 
 ## OpenGL Driver Compatibility & Probing
 
-In certain virtualized, containerized, or headless environments (e.g. Android PRoot, headless CI runners, or systems without GPU drivers), default OpenGL drivers may trigger errors or lack WGL/GLX support.
+In virtualized, containerized, or headless environments (such as Android PRoot, headless CI runners, or systems without GPU drivers), default OpenGL drivers may lack hardware WGL/GLX support.
 
 The toolkit includes an automated driver probe:
 - **Automatic Fallback**: [scripts/check_gl.sh](scripts/check_gl.sh) tests OpenGL rasterization via [scripts/probe_gl.py](scripts/probe_gl.py) and caches the result in `.venv/.gallium_probe`. If default Mesa `llvmpipe` fails, it automatically selects `softpipe`.
-- **Force Re-testing**: Pass `--retest-gl` to any launcher script to re-evaluate the host environment:
+- **Force Re-testing**: Pass `--retest-gl` to any shell launcher script to re-evaluate the host environment:
   ```bash
   ./run.sh --retest-gl
   ./run_tests.sh --retest-gl
-  # Or via check_gl.sh directly:
   ./scripts/check_gl.sh --retest
   ```
 - **Inspect Status**:
@@ -341,7 +397,7 @@ The toolkit includes an automated driver probe:
 
 ## Continuous Integration
 
-Cross-platform CI is configured in [`.github/workflows/cad.yml`](../.github/workflows/cad.yml) and executes on every push and pull request to `main`, `dev/**`, and `release/**`:
-- **Matrix**: Ubuntu 24.04 (with Xvfb), Windows Server 2022, and macOS 14/15 on Python 3.12.
+CI is configured in [`.github/workflows/cad.yml`](../.github/workflows/cad.yml) and runs on pushes and pull requests affecting `cad/` on `main`, `dev/**`, and `release/**`:
+- **Matrix**: Runs on Ubuntu (`ubuntu-latest` with Xvfb) for branch pushes/PRs, adds Windows (`windows-latest`) on pull requests targeting `main`, and supports a full Linux + Windows + macOS matrix via manual `workflow_dispatch` (`run_full: true`) on Python 3.12.
 - **Action**: Uses the self-contained composite action in [ci/action.yml](ci/action.yml).
-- **Artifacts**: Uploads HTML coverage reports on all platforms and submits to Codecov.
+- **Artifacts**: Uploads HTML coverage reports and submits `cad/coverage.xml` to Codecov.
