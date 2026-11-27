@@ -45,6 +45,9 @@ def render_scene_to_image(
     show_bones: bool = ...,
     xray_bones: bool = ...,
     bone_labels: bool = ...,
+    show_rulers: bool = ...,
+    ruler_step: Optional[float] = ...,
+    ruler_bbox: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = ...,
 ) -> Image.Image: ...
 
 def render_scene_to_file(

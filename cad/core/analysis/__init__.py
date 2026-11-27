@@ -14,8 +14,10 @@ from .printability import (
 from .anatomy import (
     AnatomyScanReport,
     RigVerificationReport,
+    SkeletonGraphReport,
     scan_sections,
     verify_rig,
+    extract_skeleton_graph,
 )
 from .slice import (
     SliceCenterResult,
@@ -48,8 +50,10 @@ __all__ = [
     "slice_center",
     "AnatomyScanReport",
     "RigVerificationReport",
+    "SkeletonGraphReport",
     "scan_sections",
     "verify_rig",
+    "extract_skeleton_graph",
     "TopologyReport",
     "analyze_topology",
     "safe_trimesh_volume",

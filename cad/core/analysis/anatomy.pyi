@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Union
+import numpy as np
 import trimesh
 
 from ..geometry.bone import Bone
@@ -20,16 +21,19 @@ class AnatomyScanReport:
     area_minima: List[Dict[str, Any]] = ...
     islands: List[Dict[str, Any]] = ...
     materials: List[Dict[str, Any]] = ...
+    normal: List[float] = ...
     def to_dict(self) -> Dict[str, Any]: ...
     def summary_text(self) -> str: ...
 
 def scan_sections(
     mesh: Union[MeshObject, trimesh.Trimesh],
-    axis: str = ...,
+    axis: Union[str, Sequence[float], np.ndarray] = ...,
     num_slices: int = ...,
     min_coord: Optional[float] = ...,
     max_coord: Optional[float] = ...,
     max_islands: int = ...,
+    origin: Optional[Sequence[float]] = ...,
+    radius_mm: Optional[float] = ...,
 ) -> AnatomyScanReport: ...
 
 @dataclass
@@ -57,9 +61,40 @@ def verify_rig(
     surface_tolerance_mm: float = ...,
 ) -> RigVerificationReport: ...
 
+@dataclass
+class SkeletonGraphReport:
+    vertex_count: int
+    welded_vertex_count: int
+    island_count: int
+    bounds_min_mm: List[float]
+    bounds_max_mm: List[float]
+    symmetry_x_mm: float
+    root_position: List[float]
+    max_geodesic_mm: float
+    extremities: List[Dict[str, Any]] = ...
+    junctions: List[Dict[str, Any]] = ...
+    bend_joints: List[Dict[str, Any]] = ...
+    pinch_joints: List[Dict[str, Any]] = ...
+    chains: List[Dict[str, Any]] = ...
+    nodes: List[Dict[str, Any]] = ...
+    edges: List[List[int]] = ...
+    def to_dict(self) -> Dict[str, Any]: ...
+    def summary_text(self) -> str: ...
+
+def extract_skeleton_graph(
+    mesh: Union[MeshObject, trimesh.Trimesh],
+    num_bands: int = ...,
+    min_branch_ratio: float = ...,
+    max_extremities: int = ...,
+    bend_angle_deg: float = ...,
+    weld_decimals: int = ...,
+) -> SkeletonGraphReport: ...
+
 __all__ = [
     "AnatomyScanReport",
     "RigVerificationReport",
+    "SkeletonGraphReport",
     "scan_sections",
     "verify_rig",
+    "extract_skeleton_graph",
 ]

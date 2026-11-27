@@ -28,9 +28,9 @@ This skill teaches agents how to build hierarchical bone rigs (`Bone`), bind def
 | **`compute_bone_weights`** | Vectorized distance & mesh-surface **geodesic** skinning weights with `_L`/`_R` side isolation, `region_masks`, `bone_radii`, and smoothing | `cad.scene` / `cad.core.geometry.skinning` |
 | **`SkinBinding`** | Binds a `MeshObject` to a list of `Bone`s (vertex weights and/or transform weights) | `cad.scene` / `cad.core.geometry.skinning` |
 | **`SkinMethod`** | `SkinMethod.DUAL_QUATERNION` (`"dual_quaternion"`, default) or `SkinMethod.CLASSIC_LINEAR` (`"classic_linear"`) | `cad.core.geometry.skinning` |
-| **`slice_center` / `scan_sections` / `verify_rig`** | Surface-to-interior cross-section centering, multi-slice anatomy scanner, and numeric rig containment/symmetry/leak validator | `cad.core.analysis` / `cad-bridge` |
+| **`slice_center` / `scan_sections` / `extract_skeleton_graph` / `verify_rig`** | Arbitrary-axis cross-section centering & oblique limb slicing, pose-agnostic geodesic curve-skeleton/extremity/bend-joint extraction, and numeric rig containment/symmetry/leak validation | `cad.core.analysis` / `cad-bridge` |
 | **`FileModel` / FBX I/O** | Pure-Python Binary/ASCII FBX import/export preserving `Bone`, `SkinBinding`, per-material `material_groups`, `split_by_material=True`, and `mesh.split_islands()` | `cad.scene` / `cad.core.io.fbx` |
-| **Visual Verification** | Headless X-ray bone & multi-view contact sheet snapshots (`cad save -i ... --xray-bones --views front,side,iso --param ...`, `cad-bridge screenshot`) | `cad.save` / `cad-bridge` |
+| **Visual Verification** | Headless X-ray bone, millimeter ruler/grid overlay (`--rulers`), & multi-view contact sheet snapshots (`cad save -i ... --xray-bones --rulers --views front,side,iso --param ...`, `cad-bridge screenshot`) | `cad.save` / `cad-bridge` |
 
 ---
 
@@ -280,26 +280,31 @@ Use the built-in analysis and screenshot tools to inspect an unknown character m
 # 1. Inspect FBX sub-meshes, material groups (eyeballs/teeth/skin), islands, and any embedded bones
 cad info --mesh character.fbx --json
 
-# 2. Sweep cross-sections to locate limb transitions (2->1 legs/pelvis, 1->3 torso/arms) & pinches (neck/wrists)
-cad-bridge scan-sections Z 24 --json
+# 2. Extract pose-agnostic geodesic extremities (head/hands/feet), branch junctions (pelvis/chest), bend joints (elbows/knees) & limb centerlines
+cad-bridge skeleton-graph 28 --json
 
-# 3. Read user scratchpad strokes with exact start_point, end_point, and full points
+# 3. Sweep cross-sections globally (Z) or along an oblique limb vector (e.g. A-pose arm with origin & radius isolation)
+cad-bridge scan-sections Z 24 --json
+cad-bridge scan-sections 0.7,0,-0.7 12 --origin 18,2,140 --radius 18 --json
+
+# 4. Read user scratchpad strokes with exact start_point, end_point, and full points
 cad-bridge drawings --json
 
-# 4. Project any surface stroke point onto the true interior cross-section centroid of that limb/finger
+# 5. Project any surface point onto the true interior cross-section centroid (supports cardinal or oblique normal)
 cad-bridge slice-center 15.2,-3.4,110.0 Z --json
 
-# 5. Quantitatively verify all bones sit inside the mesh, L/R symmetry matches, and weights have zero cross-side leaks
+# 6. Quantitatively verify all bones sit inside the mesh, L/R symmetry matches, and weights have zero cross-side leaks
 cad-bridge rig-check --json
 
-# 6. Visually inspect bone placement (X-ray multi-view contact sheet) & posed deformations
-cad-bridge screenshot rig_xray.png front,side,iso --xray-bones --bone-labels
-cad-bridge screenshot hand_check.png front,side --xray-bones --focus Hand_L
-cad save -s my_rig.py -i pose_wave.png --views front,side,iso --xray-bones --param pose="Wave Hello"
+# 7. Visually inspect with millimeter coordinate rulers (--rulers) & X-ray bone multi-view contact sheets
+cad-bridge screenshot ortho_rulers.png front,side --rulers
+cad-bridge screenshot rig_xray.png front,side,iso --xray-bones --bone-labels --rulers
+cad-bridge screenshot hand_check.png front,side --xray-bones --rulers --focus Hand_L
+cad save -s my_rig.py -i pose_wave.png --views front,side,iso --xray-bones --rulers --param pose="Wave Hello"
 ```
 
 In Python scenes, prefer the built-in helpers over manual math:
 - **World-space bone construction**: `Bone.from_points(name, head, tail, radius=..., parent=...)` and `parent.add_child_bone_world(name_or_bone, head, tail)`
 - **Relative posing**: `bone.set_pose_offset(rx, ry, rz)` and `root.reset_pose()` (rest transforms are auto-captured on `from_points()` and `Bone.skin()`)
 - **Mesh-aware weights**: `W = compute_bone_weights(mesh, bones, method="geodesic", power=4.0, max_influences=4, isolate_sides=True, region_masks={"Eye_L": mesh.get_material_vertex_mask("eyeball")})`
-- **Programmatic checks**: `slice_center(mesh, pt, "Z")`, `scan_sections(mesh, "Z", 24)`, and `verify_rig(rig_group)`
+- **Programmatic auto-discovery & QA**: `extract_skeleton_graph(mesh)`, `slice_center(mesh, pt, normal)`, `scan_sections(mesh, axis, origin=..., radius_mm=...)`, and `verify_rig(rig_group)`

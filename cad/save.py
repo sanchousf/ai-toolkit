@@ -679,6 +679,20 @@ examples:
         help="Draw bone names next to joint pivots when rendering bone gizmos."
     )
     parser.add_argument(
+        "--rulers",
+        "--grid-overlay",
+        dest="show_rulers",
+        action="store_true",
+        help="Overlay world-space millimeter coordinate grid and labeled X/Y/Z edge rulers on preview images."
+    )
+    parser.add_argument(
+        "--ruler-step",
+        dest="ruler_step",
+        type=float,
+        default=None,
+        help="Optional millimeter grid/ruler tick spacing (auto-chosen when omitted)."
+    )
+    parser.add_argument(
         "--views",
         type=str,
         default=None,
@@ -1409,6 +1423,8 @@ def main(argv: Optional[List[str]] = None):
             show_bones = bool(getattr(args, "show_bones", False))
             xray_bones = bool(getattr(args, "xray_bones", False))
             bone_labels = bool(getattr(args, "bone_labels", False))
+            show_rulers = bool(getattr(args, "show_rulers", False))
+            ruler_step = getattr(args, "ruler_step", None)
             views_raw = getattr(args, "views", None)
 
             try:
@@ -1432,6 +1448,8 @@ def main(argv: Optional[List[str]] = None):
                         show_bones=show_bones,
                         xray_bones=xray_bones,
                         bone_labels=bone_labels,
+                        show_rulers=show_rulers,
+                        ruler_step=ruler_step,
                     )
                     pm.update(completed=1, message="Rendered multi-view snapshot", unit="images")
                     size_kb = os.path.getsize(saved_img) / 1024.0
@@ -1470,6 +1488,8 @@ def main(argv: Optional[List[str]] = None):
                         show_bones=show_bones,
                         xray_bones=xray_bones,
                         bone_labels=bone_labels,
+                        show_rulers=show_rulers,
+                        ruler_step=ruler_step,
                     )
                     pm.update(completed=1, message="Rendered preview snapshot", unit="images")
                     size_kb = os.path.getsize(saved_img) / 1024.0

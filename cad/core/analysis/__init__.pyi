@@ -11,8 +11,10 @@ from .printability import (
 from .anatomy import (
     AnatomyScanReport as AnatomyScanReport,
     RigVerificationReport as RigVerificationReport,
+    SkeletonGraphReport as SkeletonGraphReport,
     scan_sections as scan_sections,
     verify_rig as verify_rig,
+    extract_skeleton_graph as extract_skeleton_graph,
 )
 from .slice import (
     SliceCenterResult as SliceCenterResult,

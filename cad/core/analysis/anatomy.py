@@ -117,10 +117,12 @@ class AnatomyScanReport:
     area_minima: List[Dict[str, Any]] = field(default_factory=list)
     islands: List[Dict[str, Any]] = field(default_factory=list)
     materials: List[Dict[str, Any]] = field(default_factory=list)
+    normal: List[float] = field(default_factory=lambda: [0.0, 0.0, 1.0])
 
     def to_dict(self) -> Dict[str, Any]:
         return {
             "axis": self.axis,
+            "normal": list(self.normal),
             "bounds_min_mm": list(self.bounds_min_mm),
             "bounds_max_mm": list(self.bounds_max_mm),
             "extents_mm": list(self.extents_mm),
@@ -159,26 +161,44 @@ class AnatomyScanReport:
 
 def scan_sections(
     mesh: Union[MeshObject, trimesh.Trimesh],
-    axis: str = "Z",
+    axis: Union[str, Sequence[float], np.ndarray] = "Z",
     num_slices: int = 20,
     min_coord: Optional[float] = None,
     max_coord: Optional[float] = None,
     max_islands: int = 20,
+    origin: Optional[Sequence[float]] = None,
+    radius_mm: Optional[float] = None,
 ) -> AnatomyScanReport:
     """
-    Sweep ``num_slices`` planar cross-sections across ``mesh`` along ``axis`` ('X', 'Y', or 'Z'),
-    returning per-slice closed contour centroids/radii, topological loop-count transitions,
-    cross-section area pinches, disconnected mesh islands, and FBX material groups.
+    Sweep ``num_slices`` planar cross-sections across ``mesh`` along ``axis`` — either a
+    cardinal axis ('X', 'Y', 'Z') or any arbitrary 3D direction vector (e.g. ``[0.7, 0.0, -0.7]``
+    or ``"0.7,0,-0.7"``) for oblique/diagonal limbs and angled fingers.
+
+    When ``origin`` and ``radius_mm`` are supplied, loops whose 3D centroid lies farther than
+    ``radius_mm`` from the ray ``origin + t * normal`` are filtered out to isolate a single limb.
     """
-    ax_idx = _axis_index(axis)
-    axis_label = ("X", "Y", "Z")[ax_idx]
-    n_vec = _parse_normal(axis_label)
+    n_vec = _parse_normal(axis)
+    # Canonical axis label for cardinal directions, formatted vector for oblique axes
+    axis_label: str
+    if isinstance(axis, str) and axis.strip().upper().lstrip("+-") in ("X", "Y", "Z"):
+        axis_label = axis.strip().upper().lstrip("+-")
+    elif np.allclose(np.abs(n_vec), [1.0, 0.0, 0.0], atol=1e-6):
+        axis_label = "X"
+    elif np.allclose(np.abs(n_vec), [0.0, 1.0, 0.0], atol=1e-6):
+        axis_label = "Y"
+    elif np.allclose(np.abs(n_vec), [0.0, 0.0, 1.0], atol=1e-6):
+        axis_label = "Z"
+    else:
+        axis_label = f"[{n_vec[0]:.3f},{n_vec[1]:.3f},{n_vec[2]:.3f}]"
+
+    normal_list = [round(float(x), 6) for x in n_vec]
     u, v = _plane_basis(n_vec)
 
     tm = _extract_trimesh(mesh)
     if len(tm.vertices) == 0 or len(tm.faces) == 0:
         return AnatomyScanReport(
             axis=axis_label,
+            normal=normal_list,
             bounds_min_mm=[0.0, 0.0, 0.0],
             bounds_max_mm=[0.0, 0.0, 0.0],
             extents_mm=[0.0, 0.0, 0.0],
@@ -192,31 +212,51 @@ def scan_sections(
     center = 0.5 * (bmin + bmax)
     sym_x = round(float(center[0]), 4)
 
-    span = float(ext[ax_idx])
-    lo = float(min_coord) if min_coord is not None else float(bmin[ax_idx] + span * 0.01)
-    hi = float(max_coord) if max_coord is not None else float(bmax[ax_idx] - span * 0.01)
+    ref_origin = np.asarray(origin, dtype=np.float64).reshape(3) if origin is not None else None
+    filt_radius = float(radius_mm) if (radius_mm is not None and float(radius_mm) > 0.0) else None
+
+    verts_f64 = np.asarray(tm.vertices, dtype=np.float64)
+    if ref_origin is not None:
+        proj = (verts_f64 - ref_origin[None, :]) @ n_vec
+    else:
+        proj = verts_f64 @ n_vec
+
+    proj_min = float(np.min(proj))
+    proj_max = float(np.max(proj))
+    span = max(1e-6, proj_max - proj_min)
+    lo = float(min_coord) if min_coord is not None else (proj_min + span * 0.01)
+    hi = float(max_coord) if max_coord is not None else (proj_max - span * 0.01)
     n_slices = max(2, int(num_slices))
     coords = np.linspace(lo, hi, n_slices)
 
+    # Base point on the zero-plane perpendicular to n_vec
+    base_perp = ref_origin if ref_origin is not None else (center - float(np.dot(center, n_vec)) * n_vec)
+
     slices_out: List[Dict[str, Any]] = []
     for coord in coords:
-        origin = center.copy()
-        origin[ax_idx] = float(coord)
-        segs_3d = trimesh.intersections.mesh_plane(tm, plane_normal=n_vec, plane_origin=origin)
+        plane_origin = base_perp + float(coord) * n_vec
+        segs_3d = trimesh.intersections.mesh_plane(tm, plane_normal=n_vec, plane_origin=plane_origin)
         loops_out: List[Dict[str, Any]] = []
         total_area = 0.0
 
         if segs_3d is not None and len(segs_3d) > 0:
-            rel = segs_3d - origin[None, None, :]
+            rel = segs_3d - plane_origin[None, None, :]
             segs_2d = np.stack([rel @ u, rel @ v], axis=-1)
             polys = _segments_to_polygons(segs_2d)
             for poly in polys:
                 c2d = poly.centroid
                 if not poly.covers(c2d):
                     c2d = poly.representative_point()
-                c3d = origin + float(c2d.x) * u + float(c2d.y) * v
+                c3d = plane_origin + float(c2d.x) * u + float(c2d.y) * v
+
+                # Optional cylindrical limb isolation around origin + t * n_vec
+                if ref_origin is not None and filt_radius is not None:
+                    radial_dist = float(np.linalg.norm(c3d - plane_origin))
+                    if radial_dist > filt_radius:
+                        continue
+
                 coords_2d = np.asarray(poly.exterior.coords, dtype=np.float64)
-                coords_3d = origin[None, :] + coords_2d[:, 0:1] * u[None, :] + coords_2d[:, 1:2] * v[None, :]
+                coords_3d = plane_origin[None, :] + coords_2d[:, 0:1] * u[None, :] + coords_2d[:, 1:2] * v[None, :]
                 lmin = coords_3d.min(axis=0)
                 lmax = coords_3d.max(axis=0)
                 area = float(poly.area)
@@ -315,6 +355,7 @@ def scan_sections(
 
     return AnatomyScanReport(
         axis=axis_label,
+        normal=normal_list,
         bounds_min_mm=[round(float(x), 3) for x in bmin],
         bounds_max_mm=[round(float(x), 3) for x in bmax],
         extents_mm=[round(float(x), 3) for x in ext],
@@ -624,9 +665,487 @@ def verify_rig(
     )
 
 
+@dataclass
+class SkeletonGraphReport:
+    """
+    Pose-agnostic 1D curve-skeleton & anatomical feature graph extracted from an untagged 3D mesh
+    using mesh-surface geodesic distances (Reeb graph + farthest-point extremities + limb curvature).
+    """
+
+    vertex_count: int
+    welded_vertex_count: int
+    island_count: int
+    bounds_min_mm: List[float]
+    bounds_max_mm: List[float]
+    symmetry_x_mm: float
+    root_position: List[float]
+    max_geodesic_mm: float
+    extremities: List[Dict[str, Any]] = field(default_factory=list)
+    junctions: List[Dict[str, Any]] = field(default_factory=list)
+    bend_joints: List[Dict[str, Any]] = field(default_factory=list)
+    pinch_joints: List[Dict[str, Any]] = field(default_factory=list)
+    chains: List[Dict[str, Any]] = field(default_factory=list)
+    nodes: List[Dict[str, Any]] = field(default_factory=list)
+    edges: List[List[int]] = field(default_factory=list)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "vertex_count": self.vertex_count,
+            "welded_vertex_count": self.welded_vertex_count,
+            "island_count": self.island_count,
+            "bounds_min_mm": list(self.bounds_min_mm),
+            "bounds_max_mm": list(self.bounds_max_mm),
+            "symmetry_x_mm": self.symmetry_x_mm,
+            "root_position": list(self.root_position),
+            "max_geodesic_mm": self.max_geodesic_mm,
+            "extremities": list(self.extremities),
+            "junctions": list(self.junctions),
+            "bend_joints": list(self.bend_joints),
+            "pinch_joints": list(self.pinch_joints),
+            "chains": list(self.chains),
+            "nodes": list(self.nodes),
+            "edges": [list(e) for e in self.edges],
+        }
+
+    def summary_text(self) -> str:
+        lines = [
+            f"=== Geodesic Curve-Skeleton Graph ({len(self.nodes)} nodes, {len(self.edges)} edges) ===",
+            f"  * Mesh           : {self.vertex_count} verts ({self.welded_vertex_count} welded, {self.island_count} islands)",
+            f"  * Root Center    : {self.root_position} | Max Geodesic: {self.max_geodesic_mm:.1f} mm | Sym X: {self.symmetry_x_mm:.2f}",
+            f"  * Extremities    : {len(self.extremities)} | Junctions: {len(self.junctions)} | Bends: {len(self.bend_joints)} | Pinches: {len(self.pinch_joints)}",
+        ]
+        if self.extremities:
+            lines.append("  * Detected Extremities (Tips):")
+            for ex in self.extremities:
+                lines.append(
+                    f"      [{ex['side']:>7}] pos={ex['position']}  geo={ex['geodesic_dist_mm']:.1f} mm"
+                )
+        if self.junctions:
+            lines.append("  * Detected Branch Junctions:")
+            for j in self.junctions:
+                lines.append(
+                    f"      [{j['side']:>7}] pos={j['position']}  deg={j['degree']}  r={j['radius_mm']:.1f} mm"
+                )
+        if self.bend_joints:
+            lines.append("  * Detected Mid-Limb Bend Joints:")
+            for b in self.bend_joints:
+                lines.append(
+                    f"      [{b['side']:>7}] pos={b['position']}  angle={b['bend_angle_deg']:.1f} deg  r={b['radius_mm']:.1f} mm"
+                )
+        if self.pinch_joints:
+            lines.append("  * Detected Limb Pinches:")
+            for p in self.pinch_joints:
+                lines.append(
+                    f"      [{p['side']:>7}] pos={p['position']}  r={p['radius_mm']:.1f} mm"
+                )
+        return "\n".join(lines)
+
+
+def _classify_side_x(x: float, sym_x: float, tol: float) -> str:
+    if x > sym_x + tol:
+        return "L"
+    if x < sym_x - tol:
+        return "R"
+    return "midline"
+
+
+def extract_skeleton_graph(
+    mesh: Union[MeshObject, trimesh.Trimesh],
+    num_bands: int = 24,
+    min_branch_ratio: float = 0.18,
+    max_extremities: int = 12,
+    bend_angle_deg: float = 18.0,
+    weld_decimals: int = 3,
+) -> SkeletonGraphReport:
+    """
+    Extract a pose-agnostic 1D curve-skeleton graph, anatomical extremities (tips),
+    branch junctions (pelvis/chest/palm), mid-limb bend joints (elbows/knees), and
+    radius pinches (neck/waist/wrists/ankles) directly from an untagged 3D mesh.
+
+    Operates purely on mesh surface topology & geodesic distances (welding UV seams
+    automatically), so it works regardless of pose (T-pose, A-pose, bent limbs, fingers).
+    """
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import connected_components, dijkstra
+
+    tm = _extract_trimesh(mesh)
+    raw_verts = np.asarray(tm.vertices, dtype=np.float64)
+    raw_faces = np.asarray(tm.faces, dtype=np.int32)
+    if len(raw_verts) == 0 or len(raw_faces) == 0:
+        return SkeletonGraphReport(
+            vertex_count=0,
+            welded_vertex_count=0,
+            island_count=0,
+            bounds_min_mm=[0.0, 0.0, 0.0],
+            bounds_max_mm=[0.0, 0.0, 0.0],
+            symmetry_x_mm=0.0,
+            root_position=[0.0, 0.0, 0.0],
+            max_geodesic_mm=0.0,
+        )
+
+    bmin = raw_verts.min(axis=0)
+    bmax = raw_verts.max(axis=0)
+    ext = bmax - bmin
+    sym_x = round(float(0.5 * (bmin[0] + bmax[0])), 4)
+    side_tol = max(1.0, float(ext[0]) * 0.04)
+
+    # 1. Weld coincident vertices (merges UV seams in FBX/OBJ so surface topology is contiguous)
+    scale = 10.0 ** int(weld_decimals)
+
+    def _weld(v_in: np.ndarray, f_in: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        q = np.round(v_in * scale).astype(np.int64)
+        _, u_idx, inv = np.unique(q, axis=0, return_index=True, return_inverse=True)
+        vw = v_in[u_idx]
+        fw = inv[f_in]
+        ok = (fw[:, 0] != fw[:, 1]) & (fw[:, 1] != fw[:, 2]) & (fw[:, 2] != fw[:, 0])
+        return vw, fw[ok]
+
+    w_verts, w_faces = _weld(raw_verts, raw_faces)
+    n_welded_initial = len(w_verts)
+
+    if len(w_faces) == 0 or n_welded_initial < 4:
+        return SkeletonGraphReport(
+            vertex_count=len(raw_verts),
+            welded_vertex_count=n_welded_initial,
+            island_count=0,
+            bounds_min_mm=[round(float(x), 3) for x in bmin],
+            bounds_max_mm=[round(float(x), 3) for x in bmax],
+            symmetry_x_mm=sym_x,
+            root_position=[round(float(x), 3) for x in w_verts.mean(axis=0)] if n_welded_initial else [0.0, 0.0, 0.0],
+            max_geodesic_mm=0.0,
+        )
+
+    # 1b. Subdivide overly long triangle edges on coarse CAD meshes so every geodesic band is well-sampled
+    diag = float(np.linalg.norm(ext))
+    n_bands = max(6, min(80, int(num_bands)))
+    target_edge = max(1e-3, diag / max(24.0, float(n_bands) * 1.6))
+    if len(w_faces) < 12000 and diag > 1e-5:
+        e0 = np.linalg.norm(w_verts[w_faces[:, 1]] - w_verts[w_faces[:, 0]], axis=1)
+        e1 = np.linalg.norm(w_verts[w_faces[:, 2]] - w_verts[w_faces[:, 1]], axis=1)
+        e2 = np.linalg.norm(w_verts[w_faces[:, 0]] - w_verts[w_faces[:, 2]], axis=1)
+        max_e = float(max(np.max(e0), np.max(e1), np.max(e2)))
+        if max_e > target_edge * 1.5:
+            try:
+                sub_v, sub_f = trimesh.remesh.subdivide_to_size(
+                    w_verts, w_faces, max_edge=target_edge, max_iter=6
+                )
+                w_verts, w_faces = _weld(np.asarray(sub_v, dtype=np.float64), np.asarray(sub_f, dtype=np.int32))
+            except Exception:
+                pass
+    n_w = len(w_verts)
+
+    # 2. Build symmetric weighted surface edge graph & select primary connected island
+    e_a = np.concatenate([w_faces[:, 0], w_faces[:, 1], w_faces[:, 2]])
+    e_b = np.concatenate([w_faces[:, 1], w_faces[:, 2], w_faces[:, 0]])
+    rows = np.concatenate([e_a, e_b])
+    cols = np.concatenate([e_b, e_a])
+    lens = np.linalg.norm(w_verts[rows] - w_verts[cols], axis=1)
+    lens = np.maximum(lens, 1e-6)
+    G_all = csr_matrix((lens, (rows, cols)), shape=(n_w, n_w))
+    G_all.sum_duplicates()
+    # Keep minimum edge weight when duplicate face edges share vertices
+    edge_pairs = np.stack([np.minimum(e_a, e_b), np.maximum(e_a, e_b)], axis=1)
+    edge_pairs = np.unique(edge_pairs, axis=0)
+    u_a, u_b = edge_pairs[:, 0], edge_pairs[:, 1]
+    u_len = np.maximum(np.linalg.norm(w_verts[u_a] - w_verts[u_b], axis=1), 1e-6)
+    G_all = csr_matrix(
+        (np.concatenate([u_len, u_len]), (np.concatenate([u_a, u_b]), np.concatenate([u_b, u_a]))),
+        shape=(n_w, n_w),
+    )
+
+    n_islands, comp_labels = connected_components(G_all, directed=False)
+    comp_counts = np.bincount(comp_labels)
+    main_comp_id = int(np.argmax(comp_counts))
+    main_mask = comp_labels == main_comp_id
+    main_indices = np.where(main_mask)[0]
+
+    # Remap primary component to 0..M-1
+    old_to_new = np.full(n_w, -1, dtype=np.int32)
+    old_to_new[main_indices] = np.arange(len(main_indices), dtype=np.int32)
+    V_main = w_verts[main_indices]
+    m_edge_mask = main_mask[u_a] & main_mask[u_b]
+    ma = old_to_new[u_a[m_edge_mask]]
+    mb = old_to_new[u_b[m_edge_mask]]
+    mlen = u_len[m_edge_mask]
+    n_m = len(V_main)
+    G_main = csr_matrix(
+        (np.concatenate([mlen, mlen]), (np.concatenate([ma, mb]), np.concatenate([mb, ma]))),
+        shape=(n_m, n_m),
+    )
+
+    # 3. Root vertex near central torso + geodesic distance field from root
+    centroid = V_main.mean(axis=0)
+    v_root = int(np.argmin(np.linalg.norm(V_main - centroid[None, :], axis=1)))
+    d_root = dijkstra(G_main, directed=False, indices=v_root)
+    finite_mask = np.isfinite(d_root)
+    max_geo = float(np.max(d_root[finite_mask])) if np.any(finite_mask) else 0.0
+    if max_geo < 1e-6:
+        return SkeletonGraphReport(
+            vertex_count=len(raw_verts),
+            welded_vertex_count=n_w,
+            island_count=int(n_islands),
+            bounds_min_mm=[round(float(x), 3) for x in bmin],
+            bounds_max_mm=[round(float(x), 3) for x in bmax],
+            symmetry_x_mm=sym_x,
+            root_position=[round(float(x), 3) for x in V_main[v_root]],
+            max_geodesic_mm=0.0,
+        )
+
+    # 4. Pose-agnostic geodesic farthest-point sampling (seeded by d_root) -> limb extremities
+    thresh = max(1e-4, float(min_branch_ratio) * max_geo)
+    d_pool = d_root.copy()
+    extremities_out: List[Dict[str, Any]] = []
+    tip_vertex_ids: List[int] = []
+    for _ in range(max(1, int(max_extremities))):
+        v_tip = int(np.argmax(d_pool))
+        clearance = float(d_pool[v_tip])
+        if not math.isfinite(clearance) or clearance < thresh:
+            break
+        if float(d_root[v_tip]) < thresh:
+            break
+        pos_tip = V_main[v_tip]
+        tip_vertex_ids.append(v_tip)
+        extremities_out.append({
+            "index": len(extremities_out),
+            "position": [round(float(x), 3) for x in pos_tip],
+            "geodesic_dist_mm": round(float(d_root[v_tip]), 3),
+            "branch_clearance_mm": round(clearance, 3),
+            "side": _classify_side_x(float(pos_tip[0]), sym_x, side_tol),
+        })
+        d_tip = dijkstra(G_main, directed=False, indices=v_tip)
+        d_pool = np.minimum(d_pool, d_tip)
+
+    # 5. Geodesic Level-Set Reeb Curve-Skeleton Graph
+    band_ids = np.clip((d_root / max_geo * n_bands).astype(np.int32), 0, n_bands - 1)
+
+    vert_to_node = np.full(n_m, -1, dtype=np.int32)
+    nodes_raw: List[Dict[str, Any]] = []
+    node_positions: List[np.ndarray] = []
+
+    for b in range(n_bands):
+        b_verts = np.where(band_ids == b)[0]
+        if len(b_verts) == 0:
+            continue
+        sub_G = G_main[b_verts][:, b_verts]
+        n_sub, sub_labels = connected_components(sub_G, directed=False)
+        for cid in range(n_sub):
+            c_verts = b_verts[sub_labels == cid]
+            if len(c_verts) == 0:
+                continue
+            pts = V_main[c_verts]
+            pos = pts.mean(axis=0)
+            rad = float(np.median(np.linalg.norm(pts - pos[None, :], axis=1)))
+            geo_val = float(d_root[c_verts].mean())
+            nid = len(nodes_raw)
+            vert_to_node[c_verts] = nid
+            node_positions.append(pos)
+            nodes_raw.append({
+                "id": nid,
+                "band": int(b),
+                "position": [round(float(x), 3) for x in pos],
+                "radius_mm": round(rad, 3),
+                "geodesic_mm": round(geo_val, 3),
+                "vertex_count": int(len(c_verts)),
+                "side": _classify_side_x(float(pos[0]), sym_x, side_tol),
+            })
+
+    # Connect nodes in adjacent bands bridged by mesh edges
+    na = vert_to_node[ma]
+    nb = vert_to_node[mb]
+    diff_nodes = (na >= 0) & (nb >= 0) & (na != nb)
+    edge_set: set = set()
+    if np.any(diff_nodes):
+        pairs = np.unique(
+            np.stack([np.minimum(na[diff_nodes], nb[diff_nodes]), np.maximum(na[diff_nodes], nb[diff_nodes])], axis=1),
+            axis=0,
+        )
+        for p0, p1 in pairs:
+            edge_set.add((int(p0), int(p1)))
+
+    # Build adjacency list
+    adj: Dict[int, List[int]] = {n["id"]: [] for n in nodes_raw}
+    for u_id, v_id in sorted(edge_set):
+        adj[u_id].append(v_id)
+        adj[v_id].append(u_id)
+
+    # Map FPS tip vertices to their containing Reeb nodes so real limb tips are never pruned
+    tip_node_ids = {int(vert_to_node[vt]) for vt in tip_vertex_ids if vert_to_node[vt] >= 0}
+    root_node_id = int(vert_to_node[v_root]) if vert_to_node[v_root] >= 0 else 0
+
+    # Prune tiny 1-band noise spurs that do not contain an FPS extremity
+    active_nodes = set(adj.keys())
+    changed = True
+    while changed:
+        changed = False
+        for nid in list(active_nodes):
+            nbrs = [k for k in adj[nid] if k in active_nodes]
+            if len(nbrs) == 1 and nid != root_node_id and nid not in tip_node_ids:
+                parent_id = nbrs[0]
+                parent_nbrs = [k for k in adj[parent_id] if k in active_nodes]
+                seg_len = float(np.linalg.norm(node_positions[nid] - node_positions[parent_id]))
+                if len(parent_nbrs) >= 3 and seg_len < max_geo * 0.12:
+                    active_nodes.remove(nid)
+                    changed = True
+
+    # Filtered adjacency
+    f_adj: Dict[int, List[int]] = {
+        nid: [k for k in adj[nid] if k in active_nodes] for nid in sorted(active_nodes)
+    }
+    edges_out = [
+        [u_id, v_id] for (u_id, v_id) in sorted(edge_set) if u_id in active_nodes and v_id in active_nodes
+    ]
+    nodes_out: List[Dict[str, Any]] = []
+    for n in nodes_raw:
+        nid = n["id"]
+        if nid not in active_nodes:
+            continue
+        deg = len(f_adj[nid])
+        n_copy = dict(n)
+        n_copy["degree"] = deg
+        n_copy["is_junction"] = deg >= 3
+        n_copy["is_tip"] = (deg == 1 and nid != root_node_id) or (nid in tip_node_ids)
+        nodes_out.append(n_copy)
+
+    # 6. Identify Branch Junctions (degree >= 3)
+    junctions_out: List[Dict[str, Any]] = []
+    for n in nodes_out:
+        if n["is_junction"]:
+            junctions_out.append({
+                "node_id": n["id"],
+                "position": n["position"],
+                "degree": n["degree"],
+                "radius_mm": n["radius_mm"],
+                "geodesic_mm": n["geodesic_mm"],
+                "side": n["side"],
+            })
+
+    # 7. Decompose graph into limb chains between key nodes (root / junctions / tips)
+    key_nodes = {n["id"] for n in nodes_out if n["degree"] != 2 or n["id"] == root_node_id or n["is_tip"]}
+    visited_edges: set = set()
+    chains_out: List[Dict[str, Any]] = []
+    bend_joints_out: List[Dict[str, Any]] = []
+    pinch_joints_out: List[Dict[str, Any]] = []
+    seen_bend_nodes: set = set()
+    seen_pinch_nodes: set = set()
+
+    for start_id in sorted(key_nodes):
+        for nxt in f_adj.get(start_id, []):
+            ekey = (min(start_id, nxt), max(start_id, nxt))
+            if ekey in visited_edges:
+                continue
+            path = [start_id, nxt]
+            visited_edges.add(ekey)
+            curr = nxt
+            prev = start_id
+            while curr not in key_nodes:
+                nbrs = [k for k in f_adj.get(curr, []) if k != prev]
+                if not nbrs:
+                    break
+                nxt2 = nbrs[0]
+                ekey2 = (min(curr, nxt2), max(curr, nxt2))
+                if ekey2 in visited_edges:
+                    break
+                visited_edges.add(ekey2)
+                path.append(nxt2)
+                prev, curr = curr, nxt2
+
+            # Orient chain outward (increasing geodesic distance)
+            if nodes_raw[path[0]]["geodesic_mm"] > nodes_raw[path[-1]]["geodesic_mm"]:
+                path.reverse()
+
+            pts_chain = np.array([node_positions[pid] for pid in path], dtype=np.float64)
+            seg_lens = np.linalg.norm(np.diff(pts_chain, axis=0), axis=1) if len(pts_chain) >= 2 else np.zeros(0)
+            chain_len = float(np.sum(seg_lens))
+            chain_idx = len(chains_out)
+            end_node = nodes_raw[path[-1]]
+
+            chains_out.append({
+                "chain_index": chain_idx,
+                "node_ids": path,
+                "start_position": [round(float(x), 3) for x in pts_chain[0]],
+                "end_position": [round(float(x), 3) for x in pts_chain[-1]],
+                "length_mm": round(chain_len, 3),
+                "points": [[round(float(x), 3) for x in p] for p in pts_chain],
+                "radii_mm": [nodes_raw[pid]["radius_mm"] for pid in path],
+                "side": end_node["side"],
+                "reaches_tip": path[-1] in tip_node_ids or len(f_adj.get(path[-1], [])) == 1,
+            })
+
+            # Detect mid-limb bend joints (discrete turning angle peaks) & radius pinches
+            m_pts = len(path)
+            if m_pts >= 4 and chain_len >= max_geo * 0.12:
+                span_k = 2 if m_pts >= 6 else 1
+                angles = np.zeros(m_pts, dtype=np.float64)
+                for i in range(span_k, m_pts - span_k):
+                    v1 = pts_chain[i] - pts_chain[i - span_k]
+                    v2 = pts_chain[i + span_k] - pts_chain[i]
+                    n1 = float(np.linalg.norm(v1))
+                    n2 = float(np.linalg.norm(v2))
+                    if n1 > 1e-6 and n2 > 1e-6:
+                        cos_a = float(np.clip(np.dot(v1, v2) / (n1 * n2), -1.0, 1.0))
+                        angles[i] = math.degrees(math.acos(cos_a))
+
+                for i in range(span_k, m_pts - span_k):
+                    ang = float(angles[i])
+                    if ang >= float(bend_angle_deg) and ang >= angles[i - 1] and ang >= angles[i + 1]:
+                        pid = path[i]
+                        if pid not in seen_bend_nodes:
+                            seen_bend_nodes.add(pid)
+                            bend_joints_out.append({
+                                "node_id": pid,
+                                "chain_index": chain_idx,
+                                "position": nodes_raw[pid]["position"],
+                                "bend_angle_deg": round(ang, 2),
+                                "radius_mm": nodes_raw[pid]["radius_mm"],
+                                "geodesic_mm": nodes_raw[pid]["geodesic_mm"],
+                                "side": nodes_raw[pid]["side"],
+                            })
+
+                # Local radius minima along chain (pinches: neck, waist, wrists, ankles)
+                radii = np.array([nodes_raw[pid]["radius_mm"] for pid in path], dtype=np.float64)
+                for i in range(1, m_pts - 1):
+                    r_cur = float(radii[i])
+                    r_prev = float(radii[i - 1])
+                    r_next = float(radii[i + 1])
+                    if r_cur > 0.0 and r_cur <= r_prev and r_cur <= r_next:
+                        neighbor_avg = 0.5 * (r_prev + r_next)
+                        if neighbor_avg > 1e-6 and (neighbor_avg - r_cur) / neighbor_avg >= 0.12:
+                            pid = path[i]
+                            if pid not in seen_pinch_nodes:
+                                seen_pinch_nodes.add(pid)
+                                pinch_joints_out.append({
+                                    "node_id": pid,
+                                    "chain_index": chain_idx,
+                                    "position": nodes_raw[pid]["position"],
+                                    "radius_mm": nodes_raw[pid]["radius_mm"],
+                                    "geodesic_mm": nodes_raw[pid]["geodesic_mm"],
+                                    "side": nodes_raw[pid]["side"],
+                                })
+
+    return SkeletonGraphReport(
+        vertex_count=len(raw_verts),
+        welded_vertex_count=n_welded_initial,
+        island_count=int(n_islands),
+        bounds_min_mm=[round(float(x), 3) for x in bmin],
+        bounds_max_mm=[round(float(x), 3) for x in bmax],
+        symmetry_x_mm=sym_x,
+        root_position=[round(float(x), 3) for x in V_main[v_root]],
+        max_geodesic_mm=round(max_geo, 3),
+        extremities=extremities_out,
+        junctions=junctions_out,
+        bend_joints=bend_joints_out,
+        pinch_joints=pinch_joints_out,
+        chains=chains_out,
+        nodes=nodes_out,
+        edges=edges_out,
+    )
+
+
 __all__ = [
     "AnatomyScanReport",
     "RigVerificationReport",
+    "SkeletonGraphReport",
     "scan_sections",
     "verify_rig",
+    "extract_skeleton_graph",
 ]

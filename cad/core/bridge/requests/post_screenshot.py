@@ -29,6 +29,9 @@ class PostScreenshotRequest(BridgeRequest):
         xray_bones = bool(ctx.data.get("xray_bones", False))
         show_bones = bool(ctx.data.get("show_bones", xray_bones))
         bone_labels = bool(ctx.data.get("bone_labels", False))
+        show_rulers = bool(ctx.data.get("show_rulers", ctx.data.get("rulers", False)))
+        ruler_step_raw = ctx.data.get("ruler_step")
+        ruler_step = float(ruler_step_raw) if ruler_step_raw is not None else None
         focus_name = ctx.data.get("focus")
         views_raw = ctx.data.get("views")
         view_single = ctx.data.get("view") or ctx.data.get("orientation")
@@ -69,6 +72,8 @@ class PostScreenshotRequest(BridgeRequest):
                     show_bones=show_bones,
                     xray_bones=xray_bones,
                     bone_labels=bone_labels,
+                    show_rulers=show_rulers,
+                    ruler_step=ruler_step,
                 )
                 return HTTPStatus.OK, {
                     "status": "ok",
@@ -101,6 +106,9 @@ class PostScreenshotRequest(BridgeRequest):
                 show_bones=show_bones,
                 xray_bones=xray_bones,
                 bone_labels=bone_labels,
+                show_rulers=show_rulers,
+                ruler_step=ruler_step,
+                ruler_bbox=(focus_obj.bounding_box if focus_obj is not None else None),
             )
             return HTTPStatus.OK, {
                 "status": "ok",

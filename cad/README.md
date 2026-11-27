@@ -28,7 +28,7 @@ A high-performance, modular 3D Computer-Aided Design (CAD), procedural modeling,
 - **Skeletal Rigging, Geodesic Skinning & Verification**:
   - Hierarchical `Bone` nodes with world-space construction (`Bone.from_points`, `add_child_bone_world`, `world_head`/`world_tail`) and non-cumulative relative posing (`capture_rest_pose`, `set_pose_offset`, `reset_pose`).
   - **Dual Quaternion Skinning (DQS)** (default, volume-preserving) and **Linear Blend Skinning (LBS)** via `SkinBinding`, `SkinnedMesh`, and `SkinMethod`, vectorized Euclidean & mesh-surface **geodesic** `compute_bone_weights` (with `_L`/`_R` side isolation, `region_masks`, `bone_radii`, and Laplacian smoothing), rigid accessory attachment, and bone weight heatmap visualization.
-  - Built-in geometry & rig diagnostics: `slice_center` (surface-to-interior cross-section centering), `scan_sections` (multi-slice limb transition & pinch scanner), `verify_rig` (SDF interior containment, L/R mirror symmetry, and weight leak validation), plus pure-Python Binary (7.1–7.7) and ASCII **FBX** skeletal import/export.
+  - Built-in geometry & rig diagnostics: `extract_skeleton_graph` (pose-agnostic geodesic extremities, branch junctions, mid-limb bend joints & curve-skeleton centerlines), `slice_center` (cardinal & oblique cross-section centering), `scan_sections` (cardinal & arbitrary-axis limb transition & pinch scanner with cylindrical isolation), `verify_rig` (SDF interior containment, L/R mirror symmetry, and weight leak validation), plus pure-Python Binary (7.1–7.7) and ASCII **FBX** skeletal import/export.
 
 - **Signed Distance Fields (SDF), Cavity Detection & Solidification**:
   - Mathematical SDF representation with smooth polynomial CSG blending (`smooth_union`, `smooth_difference`, `smooth_intersection`) and exact Euclidean triangle mesh SDF (`TriangleMeshSDF`).
@@ -44,7 +44,7 @@ A high-performance, modular 3D Computer-Aided Design (CAD), procedural modeling,
   - **3D Formats**: 3MF, Binary/ASCII FBX, Binary/ASCII STL, OBJ, PLY, GLB, GLTF, and BLEND (with optional `bpy`).
   - **2D Formats**: DXF and SVG.
   - **In-Memory & Stdout Streaming**: `--memory` (raw bytes / base64 JSON) and `-o -` (`--stdout`) with zero disk writes.
-  - **High-Resolution Snapshots & X-Ray Multi-View Contact Sheets**: Anti-aliased (SSAA 1x/2x/4x) headless PNG/JPEG/WebP/TIFF/BMP renders with `--show-bones`, `--xray-bones`, `--bone-labels`, `--views front,side,iso`, `--focus <name>`, and `--param key=val` pose overrides.
+  - **High-Resolution Snapshots, Millimeter Rulers & X-Ray Contact Sheets**: Anti-aliased (SSAA 1x/2x/4x) headless PNG/JPEG/WebP/TIFF/BMP renders with `--show-bones`, `--xray-bones`, `--bone-labels`, `--rulers` / `--grid-overlay` (world-space mm grid + labeled edge rulers), `--views front,side,iso`, `--focus <name>`, and `--param key=val` pose overrides.
 
 - **Bundled AI Agent Skills & Type Stubs**:
   - Ships 6 installable agent skills (`cad-tool`, `cad-rigging`, `cad-macro-automator`, `cad-mesh-surgery`, `cad-slicer-sandbox`, `cad-visual-inspector`) via `cad --install-skill`.
