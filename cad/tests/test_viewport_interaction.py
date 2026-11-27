@@ -1536,3 +1536,83 @@ def test_slice_whole_scene_when_no_object_selected():
         assert mock_draw_tri.call_count == 0
 
 
+def test_pick_custom_orbit_pivot_surface_bone_orbit_and_zoom():
+    """Verify pointing on a 3D mesh surface or bone pins the camera's orbit/zoom pivot cleanly."""
+    from cad.core.rendering.preview import PreviewRenderer
+    from cad.core.rendering.camera import FlyingCamera
+    from cad.core.primitives import BoxModel
+    from cad.core.geometry import Bone, ObjectGroup
+
+    cam = FlyingCamera(
+        eye=np.array([0.0, -150.0, 30.0], dtype=np.float32),
+        target=np.array([0.0, 0.0, 20.0], dtype=np.float32),
+    )
+    renderer = PreviewRenderer(camera=cam, width=800, height=600, use_opengl=False)
+
+    # Box centered at (40, 0, 20) with extents 20x20x20 -> front face is at y=-10, x in [30, 50], z in [10, 30]
+    box = BoxModel(20.0, 20.0, 20.0, name="TargetBox").translate(40.0, 0.0, 20.0)
+    bone = Bone.from_points("PinBone", [-35.0, 0.0, 15.0], [-35.0, 0.0, 35.0], radius=2.5)
+    scene = ObjectGroup(objects=[box, bone], name="PivotScene")
+    renderer._current_model = scene
+
+    cb_events = []
+    renderer.on_pivot_changed = lambda pt: cb_events.append(None if pt is None else pt.copy())
+
+    # 1. Pick pivot directly on box front surface at (45, -10, 25)
+    surf_pt = np.array([45.0, -10.0, 25.0], dtype=np.float32)
+    sc_surf, _, val_surf = cam.project_points(surf_pt.reshape(1, 3), 800, 600)
+    assert bool(val_surf[0])
+
+    picked = renderer.pick_orbit_pivot_at_screen(float(sc_surf[0][0]), float(sc_surf[0][1]))
+    assert picked is not None
+    np.testing.assert_allclose(picked, surf_pt, atol=1.0)
+    np.testing.assert_allclose(renderer.custom_orbit_pivot, picked, atol=1e-4)
+    np.testing.assert_allclose(cam.orbit_pivot, picked, atol=1e-4)
+    assert len(cb_events) == 1
+
+    # 2. Orbiting preserves constant distance to custom_orbit_pivot even when another object is selected/deselected!
+    renderer.select_by_object(box)
+    renderer.sync_camera_target_to_selection()
+    np.testing.assert_allclose(cam.orbit_pivot, picked, atol=1e-4)
+
+    dist_before = float(np.linalg.norm(cam.eye - picked))
+    cam.orbit(60.0, 25.0)
+    dist_after = float(np.linalg.norm(cam.eye - picked))
+    assert dist_after == pytest.approx(dist_before, rel=1e-3)
+
+    # 3. Zooming moves camera directly toward custom_orbit_pivot (preserving direction from pivot to eye)
+    eye_dir_before = (cam.eye - picked) / np.linalg.norm(cam.eye - picked)
+    cam.zoom(1.0)
+    dist_zoomed = float(np.linalg.norm(cam.eye - picked))
+    eye_dir_after = (cam.eye - picked) / np.linalg.norm(cam.eye - picked)
+    assert dist_zoomed < dist_before
+    np.testing.assert_allclose(eye_dir_after, eye_dir_before, atol=1e-4)
+
+    # 4. Deselecting does NOT wipe out the user-pinned custom pivot
+    renderer.deselect()
+    np.testing.assert_allclose(renderer.custom_orbit_pivot, picked, atol=1e-4)
+    np.testing.assert_allclose(cam.orbit_pivot, picked, atol=1e-4)
+
+    # 5. Pick pivot on a Bone joint head snaps cleanly to bone.world_head
+    sc_bone, _, val_bone = cam.project_points(bone.world_head.reshape(1, 3), 800, 600)
+    assert bool(val_bone[0])
+    picked_bone = renderer.pick_orbit_pivot_at_screen(float(sc_bone[0][0]), float(sc_bone[0][1]))
+    assert picked_bone is not None
+    np.testing.assert_allclose(picked_bone, bone.world_head, atol=1e-3)
+
+    # 6. Visual marker renders cleanly via mocked dpg
+    mock_dpg = MagicMock()
+    mock_dpg.does_item_exist.return_value = True
+    with patch("cad.core.rendering.preview.dpg", mock_dpg):
+        renderer.draw_orbit_pivot_marker()
+    assert mock_dpg.draw_circle.call_count >= 2
+    assert mock_dpg.draw_line.call_count >= 4
+
+    # 7. Clearing custom pivot restores automatic behavior
+    renderer.clear_custom_orbit_pivot()
+    assert renderer.custom_orbit_pivot is None
+    assert cam.orbit_pivot is None
+    assert cb_events[-1] is None
+
+
+

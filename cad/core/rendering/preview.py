@@ -126,6 +126,8 @@ class PreviewRenderer:
         self.invert_x: bool = True
         self.invert_y: bool = True
         self.orbit_selected_object: bool = True
+        self.custom_orbit_pivot: Optional[np.ndarray] = None
+        self.on_pivot_changed: Optional[Callable[[Optional[np.ndarray]], None]] = None
 
         # Input state tracking
         self.last_mouse_pos: Optional[Tuple[float, float]] = None
@@ -187,13 +189,18 @@ class PreviewRenderer:
         self._click_start_pos: Optional[Tuple[float, float]] = None
         self._click_max_drag: float = 0.0
         self._was_left_down: bool = False
+        self._left_click_alt: bool = False
+        self._middle_click_start_pos: Optional[Tuple[float, float]] = None
+        self._middle_click_max_drag: float = 0.0
+        self._was_middle_down: bool = False
         self._current_model: Optional[MeshObject] = None
 
         # Interactive 3D CAD Tools (Gizmo, Multi-Plane Grid, Caliper Measurement)
         self.gizmo: TransformGizmo = TransformGizmo(mode=GizmoMode.TRANSLATE)
         self.grid: ViewportGrid = ViewportGrid(plane=GridPlane.XY, grid_size=300.0, grid_step=20.0)
         self.measure_tool: MeasurementTool = MeasurementTool()
-        self.tool_mode: str = "select"  # "select", "translate", "rotate", "scale", "measure", "scratchpad"
+        self.tool_mode: str = "select"  # "select", "translate", "rotate", "scale", "measure", "pivot", "scratchpad"
+        self._prev_tool_mode_before_pivot: str = "translate"
         self._gizmo_feedback_msg: str = ""
 
     @property
@@ -215,8 +222,12 @@ class PreviewRenderer:
         self.camera.pan_speed_coef = float(value) if value is not None else None
 
     def set_tool_mode(self, mode: str) -> None:
-        """Set active viewport tool mode: select, translate, rotate, scale, measure, scratchpad."""
+        """Set active viewport tool mode: select, translate, rotate, scale, measure, pivot, scratchpad."""
         m = str(mode).lower().strip()
+        if m in ("pivot", "orbit_pivot"):
+            if self.tool_mode not in ("pivot", "orbit_pivot"):
+                self._prev_tool_mode_before_pivot = self.tool_mode
+            m = "pivot"
         self.tool_mode = m
         if m in ("translate", "move"):
             self.gizmo.mode = GizmoMode.TRANSLATE
@@ -234,6 +245,10 @@ class PreviewRenderer:
             self.gizmo.mode = GizmoMode.NONE
             self.gizmo.enabled = False
             self.measure_tool.active = True
+        elif m == "pivot":
+            self.gizmo.mode = GizmoMode.NONE
+            self.gizmo.enabled = False
+            self.measure_tool.active = False
         else:
             self.gizmo.mode = GizmoMode.NONE
             self.gizmo.enabled = False
@@ -884,11 +899,125 @@ class PreviewRenderer:
         self.sync_camera_target_to_selection()
         self.mark_dirty(reload_geometry=False)
 
+    def set_custom_orbit_pivot(self, point: Optional[Any]) -> Optional[np.ndarray]:
+        """
+        Pin an explicit 3D world-space point as the camera's orbit/zoom pivot,
+        or pass ``None`` to clear it and return to automatic object/target pivoting.
+        """
+        if point is None:
+            self.custom_orbit_pivot = None
+            self.sync_camera_target_to_selection()
+        else:
+            pt = np.asarray(point, dtype=np.float32).reshape(3).copy()
+            self.custom_orbit_pivot = pt
+            self.camera.orbit_pivot = pt.copy()
+        self.mark_dirty(reload_geometry=False)
+        cb = getattr(self, "on_pivot_changed", None)
+        if cb is not None:
+            try:
+                cb(self.custom_orbit_pivot.copy() if self.custom_orbit_pivot is not None else None)
+            except Exception:
+                pass
+        return self.custom_orbit_pivot.copy() if self.custom_orbit_pivot is not None else None
+
+    def clear_custom_orbit_pivot(self) -> None:
+        """Clear any user-pinned 3D orbit pivot point."""
+        self.set_custom_orbit_pivot(None)
+
+    def pick_orbit_pivot_at_screen(self, screen_x: float, screen_y: float) -> Optional[np.ndarray]:
+        """
+        Resolve the 3D world point under ``(screen_x, screen_y)`` (prioritizing visible skeleton
+        bones, active cross-section caps, mesh surfaces, and finally the active grid/ground plane)
+        and set it as the camera's custom orbit pivot.
+        """
+        model = self._current_model if self._current_model is not None else self._cached_model_ref
+        ray_origin, ray_dir = self.camera.screen_point_to_ray(
+            screen_x, screen_y, self.width, self.height, origin_x=0.0, origin_y=0.0
+        )
+
+        hit_point: Optional[np.ndarray] = None
+
+        # 1. Visible skeleton bone hit (joint head or closest point on bone segment)
+        bone_hits = self._pick_bones_at_screen(model, screen_x, screen_y)
+        if bone_hits:
+            bone = bone_hits[0][1]
+            ht = bone.hit_test_screen(
+                (screen_x, screen_y), self.camera, self.width, self.height
+            )
+            if ht is not None and ht[2]:
+                hit_point = bone.world_head.astype(np.float32)
+            else:
+                # Closest 3D point on the bone's head->tail segment to the camera ray
+                head_w = np.asarray(bone.world_head, dtype=np.float64)
+                tail_w = np.asarray(bone.world_tail, dtype=np.float64)
+                seg = tail_w - head_w
+                seg_len = float(np.linalg.norm(seg))
+                if seg_len > 1e-6:
+                    seg_dir = seg / seg_len
+                    w0 = np.asarray(ray_origin, dtype=np.float64) - head_w
+                    b = float(np.dot(ray_dir, seg_dir))
+                    d = float(np.dot(ray_dir, w0))
+                    e = float(np.dot(seg_dir, w0))
+                    denom = 1.0 - b * b
+                    t_seg = (-e) if denom < 1e-6 else ((e - b * d) / denom)
+                    t_seg = float(np.clip(t_seg, 0.0, seg_len))
+                    hit_point = (head_w + seg_dir * t_seg).astype(np.float32)
+                else:
+                    hit_point = head_w.astype(np.float32)
+
+        # 2. Scene mesh surface / active section cap raycast
+        if hit_point is None and model is not None:
+            active_clip = self.clip_plane if getattr(self, "clip_plane_enabled", False) else None
+            cap_triangles = None
+            if active_clip is not None and getattr(self, "cap_enabled", True):
+                cap_data = self.get_section_cap_geometry(model=model, selected_object=self.selected_object)
+                if cap_data is not None:
+                    cap_triangles = cap_data[:3]
+            surf_hit = raycast_scene_geometry(
+                ray_origin,
+                ray_dir,
+                model,
+                clip_plane=active_clip,
+                cap_triangles=cap_triangles,
+            )
+            if surf_hit is not None:
+                hit_point = np.asarray(surf_hit[1], dtype=np.float32).reshape(3)
+
+        # 3. Active grid plane (or Z=0 ground plane) fallback
+        if hit_point is None:
+            plane_normal = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+            plane_pt = np.array([0.0, 0.0, 0.0], dtype=np.float64)
+            grid = getattr(self, "grid", None)
+            if grid is not None:
+                elev = float(getattr(grid, "elevation", 0.0))
+                if grid.plane == GridPlane.XZ:
+                    plane_normal = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+                    plane_pt = np.array([0.0, elev, 0.0], dtype=np.float64)
+                elif grid.plane == GridPlane.YZ:
+                    plane_normal = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+                    plane_pt = np.array([elev, 0.0, 0.0], dtype=np.float64)
+                else:
+                    plane_pt = np.array([0.0, 0.0, elev], dtype=np.float64)
+            denom = float(np.dot(ray_dir, plane_normal))
+            if abs(denom) > 1e-6:
+                t_plane = float(np.dot(plane_pt - ray_origin, plane_normal)) / denom
+                if t_plane > 0.0:
+                    hit_point = (ray_origin + ray_dir * t_plane).astype(np.float32)
+
+        if hit_point is None:
+            return None
+
+        return self.set_custom_orbit_pivot(hit_point)
+
     def sync_camera_target_to_selection(self) -> bool:
         """
-        Update camera.orbit_pivot to the selected object's center when orbit_selected_object
-        is enabled, without centering the camera view on the selected object.
+        Update camera.orbit_pivot to the active custom 3D pivot (if pinned) or
+        to the selected object's center when orbit_selected_object is enabled,
+        without centering the camera view on the pivot.
         """
+        if getattr(self, "custom_orbit_pivot", None) is not None:
+            self.camera.orbit_pivot = self.custom_orbit_pivot.copy()
+            return True
         if not getattr(self, "orbit_selected_object", True) or self.selected_object is None:
             self.camera.orbit_pivot = None
             return False
@@ -927,7 +1056,8 @@ class PreviewRenderer:
 
     def deselect(self) -> None:
         """Clear active object selection."""
-        self.camera.orbit_pivot = None
+        if getattr(self, "custom_orbit_pivot", None) is None:
+            self.camera.orbit_pivot = None
         self._slice_center = None
         if self.selected_object is not None:
             self.selected_object = None
@@ -1433,6 +1563,41 @@ class PreviewRenderer:
         """Backward-compatible wrapper routing to draw_gizmos."""
         self.draw_gizmos(model=model, origin_x=origin_x, origin_y=origin_y)
 
+    def draw_orbit_pivot_marker(self, origin_x: float = 0.0, origin_y: float = 0.0) -> None:
+        """Render a high-contrast 3D reticle marker at the user-selected custom orbit pivot."""
+        pivot = getattr(self, "custom_orbit_pivot", None)
+        if pivot is None or dpg is None or not dpg.does_item_exist(self.drawlist_tag):
+            return
+        sc, _, valid = self.camera.project_points(
+            pivot.reshape(1, 3),
+            view_width=self.width,
+            view_height=self.height,
+            origin_x=origin_x,
+            origin_y=origin_y,
+        )
+        if len(valid) == 0 or not bool(valid[0]):
+            return
+        px, py = float(sc[0][0]), float(sc[0][1])
+        shadow = (0, 0, 0, 210)
+        accent = (255, 110, 220, 255)
+        r_outer = 9.0
+        tick_in = 5.0
+        tick_out = 14.0
+
+        # Outer ring + crosshair shadow
+        dpg.draw_circle((px, py), radius=r_outer, color=shadow, thickness=3.5, parent=self.drawlist_tag)
+        for dx0, dy0, dx1, dy1 in (
+            (-tick_out, 0.0, -tick_in, 0.0),
+            (tick_in, 0.0, tick_out, 0.0),
+            (0.0, -tick_out, 0.0, -tick_in),
+            (0.0, tick_in, 0.0, tick_out),
+        ):
+            dpg.draw_line((px + dx0, py + dy0), (px + dx1, py + dy1), color=shadow, thickness=3.5, parent=self.drawlist_tag)
+            dpg.draw_line((px + dx0, py + dy0), (px + dx1, py + dy1), color=accent, thickness=1.8, parent=self.drawlist_tag)
+
+        dpg.draw_circle((px, py), radius=r_outer, color=accent, thickness=1.8, parent=self.drawlist_tag)
+        dpg.draw_circle((px, py), radius=2.5, color=(255, 255, 255, 255), fill=accent, parent=self.drawlist_tag)
+
     def draw_hud(self, origin_x: float, origin_y: float, model: Optional[MeshObject] = None) -> None:
         """
         Draw on-screen heads up display with navigation instructions, FPS, camera stats, and selection.
@@ -1465,12 +1630,17 @@ class PreviewRenderer:
         mode_str = "Flying Camera (WASD+QE)" if self.fly_mode else "Turntable Orbit (Mouse Drag)"
         drawings_info = f" | ✏️ Drawings: {drawings_cnt}" if drawings_cnt > 0 else ""
         tool_status = ""
-        if hasattr(self, "measure_tool") and self.measure_tool.active:
+        if getattr(self, "tool_mode", "") == "pivot":
+            tool_status = " | 🎯 Pick Orbit Pivot"
+        elif hasattr(self, "measure_tool") and self.measure_tool.active:
             tool_status = " | 📐 Caliper (2 Pts)"
         elif hasattr(self, "gizmo") and self.gizmo.enabled and self.gizmo.mode != GizmoMode.NONE:
             mode_name = "Move" if self.gizmo.mode == GizmoMode.TRANSLATE else self.gizmo.mode.value.capitalize()
             snap_str = " [Snap]" if self.gizmo.snap_enabled else ""
             tool_status = f" | 🕹️ Gizmo: {mode_name}{snap_str}"
+        if getattr(self, "custom_orbit_pivot", None) is not None and getattr(self, "tool_mode", "") != "pivot":
+            pv = self.custom_orbit_pivot
+            tool_status += f" | 🎯 Pivot:[{pv[0]:.1f},{pv[1]:.1f},{pv[2]:.1f}]"
 
         dpg.draw_text(
             (origin_x + 22, origin_y + 36),
@@ -1482,7 +1652,7 @@ class PreviewRenderer:
 
         dpg.draw_text(
             (origin_x + 22, origin_y + 54),
-            "Left-Drag: Orbit | Right-Drag: Look | Middle-Drag: Pan | Scroll: Zoom",
+            "Left-Drag: Orbit | Right-Drag: Look | Mid-Drag: Pan | Mid/Alt-Click: Pivot",
             color=(165, 180, 200, 255),
             size=11,
             parent=self.drawlist_tag
@@ -1490,7 +1660,7 @@ class PreviewRenderer:
 
         dpg.draw_text(
             (origin_x + 22, origin_y + 70),
-            "Click: Select | W/E/R: Move/Rotate/Scale | M: Measure | Ctrl+LMouse: Draw",
+            "Click: Select | W/E/R: Gizmo | M: Measure | P: Pivot | Ctrl+LMouse: Draw",
             color=(165, 180, 200, 255),
             size=11,
             parent=self.drawlist_tag
@@ -1502,6 +1672,24 @@ class PreviewRenderer:
                 (origin_x + 22, origin_y + 88),
                 f"Selected: {self.selected_object_name}  Pos: [{sel_pos[0]:.1f}, {sel_pos[1]:.1f}, {sel_pos[2]:.1f}]",
                 color=(0, 240, 255, 255),
+                size=12,
+                parent=self.drawlist_tag
+            )
+
+        # Highlight pick-pivot mode banner when active
+        if getattr(self, "tool_mode", "") == "pivot":
+            dpg.draw_rectangle(
+                (origin_x + 12, origin_y + hud_h + 18),
+                (origin_x + 390, origin_y + hud_h + 44),
+                color=(255, 110, 220, 240),
+                fill=(75, 25, 65, 220),
+                rounding=4,
+                parent=self.drawlist_tag
+            )
+            dpg.draw_text(
+                (origin_x + 22, origin_y + hud_h + 23),
+                "🎯 PICK PIVOT MODE: Click any point/bone to set rotation pivot (Esc cancel)",
+                color=(255, 175, 240, 255),
                 size=12,
                 parent=self.drawlist_tag
             )
@@ -1681,6 +1869,10 @@ class PreviewRenderer:
                 self.drawlist_tag, origin_x, origin_y
             )
 
+        # 8b. Custom 3D Orbit Pivot Crosshair Marker
+        if getattr(self, "custom_orbit_pivot", None) is not None:
+            self.draw_orbit_pivot_marker(origin_x, origin_y)
+
         # 9. On-screen HUD
         if self.show_hud:
             self.draw_hud(origin_x, origin_y, model)
@@ -1795,10 +1987,12 @@ class PreviewRenderer:
 
         is_in_viewport = (vx <= mouse_pos[0] <= vx + vw) and (vy <= mouse_pos[1] <= vy + vh)
 
-        # Check for Ctrl key modifier (for scratchpad drawing mode)
+        # Check for Ctrl / Alt modifiers
         ctrl_down = False
+        alt_down = False
         try:
             ctrl_down = dpg.is_key_down(dpg.mvKey_LControl) or dpg.is_key_down(dpg.mvKey_RControl)
+            alt_down = dpg.is_key_down(dpg.mvKey_LAlt) or dpg.is_key_down(dpg.mvKey_RAlt)
         except Exception:
             pass
 
@@ -1921,10 +2115,13 @@ class PreviewRenderer:
             if is_in_viewport:
                 self._click_start_pos = mouse_pos
                 self._click_max_drag = 0.0
+                self._left_click_alt = bool(alt_down)
 
-                # Check if clicking directly on a gizmo handle
+                # Check if clicking directly on a gizmo handle (skip if Alt-clicking or in pivot pick mode)
                 if (
-                    hasattr(self, "gizmo")
+                    not alt_down
+                    and getattr(self, "tool_mode", "") != "pivot"
+                    and hasattr(self, "gizmo")
                     and self.gizmo.enabled
                     and self.gizmo.mode != GizmoMode.NONE
                     and self.selected_object is not None
@@ -1942,11 +2139,21 @@ class PreviewRenderer:
 
             self._was_left_down = True
 
+        # 1b. Middle Mouse Down - Record click origin (stationary middle-click sets orbit pivot)
+        if middle_down and not self._was_middle_down:
+            if is_in_viewport:
+                self._middle_click_start_pos = mouse_pos
+                self._middle_click_max_drag = 0.0
+            self._was_middle_down = True
+
         # 2. Track drag distance while mouse is held down
         if any_down:
             if self._click_start_pos is not None:
                 d_dist = math.hypot(mouse_pos[0] - self._click_start_pos[0], mouse_pos[1] - self._click_start_pos[1])
                 self._click_max_drag = max(self._click_max_drag, d_dist)
+            if self._middle_click_start_pos is not None and middle_down:
+                md_dist = math.hypot(mouse_pos[0] - self._middle_click_start_pos[0], mouse_pos[1] - self._middle_click_start_pos[1])
+                self._middle_click_max_drag = max(self._middle_click_max_drag, md_dist)
 
             if not self.is_dragging:
                 # Only initiate drag if click occurred inside the viewport
@@ -1978,13 +2185,29 @@ class PreviewRenderer:
                 self.last_mouse_pos = mouse_pos
         else:
             # 3. Mouse Released - Check if it was a stationary click (< 5px drag)
+            if self._was_middle_down:
+                self._was_middle_down = False
+                if self._middle_click_start_pos is not None and self._middle_click_max_drag < 5.0 and is_in_viewport:
+                    local_mx = self._middle_click_start_pos[0] - vx
+                    local_my = self._middle_click_start_pos[1] - vy
+                    self.pick_orbit_pivot_at_screen(local_mx, local_my)
+                self._middle_click_start_pos = None
+                self._middle_click_max_drag = 0.0
+
             if self._was_left_down:
                 self._was_left_down = False
+                was_alt_click = bool(getattr(self, "_left_click_alt", False))
+                self._left_click_alt = False
                 if self._click_start_pos is not None and self._click_max_drag < 5.0 and is_in_viewport:
                     local_x = self._click_start_pos[0] - vx
                     local_y = self._click_start_pos[1] - vy
 
-                    if hasattr(self, "measure_tool") and self.measure_tool.active:
+                    if was_alt_click or getattr(self, "tool_mode", "") == "pivot":
+                        self.pick_orbit_pivot_at_screen(local_x, local_y)
+                        if getattr(self, "tool_mode", "") == "pivot":
+                            prev_mode = getattr(self, "_prev_tool_mode_before_pivot", "translate")
+                            self.set_tool_mode(prev_mode)
+                    elif hasattr(self, "measure_tool") and self.measure_tool.active:
                         active_model = getattr(self, "_current_model", None) or self._cached_model_ref
                         active_clip = self.clip_plane if getattr(self, "clip_plane_enabled", False) else None
                         cap_data = self.get_section_cap_geometry(model=active_model, selected_object=self.selected_object) if (active_clip is not None and getattr(self, "cap_enabled", True)) else None

@@ -303,6 +303,7 @@ class SceneViewerApp:
             use_opengl=resolved_opengl
         )
         self.renderer.on_object_selected = self.on_object_selected
+        self.renderer.on_pivot_changed = self._on_orbit_pivot_changed
         current_dir = Path.cwd().resolve()
         self.default_file_path: str = str((current_dir / "export.glb").resolve())
         self._last_browsed_dir: str = str(current_dir)
@@ -506,6 +507,7 @@ class SceneViewerApp:
             try:
                 _, _, size = model.bounding_box
                 extent = float(max(size)) if not np.all(size == 0) else 50.0
+                self.renderer.clear_custom_orbit_pivot()
                 self.renderer.camera.reset_view(model.centroid, extent=extent)
             except Exception:
                 pass
@@ -2268,9 +2270,46 @@ class InMemScene(CadScene):
             if dpg.does_item_exist("text_status"):
                 dpg.set_value("text_status", self.status_message)
 
-    def _on_key_escape_pressed(self) -> None:
-        """Handler for Escape / Delete key to cancel pending measurement or clear all."""
+    def _on_orbit_pivot_changed(self, pivot: Optional[np.ndarray]) -> None:
+        """Update Display Settings label and status bar when the custom 3D orbit pivot changes."""
+        if pivot is not None:
+            txt = f"Orbit Pivot: [{pivot[0]:.1f}, {pivot[1]:.1f}, {pivot[2]:.1f}]"
+            if dpg.does_item_exist("text_orbit_pivot_status"):
+                dpg.set_value("text_orbit_pivot_status", txt)
+                dpg.configure_item("text_orbit_pivot_status", color=(255, 160, 235, 255))
+            self.status_message = f"Orbit Pivot set to [{pivot[0]:.1f}, {pivot[1]:.1f}, {pivot[2]:.1f}] mm"
+        else:
+            if dpg.does_item_exist("text_orbit_pivot_status"):
+                dpg.set_value("text_orbit_pivot_status", "Orbit Pivot: Auto (Object / Target)")
+                dpg.configure_item("text_orbit_pivot_status", color=(170, 185, 205, 255))
+            self.status_message = "Orbit Pivot reset to automatic."
+        if dpg.does_item_exist("text_status"):
+            dpg.set_value("text_status", self.status_message)
+
+    def _on_key_p_pressed(self) -> None:
+        """Toggle Pick Orbit Pivot mode (P)."""
         if self._is_text_input_or_modifier():
+            return
+        if getattr(self.renderer, "tool_mode", "") == "pivot":
+            prev_mode = getattr(self.renderer, "_prev_tool_mode_before_pivot", "translate")
+            self.renderer.set_tool_mode(prev_mode)
+            self.status_message = f"Cancelled Pick Pivot. Tool Mode: {prev_mode.capitalize()}"
+        else:
+            self.renderer.set_tool_mode("pivot")
+            self.status_message = "Pick Orbit Pivot: Click any surface or bone (or Alt+Click / Mid-Click anytime)"
+        if dpg.does_item_exist("text_status"):
+            dpg.set_value("text_status", self.status_message)
+
+    def _on_key_escape_pressed(self) -> None:
+        """Handler for Escape / Delete key to cancel pivot/measurement or clear custom pivot."""
+        if self._is_text_input_or_modifier():
+            return
+        if getattr(self.renderer, "tool_mode", "") == "pivot":
+            prev_mode = getattr(self.renderer, "_prev_tool_mode_before_pivot", "translate")
+            self.renderer.set_tool_mode(prev_mode)
+            self.status_message = f"Cancelled Pick Pivot. Tool Mode: {prev_mode.capitalize()}"
+            if dpg.does_item_exist("text_status"):
+                dpg.set_value("text_status", self.status_message)
             return
         if hasattr(self.renderer, "measure_tool") and self.renderer.measure_tool.active:
             if self.renderer.measure_tool.pending_point is not None:
@@ -2281,6 +2320,9 @@ class InMemScene(CadScene):
                     dpg.set_value("text_status", self.status_message)
             elif self.renderer.measure_tool.measurements:
                 self._on_clear_measurements_clicked()
+            return
+        if getattr(self.renderer, "custom_orbit_pivot", None) is not None:
+            self.renderer.clear_custom_orbit_pivot()
 
     def _on_key_z_pressed(self) -> None:
         """Handler for Ctrl+Z shortcut to undo scratchpad stroke."""
@@ -3178,6 +3220,7 @@ class InMemScene(CadScene):
         if model is not None:
             _, _, size = model.bounding_box
             extent = float(max(size)) if not np.all(size == 0) else 50.0
+            self.renderer.clear_custom_orbit_pivot()
             self.renderer.camera.reset_view(model.centroid, extent=extent)
             self.renderer.fly_mode = False
             self.renderer.mark_dirty(reload_geometry=False)
@@ -3418,8 +3461,9 @@ class InMemScene(CadScene):
                             dpg.add_button(label="Move (W)", width=105, callback=self._on_tool_mode_button, user_data="translate")
                             dpg.add_button(label="Rotate (E)", width=105, callback=self._on_tool_mode_button, user_data="rotate")
                         with dpg.group(horizontal=True):
-                            dpg.add_button(label="Scale (R)", width=162, callback=self._on_tool_mode_button, user_data="scale")
-                            dpg.add_button(label="Measure (M)", width=162, callback=self._on_tool_mode_button, user_data="measure")
+                            dpg.add_button(label="Scale (R)", width=105, callback=self._on_tool_mode_button, user_data="scale")
+                            dpg.add_button(label="Measure (M)", width=105, callback=self._on_tool_mode_button, user_data="measure")
+                            dpg.add_button(label="Pivot (P)", width=105, callback=self._on_tool_mode_button, user_data="pivot")
 
                         with dpg.group(horizontal=True):
                             dpg.add_text("Gizmo Space:", color=(180, 200, 220, 255))
@@ -3644,6 +3688,11 @@ class InMemScene(CadScene):
                         callback=lambda s, v: self.renderer.set_orbit_selected_object(bool(v))
                     )
 
+                    dpg.add_text("Orbit Pivot: Auto (Object / Target)", tag="text_orbit_pivot_status", color=(170, 185, 205, 255))
+                    with dpg.group(horizontal=True):
+                        dpg.add_button(label="Pick Pivot (P)", width=158, callback=self._on_tool_mode_button, user_data="pivot")
+                        dpg.add_button(label="Reset Pivot", width=158, callback=lambda: self.renderer.clear_custom_orbit_pivot())
+
                     with dpg.group(horizontal=True):
                         dpg.add_text("Nav Speed:", color=(200, 200, 200, 255))
                         dpg.add_slider_float(
@@ -3865,6 +3914,7 @@ class InMemScene(CadScene):
             dpg.add_key_press_handler(key=dpg.mvKey_R, callback=self._on_key_r_pressed)
             dpg.add_key_press_handler(key=dpg.mvKey_Q, callback=self._on_key_q_pressed)
             dpg.add_key_press_handler(key=dpg.mvKey_M, callback=self._on_key_m_pressed)
+            dpg.add_key_press_handler(key=dpg.mvKey_P, callback=self._on_key_p_pressed)
             dpg.add_key_press_handler(key=dpg.mvKey_G, callback=self._on_key_g_pressed)
             dpg.add_key_press_handler(key=dpg.mvKey_C, callback=self._on_key_c_pressed)
             dpg.add_key_press_handler(key=dpg.mvKey_1, callback=lambda: self._on_key_digit_pressed(1))
@@ -3951,6 +4001,7 @@ class InMemScene(CadScene):
             try:
                 _, _, size = model.bounding_box
                 extent = float(max(size)) if not np.all(size == 0) else 50.0
+                self.renderer.clear_custom_orbit_pivot()
                 self.renderer.camera.reset_view(model.centroid, extent=extent)
             except Exception:
                 pass
