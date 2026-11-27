@@ -1,0 +1,527 @@
+"""
+Unit tests for the refactored CollabBridge CLI parser, auto-discovered command classes,
+and single/multi-command batch execution.
+"""
+
+from __future__ import annotations
+
+import io
+from unittest.mock import patch
+
+import pytest
+
+from cad.core.bridge.actions import (
+    BridgeAction,
+    build_action_map,
+    discover_action_classes,
+    get_action_map,
+)
+from cad.core.bridge.bridge import main as bridge_main, run_commands
+from cad.core.bridge.cli_parser import (
+    BATCH_SEPARATOR,
+    build_epilog,
+    build_parser,
+    parse_bridge_args,
+)
+from cad.core.bridge.commands import (
+    BridgeCommand,
+    CommandContext,
+    build_command_map,
+    discover_command_classes,
+    get_command_map,
+)
+from cad.core.bridge.requests import (
+    BridgeRequest,
+    RequestContext,
+    build_request_router,
+    discover_request_classes,
+    get_request_router,
+)
+
+
+def test_command_discovery_covers_all_expected_commands():
+    classes = discover_command_classes()
+    assert len(classes) >= 35
+    for cls in classes:
+        assert issubclass(cls, BridgeCommand)
+        assert cls.name
+
+    cmd_map = get_command_map(refresh=True)
+    expected_names = {
+        "status", "scenes", "selected", "tweaks",
+        "get", "inspect", "scene", "select", "deselect",
+        "reload", "camera", "drawings", "annotations", "clear-drawings",
+        "color", "tool", "measure", "translate", "rotate", "scale",
+        "sweep", "polyline", "explode", "print-check", "auto-orient",
+        "export", "topology", "inspect-topology", "section", "clip",
+        "fill-cavity", "cavity", "solidify", "plug",
+        "schema", "tree", "last-error", "diagnostics", "validate",
+        "code", "get-code", "push-code", "load-code",
+        "push-project", "load-project", "new-scene", "create-scene",
+    }
+    assert expected_names.issubset(set(cmd_map.keys()))
+
+    # Aliases point to the exact same command instance
+    assert cmd_map["get"] is cmd_map["inspect"]
+    assert cmd_map["fill-cavity"] is cmd_map["solidify"] is cmd_map["plug"] is cmd_map["cavity"]
+    assert cmd_map["code"] is cmd_map["get-code"]
+    assert cmd_map["push-code"] is cmd_map["load-code"]
+    assert cmd_map["push-project"] is cmd_map["load-project"]
+    assert cmd_map["new-scene"] is cmd_map["create-scene"]
+
+
+def test_build_command_map_rejects_duplicates():
+    class DupA(BridgeCommand):
+        name = "dup-cmd"
+
+        def execute(self, args, ctx):
+            return None
+
+    class DupB(BridgeCommand):
+        name = "other-cmd"
+        aliases = ("dup-cmd",)
+
+        def execute(self, args, ctx):
+            return None
+
+    with patch("cad.core.bridge.commands.discover_command_classes", return_value=[DupA, DupB]):
+        with pytest.raises(ValueError, match="Duplicate bridge command name 'dup-cmd'"):
+            build_command_map()
+
+
+def test_cli_parser_single_and_epilog():
+    cmd_map = get_command_map()
+    parser = build_parser(command_map=cmd_map)
+    epilog = build_epilog(cmd_map)
+    assert "commands:" in epilog
+    assert "examples:" in epilog
+    assert "--then" in epilog
+
+    parsed = parse_bridge_args(["--port", "9001", "select", "BoxA"], command_map=cmd_map)
+    assert len(parsed) == 1
+    assert parsed[0].command == "select"
+    assert parsed[0].target == "BoxA"
+    assert parsed[0].port == 9001
+
+    # Help output renders cleanly via parser
+    help_text = parser.format_help()
+    assert "cad-bridge" in help_text
+
+
+def test_cli_parser_batch_commands_and_option_inheritance():
+    cmd_map = get_command_map()
+    parsed = parse_bridge_args(
+        [
+            "--port", "19000",
+            "select", "BoxA",
+            BATCH_SEPARATOR,
+            "translate", "10,0,5",
+            BATCH_SEPARATOR,
+            "camera", "reset",
+            "--port", "19001",
+        ],
+        command_map=cmd_map,
+    )
+    assert len(parsed) == 3
+    assert (parsed[0].command, parsed[0].target, parsed[0].port) == ("select", "BoxA", 19000)
+    assert (parsed[1].command, parsed[1].target, parsed[1].port) == ("translate", "10,0,5", 19000)
+    assert (parsed[2].command, parsed[2].target, parsed[2].port) == ("camera", "reset", 19001)
+
+
+def test_cli_parser_rejects_empty_batch_segment():
+    with pytest.raises(SystemExit):
+        parse_bridge_args(["status", BATCH_SEPARATOR])
+
+    with pytest.raises(SystemExit):
+        parse_bridge_args([BATCH_SEPARATOR, "status"])
+
+
+def test_main_executes_chained_command_batch():
+    calls = []
+
+    def fake_send(endpoint, payload=None, port=8765):
+        calls.append((endpoint, payload, port))
+        return {"status": "queued", "endpoint": endpoint}
+
+    with patch("cad.core.bridge.bridge.send_command", side_effect=fake_send):
+        with patch("sys.stdout", new_callable=io.StringIO):
+            bridge_main([
+                "--port", "18888",
+                "select", "Box1",
+                "--then",
+                "translate", "1,2,3",
+                "--then",
+                "camera", "iso",
+            ])
+
+    assert calls == [
+        ("select", {"name": "Box1"}, 18888),
+        ("object/translate", {"name": None, "delta": [1.0, 2.0, 3.0]}, 18888),
+        ("camera", {"action": "iso"}, 18888),
+    ]
+
+
+def test_run_commands_with_custom_command_map():
+    class CustomEchoCommand(BridgeCommand):
+        name = "echo-test"
+
+        def execute(self, args, ctx: CommandContext):
+            return {"target": args.target, "port": ctx.port}
+
+    custom_map = {"echo-test": CustomEchoCommand()}
+    parsed = parse_bridge_args(["--port", "12345", "echo-test", "hello"], command_map=custom_map)
+    results = run_commands(parsed, command_map=custom_map)
+    assert results == [{"target": "hello", "port": 12345}]
+
+
+def test_action_discovery_covers_all_expected_actions():
+    classes = discover_action_classes()
+    assert len(classes) == 23
+    for cls in classes:
+        assert issubclass(cls, BridgeAction)
+        assert cls.action_type
+
+    action_map = get_action_map(refresh=True)
+    expected_types = {
+        "load_scene_code",
+        "load_project",
+        "switch_scene",
+        "select_object",
+        "deselect",
+        "set_visibility",
+        "set_visible",
+        "hide_object",
+        "show_object",
+        "reload",
+        "camera",
+        "clear_drawings",
+        "set_stroke_color",
+        "set_tool_mode",
+        "translate_object",
+        "rotate_object",
+        "scale_object",
+        "clear_measurements",
+        "add_measurement",
+        "stroke_to_solid",
+        "stroke_to_polyline",
+        "set_exploded_ratio",
+        "auto_orient",
+        "set_section_plane",
+        "fill_cavity",
+        "export_cad",
+    }
+    assert expected_types == set(action_map.keys())
+    assert (
+        action_map["set_visibility"]
+        is action_map["set_visible"]
+        is action_map["hide_object"]
+        is action_map["show_object"]
+    )
+
+
+def test_build_action_map_rejects_duplicates():
+    class DupActionA(BridgeAction):
+        action_type = "dup_action"
+
+        def execute(self, bridge, action):
+            return None
+
+    class DupActionB(BridgeAction):
+        action_type = "other_action"
+        aliases = ("dup_action",)
+
+        def execute(self, bridge, action):
+            return None
+
+    with patch("cad.core.bridge.actions.discover_action_classes", return_value=[DupActionA, DupActionB]):
+        with pytest.raises(ValueError, match="Duplicate bridge action type 'dup_action'"):
+            build_action_map()
+
+
+def test_request_discovery_and_router_resolution():
+    classes = discover_request_classes()
+    assert len(classes) == 42
+    for cls in classes:
+        assert issubclass(cls, BridgeRequest)
+        assert cls.method in ("GET", "POST")
+        assert cls.paths or cls.path_prefixes
+
+    router = get_request_router(refresh=True)
+
+    # Exact GET routes
+    for path in (
+        "", "/", "/status", "/scenes", "/selected", "/tweaks", "/objects",
+        "/drawings", "/annotations", "/scratchpad",
+        "/scratchpad/color", "/drawings/color", "/color",
+        "/measurements", "/measures", "/tools", "/tool",
+        "/analysis/print_check", "/print_check", "/printability",
+        "/analysis/topology", "/diagnostics/topology", "/topology",
+        "/assembly/status", "/assembly", "/object",
+        "/schema", "/schemas", "/scene/tree", "/tree",
+        "/scene/code", "/code",
+        "/diagnostics/last-error", "/last-error", "/diagnostics",
+    ):
+        assert router.resolve("GET", path) is not None, f"Missing GET route '{path}'"
+
+    # Prefix GET route (/object/<name>)
+    assert router.resolve("GET", "/object/Box1") is router.resolve("GET", "/object")
+
+    # Exact POST routes
+    for path in (
+        "/scene", "/select", "/deselect", "/visibility", "/hide", "/show",
+        "/reload", "/camera",
+        "/drawings/clear", "/clear_drawings", "/scratchpad/clear",
+        "/scratchpad/color", "/drawings/color", "/color",
+        "/gizmo/mode", "/tool",
+        "/object/translate", "/translate",
+        "/object/rotate", "/rotate",
+        "/object/scale", "/scale",
+        "/measure", "/measurement",
+        "/scratchpad/to_solid", "/scratchpad/sweep",
+        "/scratchpad/to_polyline", "/scratchpad/polyline",
+        "/assembly/explode", "/explode",
+        "/analysis/auto_orient", "/auto_orient",
+        "/section", "/clip", "/section_plane", "/clipping_plane",
+        "/model/fill_cavity", "/fill_cavity", "/cavity/fill", "/cavity",
+        "/export", "/export_cad",
+        "/scene/code", "/load_code",
+        "/project/load", "/project/push", "/load_project",
+        "/scene/new", "/scene/create", "/new_scene",
+        "/object", "/get_object", "/inspect",
+        "/action/validate", "/validate",
+    ):
+        assert router.resolve("POST", path) is not None, f"Missing POST route '{path}'"
+
+    # Unknown routes return None
+    assert router.resolve("GET", "/does_not_exist") is None
+    assert router.resolve("POST", "/does_not_exist") is None
+
+    # Same path with different HTTP methods resolve to distinct handlers
+    assert router.resolve("GET", "/object") is not router.resolve("POST", "/object")
+    assert router.resolve("GET", "/scene/code") is not router.resolve("POST", "/scene/code")
+    assert router.resolve("GET", "/color") is not router.resolve("POST", "/color")
+
+
+def test_build_request_router_rejects_duplicate_routes_and_prefixes():
+    class DupRouteA(BridgeRequest):
+        method = "GET"
+        paths = ("/dup",)
+
+        def handle(self, ctx: RequestContext):
+            return 200, {}
+
+    class DupRouteB(BridgeRequest):
+        method = "GET"
+        paths = ("/dup",)
+
+        def handle(self, ctx: RequestContext):
+            return 200, {}
+
+    with patch("cad.core.bridge.requests.discover_request_classes", return_value=[DupRouteA, DupRouteB]):
+        with pytest.raises(ValueError, match="Duplicate bridge route GET '/dup'"):
+            build_request_router()
+
+    class DupPrefixA(BridgeRequest):
+        method = "GET"
+        path_prefixes = ("/items/",)
+
+        def handle(self, ctx: RequestContext):
+            return 200, {}
+
+    class DupPrefixB(BridgeRequest):
+        method = "GET"
+        path_prefixes = ("/items/",)
+
+        def handle(self, ctx: RequestContext):
+            return 200, {}
+
+    with patch("cad.core.bridge.requests.discover_request_classes", return_value=[DupPrefixA, DupPrefixB]):
+        with pytest.raises(ValueError, match="Duplicate bridge route prefix GET '/items/'"):
+            build_request_router()
+
+
+def test_bridge_scene_updates_preserve_camera_position():
+    """Verify bridge scene updates do not reset camera framing unless explicitly requested."""
+    from unittest.mock import MagicMock
+
+    from cad.core.bridge.collab_bridge import CollabBridge
+    from cad.scene.loader import load_scene_from_code
+    from cad.view import SceneViewerApp
+
+    app = SceneViewerApp.__new__(SceneViewerApp)
+    entry_a = load_scene_from_code("from cad.scene import BoxModel\nmodel = BoxModel(10, 10, 10)", name="part_a")
+    entry_b = load_scene_from_code("from cad.scene import BoxModel\nmodel = BoxModel(20, 20, 20)", name="part_b")
+    app.scene_entries = {entry_a.key: entry_a, entry_b.key: entry_b}
+    app.scene_names = [entry_a.key, entry_b.key]
+    app.scene_factories = {entry_a.key: entry_a.factory, entry_b.key: entry_b.factory}
+    app.active_scene_name = entry_a.key
+    app.reload_active_scene = MagicMock(return_value=True)
+
+    bridge = CollabBridge(app=app, port=0)
+
+    with patch("cad.view.dpg.does_item_exist", return_value=False):
+        # 1. Bridge load_scene_code (updating existing or injecting new scene) -> reset_camera=False
+        bridge.queue_action({
+            "type": "load_scene_code",
+            "code": "from cad.scene import BoxModel\nmodel = BoxModel(15, 15, 15)",
+            "name": "part_a",
+        })
+        bridge.process_pending_actions()
+        app.reload_active_scene.assert_called_with(force_file_reload=False, reset_camera=False)
+
+        # 2. Bridge switch_scene -> reset_camera=False
+        app.reload_active_scene.reset_mock()
+        bridge.queue_action({"type": "switch_scene", "scene": "part_b"})
+        bridge.process_pending_actions()
+        app.reload_active_scene.assert_called_with(force_file_reload=False, reset_camera=False)
+
+        # 3. Bridge load_project -> reset_camera=False
+        app.reload_active_scene.reset_mock()
+        bridge.queue_action({
+            "type": "load_project",
+            "scenes": [{"name": "proj_part", "code": "from cad.scene import BoxModel\nmodel = BoxModel(5, 5, 5)"}],
+            "replace": False,
+        })
+        bridge.process_pending_actions()
+        app.reload_active_scene.assert_called_with(force_file_reload=False, reset_camera=False)
+
+        # 4. Explicit reset_camera=True via bridge -> reset_camera=True
+        app.reload_active_scene.reset_mock()
+        bridge.queue_action({"type": "switch_scene", "scene": "part_a", "reset_camera": True})
+        bridge.process_pending_actions()
+        app.reload_active_scene.assert_called_with(force_file_reload=False, reset_camera=True)
+
+        # 5. Manual UI dropdown selection of a different scene still resets camera
+        app.reload_active_scene.reset_mock()
+        app.on_scene_changed("combo_scene_select", entry_b.key, None)
+        app.reload_active_scene.assert_called_with(force_file_reload=False, reset_camera=True)
+
+        # 6. Re-selecting the already active scene in the dropdown preserves camera
+        app.reload_active_scene.reset_mock()
+        app.on_scene_changed("combo_scene_select", entry_b.key, None)
+        app.reload_active_scene.assert_called_with(force_file_reload=False, reset_camera=False)
+
+
+def test_scene_reloads_when_py_module_or_local_helper_changes(tmp_path):
+    """Verify scenes reload when their .py file or imported local helper .py changes without reloading core modules."""
+    import os
+    import sys
+
+    from cad.core.geometry.file_model import FileModel as OrigFileModel
+    from cad.scene.loader import load_scene_from_file
+
+    helper_name = f"local_reload_helper_{abs(hash(str(tmp_path))) % 100000}"
+    helper_file = tmp_path / f"{helper_name}.py"
+    scene_file = tmp_path / "reloadable_scene.py"
+
+    helper_file.write_text("BOX_SIZE = 10.0\n", encoding="utf-8")
+    scene_file.write_text(
+        f"import {helper_name}\n"
+        "from cad.scene import BaseScene, BoxModel\n"
+        "class ReloadableScene(BaseScene):\n"
+        "    name = 'Reloadable'\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        f"        self.model = BoxModel({helper_name}.BOX_SIZE, 10.0, 10.0)\n"
+        "    def construct_model(self):\n"
+        "        return self.model\n",
+        encoding="utf-8",
+    )
+
+    try:
+        entry = load_scene_from_file(scene_file)
+        assert entry.has_file_changed() is False
+        assert entry.factory().get_model().length == pytest.approx(10.0)
+
+        # 1. Modify the local helper .py module on disk (advance mtime explicitly)
+        helper_file.write_text("BOX_SIZE = 42.0\n", encoding="utf-8")
+        new_helper_mtime = helper_file.stat().st_mtime + 2.0
+        os.utime(helper_file, (new_helper_mtime, new_helper_mtime))
+
+        assert entry.has_file_changed() is True
+        reloaded_scene = entry.reload()
+        assert reloaded_scene.get_model().length == pytest.approx(42.0)
+        assert entry.has_file_changed() is False
+
+        # 2. Modify the scene .py file itself on disk and verify load_scene_from_file picks it up
+        scene_file.write_text(
+            "from cad.scene import BaseScene, BoxModel\n"
+            "class ReloadableScene(BaseScene):\n"
+            "    name = 'Reloadable'\n"
+            "    def __init__(self):\n"
+            "        super().__init__()\n"
+            "        self.model = BoxModel(77.0, 10.0, 10.0)\n"
+            "    def construct_model(self):\n"
+            "        return self.model\n",
+            encoding="utf-8",
+        )
+        new_scene_mtime = scene_file.stat().st_mtime + 2.0
+        os.utime(scene_file, (new_scene_mtime, new_scene_mtime))
+
+        assert entry.has_file_changed() is True
+        fresh_entry = load_scene_from_file(scene_file)
+        assert fresh_entry.factory().get_model().length == pytest.approx(77.0)
+
+        # 3. Core framework class identity must remain untouched
+        from cad.core.geometry.file_model import FileModel as CurrentFileModel
+        assert CurrentFileModel is OrigFileModel
+    finally:
+        sys.modules.pop(helper_name, None)
+
+
+def test_viewer_auto_reloads_on_py_file_change_by_default(tmp_path):
+    """Verify SceneViewerApp auto-reloads whenever the active scene .py or helper .py changes."""
+    from unittest.mock import MagicMock
+
+    from cad.scene.loader import load_scene_from_file
+    from cad.view import SceneViewerApp
+
+    scenes_dir = tmp_path / "scenes"
+    scenes_dir.mkdir()
+    scene_file = scenes_dir / "auto_part.py"
+    scene_file.write_text(
+        "from cad.scene import BaseScene, BoxModel\n"
+        "class AutoPart(BaseScene):\n"
+        "    name = 'AutoPart'\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.model = BoxModel(10.0, 10.0, 10.0)\n"
+        "    def construct_model(self):\n"
+        "        return self.model\n",
+        encoding="utf-8",
+    )
+
+    entry = load_scene_from_file(scene_file)
+    app = SceneViewerApp.__new__(SceneViewerApp)
+    app.auto_reload_enabled = True
+    app._last_file_check_time = 0.0
+    app._last_project_check_time = 1e12  # Skip folder scan in unit test
+    app.active_scene_name = entry.key
+    app.scene_entries = {entry.key: entry}
+    app.reload_active_scene = MagicMock(return_value=True)
+
+    # No change yet -> no reload
+    app.check_active_scene_file_changes()
+    app.reload_active_scene.assert_not_called()
+
+    # Edit scene .py (even with same-second save, size & mtime_ns change) -> auto-reloads without jumping camera
+    scene_file.write_text(
+        "from cad.scene import BaseScene, BoxModel\n"
+        "class AutoPart(BaseScene):\n"
+        "    name = 'AutoPart'\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.model = BoxModel(25.0, 12.0, 10.0)\n"
+        "    def construct_model(self):\n"
+        "        return self.model\n",
+        encoding="utf-8",
+    )
+    app._last_file_check_time = 0.0
+    app.check_active_scene_file_changes()
+    app.reload_active_scene.assert_called_once_with(force_file_reload=True, reset_camera=False)
+
+    # Second check without further edits -> does not redundantly reload
+    app.reload_active_scene.reset_mock()
+    app._last_file_check_time = 0.0
+    app.check_active_scene_file_changes()
+    app.reload_active_scene.assert_not_called()

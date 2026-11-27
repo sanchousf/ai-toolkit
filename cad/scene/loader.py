@@ -17,6 +17,136 @@ from typing import Dict, Any, Optional, Type, Callable, List, Tuple, Sequence, U
 
 from .base import BaseScene, EmptyScene, ErrorScene, ModelWrapperScene
 
+_CAD_PACKAGE_ROOT = Path(__file__).resolve().parent.parent
+_CAD_CORE_PREFIX = os.path.normcase(str((_CAD_PACKAGE_ROOT / "core").resolve())) + os.sep
+_CAD_SCENE_PREFIX = os.path.normcase(str((_CAD_PACKAGE_ROOT / "scene").resolve())) + os.sep
+
+
+def _normalize_dir_prefixes(directories: Sequence[Path]) -> Tuple[str, ...]:
+    """Pre-compute normalized directory prefixes for fast in-memory module filtering."""
+    prefixes: List[str] = []
+    for d in directories:
+        norm = os.path.normcase(os.path.abspath(str(d)))
+        if not norm.endswith(os.sep):
+            norm += os.sep
+        if norm not in prefixes:
+            prefixes.append(norm)
+    return tuple(prefixes)
+
+
+def _iter_local_modules(
+    directories: Sequence[Path],
+    exclude_files: Optional[set[Path]] = None,
+) -> List[Tuple[str, Any, Path]]:
+    """Return ``(mod_name, module, resolved_path)`` for user .py modules inside ``directories``."""
+    dir_prefixes = _normalize_dir_prefixes(directories)
+    if not dir_prefixes:
+        return []
+
+    excluded_norm = (
+        {os.path.normcase(os.path.abspath(str(p))) for p in exclude_files}
+        if exclude_files
+        else set()
+    )
+
+    matches: List[Tuple[str, Any, Path]] = []
+    for mod_name, mod in list(sys.modules.items()):
+        if not mod or not mod_name:
+            continue
+        if mod_name == "cad" or mod_name.startswith(("cad.", "tests.", "_pytest.", "pytest")):
+            continue
+        mod_file = getattr(mod, "__file__", None)
+        if not mod_file or not isinstance(mod_file, (str, os.PathLike)):
+            continue
+        mod_file_str = os.fspath(mod_file)
+        if not mod_file_str.lower().endswith(".py"):
+            continue
+        norm_file = os.path.normcase(os.path.abspath(mod_file_str))
+        if not norm_file.startswith(dir_prefixes):
+            continue
+        if norm_file in excluded_norm:
+            continue
+        if "site-packages" in norm_file or "dist-packages" in norm_file:
+            continue
+        if norm_file.startswith(_CAD_CORE_PREFIX) or norm_file.startswith(_CAD_SCENE_PREFIX):
+            continue
+        p = Path(mod_file_str)
+        if p.is_file():
+            matches.append((mod_name, mod, p))
+    return matches
+
+
+def _file_signature(path: Optional[Path]) -> Optional[Tuple[int, int]]:
+    """Return ``(st_mtime_ns, st_size)`` signature for ``path``, or None if missing."""
+    if path is None:
+        return None
+    try:
+        st = path.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _scene_watch_dirs(file_path: Path) -> List[Path]:
+    """Return local directories to watch for helper .py modules used by a scene file."""
+    parent = file_path.parent.resolve()
+    dirs = [parent]
+    if parent.name == "scenes":
+        grandparent = parent.parent.resolve()
+        if grandparent != _CAD_PACKAGE_ROOT and grandparent != _CAD_PACKAGE_ROOT.parent:
+            dirs.append(grandparent)
+    return dirs
+
+
+def _snapshot_local_module_mtimes(
+    directories: Sequence[Path],
+    exclude_files: Optional[set[Path]] = None,
+) -> Dict[str, Tuple[Path, Tuple[int, int]]]:
+    """Capture ``module_name -> (path, (mtime_ns, size))`` for currently imported local modules."""
+    snapshot: Dict[str, Tuple[Path, Tuple[int, int]]] = {}
+    for m_name, m_val, p in _iter_local_modules(directories, exclude_files=exclude_files):
+        sig = getattr(m_val, "__cad_loaded_sig__", None)
+        if sig is None:
+            sig = _file_signature(p)
+            if sig is not None:
+                setattr(m_val, "__cad_loaded_sig__", sig)
+        if sig is not None:
+            snapshot[m_name] = (p, sig)
+    return snapshot
+
+
+def reload_changed_local_modules(
+    directories: Sequence[Path],
+    exclude_files: Optional[set[Path]] = None,
+) -> List[str]:
+    """
+    Reload already-imported local helper ``.py`` modules under ``directories``
+    whose file signature (mtime_ns or size) on disk changed since they were last loaded.
+    Core ``cad.*`` framework modules are never reloaded.
+    """
+    reloaded: List[str] = []
+    local_mods = _iter_local_modules(directories, exclude_files=exclude_files)
+    if not local_mods:
+        return reloaded
+
+    importlib.invalidate_caches()
+    for m_name, m_val, p in local_mods:
+        current_sig = _file_signature(p)
+        if current_sig is None:
+            continue
+        loaded_sig = getattr(m_val, "__cad_loaded_sig__", None)
+        if loaded_sig is None:
+            setattr(m_val, "__cad_loaded_sig__", current_sig)
+            continue
+        if current_sig != loaded_sig:
+            try:
+                new_mod = importlib.reload(m_val)
+                setattr(new_mod, "__cad_loaded_sig__", current_sig)
+                reloaded.append(m_name)
+            except Exception:
+                pass
+    return reloaded
+
 
 def _is_scene_class(attr: Any) -> bool:
     """Check if attr is a BaseScene subclass (supporting duck typing across packages)."""
@@ -99,6 +229,49 @@ class SceneEntry:
             if (file_path and file_path.exists())
             else (time.time() if code is not None else 0.0)
         )
+        self._last_file_sig: Optional[Tuple[int, int]] = (
+            _file_signature(file_path) if (file_path and file_path.exists()) else None
+        )
+        self._dependency_mtimes: Dict[str, Tuple[Path, Tuple[int, int]]] = (
+            _snapshot_local_module_mtimes(
+                _scene_watch_dirs(file_path),
+                exclude_files={file_path.resolve()},
+            )
+            if (file_path and file_path.exists())
+            else {}
+        )
+
+    def mark_file_seen(self) -> None:
+        """Record current on-disk signatures for this scene file and its local helper modules."""
+        if self.file_path and self.file_path.exists():
+            try:
+                st = self.file_path.stat()
+                self.last_mtime = st.st_mtime
+                self._last_file_sig = (st.st_mtime_ns, st.st_size)
+            except OSError:
+                pass
+            self._dependency_mtimes = _snapshot_local_module_mtimes(
+                _scene_watch_dirs(self.file_path),
+                exclude_files={self.file_path.resolve()},
+            )
+
+    def has_file_changed(self) -> bool:
+        """Return True if this scene's .py file or any tracked local helper .py module changed on disk."""
+        if self.file_path and self.file_path.exists():
+            try:
+                st = self.file_path.stat()
+                cur_sig = (st.st_mtime_ns, st.st_size)
+                if self._last_file_sig is not None and cur_sig != self._last_file_sig:
+                    return True
+                if st.st_mtime > self.last_mtime:
+                    return True
+            except OSError:
+                pass
+        for _, (dep_path, dep_sig) in list(self._dependency_mtimes.items()):
+            cur_dep_sig = _file_signature(dep_path)
+            if cur_dep_sig is not None and cur_dep_sig != dep_sig:
+                return True
+        return False
 
     @property
     def cls(self) -> Optional[Type[BaseScene]]:
@@ -146,11 +319,18 @@ class SceneEntry:
         if not self.file_path or not self.file_path.exists():
             return self.factory()
 
-        parent_dir = str(self.file_path.parent.resolve())
-        if parent_dir not in sys.path:
-            sys.path.insert(0, parent_dir)
+        parent_dir_path = self.file_path.parent.resolve()
+        watch_dirs = _scene_watch_dirs(self.file_path)
+        for d in watch_dirs:
+            d_str = str(d)
+            if d_str not in sys.path:
+                sys.path.insert(0, d_str)
 
         importlib.invalidate_caches()
+        reload_changed_local_modules(
+            watch_dirs,
+            exclude_files={self.file_path.resolve()},
+        )
 
         # If this entry previously failed and was an ErrorScene, try re-importing fresh via load_scene_from_file
         if self.scene_cls is ErrorScene or not hasattr(sys.modules.get(self.module_name, None), "__file__"):
@@ -162,7 +342,7 @@ class SceneEntry:
             self.module_name = fresh_entry.module_name
             self.factory = fresh_entry.factory
             self.scene_cls = fresh_entry.scene_cls
-            self.last_mtime = self.file_path.stat().st_mtime
+            self.mark_file_seen()
             return self.factory()
 
         # Dynamic loading via spec for files anywhere on disk
@@ -182,6 +362,10 @@ class SceneEntry:
             else:
                 raise
 
+        file_sig = _file_signature(self.file_path)
+        if file_sig is not None:
+            setattr(mod, "__cad_loaded_sig__", file_sig)
+
         scene_cls, factory, disp_name = _extract_scene_from_module(mod, self.stem)
         if scene_cls is not None:
             self.scene_cls = scene_cls
@@ -189,7 +373,7 @@ class SceneEntry:
         elif factory is not None:
             self.factory = factory
 
-        self.last_mtime = self.file_path.stat().st_mtime
+        self.mark_file_seen()
         return self.factory()
 
 
@@ -250,20 +434,30 @@ def load_scene_from_file(file_path: Union[str, Path]) -> SceneEntry:
     else:
         module_name = f"scene_{stem}_{abs(hash(str(p))) % 100000}"
 
+    file_sig = _file_signature(p)
+    reloaded_deps = reload_changed_local_modules(_scene_watch_dirs(p), exclude_files={p})
+
     mod = None
-    if existing_mod_name and existing_mod_name in sys.modules:
+    if existing_mod_name and existing_mod_name in sys.modules and not reloaded_deps:
         candidate_mod = sys.modules[existing_mod_name]
-        has_scene = hasattr(candidate_mod, "Scene") and _is_scene_class(candidate_mod.Scene)
-        if not has_scene:
-            for attr_name in dir(candidate_mod):
-                attr = getattr(candidate_mod, attr_name, None)
-                if _is_scene_class(attr):
-                    has_scene = True
-                    break
-        if not has_scene and hasattr(candidate_mod, "create_scene") and callable(candidate_mod.create_scene):
-            has_scene = True
-        if has_scene:
-            mod = candidate_mod
+        loaded_sig = getattr(candidate_mod, "__cad_loaded_sig__", None)
+        if loaded_sig is None and file_sig is not None:
+            # First time loader sees a module already imported via standard import:
+            # record its current signature as baseline and reuse it until the file changes on disk.
+            setattr(candidate_mod, "__cad_loaded_sig__", file_sig)
+            loaded_sig = file_sig
+        if file_sig is not None and file_sig == loaded_sig:
+            has_scene = hasattr(candidate_mod, "Scene") and _is_scene_class(candidate_mod.Scene)
+            if not has_scene:
+                for attr_name in dir(candidate_mod):
+                    attr = getattr(candidate_mod, attr_name, None)
+                    if _is_scene_class(attr):
+                        has_scene = True
+                        break
+            if not has_scene and hasattr(candidate_mod, "create_scene") and callable(candidate_mod.create_scene):
+                has_scene = True
+            if has_scene:
+                mod = candidate_mod
 
     if mod is None:
         importlib.invalidate_caches()
@@ -278,6 +472,8 @@ def load_scene_from_file(file_path: Union[str, Path]) -> SceneEntry:
         except Exception:
             sys.modules.pop(module_name, None)
             raise
+        if file_sig is not None:
+            setattr(mod, "__cad_loaded_sig__", file_sig)
 
     scene_cls, factory, display_name = _extract_scene_from_module(mod, stem)
     key = f"{display_name} ({stem})"
