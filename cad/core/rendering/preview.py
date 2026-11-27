@@ -107,6 +107,7 @@ class PreviewRenderer:
         self.show_bbox: bool = True
         self.show_hud: bool = True
         self.show_skeleton_gizmos: bool = True
+        self.bone_max_distance: float = 0.0  # 0.0 = show all bones; > 0 hides bones beyond distance from camera
 
         # Lighting parameters
         self.light_dir: np.ndarray = np.array([0.5, -0.6, 0.8], dtype=np.float32)
@@ -1261,6 +1262,11 @@ class PreviewRenderer:
                 parent=self.drawlist_tag
             )
 
+    def set_bone_max_distance(self, max_distance: float) -> None:
+        """Set max camera distance for displaying bone gizmos (0.0 shows all bones)."""
+        self.bone_max_distance = max(0.0, float(max_distance))
+        self.mark_dirty(False)
+
     def draw_gizmos(self, model: Optional[MeshObject] = None, origin_x: float = 0.0, origin_y: float = 0.0) -> None:
         """
         Render overlay gizmos for all objects in the scene.
@@ -1272,6 +1278,8 @@ class PreviewRenderer:
             return
 
         visited: Set[int] = set()
+        bone_dist = float(getattr(self, "bone_max_distance", 0.0))
+        max_distance = bone_dist if bone_dist > 0.0 else None
 
         if model is not None and hasattr(model, "draw_gizmos"):
             model.draw_gizmos(
@@ -1283,6 +1291,7 @@ class PreviewRenderer:
                 origin_x=origin_x,
                 origin_y=origin_y,
                 visited=visited,
+                max_distance=max_distance,
             )
 
         if (
@@ -1299,6 +1308,7 @@ class PreviewRenderer:
                 origin_x=origin_x,
                 origin_y=origin_y,
                 visited=visited,
+                max_distance=max_distance,
             )
 
     def render_skeleton_overlay(self, model: Optional[MeshObject] = None, origin_x: float = 0.0, origin_y: float = 0.0) -> None:

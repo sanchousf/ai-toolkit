@@ -500,3 +500,94 @@ class TestBoneWorldPlacementAndPoseOffsets:
 
         root.reset_pose()
         np.testing.assert_allclose(child.world_tail, orig_tail, atol=1e-3)
+
+
+class TestBoneDistanceCulling:
+    """Verify Bone.distance_to_point, distance-based skeleton culling, and PreviewRenderer forwarding."""
+
+    def test_distance_to_point_head_mid_tail_and_offset(self):
+        bone = Bone.from_points("Seg", [0.0, 0.0, 0.0], [0.0, 0.0, 20.0])
+        assert bone.distance_to_point([0.0, 0.0, 0.0]) == pytest.approx(0.0, abs=1e-5)
+        assert bone.distance_to_point([0.0, 0.0, 10.0]) == pytest.approx(0.0, abs=1e-5)
+        assert bone.distance_to_point([0.0, 0.0, 20.0]) == pytest.approx(0.0, abs=1e-5)
+        # Perpendicular 5 mm from midpoint
+        assert bone.distance_to_point([3.0, 4.0, 10.0]) == pytest.approx(5.0, abs=1e-5)
+        # Beyond tail by 10 mm
+        assert bone.distance_to_point([0.0, 0.0, 30.0]) == pytest.approx(10.0, abs=1e-5)
+        # Before head by 7 mm
+        assert bone.distance_to_point([0.0, 0.0, -7.0]) == pytest.approx(7.0, abs=1e-5)
+
+    def test_render_skeleton_overlay_culls_far_bones_and_keeps_selected(self):
+        near_bone = Bone.from_points("NearBone", [0.0, 0.0, 10.0], [0.0, 0.0, 20.0])
+        far_bone = near_bone.add_child_bone_world("FarBone", [0.0, 0.0, 120.0], [0.0, 0.0, 140.0])
+
+        mock_cam = MagicMock()
+        mock_cam.eye = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+
+        def fake_project(pts, view_width, view_height, origin_x=0.0, origin_y=0.0):
+            pts_arr = np.asarray(pts, dtype=np.float32)
+            # Encode Z into screen Y so we can identify which bone was drawn!
+            screen = np.column_stack([pts_arr[:, 0] + 100.0, pts_arr[:, 2]])
+            depth = pts_arr[:, 2]
+            valid = np.ones(len(pts_arr), dtype=bool)
+            return screen, depth, valid
+
+        mock_cam.project_points.side_effect = fake_project
+
+        mock_dpg = MagicMock()
+        mock_dpg.does_item_exist.return_value = True
+
+        with patch("cad.core.geometry.bone.dpg", mock_dpg):
+            # 1) max_distance=50 -> only NearBone (at z=10..20) should draw joint circle; FarBone (z=120) culled
+            near_bone.render_skeleton_overlay(mock_cam, 800, 600, max_distance=50.0)
+            circle_ys = [call.args[0][1] for call in mock_dpg.draw_circle.call_args_list]
+            assert 10.0 in circle_ys
+            assert 120.0 not in circle_ys
+
+            # 2) max_distance=0.0 -> show all bones (FarBone drawn before NearBone due to back-to-front sort!)
+            mock_dpg.reset_mock()
+            near_bone.render_skeleton_overlay(mock_cam, 800, 600, max_distance=0.0)
+            circle_ys = [call.args[0][1] for call in mock_dpg.draw_circle.call_args_list]
+            assert 10.0 in circle_ys
+            assert 120.0 in circle_ys
+            assert circle_ys.index(120.0) < circle_ys.index(10.0)
+
+            # 3) max_distance=50 with selected_object=far_bone -> FarBone is still drawn (and on top!)
+            mock_dpg.reset_mock()
+            near_bone.render_skeleton_overlay(
+                mock_cam, 800, 600, selected_object=far_bone, max_distance=50.0
+            )
+            circle_ys = [call.args[0][1] for call in mock_dpg.draw_circle.call_args_list]
+            assert 10.0 in circle_ys
+            assert 120.0 in circle_ys
+            # Selected bone drawn last (on top)
+            assert circle_ys[-1] == 120.0
+
+    def test_preview_renderer_forwards_bone_max_distance(self):
+        from cad.core.rendering.preview import PreviewRenderer
+
+        renderer = PreviewRenderer(use_opengl=False)
+        assert renderer.bone_max_distance == 0.0
+
+        mock_model = MagicMock()
+        mock_dpg = MagicMock()
+        mock_dpg.does_item_exist.return_value = True
+
+        with patch("cad.core.rendering.preview.dpg", mock_dpg):
+            # Default 0.0 forwards max_distance=None
+            renderer.draw_gizmos(model=mock_model)
+            assert mock_model.draw_gizmos.call_args.kwargs["max_distance"] is None
+
+            # Positive value forwards float distance
+            mock_model.reset_mock()
+            renderer.set_bone_max_distance(75.0)
+            assert renderer.bone_max_distance == 75.0
+            renderer.draw_gizmos(model=mock_model)
+            assert mock_model.draw_gizmos.call_args.kwargs["max_distance"] == 75.0
+
+            # Negative clamps to 0.0 -> None
+            mock_model.reset_mock()
+            renderer.set_bone_max_distance(-10.0)
+            assert renderer.bone_max_distance == 0.0
+            renderer.draw_gizmos(model=mock_model)
+            assert mock_model.draw_gizmos.call_args.kwargs["max_distance"] is None

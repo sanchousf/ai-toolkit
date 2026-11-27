@@ -1,5 +1,5 @@
 from __future__ import annotations
-from typing import Optional, List, Tuple, Union, Sequence, Any
+from typing import Optional, List, Tuple, Union, Sequence, Set, Any
 import numpy as np
 
 from .object import MeshObject, ObjectGroup
@@ -156,26 +156,31 @@ class Bone(ObjectGroup):
     def get_gizmo_mesh(self, world_space: bool = ...) -> MeshObject: ...
     def get_skeleton_mesh(self, world_space: bool = ...) -> MeshObject: ...
 
+    def distance_to_point(self, point: Sequence[float]) -> float: ...
+
     def draw_gizmos(
         self,
         camera: Any,
-        width: int,
-        height: int,
-        drawlist_tag: Any,
-        origin_x: float,
-        origin_y: float,
-        is_selected: bool = ...,
-        custom_color: Optional[Tuple[int, int, int, int]] = ...,
+        view_width: float,
+        view_height: float,
+        drawlist_tag: str = ...,
+        selected_object: Optional[Any] = ...,
+        origin_x: float = ...,
+        origin_y: float = ...,
+        visited: Optional[Set[int]] = ...,
+        max_distance: Optional[float] = ...,
+        **kwargs: Any,
     ) -> None: ...
 
     def render_skeleton_overlay(
         self,
         camera: Any,
-        width: int,
-        height: int,
-        drawlist_tag: Any,
-        origin_x: float,
-        origin_y: float,
-        selected_bone: Optional[Bone] = ...,
+        view_width: float,
+        view_height: float,
+        drawlist_tag: str = ...,
+        selected_object: Optional[Any] = ...,
+        origin_x: float = ...,
+        origin_y: float = ...,
+        max_distance: Optional[float] = ...,
     ) -> None: ...
 

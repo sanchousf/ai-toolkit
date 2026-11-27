@@ -958,6 +958,35 @@ class Bone(ObjectGroup):
 
     # ---------------- 2D/3D Viewport Overlay Rendering (On-Top) ----------------
 
+    def distance_to_point(self, point: Sequence[float]) -> float:
+        """
+        Compute minimum Euclidean distance in world space from ``point`` to this bone's
+        displayed segment(s) connecting ``world_head`` to each bone tail.
+        """
+        pt = np.asarray(point, dtype=np.float64).reshape(3)
+        M = np.asarray(self.world_transform_matrix, dtype=np.float64)
+        head_w = M[:3, 3]
+
+        tails_local = self.get_bone_tails_local()
+        if not tails_local:
+            return float(np.linalg.norm(pt - head_w))
+
+        min_dist = float("inf")
+        for tail_local in tails_local:
+            tail_h = np.array([float(tail_local[0]), float(tail_local[1]), float(tail_local[2]), 1.0], dtype=np.float64)
+            tail_w = (M @ tail_h)[:3]
+            seg = tail_w - head_w
+            seg_len_sq = float(np.dot(seg, seg))
+            if seg_len_sq < 1e-12:
+                d = float(np.linalg.norm(pt - head_w))
+            else:
+                t = float(np.clip(np.dot(pt - head_w, seg) / seg_len_sq, 0.0, 1.0))
+                closest = head_w + t * seg
+                d = float(np.linalg.norm(pt - closest))
+            if d < min_dist:
+                min_dist = d
+        return min_dist
+
     def draw_gizmos(
         self,
         camera: Any,
@@ -968,6 +997,7 @@ class Bone(ObjectGroup):
         origin_x: float = 0.0,
         origin_y: float = 0.0,
         visited: Optional[Set[int]] = None,
+        max_distance: Optional[float] = None,
         **kwargs: Any,
     ) -> None:
         """
@@ -991,6 +1021,7 @@ class Bone(ObjectGroup):
                         selected_object=selected_object,
                         origin_x=origin_x,
                         origin_y=origin_y,
+                        max_distance=max_distance,
                     )
 
         super().draw_gizmos(
@@ -1002,6 +1033,7 @@ class Bone(ObjectGroup):
             origin_x=origin_x,
             origin_y=origin_y,
             visited=visited,
+            max_distance=max_distance,
             **kwargs,
         )
 
@@ -1015,12 +1047,18 @@ class Bone(ObjectGroup):
         selected_object: Optional[Any] = None,
         origin_x: float = 0.0,
         origin_y: float = 0.0,
+        max_distance: Optional[float] = None,
     ) -> None:
         """
         Render all bones in the skeleton onto the viewport drawlist.
         Drawn on top of 3D geometry like scratchpad strokes, ensuring high visibility.
         If bone's gizmo is on, renders the whole skeleton if any object belonging
         to the skeleton is selected.
+
+        When ``max_distance`` is positive, bones farther than ``max_distance`` from
+        the camera eye are hidden so distant bones do not clutter nearby ones
+        (the actively selected bone is always kept visible). Visible bones are
+        depth-sorted far-to-near so closer bones draw cleanly on top.
         """
         if not self.show_gizmo:
             return
@@ -1038,11 +1076,35 @@ class Bone(ObjectGroup):
         if selected_object is not None and not self.belongs_to_skeleton(selected_object):
             return
 
-        # Render each bone in the skeleton
+        cam_eye_raw = getattr(camera, "eye", getattr(camera, "position", None))
+        cam_eye = None
+        if cam_eye_raw is not None:
+            try:
+                cam_eye = np.asarray(cam_eye_raw, dtype=np.float64).reshape(3)
+            except Exception:
+                cam_eye = None
+
+        cull_dist = float(max_distance) if (max_distance is not None and float(max_distance) > 0.0) else None
+
+        visible_entries: List[Tuple[int, float, Bone]] = []
         for bone in self.root_bone.skeleton_bones:
             if not bone.show_gizmo or not getattr(bone, "visible", True):
                 continue
 
+            is_selected = (selected_object is bone)
+            dist = bone.distance_to_point(cam_eye) if cam_eye is not None else 0.0
+
+            if cull_dist is not None and not is_selected and dist > cull_dist:
+                continue
+
+            # Sort key: non-selected first (0) before selected (1), and far-to-near (-dist)
+            visible_entries.append((1 if is_selected else 0, -dist, bone))
+
+        if cam_eye is not None:
+            visible_entries.sort(key=lambda item: (item[0], item[1]))
+
+        # Render each visible bone in back-to-front order (selected bone on top)
+        for _, _, bone in visible_entries:
             is_selected = (selected_object is bone)
             bone_col = bone.selected_color if is_selected else bone._color
             joint_col = bone.selected_color if is_selected else bone.joint_color

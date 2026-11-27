@@ -3568,6 +3568,29 @@ class InMemScene(CadScene):
                         )
 
                     with dpg.group(horizontal=True):
+                        dpg.add_text("Nearby Bones:", color=(200, 200, 200, 255))
+                        dpg.add_slider_float(
+                            tag="sld_bone_max_distance",
+                            default_value=float(getattr(self.renderer, "bone_max_distance", 0.0)),
+                            min_value=0.0,
+                            max_value=500.0,
+                            clamped=False,
+                            format="%.0f mm",
+                            width=195,
+                            callback=lambda s, v: self.renderer.set_bone_max_distance(float(v))
+                        )
+                        with dpg.tooltip("sld_bone_max_distance"):
+                            dpg.add_text("Hide bone gizmos farther than this distance from the camera.\n0 = show all bones. Ctrl+Click slider to enter a custom value.")
+                        dpg.add_button(
+                            label="All",
+                            width=34,
+                            callback=lambda: (
+                                dpg.set_value("sld_bone_max_distance", 0.0) if dpg.does_item_exist("sld_bone_max_distance") else None,
+                                self.renderer.set_bone_max_distance(0.0),
+                            )
+                        )
+
+                    with dpg.group(horizontal=True):
                         dpg.add_checkbox(
                             label="Invert Mouse X",
                             default_value=True,
