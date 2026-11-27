@@ -110,6 +110,9 @@ class PreviewRenderer:
         self.show_skeleton_gizmos: bool = True
         self.bone_max_distance: float = 0.0  # 0.0 = show all bones; > 0 hides bones beyond distance from camera
         self.hovered_bone: Optional[Any] = None
+        self.rig_edit_mode: bool = False
+        self.rig_mirror_x: bool = False
+        self.rig_symmetry_x: float = 0.0
 
         # Lighting parameters
         self.light_dir: np.ndarray = np.array([0.5, -0.6, 0.8], dtype=np.float32)
@@ -1647,6 +1650,113 @@ class PreviewRenderer:
         self.bone_max_distance = max(0.0, float(max_distance))
         self.mark_dirty(False)
 
+    def _collect_skeleton_roots(self, model: Optional[Any] = None) -> List[Any]:
+        """Collect all unique root Bone instances in the active model hierarchy."""
+        from ..geometry.bone import Bone
+
+        target_model = model if model is not None else (getattr(self, "_current_model", None) or self._cached_model_ref)
+        roots: List[Bone] = []
+        seen_roots: Set[int] = set()
+        visited: Set[int] = set()
+
+        def _walk(node: Any) -> None:
+            if node is None or id(node) in visited:
+                return
+            visited.add(id(node))
+            if isinstance(node, Bone):
+                root = node.root_bone
+                if id(root) not in seen_roots:
+                    seen_roots.add(id(root))
+                    roots.append(root)
+            sb = getattr(node, "_skin_binding", None)
+            if sb is not None:
+                for b in getattr(sb, "bones", []) or []:
+                    if isinstance(b, Bone):
+                        root = b.root_bone
+                        if id(root) not in seen_roots:
+                            seen_roots.add(id(root))
+                            roots.append(root)
+            for child in getattr(node, "children", []) or []:
+                _walk(child)
+
+        _walk(target_model)
+        if isinstance(self.selected_object, Bone):
+            _walk(self.selected_object)
+        return roots
+
+    def set_rig_edit_mode(
+        self,
+        enabled: bool,
+        *,
+        apply_bind_pose: bool = True,
+        recompute_weights: bool = False,
+        capture_current_mesh: bool = True,
+    ) -> None:
+        """
+        Toggle Rig Edit Mode across all skeletons in the active scene.
+        When enabled, bones can be edited freely without deforming skinned meshes.
+        When disabled, recaptures current mesh shape & bind poses (and optionally recomputes weights).
+        """
+        self.rig_edit_mode = bool(enabled)
+        for root in self._collect_skeleton_roots():
+            root.set_rig_edit_mode(
+                self.rig_edit_mode,
+                apply_bind_pose=apply_bind_pose,
+                recompute_weights=recompute_weights,
+                capture_current_mesh=capture_current_mesh,
+            )
+        self.mark_dirty(reload_geometry=True)
+
+    def mirror_bone(
+        self,
+        bone: Any,
+        *,
+        recursive: bool = False,
+        axis: int = 0,
+        center: Optional[float] = None,
+    ) -> List[Any]:
+        """
+        Mirror ``bone`` (or its entire limb branch if ``recursive=True``) onto its opposite-side
+        counterpart (``_L`` <-> ``_R``), recording an atomic Global Undo/Redo step.
+        """
+        from ..geometry.bone import Bone
+
+        if not isinstance(bone, Bone):
+            return []
+        sym_c = float(self.rig_symmetry_x if center is None else center)
+        sources = bone.get_all_bones() if recursive else [bone]
+        before_pairs: List[Tuple[Bone, Any, float, float]] = []
+        for src in sources:
+            opp = src.find_mirror_bone()
+            if opp is not None and opp is not src:
+                before_pairs.append((opp, opp.transform.copy(), float(opp.length), float(opp.radius)))
+
+        mirrored = bone.mirror_to_opposite(axis=axis, center=sym_c, recursive=recursive)
+        if not mirrored:
+            return []
+
+        after_pairs = [(opp, opp.transform.copy(), float(opp.length), float(opp.radius)) for opp in mirrored]
+
+        def _apply_pairs(pairs: List[Tuple[Bone, Any, float, float]]) -> None:
+            for bn, tf, ln, rd in pairs:
+                bn.length = ln
+                bn.radius = rd
+                bn.transform = tf.copy()
+                bn.invalidate_transform_cache()
+            self.update_selected_object_info(rebuild_props=True)
+            self.mark_dirty(reload_geometry=True)
+
+        if hasattr(self, "undo_manager") and not self.undo_manager.is_suspended:
+            scope_lbl = f"Mirror Limb {bone.name}" if recursive else f"Mirror Bone {bone.name}"
+            self.undo_manager.record(
+                scope_lbl,
+                lambda p=before_pairs: _apply_pairs(p),
+                lambda p=after_pairs: _apply_pairs(p),
+            )
+
+        self.mark_dirty(reload_geometry=True)
+        return mirrored
+
     def draw_gizmos(self, model: Optional[MeshObject] = None, origin_x: float = 0.0, origin_y: float = 0.0) -> None:
         """
         Render overlay gizmos for all objects in the scene.
@@ -1829,8 +1939,26 @@ class PreviewRenderer:
                 parent=self.drawlist_tag
             )
 
+        # Highlight rig edit mode banner when active
+        if getattr(self, "rig_edit_mode", False):
+            mirror_tag = " [X-Mirror ON]" if getattr(self, "rig_mirror_x", False) else ""
+            dpg.draw_rectangle(
+                (origin_x + 12, origin_y + 12 + hud_h + 8),
+                (origin_x + 445, origin_y + 12 + hud_h + 38),
+                color=(255, 165, 55, 240),
+                fill=(65, 38, 12, 230),
+                rounding=6,
+                parent=self.drawlist_tag
+            )
+            dpg.draw_text(
+                (origin_x + 22, origin_y + hud_h + 23),
+                f"🦴 RIG EDIT MODE{mirror_tag}: Mesh frozen — edit bones freely (toggle off to rebind)",
+                color=(255, 200, 110, 255),
+                size=12,
+                parent=self.drawlist_tag
+            )
         # Highlight scratchpad eraser mode or drawing mode banner
-        if getattr(self.scratchpad, "eraser_mode", False) or getattr(self.scratchpad, "is_erasing", False):
+        elif getattr(self.scratchpad, "eraser_mode", False) or getattr(self.scratchpad, "is_erasing", False):
             dpg.draw_rectangle(
                 (origin_x + 12, origin_y + 12 + hud_h + 8),
                 (origin_x + 430, origin_y + 12 + hud_h + 38),
@@ -2241,6 +2369,13 @@ class PreviewRenderer:
                 )
                 if feedback:
                     self._gizmo_feedback_msg = str(feedback)
+                # Live bilateral X-mirror when editing bones with rig_mirror_x enabled
+                if self.selected_object is not None and getattr(self, "rig_mirror_x", False):
+                    from ..geometry.bone import Bone
+                    if isinstance(self.selected_object, Bone):
+                        self.selected_object.mirror_to_opposite(
+                            axis=0, center=float(getattr(self, "rig_symmetry_x", 0.0)), recursive=False
+                        )
                 # Invalidate parent caches if part of compound or procedural model
                 if self.selected_object is not None:
                     p = getattr(self.selected_object, "_parent", None)
@@ -2265,17 +2400,28 @@ class PreviewRenderer:
                 start_state = getattr(self, "_gizmo_drag_start_state", None)
                 self._gizmo_drag_start_state = None
                 if start_state is not None:
-                    drag_target, before_tf = start_state
+                    drag_target, before_tf, mirror_before = start_state
                     if drag_target is not None and hasattr(drag_target, "transform"):
                         after_tf = drag_target.transform.copy()
                         if after_tf != before_tf:
                             verb = {"translate": "Move", "rotate": "Rotate", "scale": "Scale"}.get(drag_mode, "Transform")
                             t_name = getattr(drag_target, "name", "Object")
-                            self.undo_manager.record(
-                                f"{verb} {t_name}",
-                                lambda tgt=drag_target, tf=before_tf: self._restore_object_transform(tgt, tf),
-                                lambda tgt=drag_target, tf=after_tf: self._restore_object_transform(tgt, tf),
-                            )
+                            if mirror_before is not None:
+                                opp_bone, opp_before_tf = mirror_before
+                                opp_after_tf = opp_bone.transform.copy()
+                                def _undo_pair(t=drag_target, tf=before_tf, ob=opp_bone, otf=opp_before_tf):
+                                    self._restore_object_transform(t, tf)
+                                    self._restore_object_transform(ob, otf)
+                                def _redo_pair(t=drag_target, tf=after_tf, ob=opp_bone, otf=opp_after_tf):
+                                    self._restore_object_transform(t, tf)
+                                    self._restore_object_transform(ob, otf)
+                                self.undo_manager.record(f"{verb} {t_name} (Mirrored)", _undo_pair, _redo_pair)
+                            else:
+                                self.undo_manager.record(
+                                    f"{verb} {t_name}",
+                                    lambda tgt=drag_target, tf=before_tf: self._restore_object_transform(tgt, tf),
+                                    lambda tgt=drag_target, tf=after_tf: self._restore_object_transform(tgt, tf),
+                                )
                 self.update_selected_object_info(rebuild_props=True)
                 self.mark_dirty(reload_geometry=True)
                 return
@@ -2362,7 +2508,14 @@ class PreviewRenderer:
                         local_pos, self.selected_object, self.camera, self.width, self.height
                     ):
                         if hasattr(self.selected_object, "transform"):
-                            self._gizmo_drag_start_state = (self.selected_object, self.selected_object.transform.copy())
+                            mirror_snap = None
+                            if getattr(self, "rig_mirror_x", False):
+                                from ..geometry.bone import Bone
+                                if isinstance(self.selected_object, Bone):
+                                    opp = self.selected_object.find_mirror_bone()
+                                    if opp is not None:
+                                        mirror_snap = (opp, opp.transform.copy())
+                            self._gizmo_drag_start_state = (self.selected_object, self.selected_object.transform.copy(), mirror_snap)
                         else:
                             self._gizmo_drag_start_state = None
                         self.is_dragging = True

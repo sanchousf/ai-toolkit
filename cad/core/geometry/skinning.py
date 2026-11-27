@@ -296,6 +296,7 @@ class SkinBinding:
 
         self._last_applied_bone_transforms: Optional[List[Transform]] = None
         self._dirty: bool = True
+        self.paused: bool = False
 
         # Automatically register target mesh with influencing bones for reactive updates on bone movement
         if self.target_mesh is not None:
@@ -793,9 +794,75 @@ class SkinBinding:
 
     def mark_dirty(self) -> None:
         """Mark this binding as needing re-evaluation upon next vertex or transform access."""
+        if getattr(self, "paused", False):
+            return
         self._dirty = True
         if self.target_mesh is not None:
             # Invalidate cached transformed geometry on target mesh so get_vertices evaluates
+            self.target_mesh.invalidate_transform_cache()
+
+    def rebind_pose(
+        self,
+        recompute_weights: bool = False,
+        method: str = "geodesic",
+        capture_current_mesh: bool = True,
+    ) -> None:
+        """
+        Recapture current world transforms of all bound bones as the new canonical bind pose
+        (updating ``bind_transforms``, ``inverse_bind_transforms``, and each bone's ``rest_transform``)
+        without jumping the mesh.
+
+        When ``capture_current_mesh=True`` (default), also snapshots the target mesh's currently
+        visible (possibly deformed) vertices and/or world transform as the new canonical rest
+        geometry so editing bones *after* posing a mesh never snaps the mesh back to its original
+        unposed shape on subsequent bone movement.
+
+        When ``recompute_weights=True`` and vertex weights exist, recomputes vertex weights
+        for the newly edited bone positions against the current mesh geometry.
+        """
+        if capture_current_mesh and self.target_mesh is not None:
+            if self.weights is not None and self.num_vertices > 0:
+                curr_v = getattr(self.target_mesh, "_vertices", None)
+                if curr_v is not None and len(curr_v) == self.num_vertices:
+                    self.rest_vertices = np.asarray(curr_v, dtype=np.float32).copy()
+                    self.target_mesh.rest_vertices = self.rest_vertices.copy()
+            curr_world_tf = (
+                self.target_mesh.world_transform.copy()
+                if hasattr(self.target_mesh, "world_transform")
+                else Transform.from_matrix(self.target_mesh.world_transform_matrix)
+            )
+            self.mesh_bind_transform = curr_world_tf
+            if self.transform_weights is not None:
+                self.target_mesh.rest_transform = curr_world_tf.copy()
+        elif self.target_mesh is not None:
+            self.mesh_bind_transform = (
+                self.target_mesh.world_transform.copy()
+                if hasattr(self.target_mesh, "world_transform")
+                else Transform.from_matrix(self.target_mesh.world_transform_matrix)
+            )
+
+        for bone in self.bones:
+            if hasattr(bone, "capture_rest_pose"):
+                bone.capture_rest_pose(recursive=False)
+
+        self.bind_transforms = [
+            bone.world_transform.copy()
+            if hasattr(bone, "world_transform")
+            else Transform.from_matrix(bone.world_transform_matrix)
+            for bone in self.bones
+        ]
+        self.inverse_bind_transforms = [~tf for tf in self.bind_transforms]
+        self._last_applied_bone_transforms = [b.world_transform.copy() for b in self.bones]
+        self._dirty = False
+
+        if self.target_mesh is not None:
+            if recompute_weights and self.weights is not None and self.num_vertices > 0:
+                try:
+                    new_w = compute_bone_weights(self.target_mesh, self.bones, method=method)
+                    self.set_weights(new_w)
+                except Exception:
+                    self.weights = self.auto_compute_distance_weights()
+            self.target_mesh._cached_weight_face_colors = None
             self.target_mesh.invalidate_transform_cache()
 
     def apply(self, target_mesh: MeshObject, world_space: bool = False) -> None:
@@ -804,27 +871,35 @@ class SkinBinding:
         - Deforms vertices if vertex skinning weights are present.
         - Deforms object transform if transform skinning weights are present.
         """
-        self._dirty = False
-        if self.weights is not None and self.num_vertices > 0:
-            target_mesh._vertices = self.deform_vertices(world_space=world_space, target_mesh=target_mesh)
-            target_mesh._mesh_cached = True
-            target_mesh._cached_weight_face_colors = None
-            target_mesh.invalidate_transform_cache()
-            if len(target_mesh.faces) > 0:
-                target_mesh.recompute_normals()
+        if getattr(self, "paused", False) or getattr(self, "_updating", False):
+            return
+        self._updating = True
+        try:
+            self._dirty = False
+            if self.weights is not None and self.num_vertices > 0:
+                target_mesh._vertices = self.deform_vertices(world_space=world_space, target_mesh=target_mesh)
+                target_mesh._mesh_cached = True
+                target_mesh._cached_weight_face_colors = None
+                target_mesh.invalidate_transform_cache()
+                if len(target_mesh.faces) > 0:
+                    target_mesh.recompute_normals()
 
-        if self.transform_weights is not None:
-            new_tf = self.deform_transform(target_mesh=target_mesh)
-            target_mesh._transform = new_tf
-            target_mesh.invalidate_transform_cache()
+            if self.transform_weights is not None:
+                new_tf = self.deform_transform(target_mesh=target_mesh)
+                target_mesh._transform = new_tf
+                target_mesh.invalidate_transform_cache()
 
-        self._last_applied_bone_transforms = [b.world_transform.copy() for b in self.bones]
+            self._last_applied_bone_transforms = [b.world_transform.copy() for b in self.bones]
+        finally:
+            self._updating = False
 
     def ensure_updated(self, target_mesh: MeshObject) -> None:
         """
         Check if binding is dirty or any bone world transform has changed since last evaluation.
-        If changed, automatically re-evaluate skinning deformation.
+        If changed, automatically re-evaluate skinning deformation (skipped when ``paused=True``).
         """
+        if getattr(self, "paused", False) or getattr(self, "_updating", False):
+            return
         if getattr(self, "_dirty", True):
             self.apply(target_mesh, world_space=False)
             return

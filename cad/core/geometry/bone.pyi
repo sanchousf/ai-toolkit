@@ -162,6 +162,31 @@ class Bone(ObjectGroup):
     @property
     def tail(self) -> np.ndarray: ...
 
+    @property
+    def rig_edit_mode(self) -> bool: ...
+    def get_skinned_targets(self) -> List[Any]: ...
+    def set_rig_edit_mode(
+        self,
+        enabled: bool,
+        *,
+        apply_bind_pose: bool = ...,
+        recompute_weights: bool = ...,
+        capture_current_mesh: bool = ...,
+    ) -> None: ...
+    def rebind_skinned_targets(
+        self,
+        recompute_weights: bool = ...,
+        method: str = ...,
+        capture_current_mesh: bool = ...,
+    ) -> int: ...
+    def find_mirror_bone(self) -> Optional[Bone]: ...
+    def mirror_to_opposite(
+        self,
+        axis: int = ...,
+        center: float = ...,
+        recursive: bool = ...,
+    ) -> List[Bone]: ...
+
     def distance_to_point(self, point: Sequence[float]) -> float: ...
 
     def hit_test_screen(

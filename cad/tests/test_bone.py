@@ -746,3 +746,139 @@ class TestBoneMouseSelectionAndManipulation:
         with patch("cad.view.dpg", mock_dpg):
             app._on_dynamic_prop_changed(None, "ZYX", user_data)
         assert box.euler_order == EulerOrder.ZYX
+
+
+class TestRigEditModeAndMirroring:
+    """Verify Rig Edit Mode (freeze mesh while editing bones) and bilateral L<->R bone mirroring."""
+
+    def test_rig_edit_mode_freezes_skinned_mesh_and_rebinds_on_exit(self):
+        from cad.core.rendering.preview import PreviewRenderer
+
+        pelvis = Bone.from_points("Pelvis", [0.0, 0.0, 0.0], [0.0, 0.0, 20.0])
+        spine = pelvis.add_child_bone_world("Spine", [0.0, 0.0, 20.0], [0.0, 0.0, 40.0])
+        mesh = CylinderModel(radius=5.0, height=40.0, segments=14, name="Body").translate(0.0, 0.0, 20.0)
+        pelvis.skin(mesh, skin_method="dual_quaternion")
+        scene = ObjectGroup(objects=[mesh, pelvis], name="RigScene")
+
+        renderer = PreviewRenderer(use_opengl=False)
+        renderer._current_model = scene
+        rest_verts = mesh.get_vertices().copy()
+
+        # 1. Enter Rig Edit Mode -> moving & rotating bones MUST NOT deform the mesh!
+        renderer.set_rig_edit_mode(True)
+        assert pelvis.rig_edit_mode is True
+        assert mesh._skin_binding.paused is True
+
+        spine.position = spine.position + np.array([6.0, 0.0, 2.0], dtype=np.float32)
+        spine.rotation_euler = [0.0, 30.0, 0.0]
+        np.testing.assert_allclose(mesh.get_vertices(), rest_verts, atol=1e-5)
+
+        # 2. Exit Rig Edit Mode -> recaptures bind pose cleanly so mesh STILL stays at rest without jumping!
+        renderer.set_rig_edit_mode(False, apply_bind_pose=True)
+        assert pelvis.rig_edit_mode is False
+        assert mesh._skin_binding.paused is False
+        np.testing.assert_allclose(mesh.get_vertices(), rest_verts, atol=1e-4)
+
+        # 3. Subsequent pose rotation NOW deforms mesh relative to the NEW edited bind pose!
+        spine.set_pose_offset(0.0, 35.0, 0.0)
+        deformed_verts = mesh.get_vertices()
+        assert np.max(np.linalg.norm(deformed_verts - rest_verts, axis=1)) > 2.0
+
+        # Reset pose returns to the newly edited bind pose, not the old pre-edit pose!
+        pelvis.reset_pose()
+        np.testing.assert_allclose(mesh.get_vertices(), rest_verts, atol=1e-3)
+
+    def test_rig_edit_mode_after_posing_preserves_deformed_mesh_without_snapback(self):
+        from cad.core.rendering.preview import PreviewRenderer
+
+        pelvis = Bone.from_points("Pelvis", [0.0, 0.0, 0.0], [0.0, 0.0, 20.0])
+        spine = pelvis.add_child_bone_world("Spine", [0.0, 0.0, 20.0], [0.0, 0.0, 40.0])
+        mesh = CylinderModel(radius=5.0, height=40.0, segments=14, name="Body").translate(0.0, 0.0, 20.0)
+        accessory = BoxModel(4.0, 4.0, 4.0, name="Badge").translate(0.0, 0.0, 35.0)
+        pelvis.skin(mesh, skin_method="dual_quaternion")
+        pelvis.skin(accessory, transform_weights=[0.0, 1.0], skin_method="dual_quaternion")
+        scene = ObjectGroup(objects=[mesh, accessory, pelvis], name="PosedRigScene")
+
+        renderer = PreviewRenderer(use_opengl=False)
+        renderer._current_model = scene
+        initial_verts = mesh.get_vertices().copy()
+        initial_acc_pos = accessory.world_position.copy()
+
+        # 1. Pose the skeleton BEFORE entering Rig Edit Mode -> mesh & accessory deform!
+        spine.set_pose_offset(0.0, 50.0, 0.0)
+        posed_verts = mesh.get_vertices().copy()
+        posed_acc_pos = accessory.world_position.copy()
+        assert np.max(np.linalg.norm(posed_verts - initial_verts, axis=1)) > 5.0
+        assert np.linalg.norm(posed_acc_pos - initial_acc_pos) > 5.0
+
+        # 2. Enter Rig Edit Mode and reposition/rotate the bone -> mesh stays frozen at posed_verts!
+        renderer.set_rig_edit_mode(True)
+        spine.position = spine.position + np.array([3.0, 0.0, 1.5], dtype=np.float32)
+        spine.rotation_euler = [10.0, 40.0, 0.0]
+        np.testing.assert_allclose(mesh.get_vertices(), posed_verts, atol=1e-4)
+        np.testing.assert_allclose(accessory.world_position, posed_acc_pos, atol=1e-4)
+
+        # 3. Exit Rig Edit Mode -> binds edited skeleton to the CURRENT deformed mesh shape!
+        renderer.set_rig_edit_mode(False, apply_bind_pose=True)
+        np.testing.assert_allclose(mesh.get_vertices(), posed_verts, atol=1e-4)
+        np.testing.assert_allclose(accessory.world_position, posed_acc_pos, atol=1e-4)
+
+        # 4. Tiny follow-up pose nudge MUST stay right next to posed_verts (NEVER snap back to initial_verts!)
+        spine.set_pose_offset(0.0, 0.5, 0.0)
+        nudged_verts = mesh.get_vertices().copy()
+        nudged_acc_pos = accessory.world_position.copy()
+        assert np.max(np.linalg.norm(nudged_verts - posed_verts, axis=1)) < 0.5
+        assert np.max(np.linalg.norm(nudged_verts - initial_verts, axis=1)) > 5.0
+        assert np.linalg.norm(nudged_acc_pos - posed_acc_pos) < 0.5
+
+        # Larger follow-up bend deforms smoothly from posed_verts and resets cleanly to posed_verts
+        spine.set_pose_offset(0.0, 25.0, 0.0)
+        further_verts = mesh.get_vertices().copy()
+        assert np.max(np.linalg.norm(further_verts - posed_verts, axis=1)) > 2.0
+        pelvis.reset_pose()
+        np.testing.assert_allclose(mesh.get_vertices(), posed_verts, atol=1e-3)
+        np.testing.assert_allclose(accessory.world_position, posed_acc_pos, atol=1e-3)
+
+    def test_mirror_bone_and_limb_preserves_right_handed_frame_and_supports_undo(self):
+        from cad.core.rendering.preview import PreviewRenderer
+
+        pelvis = Bone.from_points("Pelvis", [0.0, 0.0, 90.0], [0.0, 0.0, 110.0])
+        arm_l = pelvis.add_child_bone_world("UpperArm_L", [15.0, 0.0, 110.0], [35.0, -4.0, 92.0], radius=3.0)
+        fore_l = arm_l.add_child_bone_world("Forearm_L", [35.0, -4.0, 92.0], [52.0, -12.0, 78.0], radius=2.5)
+        arm_r = pelvis.add_child_bone_world("UpperArm_R", [-10.0, 0.0, 108.0], [-25.0, 0.0, 95.0], radius=3.0)
+        fore_r = arm_r.add_child_bone_world("Forearm_R", [-25.0, 0.0, 95.0], [-40.0, 0.0, 85.0], radius=2.5)
+
+        assert arm_l.find_mirror_bone() is arm_r
+        assert fore_r.find_mirror_bone() is fore_l
+        assert pelvis.find_mirror_bone() is None
+
+        renderer = PreviewRenderer(use_opengl=False)
+        renderer._current_model = pelvis
+
+        orig_arm_r_head = arm_r.world_head.copy()
+        orig_fore_r_tail = fore_r.world_tail.copy()
+
+        # Mirror entire Left arm limb branch onto Right arm
+        mirrored = renderer.mirror_bone(arm_l, recursive=True, axis=0, center=0.0)
+        assert mirrored == [arm_r, fore_r]
+
+        # Heads & tails must mirror across X=0 exactly
+        np.testing.assert_allclose(arm_r.world_head, [-15.0, 0.0, 110.0], atol=1e-3)
+        np.testing.assert_allclose(arm_r.world_tail, [-35.0, -4.0, 92.0], atol=1e-3)
+        np.testing.assert_allclose(fore_r.world_head, [-35.0, -4.0, 92.0], atol=1e-3)
+        np.testing.assert_allclose(fore_r.world_tail, [-52.0, -12.0, 78.0], atol=1e-3)
+
+        # Mirrored rotation matrices must remain proper right-handed rotations (det == +1)
+        for bn in (arm_r, fore_r):
+            R = bn.world_rotation_matrix
+            assert np.linalg.det(R) == pytest.approx(1.0, abs=1e-4)
+            np.testing.assert_allclose(R @ R.T, np.eye(3), atol=1e-4)
+
+        # Global Undo reverts the entire mirrored limb atomically!
+        assert renderer.undo() == "Mirror Limb UpperArm_L"
+        np.testing.assert_allclose(arm_r.world_head, orig_arm_r_head, atol=1e-3)
+        np.testing.assert_allclose(fore_r.world_tail, orig_fore_r_tail, atol=1e-3)
+
+        # Global Redo re-applies the mirror!
+        assert renderer.redo() == "Mirror Limb UpperArm_L"
+        np.testing.assert_allclose(fore_r.world_tail, [-52.0, -12.0, 78.0], atol=1e-3)

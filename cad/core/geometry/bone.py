@@ -587,6 +587,230 @@ class Bone(ObjectGroup):
             target.update_skin()
         return binding
 
+    # ---------------- Rig Edit Mode & Bilateral Bone Mirroring ----------------
+
+    @property
+    def rig_edit_mode(self) -> bool:
+        """Whether this bone's skeleton is in Rig Edit Mode (bones editable without deforming bound meshes)."""
+        return bool(getattr(self.root_bone, "_rig_edit_mode", False))
+
+    def get_skinned_targets(self) -> List[Any]:
+        """Collect all unique MeshObjects bound via SkinBinding to any bone in this skeleton."""
+        targets: List[Any] = []
+        seen_ids: Set[int] = set()
+        for bone in self.root_bone.skeleton_bones:
+            for target in getattr(bone, "_skinned_targets", ()):
+                if target is not None and id(target) not in seen_ids:
+                    seen_ids.add(id(target))
+                    targets.append(target)
+        return targets
+
+    def set_rig_edit_mode(
+        self,
+        enabled: bool,
+        *,
+        apply_bind_pose: bool = True,
+        recompute_weights: bool = False,
+        capture_current_mesh: bool = True,
+    ) -> None:
+        """
+        Toggle Rig Edit Mode for this bone's entire skeleton.
+
+        - When ``enabled=True``: flushes any pending deformation so each mesh reflects its
+          current pose, then pauses all bound ``SkinBinding`` instances so bones can be
+          repositioned, rotated, or resized freely without deforming the skinned mesh(es).
+        - When ``enabled=False``: optionally recaptures both the current mesh shape (when
+          ``capture_current_mesh=True``) and the edited bone transforms as the new canonical
+          bind pose (``apply_bind_pose=True``), optionally recomputes vertex weights
+          (``recompute_weights=True``), and resumes reactive skinning.
+        """
+        root = self.root_bone
+        targets = root.get_skinned_targets()
+
+        if enabled:
+            for target in targets:
+                binding = getattr(target, "_skin_binding", None)
+                if binding is not None:
+                    if not getattr(binding, "paused", False):
+                        binding.ensure_updated(target)
+                    binding.paused = True
+            root._rig_edit_mode = True
+        else:
+            root._rig_edit_mode = False
+            if apply_bind_pose:
+                root.capture_rest_pose(recursive=True)
+            for target in targets:
+                binding = getattr(target, "_skin_binding", None)
+                if binding is not None:
+                    if apply_bind_pose and hasattr(binding, "rebind_pose"):
+                        binding.rebind_pose(
+                            recompute_weights=recompute_weights,
+                            capture_current_mesh=capture_current_mesh,
+                        )
+                    binding.paused = False
+
+    def rebind_skinned_targets(
+        self,
+        recompute_weights: bool = False,
+        method: str = "geodesic",
+        capture_current_mesh: bool = True,
+    ) -> int:
+        """
+        Recapture current mesh shape and bone transforms as the new bind pose for all skinned meshes
+        bound to this skeleton (and optionally recompute skinning weights). Returns number of rebound targets.
+        """
+        root = self.root_bone
+        root.capture_rest_pose(recursive=True)
+        count = 0
+        for target in root.get_skinned_targets():
+            binding = getattr(target, "_skin_binding", None)
+            if binding is not None and hasattr(binding, "rebind_pose"):
+                binding.rebind_pose(
+                    recompute_weights=recompute_weights,
+                    method=method,
+                    capture_current_mesh=capture_current_mesh,
+                )
+                count += 1
+        return count
+
+    @staticmethod
+    def _mirror_bone_name(name: str) -> Optional[str]:
+        """Swap lateral L/R marker in a bone name (e.g. 'UpperArm_L' <-> 'UpperArm_R', 'LeftHand' <-> 'RightHand')."""
+        import re
+
+        s = str(name or "")
+        if not s:
+            return None
+
+        # Suffix patterns: _L/_R, .L/.R, -L/-R, ' L'/' R', _Left/_Right, etc.
+        suffix_rules = [
+            (r"^(.*?)([_\.\-\s])Left$", r"\1\2Right"),
+            (r"^(.*?)([_\.\-\s])Right$", r"\1\2Left"),
+            (r"^(.*?)([_\.\-\s])left$", r"\1\2right"),
+            (r"^(.*?)([_\.\-\s])right$", r"\1\2left"),
+            (r"^(.*?)([_\.\-\s])L$", r"\1\2R"),
+            (r"^(.*?)([_\.\-\s])R$", r"\1\2L"),
+            (r"^(.*?)([_\.\-\s])l$", r"\1\2r"),
+            (r"^(.*?)([_\.\-\s])r$", r"\1\2l"),
+        ]
+        for pat, repl in suffix_rules:
+            if re.match(pat, s):
+                return re.sub(pat, repl, s)
+
+        # Prefix patterns: Left_/Right_, L_/R_, LeftHand/RightHand
+        prefix_rules = [
+            (r"^Left([_\.\-\s]?)(.+)$", r"Right\1\2"),
+            (r"^Right([_\.\-\s]?)(.+)$", r"Left\1\2"),
+            (r"^left([_\.\-\s]?)(.+)$", r"right\1\2"),
+            (r"^right([_\.\-\s]?)(.+)$", r"left\1\2"),
+            (r"^L([_\.\-\s])(.+)$", r"R\1\2"),
+            (r"^R([_\.\-\s])(.+)$", r"L\1\2"),
+        ]
+        for pat, repl in prefix_rules:
+            if re.match(pat, s):
+                return re.sub(pat, repl, s)
+
+        return None
+
+    def find_mirror_bone(self) -> Optional[Bone]:
+        """Find the opposite-side counterpart Bone in this skeleton (e.g. 'Elbow_L' -> 'Elbow_R')."""
+        target_name = self._mirror_bone_name(self.name)
+        if not target_name or target_name == self.name:
+            return None
+        bones = self.root_bone.skeleton_bones
+        for b in bones:
+            if b is not self and b.name == target_name:
+                return b
+        target_low = target_name.lower()
+        for b in bones:
+            if b is not self and b.name.lower() == target_low:
+                return b
+        return None
+
+    def mirror_to_opposite(
+        self,
+        axis: int = 0,
+        center: float = 0.0,
+        recursive: bool = False,
+    ) -> List[Bone]:
+        """
+        Mirror this bone's world position, orientation, length, and radius across the symmetry plane
+        ``coord[axis] == center`` onto its opposite-side counterpart bone (e.g. ``_L`` <-> ``_R``).
+
+        Preserves a proper right-handed rotation matrix (``det(R') == +1``) where the bone shaft
+        (``+Z``) and dorsal/up vector (``+Y``) reflect across the symmetry plane and ``+X = +Y x +Z``
+        so bilateral hinge rotations bend symmetrically.
+
+        When ``recursive=True``, mirrors the entire sub-branch top-down (parent before children).
+        Returns the list of opposite ``Bone`` instances that were updated.
+        """
+        ax = int(axis)
+        if ax not in (0, 1, 2):
+            raise ValueError(f"Symmetry axis must be 0 (X), 1 (Y), or 2 (Z), got {axis!r}")
+
+        S = np.eye(3, dtype=np.float64)
+        S[ax, ax] = -1.0
+
+        sources = self.get_all_bones() if recursive else [self]
+        mirrored: List[Bone] = []
+
+        for src in sources:
+            opp = src.find_mirror_bone()
+            if opp is None or opp is src:
+                continue
+
+            M_src = np.asarray(src.world_transform_matrix, dtype=np.float64)
+            h_src = M_src[:3, 3].copy()
+            R_src = np.asarray(src.world_rotation_matrix, dtype=np.float64)
+
+            # Mirror world head across plane coord[ax] == center
+            h_mir = h_src.copy()
+            h_mir[ax] = 2.0 * float(center) - h_src[ax]
+
+            # Mirror +Z (bone shaft) and +Y (dorsal/up), reconstruct +X = +Y x +Z for det=+1
+            z_mir = S @ R_src[:, 2]
+            z_norm = float(np.linalg.norm(z_mir))
+            z_mir = z_mir / max(1e-12, z_norm)
+
+            y_mir = S @ R_src[:, 1]
+            # Orthonormalize y_mir against z_mir
+            y_mir = y_mir - float(np.dot(y_mir, z_mir)) * z_mir
+            y_norm = float(np.linalg.norm(y_mir))
+            if y_norm < 1e-8:
+                ref = np.array([1.0, 0.0, 0.0]) if abs(z_mir[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
+                y_mir = np.cross(z_mir, ref)
+                y_norm = float(np.linalg.norm(y_mir))
+            y_mir = y_mir / max(1e-12, y_norm)
+            x_mir = np.cross(y_mir, z_mir)
+            x_mir = x_mir / max(1e-12, float(np.linalg.norm(x_mir)))
+
+            R_mir = np.column_stack([x_mir, y_mir, z_mir])
+
+            T_world_mir = np.eye(4, dtype=np.float64)
+            T_world_mir[:3, :3] = R_mir
+            T_world_mir[:3, 3] = h_mir
+
+            opp_parent = getattr(opp, "_parent", None)
+            if opp_parent is not None and hasattr(opp_parent, "world_transform_matrix"):
+                parent_M = np.asarray(opp_parent.world_transform_matrix, dtype=np.float64)
+                try:
+                    T_local = np.linalg.inv(parent_M) @ T_world_mir
+                except np.linalg.LinAlgError:
+                    T_local = T_world_mir
+            else:
+                T_local = T_world_mir
+
+            opp.length = float(src.length)
+            opp.radius = float(src.radius)
+            opp.transform = Transform(
+                position=T_local[:3, 3].astype(np.float32),
+                rotation=T_local[:3, :3].astype(np.float32),
+                scale=src.scale.copy(),
+            )
+            mirrored.append(opp)
+
+        return mirrored
+
     # ---------------- Automatic Reactive Skinning on Bone Movement ----------------
 
     def _register_skinned_target(self, target: Any) -> None:
@@ -605,6 +829,8 @@ class Bone(ObjectGroup):
         Mark all skinned targets bound to this bone or any of its descendant bones
         as needing a skinning update upon next access.
         """
+        if self.rig_edit_mode:
+            return
         targets = set()
         for bone in self.get_all_bones():
             if hasattr(bone, "_skinned_targets"):
@@ -613,7 +839,8 @@ class Bone(ObjectGroup):
         for target in targets:
             binding = getattr(target, "_skin_binding", None)
             if binding is not None:
-                binding.mark_dirty()
+                if not getattr(binding, "paused", False):
+                    binding.mark_dirty()
             elif hasattr(target, "update_skin"):
                 # If target has a custom update_skin without standard SkinBinding
                 target.update_skin()
@@ -1207,12 +1434,17 @@ class Bone(ObjectGroup):
             visible_entries.sort(key=lambda item: (item[0], item[1]))
 
         # Render each visible bone in back-to-front order (hovered/selected bone on top)
+        in_edit_mode = bool(getattr(self.root_bone, "_rig_edit_mode", False))
+        edit_bone_col = (255, 175, 65, 255)
+        edit_joint_col = (255, 120, 45, 255)
         for _, _, bone in visible_entries:
             is_selected = (selected_object is bone)
             is_hovered = (hovered_bone is bone) and not is_selected
             hover_col = (120, 255, 255, 255)
-            bone_col = bone.selected_color if is_selected else (hover_col if is_hovered else bone._color)
-            joint_col = bone.selected_color if is_selected else (hover_col if is_hovered else bone.joint_color)
+            base_bone_col = edit_bone_col if in_edit_mode else bone._color
+            base_joint_col = edit_joint_col if in_edit_mode else bone.joint_color
+            bone_col = bone.selected_color if is_selected else (hover_col if is_hovered else base_bone_col)
+            joint_col = bone.selected_color if is_selected else (hover_col if is_hovered else base_joint_col)
             line_thickness = 3.0 if is_selected else (2.6 if is_hovered else 2.0)
 
             # 1. Project joint pivot (head)

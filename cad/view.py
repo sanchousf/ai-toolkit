@@ -912,6 +912,7 @@ class InMemScene(CadScene):
             self.status_message = f"Selected: {name}"
             if dpg.does_item_exist("text_status"):
                 dpg.set_value("text_status", self.status_message)
+            self._update_rig_status_label(obj)
             if hasattr(self, "bridge"):
                 self.bridge.update_selection(obj, name, info)
         else:
@@ -925,6 +926,7 @@ class InMemScene(CadScene):
                 dpg.hide_item("btn_select_parent")
             self._build_dynamic_properties_ui(None)
             self._sync_scene_tree_selection(None)
+            self._update_rig_status_label(None)
             if hasattr(self, "bridge"):
                 self.bridge.update_selection(None, "", {})
 
@@ -965,6 +967,119 @@ class InMemScene(CadScene):
         """Select an object directly from a UI button click."""
         if target_obj is not None and hasattr(self.renderer, "select_by_object"):
             self.renderer.select_by_object(target_obj)
+
+    def _update_rig_status_label(self, obj: Optional[Any] = None, custom_msg: Optional[str] = None) -> None:
+        """Update the Rigging & Skeleton panel status hint for the active bone selection."""
+        if not dpg.does_item_exist("text_rig_status"):
+            return
+        if custom_msg is not None:
+            dpg.set_value("text_rig_status", custom_msg)
+            return
+        from cad.core.geometry.bone import Bone
+        target = obj if obj is not None else getattr(self.renderer, "selected_object", None)
+        if isinstance(target, Bone):
+            opp = target.find_mirror_bone()
+            branch_cnt = len(target.get_all_bones())
+            opp_str = f"-> {opp.name}" if opp is not None else "(no L/R pair)"
+            dpg.set_value("text_rig_status", f"Bone: {target.name} {opp_str} | Branch: {branch_cnt} bone(s)")
+        else:
+            dpg.set_value("text_rig_status", "Select a bone to mirror a single bone or whole branch.")
+
+    def _on_rig_edit_mode_toggled(self, sender: Any, app_data: Any) -> None:
+        """Toggle Rig Edit Mode (freeze mesh while editing bones, rebind current mesh on exit)."""
+        enabled = bool(app_data)
+        recompute = bool(dpg.get_value("chk_rig_recompute_weights")) if dpg.does_item_exist("chk_rig_recompute_weights") else False
+        self.renderer.set_rig_edit_mode(
+            enabled,
+            apply_bind_pose=True,
+            recompute_weights=recompute,
+            capture_current_mesh=True,
+        )
+        if enabled:
+            msg = "Rig Edit Mode ON: mesh frozen — edit bones freely."
+        elif recompute:
+            msg = "Rig Edit Mode OFF: rebound to current mesh & recomputed weights."
+        else:
+            msg = "Rig Edit Mode OFF: rebound skeleton to current mesh pose."
+        self.status_message = msg
+        if dpg.does_item_exist("text_status"):
+            dpg.set_value("text_status", msg)
+        self._update_rig_status_label(custom_msg=msg)
+
+    def _on_rig_mirror_clicked(self, recursive: bool = False) -> None:
+        """Mirror the currently selected bone (or its entire branch) onto the opposite L/R side."""
+        from cad.core.geometry.bone import Bone
+        sel = getattr(self.renderer, "selected_object", None)
+        if not isinstance(sel, Bone):
+            msg = "Select a bone first (e.g. UpperArm_L) to mirror."
+            self.status_message = msg
+            if dpg.does_item_exist("text_status"):
+                dpg.set_value("text_status", msg)
+            self._update_rig_status_label(custom_msg=msg)
+            return
+        res = self.renderer.mirror_bone(sel, recursive=recursive)
+        if res:
+            if recursive:
+                msg = f"Mirrored branch '{sel.name}' ({len(res)} bone(s)) to opposite side."
+            else:
+                msg = f"Mirrored {sel.name} -> {res[0].name}."
+        else:
+            msg = f"No opposite L/R bone found for '{sel.name}'."
+        self.status_message = msg
+        if dpg.does_item_exist("text_status"):
+            dpg.set_value("text_status", msg)
+        self._update_rig_status_label(custom_msg=msg)
+
+    def _on_rig_recompute_weights_clicked(self) -> None:
+        """Rebind and recompute geodesic skinning weights for the active skeleton(s)."""
+        from cad.core.geometry.bone import Bone
+        sel = getattr(self.renderer, "selected_object", None)
+        roots = [sel.root_bone] if isinstance(sel, Bone) else self.renderer._collect_skeleton_roots()
+        total = 0
+        for root in roots:
+            total += root.rebind_skinned_targets(recompute_weights=True, capture_current_mesh=True)
+        self.renderer.mark_dirty(reload_geometry=True)
+        msg = f"Rebound & recomputed weights on {total} skinned mesh(es)." if total > 0 else "No skinned meshes found to rebind."
+        self.status_message = msg
+        if dpg.does_item_exist("text_status"):
+            dpg.set_value("text_status", msg)
+        self._update_rig_status_label(custom_msg=msg)
+
+    def _on_rig_reset_pose_clicked(self) -> None:
+        """Reset all bones in the active skeleton(s) to rest pose with Undo/Redo support."""
+        from cad.core.geometry.bone import Bone
+        sel = getattr(self.renderer, "selected_object", None)
+        roots = [sel.root_bone] if isinstance(sel, Bone) else self.renderer._collect_skeleton_roots()
+        if not roots:
+            msg = "No skeleton found in scene."
+            self._update_rig_status_label(custom_msg=msg)
+            return
+        all_bones = []
+        for r in roots:
+            all_bones.extend(r.skeleton_bones)
+        before_tfs = [(b, b.transform.copy()) for b in all_bones]
+        for r in roots:
+            r.reset_pose(recursive=True)
+        after_tfs = [(b, b.transform.copy()) for b in all_bones]
+        if any(a != b for (_, b), (_, a) in zip(before_tfs, after_tfs)) and hasattr(self, "undo_manager") and self.undo_manager is not None:
+            def _apply_rig_tfs(pairs):
+                for bn, tf in pairs:
+                    bn.transform = tf.copy()
+                    bn.invalidate_transform_cache()
+                self.renderer.update_selected_object_info(rebuild_props=True)
+                self.renderer.mark_dirty(reload_geometry=True)
+            self.undo_manager.record(
+                "Reset Rig Pose",
+                lambda p=before_tfs: _apply_rig_tfs(p),
+                lambda p=after_tfs: _apply_rig_tfs(p),
+            )
+        self.renderer.update_selected_object_info(rebuild_props=True)
+        self.renderer.mark_dirty(reload_geometry=True)
+        msg = f"Reset pose on {len(all_bones)} bone(s)."
+        self.status_message = msg
+        if dpg.does_item_exist("text_status"):
+            dpg.set_value("text_status", msg)
+        self._update_rig_status_label(custom_msg=msg)
 
     # ---------------- Scene Graph Hierarchy & Object Selection ----------------
 
@@ -1521,6 +1636,28 @@ class InMemScene(CadScene):
                 dpg.add_button(label="Reset Bone", width=84, callback=_reset_bone_pose)
                 dpg.add_button(label="Reset Rig", width=76, callback=_reset_skel_pose)
 
+            # Rig Edit Mode & Bilateral Mirroring controls
+            with dpg.group(horizontal=True, parent="group_dynamic_properties"):
+                def _on_mirror_bone(bone_ref=obj):
+                    res = self.renderer.mirror_bone(bone_ref, recursive=False)
+                    self.status_message = f"Mirrored {bone_ref.name} -> {res[0].name}" if res else f"No opposite L/R bone found for {bone_ref.name}."
+                    if dpg.does_item_exist("text_status"):
+                        dpg.set_value("text_status", self.status_message)
+                def _on_mirror_limb(bone_ref=obj):
+                    res = self.renderer.mirror_bone(bone_ref, recursive=True)
+                    self.status_message = f"Mirrored {len(res)} bones from {bone_ref.name} branch." if res else f"No opposite L/R bones found under {bone_ref.name}."
+                    if dpg.does_item_exist("text_status"):
+                        dpg.set_value("text_status", self.status_message)
+                def _on_rebind_reweight(bone_ref=obj):
+                    cnt = bone_ref.rebind_skinned_targets(recompute_weights=True)
+                    self.renderer.mark_dirty(reload_geometry=True)
+                    self.status_message = f"Rebound & recomputed weights on {cnt} skinned mesh(es)."
+                    if dpg.does_item_exist("text_status"):
+                        dpg.set_value("text_status", self.status_message)
+                dpg.add_button(label="Mirror Bone L<>R", width=116, callback=_on_mirror_bone)
+                dpg.add_button(label="Mirror Branch L<>R", width=116, callback=_on_mirror_limb)
+                dpg.add_button(label="Rebind", width=62, callback=_on_rebind_reweight)
+
         # Skin Binding & Weight Visualization Inspector
         if getattr(obj, "skin_binding", None) is not None:
             dpg.add_separator(parent="group_dynamic_properties")
@@ -2013,6 +2150,10 @@ class InMemScene(CadScene):
                 obj.scale = val[:3] if hasattr(val, "__getitem__") else val
 
             after_tf = obj.transform.copy() if hasattr(obj, "transform") else None
+            if getattr(self.renderer, "rig_mirror_x", False):
+                from cad.core.geometry.bone import Bone
+                if isinstance(obj, Bone):
+                    obj.mirror_to_opposite(axis=0, center=float(getattr(self.renderer, "rig_symmetry_x", 0.0)), recursive=False)
             if before_tf is not None and after_tf is not None and after_tf != before_tf and hasattr(self, "undo_manager") and self.undo_manager is not None:
                 lbl_map = {"position": "Move", "euler_angles": "Rotate", "scale": "Scale"}
                 self.undo_manager.record(
@@ -3798,6 +3939,95 @@ class InMemScene(CadScene):
                         dpg.add_spacer(height=6)
                         dpg.add_separator()
 
+                    # 2b. Rigging & Skeleton Section
+                    with dpg.collapsing_header(label="🦴  Rigging & Skeleton", tag="header_rigging_skeleton", default_open=True):
+                        with dpg.group(horizontal=True):
+                            dpg.add_checkbox(
+                                label="Show Skeleton Gizmos",
+                                tag="chk_show_skeleton_gizmos",
+                                default_value=getattr(self.renderer, "show_skeleton_gizmos", True),
+                                callback=lambda s, v: (setattr(self.renderer, "show_skeleton_gizmos", bool(v)), self.renderer.mark_dirty(False))
+                            )
+
+                        with dpg.group(horizontal=True):
+                            dpg.add_text("Nearby Bones:", color=(200, 200, 200, 255))
+                            dpg.add_slider_float(
+                                tag="sld_bone_max_distance",
+                                default_value=float(getattr(self.renderer, "bone_max_distance", 0.0)),
+                                min_value=0.0,
+                                max_value=500.0,
+                                clamped=False,
+                                format="%.0f mm",
+                                width=195,
+                                callback=lambda s, v: self.renderer.set_bone_max_distance(float(v))
+                            )
+                            with dpg.tooltip("sld_bone_max_distance"):
+                                dpg.add_text("Hide bone gizmos farther than this distance from the camera.\n0 = show all bones. Ctrl+Click slider to enter a custom value.")
+                            dpg.add_button(
+                                label="All",
+                                width=34,
+                                callback=lambda: (
+                                    dpg.set_value("sld_bone_max_distance", 0.0) if dpg.does_item_exist("sld_bone_max_distance") else None,
+                                    self.renderer.set_bone_max_distance(0.0),
+                                )
+                            )
+
+                        with dpg.group(horizontal=True):
+                            dpg.add_checkbox(
+                                label="Rig Edit Mode (Freeze Mesh)",
+                                tag="chk_rig_edit_mode",
+                                default_value=bool(getattr(self.renderer, "rig_edit_mode", False)),
+                                callback=self._on_rig_edit_mode_toggled,
+                            )
+                        with dpg.tooltip("chk_rig_edit_mode"):
+                            dpg.add_text("Move/rotate/resize bones without deforming the mesh.\nWhen turned off, rebinds the skeleton to the current mesh shape.")
+
+                        with dpg.group(horizontal=True):
+                            dpg.add_checkbox(
+                                label="Live Mirror L<>R",
+                                tag="chk_rig_mirror_x",
+                                default_value=bool(getattr(self.renderer, "rig_mirror_x", False)),
+                                callback=lambda s, v: (setattr(self.renderer, "rig_mirror_x", bool(v)), self.renderer.mark_dirty(False))
+                            )
+                            dpg.add_checkbox(
+                                label="Recompute Weights on Exit",
+                                tag="chk_rig_recompute_weights",
+                                default_value=False,
+                            )
+                        with dpg.tooltip("chk_rig_recompute_weights"):
+                            dpg.add_text("Also recompute geodesic vertex weights when exiting Rig Edit Mode.\nLeave off to keep existing/FBX weights while updating the bind pose.")
+
+                        with dpg.group(horizontal=True):
+                            dpg.add_button(
+                                label="Mirror Bone L<>R",
+                                width=172,
+                                callback=lambda: self._on_rig_mirror_clicked(recursive=False),
+                            )
+                            dpg.add_button(
+                                label="Mirror Branch L<>R",
+                                width=172,
+                                callback=lambda: self._on_rig_mirror_clicked(recursive=True),
+                            )
+                        with dpg.group(horizontal=True):
+                            dpg.add_button(
+                                label="Recompute Weights",
+                                width=172,
+                                callback=lambda: self._on_rig_recompute_weights_clicked(),
+                            )
+                            dpg.add_button(
+                                label="Reset Rig Pose",
+                                width=172,
+                                callback=lambda: self._on_rig_reset_pose_clicked(),
+                            )
+                        dpg.add_text(
+                            "Select a bone to mirror a single bone or whole branch.",
+                            tag="text_rig_status",
+                            color=(170, 200, 225, 255),
+                            wrap=345,
+                        )
+                    dpg.add_spacer(height=4)
+                    dpg.add_separator()
+
                     # 3. Camera & Viewport Display Options
                     dpg.add_text("Flying Camera & Display:", color=(220, 220, 220, 255))
 
@@ -3839,12 +4069,6 @@ class InMemScene(CadScene):
 
                     with dpg.group(horizontal=True):
                         dpg.add_checkbox(
-                            label="Skeleton Gizmos",
-                            tag="chk_show_skeleton_gizmos",
-                            default_value=getattr(self.renderer, "show_skeleton_gizmos", True),
-                            callback=lambda s, v: (setattr(self.renderer, "show_skeleton_gizmos", bool(v)), self.renderer.mark_dirty(False))
-                        )
-                        dpg.add_checkbox(
                             label="OpenGL Z-Buffer",
                             default_value=self.renderer.use_opengl,
                             callback=lambda s, v: self.renderer.set_use_opengl(v)
@@ -3853,29 +4077,6 @@ class InMemScene(CadScene):
                             label="Cull Backfaces",
                             default_value=True,
                             callback=lambda s, v: (setattr(self.renderer, "backface_culling", v), self.renderer.mark_dirty(False))
-                        )
-
-                    with dpg.group(horizontal=True):
-                        dpg.add_text("Nearby Bones:", color=(200, 200, 200, 255))
-                        dpg.add_slider_float(
-                            tag="sld_bone_max_distance",
-                            default_value=float(getattr(self.renderer, "bone_max_distance", 0.0)),
-                            min_value=0.0,
-                            max_value=500.0,
-                            clamped=False,
-                            format="%.0f mm",
-                            width=195,
-                            callback=lambda s, v: self.renderer.set_bone_max_distance(float(v))
-                        )
-                        with dpg.tooltip("sld_bone_max_distance"):
-                            dpg.add_text("Hide bone gizmos farther than this distance from the camera.\n0 = show all bones. Ctrl+Click slider to enter a custom value.")
-                        dpg.add_button(
-                            label="All",
-                            width=34,
-                            callback=lambda: (
-                                dpg.set_value("sld_bone_max_distance", 0.0) if dpg.does_item_exist("sld_bone_max_distance") else None,
-                                self.renderer.set_bone_max_distance(0.0),
-                            )
                         )
 
                     with dpg.group(horizontal=True):

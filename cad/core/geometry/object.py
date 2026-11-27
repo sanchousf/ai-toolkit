@@ -372,6 +372,9 @@ class MeshObject(ABC):
     @property
     def world_transform(self) -> Transform:
         """Cumulative world Transform combining all ancestor transforms."""
+        sb = getattr(self, "_skin_binding", None)
+        if sb is not None and getattr(sb, "transform_weights", None) is not None:
+            sb.ensure_updated(self)
         cached = getattr(self, "_cached_world_transform", None)
         if cached is not None:
             return cached
