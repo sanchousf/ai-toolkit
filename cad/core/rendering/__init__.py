@@ -13,7 +13,10 @@ from .image_renderer import (
     compute_camera_fit,
     parse_orientation,
     setup_camera_for_scene,
+    render_scene_to_image,
     render_scene_to_file,
+    render_multiview_to_image,
+    render_multiview_to_file,
 )
 
 __all__ = [
@@ -33,7 +36,10 @@ __all__ = [
     "compute_camera_fit",
     "parse_orientation",
     "setup_camera_for_scene",
+    "render_scene_to_image",
     "render_scene_to_file",
+    "render_multiview_to_image",
+    "render_multiview_to_file",
 ]
 
 

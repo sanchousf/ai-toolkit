@@ -24,12 +24,13 @@ This skill teaches agents how to build hierarchical bone rigs (`Bone`), bind def
 
 | Component | Purpose | Module |
 | :--- | :--- | :--- |
-| **`Bone`** | Hierarchical joint/bone node (`ObjectGroup` subclass); gizmo isolated from mesh/SDF/CSG | `cad.scene` / `cad.core.geometry.bone` |
+| **`Bone`** | Hierarchical joint/bone node (`Bone.from_points`, `add_child_bone_world`, `set_pose_offset`, `reset_pose`, `world_head`/`world_tail`) | `cad.scene` / `cad.core.geometry.bone` |
+| **`compute_bone_weights`** | Vectorized distance & mesh-surface **geodesic** skinning weights with `_L`/`_R` side isolation, `region_masks`, `bone_radii`, and smoothing | `cad.scene` / `cad.core.geometry.skinning` |
 | **`SkinBinding`** | Binds a `MeshObject` to a list of `Bone`s (vertex weights and/or transform weights) | `cad.scene` / `cad.core.geometry.skinning` |
-| **`SkinnedMesh`** | Convenience `MeshObject` subclass with `.bind(bones, ...)` | `cad.scene` / `cad.core.geometry.skinning` |
 | **`SkinMethod`** | `SkinMethod.DUAL_QUATERNION` (`"dual_quaternion"`, default) or `SkinMethod.CLASSIC_LINEAR` (`"classic_linear"`) | `cad.core.geometry.skinning` |
-| **`EulerOrder`** | Default `EulerOrder.XYZ` (`R = Rz @ Ry @ Rx`, degrees) | `cad.core.geometry.enums` |
-| **FBX Rig I/O** | Pure-Python Binary (7.1–7.7) & ASCII FBX export/import preserving `Bone` (`LimbNode`) & `SkinBinding` (`Skin`/`Cluster`) | `cad.core.io.fbx` / `CADExporter` / `FileModel` |
+| **`slice_center` / `scan_sections` / `verify_rig`** | Surface-to-interior cross-section centering, multi-slice anatomy scanner, and numeric rig containment/symmetry/leak validator | `cad.core.analysis` / `cad-bridge` |
+| **`FileModel` / FBX I/O** | Pure-Python Binary/ASCII FBX import/export preserving `Bone`, `SkinBinding`, per-material `material_groups`, `split_by_material=True`, and `mesh.split_islands()` | `cad.scene` / `cad.core.io.fbx` |
+| **Visual Verification** | Headless X-ray bone & multi-view contact sheet snapshots (`cad save -i ... --xray-bones --views front,side,iso --param ...`, `cad-bridge screenshot`) | `cad.save` / `cad-bridge` |
 
 ---
 
@@ -303,11 +304,34 @@ The toolkit's pure-Python FBX engine (`cad.core.io.fbx`) natively exports and im
 
 ---
 
-## 8. Rig Placement Verification Checklist
+## 8. Built-In Anatomy Discovery, Rig Verification & Visual X-Ray Workflow
 
-Before handing a rigged character to the user:
-1. **Interior joint check**: Verify every joint head/tail sits inside the mesh cross-section (e.g., via slice centroid / signed distance), not on the outer skin surface.
-2. **Symmetry check**: Confirm `_L` and `_R` bone heads/tails mirror cleanly across the character's symmetry plane.
-3. **Weight sanity check**: Confirm every vertex has weight sum $\approx 1.0$, no NaN/Inf values, and no cross-side leakage (left hand vertices only weighted to `_L` hand/finger bones).
-4. **Pose test**: Test at least 2–3 contrasting poses (e.g., `Rest`, `Wave`, `Fist`, `Squat`) and verify elbows/knees/fingers bend in the anatomically correct direction without volume collapse.
-5. **Headless validation**: Run `cad check <scene.py> --json` (or `cad check --code "..." --json`) to confirm zero errors and clean UI callbacks.
+Use the built-in analysis and screenshot tools to inspect an unknown character mesh, center joints inside limbs, and verify bone placement and posed deformations before handing off to the user:
+
+```bash
+# 1. Inspect FBX sub-meshes, material groups (eyeballs/teeth/skin), islands, and any embedded bones
+cad info --mesh character.fbx --json
+
+# 2. Sweep cross-sections to locate limb transitions (2->1 legs/pelvis, 1->3 torso/arms) & pinches (neck/wrists)
+cad-bridge scan-sections Z 24 --json
+
+# 3. Read user scratchpad strokes with exact start_point, end_point, and full points
+cad-bridge drawings --json
+
+# 4. Project any surface stroke point onto the true interior cross-section centroid of that limb/finger
+cad-bridge slice-center 15.2,-3.4,110.0 Z --json
+
+# 5. Quantitatively verify all bones sit inside the mesh, L/R symmetry matches, and weights have zero cross-side leaks
+cad-bridge rig-check --json
+
+# 6. Visually inspect bone placement (X-ray multi-view contact sheet) & posed deformations
+cad-bridge screenshot rig_xray.png front,side,iso --xray-bones --bone-labels
+cad-bridge screenshot hand_check.png front,side --xray-bones --focus Hand_L
+cad save -s my_rig.py -i pose_wave.png --views front,side,iso --xray-bones --param pose="Wave Hello"
+```
+
+In Python scenes, prefer the built-in helpers over manual math:
+- **World-space bone construction**: `Bone.from_points(name, head, tail, radius=..., parent=...)` and `parent.add_child_bone_world(name_or_bone, head, tail)`
+- **Relative posing**: `bone.set_pose_offset(rx, ry, rz)` and `root.reset_pose()` (rest transforms are auto-captured on `from_points()` and `Bone.skin()`)
+- **Mesh-aware weights**: `W = compute_bone_weights(mesh, bones, method="geodesic", power=4.0, max_influences=4, isolate_sides=True, region_masks={"Eye_L": mesh.get_material_vertex_mask("eyeball")})`
+- **Programmatic checks**: `slice_center(mesh, pt, "Z")`, `scan_sections(mesh, "Z", 24)`, and `verify_rig(rig_group)`

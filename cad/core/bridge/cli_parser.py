@@ -215,6 +215,38 @@ def build_parser(
         help="Upper cutoff coordinate in mm",
     )
     parser.add_argument(
+        "--show-bones",
+        dest="show_bones",
+        action="store_true",
+        help="Render Bone gizmos in screenshot output",
+    )
+    parser.add_argument(
+        "--xray-bones",
+        dest="xray_bones",
+        action="store_true",
+        help="Render translucent mesh with X-ray Bone gizmos in screenshot output",
+    )
+    parser.add_argument(
+        "--bone-labels",
+        dest="bone_labels",
+        action="store_true",
+        help="Draw bone name labels in screenshot output",
+    )
+    parser.add_argument(
+        "--views",
+        dest="views",
+        type=str,
+        default=None,
+        help="Comma-separated views for multi-view screenshot contact sheet (e.g. 'front,side,iso')",
+    )
+    parser.add_argument(
+        "--focus",
+        dest="focus",
+        type=str,
+        default=None,
+        help="Object or bone name to frame tightly in screenshot output",
+    )
+    parser.add_argument(
         "-p",
         "--port",
         type=int,

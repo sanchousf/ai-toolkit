@@ -58,6 +58,7 @@ from cad.core.common import (
 from cad.core.rendering import (
     setup_camera_for_scene,
     render_scene_to_file,
+    render_multiview_to_file,
     parse_orientation,
     compute_camera_fit,
 )
@@ -662,6 +663,39 @@ examples:
         action="store_true",
         help="Draw RGB 3D coordinate axes in preview image."
     )
+    parser.add_argument(
+        "--show-bones",
+        action="store_true",
+        help="Draw skeletal Bone gizmos over the preview image."
+    )
+    parser.add_argument(
+        "--xray-bones",
+        action="store_true",
+        help="Draw translucent mesh with X-ray Bone gizmos overlaid on top for rig verification."
+    )
+    parser.add_argument(
+        "--bone-labels",
+        action="store_true",
+        help="Draw bone names next to joint pivots when rendering bone gizmos."
+    )
+    parser.add_argument(
+        "--views",
+        type=str,
+        default=None,
+        help="Comma-separated camera views for a multi-view contact sheet (e.g. 'front,side,iso')."
+    )
+    parser.add_argument(
+        "--focus",
+        type=str,
+        default=None,
+        help="Optional object or bone name to frame tightly in the preview image."
+    )
+    parser.add_argument(
+        "--param",
+        action="append",
+        default=[],
+        help="Override a scene parameter before evaluation (repeatable, e.g. --param pose='Wave Hello')."
+    )
 
     # 4. Interactive Viewer
     parser.add_argument(
@@ -1050,6 +1084,30 @@ def main(argv: Optional[List[str]] = None):
             elif len(matched_objs) > 1:
                 scene.model = ObjectGroup(name="Combined_Primitives", objects=matched_objs)
 
+    # Apply optional --param key=val overrides before evaluating scene.get_model()
+    if getattr(args, "param", None):
+        for raw_param in args.param:
+            if "=" not in str(raw_param):
+                continue
+            k, v_str = str(raw_param).split("=", 1)
+            k = k.strip()
+            v_str = v_str.strip()
+            val: Any = v_str
+            if v_str.lower() in ("true", "false"):
+                val = v_str.lower() == "true"
+            else:
+                try:
+                    val = int(v_str)
+                except ValueError:
+                    try:
+                        val = float(v_str)
+                    except ValueError:
+                        val = v_str
+            if hasattr(scene, k):
+                setattr(scene, k, val)
+        if hasattr(scene, "construct_model"):
+            scene.model = scene.construct_model()
+
     if is_debug:
         print(f"[DEBUG] Evaluating scene.get_model() for '{scene_display_name}'...", flush=True)
     try:
@@ -1330,46 +1388,93 @@ def main(argv: Optional[List[str]] = None):
                 nums = parse_floats(args.camera_orientation)
                 ori = nums if nums is not None else joined_ori
 
-            aspect = float(w) / float(h)
-            camera = setup_camera_for_scene(
-                model=model,
-                position=pos,
-                orientation=ori,
-                target=target,
-                fov_degrees=args.fov,
-                aspect=aspect,
-                margin=0.02
-            )
+            # Resolve optional --focus target for tight camera framing
+            focus_obj = None
+            if getattr(args, "focus", None):
+                focus_name = str(args.focus).strip().lower()
+                def _find_focus(node: Any) -> Optional[Any]:
+                    if node is None:
+                        return None
+                    if str(getattr(node, "name", "")).lower() == focus_name:
+                        return node
+                    for ch in getattr(node, "children", []):
+                        found = _find_focus(ch)
+                        if found is not None:
+                            return found
+                    return None
+                focus_obj = _find_focus(model)
 
             img_target = Path(args.image_path).resolve()
             bg_col = parse_color(args.background)
-
-            print(
-                f"[INFO] Rendering preview snapshot ({w}x{h}, mode='{args.render_mode}', SSAA={args.supersample}x)...\n"
-                f"       Camera: Eye=[{camera.eye[0]:.1f}, {camera.eye[1]:.1f}, {camera.eye[2]:.1f}] "
-                f"Target=[{camera.target[0]:.1f}, {camera.target[1]:.1f}, {camera.target[2]:.1f}] "
-                f"Fwd=[{camera.forward[0]:.2f}, {camera.forward[1]:.2f}, {camera.forward[2]:.2f}]"
-            )
+            show_bones = bool(getattr(args, "show_bones", False))
+            xray_bones = bool(getattr(args, "xray_bones", False))
+            bone_labels = bool(getattr(args, "bone_labels", False))
+            views_raw = getattr(args, "views", None)
 
             try:
-                pm.set_stage(f"Rendering preview ({w}x{h})", total=1, unit="images")
-                saved_img = render_scene_to_file(
-                    filepath=img_target,
-                    model=model,
-                    camera=camera,
-                    width=w,
-                    height=h,
-                    render_mode=args.render_mode,
-                    bg_color=bg_col,
-                    supersample=args.supersample,
-                    show_bbox=args.show_bbox,
-                    show_grid=args.show_grid,
-                    show_axes=args.show_axes
-                )
-                pm.update(completed=1, message="Rendered preview snapshot", unit="images")
-                size_kb = os.path.getsize(saved_img) / 1024.0
-                print(f"[SUCCESS] Saved preview image: {saved_img} ({w}x{h}, {size_kb:.1f} KB)")
-                did_save_action = True
+                if views_raw:
+                    view_list = [v.strip() for v in str(views_raw).split(",") if v.strip()]
+                    pm.set_stage(f"Rendering multi-view preview ({','.join(view_list)})", total=1, unit="images")
+                    saved_img = render_multiview_to_file(
+                        filepath=img_target,
+                        model=model,
+                        views=view_list,
+                        panel_width=w,
+                        panel_height=h,
+                        focus_target=focus_obj,
+                        fov_degrees=args.fov,
+                        render_mode=args.render_mode,
+                        bg_color=bg_col,
+                        supersample=args.supersample,
+                        show_bbox=args.show_bbox,
+                        show_grid=args.show_grid,
+                        show_axes=args.show_axes,
+                        show_bones=show_bones,
+                        xray_bones=xray_bones,
+                        bone_labels=bone_labels,
+                    )
+                    pm.update(completed=1, message="Rendered multi-view snapshot", unit="images")
+                    size_kb = os.path.getsize(saved_img) / 1024.0
+                    print(f"[SUCCESS] Saved multi-view preview image: {saved_img} ({len(view_list)}x {w}x{h}, {size_kb:.1f} KB)")
+                    did_save_action = True
+                else:
+                    aspect = float(w) / float(h)
+                    camera = setup_camera_for_scene(
+                        model=focus_obj if focus_obj is not None else model,
+                        position=pos,
+                        orientation=ori,
+                        target=target,
+                        fov_degrees=args.fov,
+                        aspect=aspect,
+                        margin=0.02
+                    )
+                    print(
+                        f"[INFO] Rendering preview snapshot ({w}x{h}, mode='{args.render_mode}', SSAA={args.supersample}x)...\n"
+                        f"       Camera: Eye=[{camera.eye[0]:.1f}, {camera.eye[1]:.1f}, {camera.eye[2]:.1f}] "
+                        f"Target=[{camera.target[0]:.1f}, {camera.target[1]:.1f}, {camera.target[2]:.1f}] "
+                        f"Fwd=[{camera.forward[0]:.2f}, {camera.forward[1]:.2f}, {camera.forward[2]:.2f}]"
+                    )
+                    pm.set_stage(f"Rendering preview ({w}x{h})", total=1, unit="images")
+                    saved_img = render_scene_to_file(
+                        filepath=img_target,
+                        model=model,
+                        camera=camera,
+                        width=w,
+                        height=h,
+                        render_mode=args.render_mode,
+                        bg_color=bg_col,
+                        supersample=args.supersample,
+                        show_bbox=args.show_bbox,
+                        show_grid=args.show_grid,
+                        show_axes=args.show_axes,
+                        show_bones=show_bones,
+                        xray_bones=xray_bones,
+                        bone_labels=bone_labels,
+                    )
+                    pm.update(completed=1, message="Rendered preview snapshot", unit="images")
+                    size_kb = os.path.getsize(saved_img) / 1024.0
+                    print(f"[SUCCESS] Saved preview image: {saved_img} ({w}x{h}, {size_kb:.1f} KB)")
+                    did_save_action = True
             except Exception as e:
                 loc = extract_location_from_exc(e)
                 cad_err = CADExportError(

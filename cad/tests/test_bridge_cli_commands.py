@@ -57,6 +57,7 @@ def test_command_discovery_covers_all_expected_commands():
         "slice-center", "center-point",
         "scan-sections", "anatomy-scan",
         "rig-check", "verify-rig",
+        "screenshot", "snapshot",
         "fill-cavity", "cavity", "solidify", "plug",
         "schema", "tree", "last-error", "diagnostics", "validate",
         "code", "get-code", "push-code", "load-code",
@@ -243,7 +244,7 @@ def test_build_action_map_rejects_duplicates():
 
 def test_request_discovery_and_router_resolution():
     classes = discover_request_classes()
-    assert len(classes) == 45
+    assert len(classes) == 46
     for cls in classes:
         assert issubclass(cls, BridgeRequest)
         assert cls.method in ("GET", "POST")
@@ -287,6 +288,7 @@ def test_request_discovery_and_router_resolution():
         "/assembly/explode", "/explode",
         "/analysis/auto_orient", "/auto_orient",
         "/analysis/slice_center", "/slice_center", "/slice-center",
+        "/screenshot", "/snapshot", "/render/screenshot", "/viewport/screenshot",
         "/section", "/clip", "/section_plane", "/clipping_plane",
         "/model/fill_cavity", "/fill_cavity", "/cavity/fill", "/cavity",
         "/export", "/export_cad",
@@ -852,3 +854,151 @@ def test_bridge_scan_sections_and_rig_check_requests_and_cli(capsys):
     with patch("cad.core.bridge.commands.base.CommandContext.get_json", return_value=r_payload):
         run_commands(parse_bridge_args(["rig-check", "--json"]))
         assert json.loads(capsys.readouterr().out)["passed"] is True
+
+
+def test_render_xray_bones_and_multiview_contact_sheet(tmp_path):
+    """render_scene_to_image draws X-ray bone gizmos and render_multiview_to_file tiles contact sheets."""
+    import numpy as np
+    from PIL import Image
+    from cad.core.geometry.bone import Bone
+    from cad.core.geometry.object import ObjectGroup
+    from cad.core.primitives import BoxModel
+    from cad.core.rendering.image_renderer import (
+        render_multiview_to_file,
+        render_scene_to_image,
+    )
+
+    body = BoxModel(30.0, 20.0, 50.0, name="Body")
+    spine = Bone.from_points("Spine", [0.0, 0.0, 5.0], [0.0, 0.0, 45.0], radius=3.0)
+    arm = spine.add_child_bone_world("Arm_L", [5.0, 0.0, 35.0], [14.0, 0.0, 20.0], radius=2.0)
+    rig = ObjectGroup("Rig", [body, spine])
+
+    # 1. X-ray bones render visibly differs from plain mesh-only render
+    img_plain = render_scene_to_image(rig, width=200, height=200, show_bones=False)
+    img_xray = render_scene_to_image(rig, width=200, height=200, xray_bones=True, bone_labels=True)
+    assert img_xray.size == (200, 200)
+    assert not np.array_equal(np.asarray(img_plain), np.asarray(img_xray))
+
+    # 2. Bone-only scene (no mesh faces) still renders visible skeleton
+    img_bones_only = render_scene_to_image(spine, width=160, height=160, show_bones=True)
+    arr_bo = np.asarray(img_bones_only)
+    assert np.any(arr_bo != arr_bo[0, 0])
+
+    # 3. Multi-view contact sheet with focus_target produces tiled width (3 * panel_width)
+    sheet_path = tmp_path / "rig_sheet.png"
+    saved = render_multiview_to_file(
+        sheet_path,
+        rig,
+        views=("front", "side", "iso"),
+        panel_width=160,
+        panel_height=140,
+        focus_target=arm,
+        xray_bones=True,
+    )
+    assert saved.is_file()
+    with Image.open(saved) as im:
+        assert im.size == (480, 140)
+
+
+def test_bridge_screenshot_request_and_cli(tmp_path, capsys):
+    """POST /screenshot and `cad-bridge screenshot` write single and multi-view PNGs with X-ray bones."""
+    import json
+    from http import HTTPStatus
+    from unittest.mock import MagicMock
+
+    from PIL import Image
+    from cad.core.bridge.bridge import run_commands
+    from cad.core.bridge.cli_parser import parse_bridge_args
+    from cad.core.bridge.requests.base import RequestContext
+    from cad.core.bridge.requests.post_screenshot import PostScreenshotRequest
+    from cad.core.geometry.bone import Bone
+    from cad.core.geometry.object import ObjectGroup
+    from cad.core.primitives import BoxModel
+
+    body = BoxModel(30.0, 20.0, 50.0, name="Body")
+    spine = Bone.from_points("Spine", [0.0, 0.0, 5.0], [0.0, 0.0, 45.0], radius=3.0)
+    rig = ObjectGroup("Rig", [body, spine])
+
+    mock_bridge = MagicMock()
+    mock_bridge.get_active_model.return_value = rig
+    mock_bridge._find_object_by_name.return_value = spine
+
+    out_png = tmp_path / "shot.png"
+    status, payload = PostScreenshotRequest().handle(
+        RequestContext(
+            bridge=mock_bridge,
+            method="POST",
+            path="/screenshot",
+            raw_path="/screenshot",
+            query={},
+            data={
+                "filepath": str(out_png),
+                "views": "front,side",
+                "width": 160,
+                "height": 120,
+                "xray_bones": True,
+                "focus": "Spine",
+            },
+        )
+    )
+    assert status == HTTPStatus.OK
+    assert payload["status"] == "ok"
+    assert payload["bone_count"] == 1
+    assert payload["xray_bones"] is True
+    assert out_png.is_file()
+    with Image.open(out_png) as im:
+        assert im.size == (320, 120)
+
+    # CLI screenshot command parses --xray-bones, --focus, and views
+    captured = {}
+
+    def fake_send(ep, pl, port=8765):
+        captured["ep"] = ep
+        captured["pl"] = pl
+        return payload
+
+    parsed = parse_bridge_args(["screenshot", str(out_png), "front,side", "--xray-bones", "--focus", "Spine", "--json"])
+    run_commands(parsed, send_command_fn=fake_send)
+    assert captured["ep"] == "screenshot"
+    assert captured["pl"]["views"] == "front,side"
+    assert captured["pl"]["xray_bones"] is True
+    assert captured["pl"]["focus"] == "Spine"
+    assert json.loads(capsys.readouterr().out)["status"] == "ok"
+
+
+def test_cad_save_image_with_xray_bones_and_param(tmp_path):
+    """cad save -i supports --param overrides, --xray-bones, and --views contact sheets."""
+    from PIL import Image
+    from cad.save import main as save_main
+
+    scene_code = """\
+from cad.scene import BaseScene, BoxModel, Bone, ObjectGroup
+
+class PoseTestScene(BaseScene):
+    name = "PoseTest"
+    def __init__(self):
+        super().__init__()
+        self.bend = 0.0
+        self.model = self.construct_model()
+    def construct_model(self):
+        box = BoxModel(20.0, 20.0, 40.0, name="Arm")
+        b0 = Bone.from_points("Root", [0.0, 0.0, 0.0], [0.0, 0.0, 20.0])
+        b1 = b0.add_child_bone_world("Tip", [0.0, 0.0, 20.0], [0.0, 0.0, 40.0])
+        b0.skin(box)
+        b1.set_pose_offset(self.bend, 0.0, 0.0)
+        return ObjectGroup("RiggedArm", [box, b0])
+"""
+    out_img = tmp_path / "pose_sheet.png"
+    save_main([
+        "--code", scene_code,
+        "-i", str(out_img),
+        "--views", "front,side",
+        "--resolution", "160x120",
+        "--supersample", "1",
+        "--xray-bones",
+        "--param", "bend=45",
+        "--no-progress",
+    ])
+    assert out_img.is_file()
+    with Image.open(out_img) as im:
+        assert im.size == (320, 120)
