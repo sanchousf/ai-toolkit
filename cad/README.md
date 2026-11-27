@@ -9,9 +9,9 @@ A high-performance, modular 3D Computer-Aided Design (CAD), procedural modeling,
 - **Interactive 3D Viewport (`cad` / `cad-view`)**:
   - Built with [Dear PyGui](https://github.com/hoffstadt/DearPyGui) for a responsive, lightweight cross-platform GUI.
   - Hardware-accelerated OpenGL offscreen rendering with per-pixel depth buffering (Z-buffer), polygon-offset shaded-wireframe overlays, and automatic CPU rasterizer fallback.
-  - Adaptive camera speed, orbit pivot around the selected object, first-person fly mode (WASD + Q/E), 3D translate/rotate/scale manipulator gizmos, RGB coordinate axes, and build-plate grid.
+  - Adaptive camera speed, pickable 3D orbit/zoom pivot (`P` / `Alt+Click` / Middle-Click) or selected-object pivot, first-person fly mode (WASD + Q/E), 3D translate/rotate/scale manipulator gizmos for both meshes and skeleton bones (with live reactive skinning and nearby-bone distance culling), global **Undo/Redo** (`Ctrl+Z` / `Ctrl+Y`), RGB coordinate axes, and build-plate grid.
   - **Live Cross-Section Slicing**: Interactive Z/X/Y clipping planes with hollow-aware capped cuts, relative bounding-box centering, and `--slice` startup support.
-  - **3D Scratchpad & Measurements**: Freehand 3D surface polyline annotations with an 8-color palette, sweep-to-solid / stroke-to-polyline conversion, and interactive point-to-point distance, angle, and surface area calipers.
+  - **3D Scratchpad & Measurements**: Freehand 3D surface polyline annotations (`Ctrl+Left Drag`) with an 8-color palette, individual stroke **Eraser** (`Ctrl+Right Drag` or Eraser Mode toggle with adjustable brush radius), sweep-to-solid / stroke-to-polyline conversion, and interactive point-to-point distance, angle, and surface area calipers.
   - **In-Memory Multi-Scene Workspace**: Edit and preview scenes with zero disk footprint (`--code`), switch seamlessly between on-disk and `[Memory]` tabs, and load/export all supported CAD formats from the sidebar.
 
 - **AI Agent CollabBridge (HTTP API & Modular `cad-bridge` CLI)**:
@@ -232,14 +232,16 @@ cad --cpu
 ```
 
 #### Viewport Navigation & Controls
-- **Left Mouse Drag**: Orbit camera around focal point (or selected object's pivot) / click to select objects.
+- **Left Mouse Drag**: Orbit camera around active 3D pivot (or selected object's center); click to select meshes or **skeleton bones** (repeat-click cycles through overlapping bones and meshes).
 - **Right Mouse Drag**: First-person look / pan-tilt in place (**WASD + Q/E** to fly with adaptive camera speed).
 - **Middle Mouse Drag**: Pan camera laterally in the view plane.
-- **Mouse Wheel**: Zoom smoothly in and out.
-- **Double-Click Mesh**: Focus camera directly on the clicked object.
-- **R / Space**: Reset camera to default isometric framing.
-- **W / G / A / M / S**: Toggle Wireframe, Ground Grid, Axes Gizmo, 3D Measurement Calipers, and Live Cross-Section Slicing.
-- **Ctrl + Left Mouse Drag**: Draw 3D polyline annotations onto surfaces or in 3D space (`C` cycles color, `1`–`8` quick-selects palette colors, `Ctrl + Z` undoes last stroke).
+- **Middle Click / Alt + Left Click / `P`**: Point at any 3D surface or bone joint to set it as the camera's **3D orbit & zoom pivot** (displayed with a crosshair reticle; press `Esc` or click **Reset Pivot** / **Reset Camera** to clear).
+- **Mouse Wheel**: Zoom smoothly toward/away from the active orbit pivot.
+- **`Q` / `W` / `E` / `R` / `M` / `P`**: Switch between Select, Move (Translate), Rotate, Scale, Caliper Measure, and Pick Orbit Pivot tools. Both `WORLD` and `LOCAL` gizmo spaces work directly on selected `Bone`s with live skinning deformation.
+- **Nearby Bones Slider** (Display Settings): Hide skeleton bones farther than a chosen camera distance (`0 = All`) so distant bones never overlap nearby joints when zoomed in.
+- **Ctrl + Left Mouse Drag**: Draw 3D polyline annotations onto surfaces or in 3D space (`C` cycles color, `1`–`8` quick-selects palette colors).
+- **Ctrl + Right Mouse Click/Drag (or Eraser Mode)**: Erase individual 3D scratchpad strokes with hover highlight and adjustable pixel radius (`Esc` exits Eraser Mode).
+- **`Ctrl + Z` / `Ctrl + Y` (or `Ctrl + Shift + Z`)**: Global **Undo / Redo** across all interactive edits (object & bone gizmo transforms, bone/rig pose resets, dynamic properties, visibility toggles, SDF operators, scratchpad draw/erase/recolor/clear, measurements, and orbit pivots).
 
 ---
 

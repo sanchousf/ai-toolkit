@@ -253,6 +253,10 @@ root.skin(watch, transform_weights=[0.0, 0.4, 0.6], skin_method="dual_quaternion
 
 - **Weight Visualization**:
   - `arm.show_weights = True` — colors mesh faces by bone influence using `DEFAULT_BONE_PALETTE` (multi-bone blend) or a scientific heatmap (`0.0` Blue -> `0.5` Green -> `1.0` Red) when `arm.weight_bone_index = 1` is set.
+- **Interactive Viewport Rigging Controls**:
+  - **Nearby Bones Distance Culling**: Use the **Nearby Bones** slider in Display Settings (or `renderer.set_bone_max_distance(mm)`, `0 = All`) to hide distant bones while working up close on fingers or facial joints; visible bones sort far-to-near and the active selection stays visible.
+  - **Direct Mouse Picking & Posing**: Click any visible bone joint or segment in the 3D viewport to select it, then drag the `W` (Move) / `E` (Rotate) / `R` (Scale) gizmo in `LOCAL` or `WORLD` space to pose the skeleton with live reactive skinning deformation. Use **Reset Bone** / **Reset Rig** in the Bone inspector or global `Ctrl+Z` / `Ctrl+Y` Undo/Redo to revert poses.
+  - **Pin Orbit Pivot on a Joint**: `Alt + Left Click`, stationary **Middle Click**, or `P` on any bone joint pins the camera's orbit & zoom pivot directly onto that joint.
 - **Live Animation**:
   - Set `self.is_animated = True` on your `BaseScene` subclass and update bone `rotation_euler` inside `construct_model()`.
 

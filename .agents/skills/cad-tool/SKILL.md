@@ -183,12 +183,15 @@ cad --cpu
 - In-memory scenes are tagged as `[Memory] SceneName` and coexist peacefully with on-disk scenes (`scenes/*.py`). Switching between them retains all states.
 - Click **`+ New In-Memory Scene`** in the control panel to create a new blank in-memory scene without altering any files on disk.
 
-**Interactive 3D Scratchpad & Drawing Annotations**:
-- `Ctrl + Left Drag`: Draw 3D polyline annotations directly onto object surfaces or in 3D view space.
-- `C`: Cycle active stroke color (`Yellow`, `Red`, `Green`, `Blue`, `Cyan`, `Purple`, `Orange`, `White`).
-- `1` – `8`: Quick-select preset stroke colors (1: Yellow, 2: Red, 3: Green, 4: Blue, 5: Cyan, 6: Purple, 7: Orange, 8: White).
-- `Ctrl + Z`: Undo the last drawn stroke.
-- Scratchpad panel: Live color preview swatch, `0..255` RGBA color picker, `Recolor Last Stroke`, `Sweep to Solid`, and `Stroke to Polyline`.
+**Interactive Viewport Editing, Bones, Pivot & Scratchpad**:
+- **Mouse Bone Selection & Posing**: Click any visible skeleton bone joint/segment in the viewport to select it (with hover highlight and repeat-click cycling through overlapping bones/meshes), then pose it live with `W` (Move) / `E` (Rotate) / `R` (Scale) in `WORLD` or `LOCAL` space. Use the **Nearby Bones** distance slider in Display Settings (`0 = All`) to hide distant bones when inspecting dense hand/face rigs.
+- **Pickable 3D Orbit Pivot**: Press `P` (or click **Pivot (P)**), `Alt + Left Click`, or stationary **Middle Click** on any mesh surface or bone joint to pin that exact 3D point as the camera's orbit & zoom center (`Esc` or **Reset Pivot** clears it).
+- **3D Scratchpad & Individual Stroke Eraser**:
+  - `Ctrl + Left Drag`: Draw 3D polyline annotations onto object surfaces or in 3D view space.
+  - `Ctrl + Right Click/Drag` (or toggle **Eraser Mode** with adjustable pixel radius in the Scratchpad panel): Erase individual strokes with live hover highlight (`Esc` exits Eraser Mode).
+  - `C` / `1`–`8`: Cycle or quick-select active stroke color (`Yellow`, `Red`, `Green`, `Blue`, `Cyan`, `Purple`, `Orange`, `White`).
+  - Scratchpad panel: Live color swatch, `0..255` RGBA picker, `Recolor Last Stroke`, `Sweep to Solid`, and `Stroke to Polyline`.
+- **Global Undo / Redo**: `Ctrl + Z` (Undo) and `Ctrl + Y` / `Ctrl + Shift + Z` (Redo) — plus top-sidebar **Undo** / **Redo** buttons — work globally across object/bone transforms, pose resets, visibility, object parameters, SDF operators, scratchpad draw/erase/recolor/clear, measurements, and orbit pivots.
 
 ### 4. Headless Exporter (`cad-save` or `cad save`)
 Generate 3D files headlessly from scenes without opening any GUI window:
