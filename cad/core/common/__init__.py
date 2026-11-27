@@ -4,6 +4,7 @@ Provides progress tracking and shared utilities.
 """
 
 from .progress import ProgressManager, NullProgress, ProgressCallback
+from .undo import UndoEntry, UndoManager
 from .constants import (
     GEOMETRIC_TOLERANCE,
     MIN_FEATURE_SIZE,
@@ -64,6 +65,8 @@ __all__ = [
     "ProgressManager",
     "NullProgress",
     "ProgressCallback",
+    "UndoEntry",
+    "UndoManager",
     "GEOMETRIC_TOLERANCE",
     "MIN_FEATURE_SIZE",
     "MIN_DIMENSION",

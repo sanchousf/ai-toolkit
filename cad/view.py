@@ -304,6 +304,9 @@ class SceneViewerApp:
         )
         self.renderer.on_object_selected = self.on_object_selected
         self.renderer.on_pivot_changed = self._on_orbit_pivot_changed
+        self.undo_manager = self.renderer.undo_manager
+        self.undo_manager.on_change = self._sync_undo_redo_ui
+        self.renderer.on_history_replayed = self._on_history_replayed
         current_dir = Path.cwd().resolve()
         self.default_file_path: str = str((current_dir / "export.glb").resolve())
         self._last_browsed_dir: str = str(current_dir)
@@ -461,6 +464,8 @@ class SceneViewerApp:
             return False
 
         self.deselect_object()
+        if hasattr(self, "undo_manager") and self.undo_manager is not None:
+            self.undo_manager.clear()
 
         try:
             should_reload = force_file_reload or (
@@ -1281,8 +1286,19 @@ class InMemScene(CadScene):
         """Toggle or set visibility of a scene graph object or group and update renderer and UI."""
         if obj is None:
             return
-        new_vis = not getattr(obj, "visible", True) if visible is None else bool(visible)
+        old_vis = bool(getattr(obj, "visible", True))
+        new_vis = (not old_vis) if visible is None else bool(visible)
+        if old_vis == new_vis:
+            return
         obj.visible = new_vis
+
+        if hasattr(self, "undo_manager") and self.undo_manager is not None and not self.undo_manager.is_suspended:
+            obj_name_rec = getattr(obj, "name", "Object")
+            self.undo_manager.record(
+                f"{'Show' if new_vis else 'Hide'} {obj_name_rec}",
+                lambda o=obj, v=old_vis: self._toggle_object_visibility(o, v),
+                lambda o=obj, v=new_vis: self._toggle_object_visibility(o, v),
+            )
 
         if hasattr(self.renderer, "mark_dirty"):
             self.renderer.mark_dirty(reload_geometry=True)
@@ -1472,11 +1488,34 @@ class InMemScene(CadScene):
                 dpg.add_button(label="Rotate (E)", width=82, callback=lambda: self.renderer.set_tool_mode("rotate"))
                 dpg.add_button(label="Move (W)", width=74, callback=lambda: self.renderer.set_tool_mode("translate"))
                 def _reset_bone_pose(bone_ref=obj):
+                    before_tf = bone_ref.transform.copy()
                     bone_ref.reset_pose(recursive=False)
+                    after_tf = bone_ref.transform.copy()
+                    if after_tf != before_tf and hasattr(self, "undo_manager") and self.undo_manager is not None:
+                        self.undo_manager.record(
+                            f"Reset Bone {bone_ref.name}",
+                            lambda b=bone_ref, tf=before_tf: self.renderer._restore_object_transform(b, tf),
+                            lambda b=bone_ref, tf=after_tf: self.renderer._restore_object_transform(b, tf),
+                        )
                     self.renderer.update_selected_object_info(rebuild_props=True)
                     self.renderer.mark_dirty(reload_geometry=True)
                 def _reset_skel_pose(bone_ref=obj):
+                    all_bones = list(bone_ref.root_bone.skeleton_bones)
+                    before_tfs = [(b, b.transform.copy()) for b in all_bones]
                     bone_ref.root_bone.reset_pose(recursive=True)
+                    after_tfs = [(b, b.transform.copy()) for b in all_bones]
+                    if any(a != b for (_, b), (_, a) in zip(before_tfs, after_tfs)) and hasattr(self, "undo_manager") and self.undo_manager is not None:
+                        def _apply_rig_tfs(pairs):
+                            for bn, tf in pairs:
+                                bn.transform = tf.copy()
+                                bn.invalidate_transform_cache()
+                            self.renderer.update_selected_object_info(rebuild_props=True)
+                            self.renderer.mark_dirty(reload_geometry=True)
+                        self.undo_manager.record(
+                            f"Reset Rig {bone_ref.root_bone.name}",
+                            lambda p=before_tfs: _apply_rig_tfs(p),
+                            lambda p=after_tfs: _apply_rig_tfs(p),
+                        )
                     self.renderer.update_selected_object_info(rebuild_props=True)
                     self.renderer.mark_dirty(reload_geometry=True)
                 dpg.add_button(label="Reset Bone", width=84, callback=_reset_bone_pose)
@@ -1901,45 +1940,87 @@ class InMemScene(CadScene):
 
         # Special handling for spatial transform and identity properties
         if prop_name == "name":
-            obj.name = str(val)
-            self.renderer.selected_object_name = str(val)
-            if dpg.does_item_exist("prop_obj_name"):
-                dpg.set_value("prop_obj_name", str(val))
-            self.status_message = f"Selected: {val}"
-            if dpg.does_item_exist("text_status"):
-                dpg.set_value("text_status", self.status_message)
+            old_name = str(obj.name)
+            new_name = str(val)
+            def _apply_name(target_obj, target_name):
+                target_obj.name = target_name
+                if getattr(self.renderer, "selected_object", None) is target_obj:
+                    self.renderer.selected_object_name = target_name
+                    if dpg.does_item_exist("prop_obj_name"):
+                        dpg.set_value("prop_obj_name", target_name)
+                self.status_message = f"Selected: {target_name}"
+                if dpg.does_item_exist("text_status"):
+                    dpg.set_value("text_status", self.status_message)
+            _apply_name(obj, new_name)
+            if old_name != new_name and hasattr(self, "undo_manager") and self.undo_manager is not None:
+                self.undo_manager.record(
+                    f"Rename {old_name}",
+                    lambda o=obj, v=old_name: _apply_name(o, v),
+                    lambda o=obj, v=new_name: _apply_name(o, v),
+                )
             return
 
         if prop_type == "csg_op":
             if hasattr(obj, "set_operation"):
-                obj.set_operation(str(val))
-                if hasattr(obj, "construct_mesh"):
-                    obj.construct_mesh()
-                if hasattr(self.renderer, "refresh_selected_object_transform"):
-                    self.renderer.refresh_selected_object_transform()
-                self.on_model_modified()
-                self._update_selected_info_labels(obj)
+                old_op = getattr(obj, "operation", getattr(obj, "_op", None))
+                def _apply_csg(target_obj, target_op):
+                    target_obj.set_operation(target_op)
+                    if hasattr(target_obj, "construct_mesh"):
+                        target_obj.construct_mesh()
+                    if hasattr(self.renderer, "refresh_selected_object_transform"):
+                        self.renderer.refresh_selected_object_transform()
+                    self.on_model_modified()
+                    self._update_selected_info_labels(target_obj)
+                _apply_csg(obj, str(val))
+                new_op = getattr(obj, "operation", getattr(obj, "_op", None))
+                if old_op is not new_op and hasattr(self, "undo_manager") and self.undo_manager is not None:
+                    self.undo_manager.record(
+                        f"Change Op on {obj.name}",
+                        lambda o=obj, op=old_op: _apply_csg(o, op),
+                        lambda o=obj, op=new_op: _apply_csg(o, op),
+                    )
                 return
 
         if prop_name == "color":
-            obj.color = val
-            obj.invalidate_cache()
-            p = getattr(obj, "_parent", None)
-            while p is not None:
-                p.invalidate_cache()
-                p = getattr(p, "_parent", None)
-            self.on_model_modified()
-            if dpg.does_item_exist("prop_obj_color"):
-                dpg.set_value("prop_obj_color", str(val))
+            old_col = tuple(obj.color) if hasattr(obj, "color") and obj.color is not None else None
+            def _apply_color(target_obj, target_col):
+                target_obj.color = target_col
+                target_obj.invalidate_cache()
+                p = getattr(target_obj, "_parent", None)
+                while p is not None:
+                    p.invalidate_cache()
+                    p = getattr(p, "_parent", None)
+                self.on_model_modified()
+                if getattr(self.renderer, "selected_object", None) is target_obj and dpg.does_item_exist("prop_obj_color"):
+                    dpg.set_value("prop_obj_color", str(target_col))
+            _apply_color(obj, val)
+            if old_col != tuple(val) and hasattr(self, "undo_manager") and self.undo_manager is not None:
+                self.undo_manager.record(
+                    f"Recolor {obj.name}",
+                    lambda o=obj, c=old_col: _apply_color(o, c),
+                    lambda o=obj, c=tuple(val): _apply_color(o, c),
+                    merge_key=f"prop:{id(obj)}:color",
+                )
             return
 
         if prop_name in ("position", "euler_angles", "scale"):
+            before_tf = obj.transform.copy() if hasattr(obj, "transform") else None
             if prop_name == "position":
                 obj.position = val[:3] if hasattr(val, "__getitem__") else val
             elif prop_name == "euler_angles":
                 obj.euler_angles = val[:3] if hasattr(val, "__getitem__") else val
             elif prop_name == "scale":
                 obj.scale = val[:3] if hasattr(val, "__getitem__") else val
+
+            after_tf = obj.transform.copy() if hasattr(obj, "transform") else None
+            if before_tf is not None and after_tf is not None and after_tf != before_tf and hasattr(self, "undo_manager") and self.undo_manager is not None:
+                lbl_map = {"position": "Move", "euler_angles": "Rotate", "scale": "Scale"}
+                self.undo_manager.record(
+                    f"{lbl_map[prop_name]} {obj.name}",
+                    lambda o=obj, tf=before_tf: self.renderer._restore_object_transform(o, tf),
+                    lambda o=obj, tf=after_tf: self.renderer._restore_object_transform(o, tf),
+                    merge_key=f"prop:{id(obj)}:{prop_name}",
+                )
 
             obj.invalidate_cache()
             p = getattr(obj, "_parent", None)
@@ -1959,58 +2040,65 @@ class InMemScene(CadScene):
             self._update_selected_info_labels(obj)
             return
 
-        # Try update_parameters if available and prop_name is in signature
-        updated_via_params = False
-        if hasattr(obj, "update_parameters"):
-            try:
-                sig = inspect.signature(obj.update_parameters)
-                if prop_name in sig.parameters:
-                    obj.update_parameters(**{prop_name: val})
-                    updated_via_params = True
-            except Exception:
-                pass
+        # Capture previous value for global undo before mutating object parameter
+        prev_val = getattr(obj, prop_name, getattr(obj, f"_{prop_name}", None))
+        if isinstance(prev_val, np.ndarray):
+            prev_val = prev_val.copy()
 
-        if not updated_via_params:
-            prop_obj = getattr(type(obj), prop_name, None)
-            is_property_setter = isinstance(prop_obj, property) and prop_obj.fset is not None
-            if hasattr(obj, prop_name):
+        def _apply_generic_prop(target_obj, target_prop, target_val):
+            updated_via = False
+            if hasattr(target_obj, "update_parameters"):
                 try:
-                    setattr(obj, prop_name, val)
-                except Exception:
-                    setattr(obj, f"_{prop_name}", val)
-            elif hasattr(obj, f"_{prop_name}"):
-                setattr(obj, f"_{prop_name}", val)
-            else:
-                setattr(obj, prop_name, val)
-
-        # Invalidate canonical cache first, then construct mesh
-        obj.invalidate_cache()
-        if hasattr(obj, "construct_mesh"):
-            try:
-                obj.construct_mesh()
-            except Exception:
-                pass
-
-        p = getattr(obj, "_parent", None)
-        while p is not None:
-            p.invalidate_cache()
-            if hasattr(p, "construct_mesh"):
-                try:
-                    p.construct_mesh()
+                    sig = inspect.signature(target_obj.update_parameters)
+                    if target_prop in sig.parameters:
+                        target_obj.update_parameters(**{target_prop: target_val})
+                        updated_via = True
                 except Exception:
                     pass
-            p = getattr(p, "_parent", None)
+            if not updated_via:
+                if hasattr(target_obj, target_prop):
+                    try:
+                        setattr(target_obj, target_prop, target_val)
+                    except Exception:
+                        setattr(target_obj, f"_{target_prop}", target_val)
+                elif hasattr(target_obj, f"_{target_prop}"):
+                    setattr(target_obj, f"_{target_prop}", target_val)
+                else:
+                    setattr(target_obj, target_prop, target_val)
+            target_obj.invalidate_cache()
+            if hasattr(target_obj, "construct_mesh"):
+                try:
+                    target_obj.construct_mesh()
+                except Exception:
+                    pass
+            p_node = getattr(target_obj, "_parent", None)
+            while p_node is not None:
+                p_node.invalidate_cache()
+                if hasattr(p_node, "construct_mesh"):
+                    try:
+                        p_node.construct_mesh()
+                    except Exception:
+                        pass
+                p_node = getattr(p_node, "_parent", None)
+            if hasattr(self.renderer, "refresh_selected_object_transform"):
+                self.renderer.refresh_selected_object_transform()
+            if hasattr(self.active_scene, "_cached_model"):
+                self.active_scene._cached_model = None
+            self.on_model_modified()
+            self._update_selected_info_labels(target_obj)
+            if target_prop == "euler_order" and getattr(self.renderer, "selected_object", None) is target_obj:
+                self._build_dynamic_properties_ui(target_obj)
 
-        if hasattr(self.renderer, "refresh_selected_object_transform"):
-            self.renderer.refresh_selected_object_transform()
+        _apply_generic_prop(obj, prop_name, val)
 
-        if hasattr(self.active_scene, "_cached_model"):
-            self.active_scene._cached_model = None
-
-        self.on_model_modified()
-        self._update_selected_info_labels(obj)
-        if prop_name == "euler_order":
-            self._build_dynamic_properties_ui(obj)
+        new_val_copy = val.copy() if isinstance(val, np.ndarray) else val
+        if hasattr(self, "undo_manager") and self.undo_manager is not None:
+            self.undo_manager.record(
+                f"Edit {self._clean_prop_label(prop_name)} on {obj.name}",
+                lambda o=obj, p=prop_name, v=prev_val: _apply_generic_prop(o, p, v),
+                lambda o=obj, p=prop_name, v=new_val_copy: _apply_generic_prop(o, p, v),
+                merge_key=f"prop:{id(obj)}:{prop_name}",
+            )
         if hasattr(self, "bridge"):
             self.bridge.record_tweak(str(obj.name), prop_name, val)
 
@@ -2035,6 +2123,7 @@ class InMemScene(CadScene):
         return UnionOp()
 
     def _set_obj_stages(self, obj: Any, stages: List[SDFOperation]) -> None:
+        old_op = getattr(obj, "operation", getattr(obj, "_op", None))
         if not stages:
             new_op = UnionOp()
         elif len(stages) == 1:
@@ -2042,29 +2131,39 @@ class InMemScene(CadScene):
         else:
             new_op = CompositeOp(stages)
 
-        if hasattr(obj, "set_operation"):
-            obj.set_operation(new_op)
-        else:
-            obj._op = new_op
+        def _apply_op(target_obj, op_val):
+            if hasattr(target_obj, "set_operation"):
+                target_obj.set_operation(op_val)
+            else:
+                target_obj._op = op_val
 
-        obj.invalidate_cache()
-        if hasattr(obj, "construct_mesh"):
-            obj.construct_mesh()
+            target_obj.invalidate_cache()
+            if hasattr(target_obj, "construct_mesh"):
+                target_obj.construct_mesh()
 
-        p = getattr(obj, "_parent", None)
-        while p is not None:
-            p.invalidate_cache()
-            if hasattr(p, "construct_mesh"):
-                try:
-                    p.construct_mesh()
-                except Exception:
-                    pass
-            p = getattr(p, "_parent", None)
+            p = getattr(target_obj, "_parent", None)
+            while p is not None:
+                p.invalidate_cache()
+                if hasattr(p, "construct_mesh"):
+                    try:
+                        p.construct_mesh()
+                    except Exception:
+                        pass
+                p = getattr(p, "_parent", None)
 
-        self.on_model_modified()
-        self.renderer.mark_dirty(reload_geometry=True)
-        self._update_selected_info_labels(obj)
-        self._build_dynamic_properties_ui(obj)
+            self.on_model_modified()
+            self.renderer.mark_dirty(reload_geometry=True)
+            self._update_selected_info_labels(target_obj)
+            if getattr(self.renderer, "selected_object", None) is target_obj:
+                self._build_dynamic_properties_ui(target_obj)
+
+        _apply_op(obj, new_op)
+        if old_op is not new_op and hasattr(self, "undo_manager") and self.undo_manager is not None:
+            self.undo_manager.record(
+                f"Edit Operators on {getattr(obj, 'name', 'Object')}",
+                lambda o=obj, op=old_op: _apply_op(o, op),
+                lambda o=obj, op=new_op: _apply_op(o, op),
+            )
 
     def _on_operator_prop_changed(self, sender: Any, app_data: Any, user_data: Tuple[Any, int, str, Any]) -> None:
         obj, stage_idx, prop_name, prop_type = user_data
@@ -2199,12 +2298,62 @@ class InMemScene(CadScene):
             self.renderer.mark_dirty(False)
             self._sync_scratchpad_ui()
 
+    def _on_undo_clicked(self, sender: Any = None, app_data: Any = None, user_data: Any = None) -> None:
+        """Global Undo across all scene edits (transforms, bones, properties, visibility, scratchpad, pivots, etc.)."""
+        label = self.renderer.undo()
+        if label is not None:
+            self.status_message = f"Undo: {label}"
+        else:
+            self.status_message = "Nothing to undo."
+        if dpg.does_item_exist("text_status"):
+            dpg.set_value("text_status", self.status_message)
+        self._sync_undo_redo_ui()
+
+    def _on_redo_clicked(self, sender: Any = None, app_data: Any = None, user_data: Any = None) -> None:
+        """Global Redo across all scene edits."""
+        label = self.renderer.redo()
+        if label is not None:
+            self.status_message = f"Redo: {label}"
+        else:
+            self.status_message = "Nothing to redo."
+        if dpg.does_item_exist("text_status"):
+            dpg.set_value("text_status", self.status_message)
+        self._sync_undo_redo_ui()
+
+    def _on_history_replayed(self, direction: str, label: str) -> None:
+        """Refresh UI panels after an Undo or Redo action executes."""
+        self._sync_scratchpad_ui()
+        self._sync_undo_redo_ui()
+        sel = getattr(self.renderer, "selected_object", None)
+        if sel is not None:
+            try:
+                self._update_selected_info_labels(sel)
+                self._build_dynamic_properties_ui(sel)
+            except Exception:
+                pass
+        try:
+            model = self.get_model_safe()
+            if model is not None:
+                self.rebuild_scene_objects_tree(model)
+                self.update_stats_ui()
+        except Exception:
+            pass
+
+    def _sync_undo_redo_ui(self) -> None:
+        """Update Undo / Redo button labels with the current history counts."""
+        um = getattr(self, "undo_manager", None)
+        if um is None:
+            return
+        if dpg.does_item_exist("btn_global_undo"):
+            u_lbl = f"Undo ({um.undo_count})" if um.can_undo else "Undo (Ctrl+Z)"
+            dpg.configure_item("btn_global_undo", label=u_lbl)
+        if dpg.does_item_exist("btn_global_redo"):
+            r_lbl = f"Redo ({um.redo_count})" if um.can_redo else "Redo (Ctrl+Y)"
+            dpg.configure_item("btn_global_redo", label=r_lbl)
+
     def _on_undo_scratchpad_clicked(self, sender: Any = None, app_data: Any = None, user_data: Any = None) -> None:
-        """Undo the most recent polyline stroke."""
-        if hasattr(self.renderer, "scratchpad"):
-            self.renderer.scratchpad.undo_last_stroke()
-            self.renderer.mark_dirty(False)
-            self._sync_scratchpad_ui()
+        """Undo the most recent action (global Undo)."""
+        self._on_undo_clicked()
 
     def _on_sweep_stroke_to_solid(self, *args: Any, **kwargs: Any) -> None:
         """Convert the last drawn scratchpad stroke into a 3D CAD sweep solid."""
@@ -2220,6 +2369,18 @@ class InMemScene(CadScene):
                 model = self.active_scene.get_model()
                 if isinstance(model, ObjectGroup) or hasattr(model, "add"):
                     model.add(solid)
+                    if hasattr(self, "undo_manager") and self.undo_manager is not None:
+                        def _rm_solid(m=model, s=solid):
+                            if hasattr(m, "children") and s in m.children:
+                                m.children.remove(s)
+                                s._parent = None
+                                m.invalidate_cache()
+                            self.renderer.mark_dirty(reload_geometry=True)
+                        def _add_solid(m=model, s=solid):
+                            if hasattr(m, "children") and s not in m.children:
+                                m.add(s)
+                            self.renderer.mark_dirty(reload_geometry=True)
+                        self.undo_manager.record(f"Sweep Stroke to {solid.name}", _rm_solid, _add_solid)
                 self.renderer.mark_dirty(reload_geometry=True)
                 self.rebuild_scene_objects_tree(model)
                 self.update_stats_ui()
@@ -2241,6 +2402,18 @@ class InMemScene(CadScene):
                 model = self.active_scene.get_model()
                 if isinstance(model, ObjectGroup) or hasattr(model, "add"):
                     model.add(poly)
+                    if hasattr(self, "undo_manager") and self.undo_manager is not None:
+                        def _rm_poly(m=model, p=poly):
+                            if hasattr(m, "children") and p in m.children:
+                                m.children.remove(p)
+                                p._parent = None
+                                m.invalidate_cache()
+                            self.renderer.mark_dirty(reload_geometry=True)
+                        def _add_poly(m=model, p=poly):
+                            if hasattr(m, "children") and p not in m.children:
+                                m.add(p)
+                            self.renderer.mark_dirty(reload_geometry=True)
+                        self.undo_manager.record(f"Stroke to {poly.name}", _rm_poly, _add_poly)
                 self.renderer.mark_dirty(reload_geometry=True)
                 self.rebuild_scene_objects_tree(model)
                 self.update_stats_ui()
@@ -2262,9 +2435,18 @@ class InMemScene(CadScene):
             dpg.set_value("header_measurements", True)
 
     def _on_clear_measurements_clicked(self) -> None:
-        """Clear all caliper measurements."""
+        """Clear all caliper measurements (reversible via global Undo)."""
         if hasattr(self.renderer, "measure_tool"):
+            saved = list(self.renderer.measure_tool.measurements)
             self.renderer.measure_tool.clear()
+            if saved and hasattr(self, "undo_manager") and self.undo_manager is not None:
+                def _restore_meas(ms=saved):
+                    self.renderer.measure_tool.measurements[:] = list(ms)
+                    self.renderer.mark_dirty(False)
+                def _clear_meas():
+                    self.renderer.measure_tool.clear()
+                    self.renderer.mark_dirty(False)
+                self.undo_manager.record(f"Clear {len(saved)} Measurements", _restore_meas, _clear_meas)
             self.renderer.mark_dirty(False)
             self.status_message = "Cleared all measurements."
             if dpg.does_item_exist("text_status"):
@@ -2334,10 +2516,24 @@ class InMemScene(CadScene):
             self.renderer.clear_custom_orbit_pivot()
 
     def _on_key_z_pressed(self) -> None:
-        """Handler for Ctrl+Z shortcut to undo scratchpad stroke."""
+        """Handler for Ctrl+Z (Global Undo) and Ctrl+Shift+Z (Global Redo)."""
+        try:
+            ctrl = dpg.is_key_down(dpg.mvKey_LControl) or dpg.is_key_down(dpg.mvKey_RControl)
+            if not ctrl:
+                return
+            shift = dpg.is_key_down(dpg.mvKey_LShift) or dpg.is_key_down(dpg.mvKey_RShift)
+            if shift:
+                self._on_redo_clicked()
+            else:
+                self._on_undo_clicked()
+        except Exception:
+            pass
+
+    def _on_key_y_pressed(self) -> None:
+        """Handler for Ctrl+Y shortcut (Global Redo)."""
         try:
             if dpg.is_key_down(dpg.mvKey_LControl) or dpg.is_key_down(dpg.mvKey_RControl):
-                self._on_undo_scratchpad_clicked()
+                self._on_redo_clicked()
         except Exception:
             pass
 
@@ -3310,7 +3506,11 @@ class InMemScene(CadScene):
             with dpg.group(horizontal=True):
                 # ---------------- LEFT CONTROL PANEL ----------------
                 with dpg.child_window(width=380, height=-1, border=True):
-                    dpg.add_text("3D CAD & Scene Viewer", color=(80, 190, 255, 255))
+                    with dpg.group(horizontal=True):
+                        dpg.add_text("3D CAD & Scene Viewer", color=(80, 190, 255, 255))
+                    with dpg.group(horizontal=True):
+                        dpg.add_button(label="Undo (Ctrl+Z)", tag="btn_global_undo", width=170, callback=self._on_undo_clicked)
+                        dpg.add_button(label="Redo (Ctrl+Y)", tag="btn_global_redo", width=170, callback=self._on_redo_clicked)
                     dpg.add_separator()
 
                     # 1. Scene Selection Dropdown & Live Reload Controls
@@ -3936,6 +4136,7 @@ class InMemScene(CadScene):
             dpg.add_mouse_wheel_handler(callback=lambda s, a: self.renderer.on_mouse_wheel(a))
             dpg.add_key_press_handler(key=dpg.mvKey_F5, callback=lambda: self.reload_active_scene(force_file_reload=True, reset_camera=False))
             dpg.add_key_press_handler(key=dpg.mvKey_Z, callback=self._on_key_z_pressed)
+            dpg.add_key_press_handler(key=dpg.mvKey_Y, callback=self._on_key_y_pressed)
             dpg.add_key_press_handler(key=dpg.mvKey_Escape, callback=self._on_key_escape_pressed)
             dpg.add_key_press_handler(key=dpg.mvKey_Delete, callback=self._on_key_escape_pressed)
             dpg.add_key_press_handler(key=dpg.mvKey_Back, callback=self._on_key_escape_pressed)

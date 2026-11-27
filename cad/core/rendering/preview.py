@@ -36,6 +36,7 @@ from ..common.constants import (
     VIEWPORT_BG_COLOR,
 )
 from ..common.color import normalize_color
+from ..common.undo import UndoManager
 from ..spatial.raycast import (
     ray_triangles_intersection,
     ray_aabb_intersection,
@@ -136,7 +137,11 @@ class PreviewRenderer:
         self.fly_mode: bool = False
         self.last_frame_time: float = time.perf_counter()
         self.is_ctrl_down: bool = False
+        self.undo_manager: UndoManager = UndoManager()
+        self.on_history_replayed: Optional[Callable[[str, str], None]] = None
+        self._gizmo_drag_start_state: Optional[Tuple[Any, Any]] = None
         self.scratchpad: SceneScratchpad = SceneScratchpad(ground_z=1.0)
+        self.scratchpad.on_strokes_changed = self._on_scratchpad_strokes_changed
 
         # Dirty-frame and geometry caching
         self.is_dirty: bool = True
@@ -899,18 +904,148 @@ class PreviewRenderer:
         self.sync_camera_target_to_selection()
         self.mark_dirty(reload_geometry=False)
 
+    def _on_scratchpad_strokes_changed(self, event: str, payload: Any) -> None:
+        """Record reversible scratchpad mutations (draw, erase, recolor, clear) on the global undo stack."""
+        if not hasattr(self, "undo_manager") or self.undo_manager.is_suspended:
+            return
+        sp = self.scratchpad
+
+        if event == "add" and isinstance(payload, dict) and payload.get("stroke") is not None:
+            stroke = payload["stroke"]
+            idx = int(payload.get("index", max(0, len(sp.strokes) - 1)))
+
+            def _undo_add() -> None:
+                if stroke in sp.strokes:
+                    sp.strokes.remove(stroke)
+                if sp.hovered_stroke_id == stroke.stroke_id:
+                    sp.hovered_stroke_id = None
+                self.mark_dirty(reload_geometry=False)
+
+            def _redo_add() -> None:
+                if stroke not in sp.strokes:
+                    sp.strokes.insert(min(idx, len(sp.strokes)), stroke)
+                self.mark_dirty(reload_geometry=False)
+
+            self.undo_manager.record(f"Draw Stroke #{stroke.stroke_id}", _undo_add, _redo_add)
+
+        elif event == "remove" and isinstance(payload, dict) and payload.get("stroke") is not None:
+            stroke = payload["stroke"]
+            idx = int(payload.get("index", len(sp.strokes)))
+
+            def _undo_remove() -> None:
+                if stroke not in sp.strokes:
+                    sp.strokes.insert(min(idx, len(sp.strokes)), stroke)
+                self.mark_dirty(reload_geometry=False)
+
+            def _redo_remove() -> None:
+                if stroke in sp.strokes:
+                    sp.strokes.remove(stroke)
+                if sp.hovered_stroke_id == stroke.stroke_id:
+                    sp.hovered_stroke_id = None
+                self.mark_dirty(reload_geometry=False)
+
+            self.undo_manager.record(f"Erase Stroke #{stroke.stroke_id}", _undo_remove, _redo_remove)
+
+        elif event == "clear" and isinstance(payload, dict) and payload.get("strokes"):
+            saved_strokes = list(payload["strokes"])
+
+            def _undo_clear() -> None:
+                sp.strokes[:] = list(saved_strokes)
+                self.mark_dirty(reload_geometry=False)
+
+            def _redo_clear() -> None:
+                sp.strokes.clear()
+                sp.hovered_stroke_id = None
+                self.mark_dirty(reload_geometry=False)
+
+            self.undo_manager.record(f"Clear {len(saved_strokes)} Strokes", _undo_clear, _redo_clear)
+
+        elif event == "recolor" and isinstance(payload, dict) and payload.get("stroke") is not None:
+            stroke = payload["stroke"]
+            old_col = payload.get("old_color")
+            new_col = payload.get("new_color")
+            if old_col != new_col:
+                def _undo_recolor() -> None:
+                    stroke.color = old_col
+                    self.mark_dirty(reload_geometry=False)
+
+                def _redo_recolor() -> None:
+                    stroke.color = new_col
+                    self.mark_dirty(reload_geometry=False)
+
+                self.undo_manager.record(f"Recolor Stroke #{stroke.stroke_id}", _undo_recolor, _redo_recolor)
+
+    def _restore_object_transform(self, target: Any, tf_snapshot: Any) -> None:
+        """Restore a Transform snapshot on a MeshObject or Bone and invalidate caches + skinned targets."""
+        if target is None or tf_snapshot is None:
+            return
+        target.transform = tf_snapshot.copy()
+        if hasattr(target, "invalidate_cache"):
+            target.invalidate_cache()
+        if hasattr(target, "invalidate_transform_cache"):
+            target.invalidate_transform_cache()
+        p = getattr(target, "_parent", None)
+        while p is not None:
+            p.invalidate_cache()
+            if hasattr(p, "construct_mesh"):
+                try:
+                    p.construct_mesh()
+                except Exception:
+                    pass
+            p = getattr(p, "_parent", None)
+        if self.selected_object is target:
+            self.refresh_selected_object_transform()
+            self.update_selected_object_info(rebuild_props=True)
+        self.mark_dirty(reload_geometry=True)
+
+    def undo(self) -> Optional[str]:
+        """Undo the most recent action across the entire viewport/scene."""
+        label = self.undo_manager.undo()
+        if label is not None and self.on_history_replayed is not None:
+            try:
+                self.on_history_replayed("undo", label)
+            except Exception:
+                pass
+        return label
+
+    def redo(self) -> Optional[str]:
+        """Redo the most recently undone action across the entire viewport/scene."""
+        label = self.undo_manager.redo()
+        if label is not None and self.on_history_replayed is not None:
+            try:
+                self.on_history_replayed("redo", label)
+            except Exception:
+                pass
+        return label
+
     def set_custom_orbit_pivot(self, point: Optional[Any]) -> Optional[np.ndarray]:
         """
         Pin an explicit 3D world-space point as the camera's orbit/zoom pivot,
         or pass ``None`` to clear it and return to automatic object/target pivoting.
         """
+        prev_pivot = self.custom_orbit_pivot.copy() if self.custom_orbit_pivot is not None else None
         if point is None:
+            new_pivot = None
             self.custom_orbit_pivot = None
             self.sync_camera_target_to_selection()
         else:
-            pt = np.asarray(point, dtype=np.float32).reshape(3).copy()
-            self.custom_orbit_pivot = pt
-            self.camera.orbit_pivot = pt.copy()
+            new_pivot = np.asarray(point, dtype=np.float32).reshape(3).copy()
+            self.custom_orbit_pivot = new_pivot
+            self.camera.orbit_pivot = new_pivot.copy()
+
+        changed = (prev_pivot is None) != (new_pivot is None) or (
+            prev_pivot is not None and new_pivot is not None and not np.allclose(prev_pivot, new_pivot, atol=1e-4)
+        )
+        if changed and hasattr(self, "undo_manager") and not self.undo_manager.is_suspended:
+            p_old = prev_pivot.copy() if prev_pivot is not None else None
+            p_new = new_pivot.copy() if new_pivot is not None else None
+            lbl = "Set Orbit Pivot" if p_new is not None else "Reset Orbit Pivot"
+            self.undo_manager.record(
+                lbl,
+                lambda o=p_old: self.set_custom_orbit_pivot(o),
+                lambda n=p_new: self.set_custom_orbit_pivot(n),
+            )
+
         self.mark_dirty(reload_geometry=False)
         cb = getattr(self, "on_pivot_changed", None)
         if cb is not None:
@@ -2123,9 +2258,24 @@ class PreviewRenderer:
                 self.last_mouse_pos = mouse_pos
                 return
             else:
+                drag_mode = self.gizmo.mode.value if hasattr(self.gizmo, "mode") else "transform"
                 self.gizmo.on_mouse_up()
                 self.is_dragging = False
                 self._was_left_down = False
+                start_state = getattr(self, "_gizmo_drag_start_state", None)
+                self._gizmo_drag_start_state = None
+                if start_state is not None:
+                    drag_target, before_tf = start_state
+                    if drag_target is not None and hasattr(drag_target, "transform"):
+                        after_tf = drag_target.transform.copy()
+                        if after_tf != before_tf:
+                            verb = {"translate": "Move", "rotate": "Rotate", "scale": "Scale"}.get(drag_mode, "Transform")
+                            t_name = getattr(drag_target, "name", "Object")
+                            self.undo_manager.record(
+                                f"{verb} {t_name}",
+                                lambda tgt=drag_target, tf=before_tf: self._restore_object_transform(tgt, tf),
+                                lambda tgt=drag_target, tf=after_tf: self._restore_object_transform(tgt, tf),
+                            )
                 self.update_selected_object_info(rebuild_props=True)
                 self.mark_dirty(reload_geometry=True)
                 return
@@ -2211,6 +2361,10 @@ class PreviewRenderer:
                     if self.gizmo.on_mouse_down(
                         local_pos, self.selected_object, self.camera, self.width, self.height
                     ):
+                        if hasattr(self.selected_object, "transform"):
+                            self._gizmo_drag_start_state = (self.selected_object, self.selected_object.transform.copy())
+                        else:
+                            self._gizmo_drag_start_state = None
                         self.is_dragging = True
                         self.drag_button = 0
                         self._was_left_down = True
@@ -2294,6 +2448,7 @@ class PreviewRenderer:
                         cap_data = self.get_section_cap_geometry(model=active_model, selected_object=self.selected_object) if (active_clip is not None and getattr(self, "cap_enabled", True)) else None
                         cap_triangles = cap_data[:3] if cap_data is not None else None
                         cap_verts = cap_data[3] if cap_data is not None else None
+                        prev_meas_count = len(self.measure_tool.measurements)
                         if self.measure_tool.on_click(
                             (local_x, local_y),
                             self.camera,
@@ -2304,6 +2459,17 @@ class PreviewRenderer:
                             cap_triangles=cap_triangles,
                             cap_vertices=cap_verts,
                         ):
+                            if len(self.measure_tool.measurements) > prev_meas_count:
+                                added_m = self.measure_tool.measurements[-1]
+                                def _undo_meas(m=added_m) -> None:
+                                    if m in self.measure_tool.measurements:
+                                        self.measure_tool.measurements.remove(m)
+                                    self.mark_dirty(False)
+                                def _redo_meas(m=added_m) -> None:
+                                    if m not in self.measure_tool.measurements:
+                                        self.measure_tool.measurements.append(m)
+                                    self.mark_dirty(False)
+                                self.undo_manager.record("Add Measurement", _undo_meas, _redo_meas)
                             self.is_dirty = True
                     else:
                         # Cursor click on 3D viewport! Perform object picking!
