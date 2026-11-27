@@ -525,3 +525,96 @@ def test_viewer_auto_reloads_on_py_file_change_by_default(tmp_path):
     app._last_file_check_time = 0.0
     app.check_active_scene_file_changes()
     app.reload_active_scene.assert_not_called()
+
+
+def test_drawings_summary_includes_points_and_endpoints():
+    """SceneScratchpad.get_annotations_summary exposes start_point, end_point, and full points."""
+    import numpy as np
+    from cad.core.scratchpad.scratchpad import DrawStroke, SceneScratchpad
+
+    pad = SceneScratchpad()
+    stroke = DrawStroke(stroke_id=1, color=(255, 215, 0, 255))
+    assert stroke.start_point is None
+    assert stroke.end_point is None
+
+    pts = [
+        np.array([1.25, -2.5, 10.0], dtype=np.float32),
+        np.array([2.5, -1.0, 20.0], dtype=np.float32),
+        np.array([3.75, 0.5, 30.0], dtype=np.float32),
+    ]
+    for idx, pt in enumerate(pts):
+        stroke.add_point((float(idx * 10), float(idx * 5)), pt)
+    pad.strokes.append(stroke)
+
+    assert np.allclose(stroke.start_point, pts[0])
+    assert np.allclose(stroke.end_point, pts[-1])
+
+    summary = pad.get_annotations_summary()
+    assert summary["stroke_count"] == 1
+    s0 = summary["strokes"][0]
+    assert s0["start_point"] == [1.25, -2.5, 10.0]
+    assert s0["end_point"] == [3.75, 0.5, 30.0]
+    assert s0["points"] == [
+        [1.25, -2.5, 10.0],
+        [2.5, -1.0, 20.0],
+        [3.75, 0.5, 30.0],
+    ]
+    assert len(s0["sampled_points_3d"]) >= 2
+
+
+def test_bridge_drawings_json_and_text_output(capsys):
+    """cad-bridge drawings --json emits raw JSON with points/endpoints, and text mode prints endpoints."""
+    import json
+    from cad.core.bridge.bridge import run_commands
+    from cad.core.bridge.cli_parser import parse_bridge_args
+
+    mock_drawings = {
+        "stroke_count": 1,
+        "active_color_name": "yellow",
+        "strokes": [
+            {
+                "stroke_id": 1,
+                "color": [255, 215, 0, 255],
+                "color_name": "yellow",
+                "color_hex": "#FFD700",
+                "point_count": 2,
+                "length_mm": 10.0,
+                "closed": False,
+                "start_point": [0.0, 0.0, 10.0],
+                "end_point": [0.0, 0.0, 20.0],
+                "points": [[0.0, 0.0, 10.0], [0.0, 0.0, 20.0]],
+                "centroid_3d": [0.0, 0.0, 15.0],
+                "bounds_3d": {"min": [0.0, 0.0, 10.0], "max": [0.0, 0.0, 20.0], "size_mm": [0.0, 0.0, 10.0]},
+            }
+        ],
+    }
+
+    # 1. --json prints pure JSON (no human-readable header)
+    parsed = parse_bridge_args(["drawings", "--json"])
+    run_commands(parsed, query_status_fn=lambda port=8765: {"drawings": mock_drawings})
+    out = capsys.readouterr().out
+    assert "=== Scratchpad Annotations" not in out
+    payload = json.loads(out)
+    assert payload["stroke_count"] == 1
+    assert payload["strokes"][0]["start_point"] == [0.0, 0.0, 10.0]
+    assert payload["strokes"][0]["end_point"] == [0.0, 0.0, 20.0]
+    assert payload["strokes"][0]["points"] == [[0.0, 0.0, 10.0], [0.0, 0.0, 20.0]]
+
+    # 2. --json on empty drawings prints valid JSON
+    parsed_empty = parse_bridge_args(["drawings", "--json"])
+    run_commands(parsed_empty, query_status_fn=lambda port=8765: {})
+    empty_payload = json.loads(capsys.readouterr().out)
+    assert empty_payload == {"stroke_count": 0, "strokes": []}
+
+    # 3. --json on clear prints valid JSON
+    parsed_clear = parse_bridge_args(["drawings", "clear", "--json"])
+    run_commands(parsed_clear, send_command_fn=lambda ep, pl, port=8765: {"status": "queued", "endpoint": ep})
+    clear_payload = json.loads(capsys.readouterr().out)
+    assert clear_payload["status"] == "queued"
+
+    # 4. Human-readable mode shows Start -> End
+    parsed_text = parse_bridge_args(["drawings"])
+    run_commands(parsed_text, query_status_fn=lambda port=8765: {"drawings": mock_drawings})
+    text_out = capsys.readouterr().out
+    assert "Start -> End (3D):" in text_out
+    assert "[0.0, 0.0, 10.0] -> [0.0, 0.0, 20.0]" in text_out

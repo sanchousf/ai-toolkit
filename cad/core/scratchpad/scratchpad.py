@@ -123,6 +123,16 @@ class DrawStroke:
     def point_count(self) -> int:
         return len(self.points_3d)
 
+    @property
+    def start_point(self) -> Optional[np.ndarray]:
+        """First 3D vertex of the stroke, or None if empty."""
+        return self.points_3d[0] if self.points_3d else None
+
+    @property
+    def end_point(self) -> Optional[np.ndarray]:
+        """Last 3D vertex of the stroke, or None if empty."""
+        return self.points_3d[-1] if self.points_3d else None
+
     def total_length_mm(self) -> float:
         """Calculate total Euclidean path length in 3D millimeters."""
         if len(self.points_3d) < 2:
@@ -619,8 +629,11 @@ class SceneScratchpad:
             dim_y = float(max_p[1] - min_p[1])
             dim_z = float(max_p[2] - min_p[2])
 
-            # Sample 3D points along the stroke for AI visualization
+            # Full and sampled 3D points along the stroke for AI geometry & rigging queries
             pts = stroke.points_3d
+            full_points = [[round(float(p[0]), 3), round(float(p[1]), 3), round(float(p[2]), 3)] for p in pts]
+            start_point = full_points[0]
+            end_point = full_points[-1]
             step = max(1, len(pts) // 15)
             sampled = [[round(float(p[0]), 2), round(float(p[1]), 2), round(float(p[2]), 2)] for p in pts[::step]]
             if len(sampled) == 0 or sampled[-1] != [round(float(pts[-1][0]), 2), round(float(pts[-1][1]), 2), round(float(pts[-1][2]), 2)]:
@@ -650,6 +663,8 @@ class SceneScratchpad:
                 "point_count": stroke.point_count,
                 "length_mm": round(stroke.total_length_mm(), 2),
                 "closed": stroke.closed,
+                "start_point": start_point,
+                "end_point": end_point,
                 "bounds_3d": {
                     "min": [round(float(min_p[0]), 2), round(float(min_p[1]), 2), round(float(min_p[2]), 2)],
                     "max": [round(float(max_p[0]), 2), round(float(max_p[1]), 2), round(float(max_p[2]), 2)],
@@ -657,6 +672,7 @@ class SceneScratchpad:
                 },
                 "centroid_3d": [round(float(centroid[0]), 2), round(float(centroid[1]), 2), round(float(centroid[2]), 2)],
                 "normal_3d": normal_3d,
+                "points": full_points,
                 "sampled_points_3d": sampled,
             }
 
