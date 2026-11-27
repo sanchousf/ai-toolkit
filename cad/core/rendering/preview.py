@@ -108,6 +108,7 @@ class PreviewRenderer:
         self.show_bbox: bool = True
         self.show_hud: bool = True
         self.show_skeleton_gizmos: bool = True
+        self.show_bone_axes: bool = False
         self.bone_max_distance: float = 0.0  # 0.0 = show all bones; > 0 hides bones beyond distance from camera
         self.hovered_bone: Optional[Any] = None
         self.rig_edit_mode: bool = False
@@ -1757,6 +1758,51 @@ class PreviewRenderer:
         self.mark_dirty(reload_geometry=True)
         return mirrored
 
+    def align_bone_hinges(self, bone: Any) -> Dict[str, float]:
+        """
+        Automatically align hinge axes / axial roll for a selected hand bone (all digit chains)
+        or serial limb/finger chain, preserving all world joint positions and recording an
+        atomic Global Undo/Redo step.
+        """
+        from ..geometry.bone import Bone
+
+        if not isinstance(bone, Bone):
+            return {}
+
+        affected = list(bone.get_all_bones())
+        before_state = [(b, b.transform.copy(), b.rest_transform.copy() if b.rest_transform is not None else None) for b in affected]
+
+        if len(bone.child_bones) >= 2:
+            deltas = Bone.orient_hand_digits(bone, update_rest_pose=True)
+            label = f"Align Hand Hinges {bone.name}"
+        else:
+            chain = Bone._extract_serial_chain(bone)
+            deltas = Bone.orient_chain_hinges(chain, update_rest_pose=True)
+            label = f"Align Chain Hinges {bone.name}"
+
+        after_state = [(b, b.transform.copy(), b.rest_transform.copy() if b.rest_transform is not None else None) for b in affected]
+        changed = any(a_tf != b_tf for (_, b_tf, _), (_, a_tf, _) in zip(before_state, after_state))
+
+        if changed and hasattr(self, "undo_manager") and not self.undo_manager.is_suspended:
+            def _apply_state(state):
+                for bn, tf, rtf in state:
+                    bn.transform = tf.copy()
+                    if rtf is not None:
+                        bn._rest_transform = rtf.copy()
+                    bn.invalidate_transform_cache()
+                self.update_selected_object_info(rebuild_props=True)
+                self.mark_dirty(reload_geometry=True)
+
+            self.undo_manager.record(
+                label,
+                lambda s=before_state: _apply_state(s),
+                lambda s=after_state: _apply_state(s),
+            )
+
+        self.update_selected_object_info(rebuild_props=True)
+        self.mark_dirty(reload_geometry=True)
+        return deltas
+
     def draw_gizmos(self, model: Optional[MeshObject] = None, origin_x: float = 0.0, origin_y: float = 0.0) -> None:
         """
         Render overlay gizmos for all objects in the scene.
@@ -1771,6 +1817,7 @@ class PreviewRenderer:
         bone_dist = float(getattr(self, "bone_max_distance", 0.0))
         max_distance = bone_dist if bone_dist > 0.0 else None
         hovered_bone = getattr(self, "hovered_bone", None)
+        show_bone_axes = bool(getattr(self, "show_bone_axes", False))
 
         if model is not None and hasattr(model, "draw_gizmos"):
             model.draw_gizmos(
@@ -1784,6 +1831,7 @@ class PreviewRenderer:
                 visited=visited,
                 max_distance=max_distance,
                 hovered_bone=hovered_bone,
+                show_axes=show_bone_axes,
             )
 
         if (
@@ -1802,6 +1850,7 @@ class PreviewRenderer:
                 visited=visited,
                 max_distance=max_distance,
                 hovered_bone=hovered_bone,
+                show_axes=show_bone_axes,
             )
 
     def render_skeleton_overlay(self, model: Optional[MeshObject] = None, origin_x: float = 0.0, origin_y: float = 0.0) -> None:

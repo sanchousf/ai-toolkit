@@ -73,17 +73,32 @@ When each bone's local `+Z` points from parent joint → child joint and local `
   - Barycentric helpers: `bone.get_barycentric_coordinate(point, world_space=True)` (local `t` along this bone) and `bone.get_skeleton_barycentric_coordinate(point, world_space=True)` (normalized `u` in `[0, 1]` along the whole chain).
   - Gizmo toggle: `bone.show_gizmo = True` (or `bone.gizmo_visible`).
 
-### Placing Bones from World-Space `(head, tail)` Coordinates
+### Placing Bones & Aligning Limb/Digit Hinges (MANDATORY — Prevent Diagonal Fingers!)
 
-Use the built-in `Bone.from_points(...)` and `parent.add_child_bone_world(...)` methods—they automatically align local `+Z` from `head` to `tail`, handle parent-local inverse transforms, apply optional axial `roll` / `hint_up`, and capture the bone's `rest_transform`:
+Use `Bone.from_points(...)` and `parent.add_child_bone_world(...)` to place bones from world-space `(head, tail)` coordinates. **Never rely on the default `hint_up=(0, 1, 0)` for tilted A-pose arms, elbows, knees, or angled hands/fingers** — projecting global `+Y` onto a diagonal finger shaft rolls the bone diagonally so local `X` flexion curls sideways into neighboring fingers instead of into the palm!
+
+Always orient hinges explicitly using one of these built-in methods:
+1. **`bend_axis` / `bend_direction` at creation time**:
+   - `bend_axis=[...]` aligns local **`+X`** (primary hinge axis) directly with the anatomical hinge vector (projected perpendicular to bone `+Z`).
+   - `bend_direction=[...]` aligns local **`-Y`** toward the curl/flex direction so **positive `set_pose_offset(+rx, 0, 0)` always curls the bone tip directly toward `bend_direction`**!
+2. **Post-placement chain & hand orientation (recommended for all limbs & hands — preserves exact world joint positions)**:
+   - `Bone.orient_chain_hinges([upper_arm, forearm, hand], bend_direction=[0, -1, 0])` — aligns an entire limb or 3-phalanx finger chain with zero twist jumps (or auto-infers the natural 3-joint bend plane if no vector is passed).
+   - `Bone.orient_hand_digits(hand_l, bend_direction=palm_curl_vec)` — automatically derives the palm knuckle plane across `Index -> Pinky`, aligns all 4 fingers cleanly to curl palm-ward around local `+X`, and aligns `Thumb` to curl across the palm!
+   - `bone.align_roll_to_axis(axis, local_axis="X", preserve_children=True)` — re-rolls a single bone without moving any child bones.
+   - `bone.mirror_to_opposite(axis=0, center=0.0, recursive=True)` — mirrors an edited `_L` limb/hand branch onto `_R` with proper right-handed frames (`det(R') == +1`).
 
 ```python
 from cad.scene import Bone
 
 pelvis = Bone.from_points("Pelvis", [0.0, 0.0, 95.0], [0.0, 0.0, 115.0], radius=4.0)
-upper_arm = Bone.from_points("UpperArm_L", [18.0, 2.0, 140.0], [42.0, -3.0, 116.0], radius=3.0, parent=pelvis, roll=15.0)
-forearm = upper_arm.add_child_bone_world("Forearm_L", [42.0, -3.0, 116.0], [62.0, -10.0, 96.0], radius=2.5)
-hand = forearm.add_child_bone_world("Hand_L", [62.0, -10.0, 96.0], [70.0, -12.0, 88.0], radius=2.0)
+upper_arm = Bone.from_points("UpperArm_L", [18.0, 2.0, 140.0], [42.0, -3.0, 116.0], radius=3.0, parent=pelvis, bend_direction=[0.0, -1.0, 0.0])
+forearm = upper_arm.add_child_bone_world("Forearm_L", [42.0, -3.0, 116.0], [62.0, -10.0, 96.0], radius=2.5, bend_direction=[0.0, -1.0, 0.0])
+hand = forearm.add_child_bone_world("Hand_L", [62.0, -10.0, 96.0], [70.0, -12.0, 88.0], radius=2.0, bend_direction=[0.0, -1.0, 0.0])
+
+# After creating Thumb/Index/Middle/Ring/Pinky chains under Hand_L:
+Bone.orient_hand_digits(hand, bend_direction=[-0.7, 0.0, -0.7])  # curls all digits palm-ward cleanly!
+# Mirror the entire left arm+hand branch to the right side with matching right-handed hinges:
+upper_arm.mirror_to_opposite(axis=0, center=0.0, recursive=True)
 
 # Inspect exact world joint positions anytime:
 print(hand.world_head, hand.world_tail)
@@ -253,9 +268,10 @@ root.skin(watch, transform_weights=[0.0, 0.4, 0.6], skin_method="dual_quaternion
 
 - **Weight Visualization**:
   - `arm.show_weights = True` — colors mesh faces by bone influence using `DEFAULT_BONE_PALETTE` (multi-bone blend) or a scientific heatmap (`0.0` Blue -> `0.5` Green -> `1.0` Red) when `arm.weight_bone_index = 1` is set.
-- **Interactive Viewport Rigging Controls**:
-  - **Nearby Bones Distance Culling**: Use the **Nearby Bones** slider in Display Settings (or `renderer.set_bone_max_distance(mm)`, `0 = All`) to hide distant bones while working up close on fingers or facial joints; visible bones sort far-to-near and the active selection stays visible.
-  - **Direct Mouse Picking & Posing**: Click any visible bone joint or segment in the 3D viewport to select it, then drag the `W` (Move) / `E` (Rotate) / `R` (Scale) gizmo in `LOCAL` or `WORLD` space to pose the skeleton with live reactive skinning deformation. Use **Reset Bone** / **Reset Rig** in the Bone inspector or global `Ctrl+Z` / `Ctrl+Y` Undo/Redo to revert poses.
+- **Interactive Viewport Rigging Controls (`🦴 Rigging & Skeleton` sidebar section)**:
+  - **Nearby Bones Distance Culling & RGB Axes**: Use **Nearby Bones** (`renderer.set_bone_max_distance(mm)`, `0 = All`) to hide distant bones while working up close on fingers/face, and toggle **Show Bone Axes (RGB)** (`+X` Red hinge, `+Y` Green dorsal, `+Z` Blue shaft; always shown on the selected bone).
+  - **Rig Edit Mode (Freeze Mesh) & Mirroring**: Check **Rig Edit Mode (Freeze Mesh)** to reposition/rotate/resize bones without deforming skinned meshes (unchecking rebinds the edited skeleton to the current mesh pose without snap-back, with optional **Recompute Weights on Exit**). Use **Live Mirror L<>R** for real-time bilateral editing, or **Mirror Bone L<>R** / **Mirror Branch L<>R** / **Align Branch Hinges** anytime with atomic `Ctrl+Z` / `Ctrl+Y` Undo/Redo.
+  - **Direct Mouse Picking, Camera-Plane Drag & Posing**: Click any bone joint or segment to select it, then drag the `W` (Move — includes center origin handle for parallel camera-plane movement) / `E` (Rotate) / `R` (Scale) gizmo in `LOCAL` or `WORLD` space.
   - **Pin Orbit Pivot on a Joint**: `Alt + Left Click`, stationary **Middle Click**, or `P` on any bone joint pins the camera's orbit & zoom pivot directly onto that joint.
 - **Live Animation**:
   - Set `self.is_animated = True` on your `BaseScene` subclass and update bone `rotation_euler` inside `construct_model()`.
@@ -293,14 +309,14 @@ cad-bridge drawings --json
 # 5. Project any surface point onto the true interior cross-section centroid (supports cardinal or oblique normal)
 cad-bridge slice-center 15.2,-3.4,110.0 Z --json
 
-# 6. Quantitatively verify all bones sit inside the mesh, L/R symmetry matches, and weights have zero cross-side leaks
+# 6. Quantitatively verify bones sit inside mesh, L/R symmetry matches, digit/chain hinges are untwisted, and weights have zero cross-side leaks
 cad-bridge rig-check --json
 
-# 7. Visually inspect with millimeter coordinate rulers (--rulers) & X-ray bone multi-view contact sheets
+# 7. Visually inspect with millimeter coordinate rulers (--rulers), local RGB hinge axes (--bone-axes), & X-ray bone contact sheets
 cad-bridge screenshot ortho_rulers.png front,side --rulers
-cad-bridge screenshot rig_xray.png front,side,iso --xray-bones --bone-labels --rulers
-cad-bridge screenshot hand_check.png front,side --xray-bones --rulers --focus Hand_L
-cad save -s my_rig.py -i pose_wave.png --views front,side,iso --xray-bones --rulers --param pose="Wave Hello"
+cad-bridge screenshot rig_xray.png front,side,iso --xray-bones --bone-labels --bone-axes --rulers
+cad-bridge screenshot hand_check.png front,side --xray-bones --bone-axes --rulers --focus Hand_L
+cad save -s my_rig.py -i pose_wave.png --views front,side,iso --xray-bones --bone-axes --rulers --param pose="Wave Hello"
 ```
 
 In Python scenes, prefer the built-in helpers over manual math:

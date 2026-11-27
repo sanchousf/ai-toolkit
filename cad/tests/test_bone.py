@@ -882,3 +882,204 @@ class TestRigEditModeAndMirroring:
         # Global Redo re-applies the mirror!
         assert renderer.redo() == "Mirror Limb UpperArm_L"
         np.testing.assert_allclose(fore_r.world_tail, [-52.0, -12.0, 78.0], atol=1e-3)
+
+
+class TestBoneHingeOrientationAndValidation:
+    """Verify explicit bend_axis/bend_direction, roll alignment, hand digit orientation, axis rendering, and verify_rig hinge checks."""
+
+    def test_from_points_bend_axis_and_bend_direction_curl_accurately(self):
+        # Diagonal A-pose finger shaft pointing out-and-down
+        head = np.array([50.0, -5.0, 80.0], dtype=np.float64)
+        shaft_dir = np.array([0.7, -0.2, -0.7], dtype=np.float64)
+        shaft_dir /= np.linalg.norm(shaft_dir)
+        tail = head + shaft_dir * 12.0
+
+        # Desired palm-ward curl direction (perpendicular to shaft_dir)
+        raw_curl = np.array([-0.7, -0.1, -0.7], dtype=np.float64)
+        curl_dir = raw_curl - np.dot(raw_curl, shaft_dir) * shaft_dir
+        curl_dir /= np.linalg.norm(curl_dir)
+        # Desired hinge axis = shaft_dir x curl_dir
+        expected_hinge = np.cross(shaft_dir, curl_dir)
+        expected_hinge /= np.linalg.norm(expected_hinge)
+
+        b_curl = Bone.from_points("Finger_Curl", head, tail, bend_direction=curl_dir)
+        b_axis = Bone.from_points("Finger_Axis", head, tail, bend_axis=expected_hinge)
+
+        # Local +X aligns with expected hinge and +Y aligns with -curl_dir (dorsal)
+        np.testing.assert_allclose(b_curl.world_rotation_matrix[:, 0], expected_hinge, atol=1e-4)
+        np.testing.assert_allclose(b_axis.world_rotation_matrix[:, 0], expected_hinge, atol=1e-4)
+        np.testing.assert_allclose(b_curl.world_rotation_matrix[:, 1], -curl_dir, atol=1e-4)
+
+        # Rotating +60 deg around local X curls the tip purely toward curl_dir (zero sideways drift!)
+        b_curl.set_pose_offset(60.0, 0.0, 0.0)
+        new_dir = b_curl.world_tail - b_curl.world_head
+        new_dir /= np.linalg.norm(new_dir)
+        # Sideways component along hinge axis must be ~0, and projection onto curl_dir must be +sin(60 deg)
+        assert abs(float(np.dot(new_dir, expected_hinge))) < 1e-4
+        assert float(np.dot(new_dir, curl_dir)) == pytest.approx(np.sin(np.radians(60.0)), abs=1e-4)
+
+    def test_align_roll_to_axis_preserves_child_world_positions(self):
+        parent = Bone.from_points("UpperArm_L", [15.0, 0.0, 120.0], [35.0, -5.0, 100.0])
+        child = parent.add_child_bone_world("Forearm_L", [35.0, -5.0, 100.0], [52.0, -14.0, 84.0])
+        grand = child.add_child_bone_world("Hand_L", [52.0, -14.0, 84.0], [60.0, -16.0, 76.0])
+
+        orig_child_head = child.world_head.copy()
+        orig_child_tail = child.world_tail.copy()
+        orig_child_rot = child.world_rotation_matrix.copy()
+        orig_grand_tail = grand.world_tail.copy()
+
+        target_hinge = np.array([0.0, 1.0, 0.3], dtype=np.float64)
+        delta_deg = parent.align_roll_to_axis(target_hinge, local_axis="X", preserve_children=True)
+        assert abs(delta_deg) > 1.0
+
+        # Parent +X now matches projected target_hinge
+        z_p = parent.world_rotation_matrix[:, 2]
+        exp_x = target_hinge - np.dot(target_hinge, z_p) * z_p
+        exp_x /= np.linalg.norm(exp_x)
+        np.testing.assert_allclose(parent.world_rotation_matrix[:, 0], exp_x, atol=1e-4)
+
+        # Child & grandchild world placements did NOT shift at all!
+        np.testing.assert_allclose(child.world_head, orig_child_head, atol=1e-4)
+        np.testing.assert_allclose(child.world_tail, orig_child_tail, atol=1e-4)
+        np.testing.assert_allclose(child.world_rotation_matrix, orig_child_rot, atol=1e-4)
+        np.testing.assert_allclose(grand.world_tail, orig_grand_tail, atol=1e-4)
+
+    def test_orient_hand_digits_fixes_diagonal_a_pose_fingers_and_passes_verify_rig(self):
+        from cad.core.analysis.anatomy import verify_rig
+        from cad.core.rendering.preview import PreviewRenderer
+
+        # Build a realistic tilted A-pose Left Hand where the palm is angled ~45 deg down-out and slightly rotated:
+        # Finger direction f_dir = [0.65, -0.30, -0.70] (normalized)
+        # Knuckle spread (Index -> Pinky) runs diagonally across Y and Z/X so default hint_up=(0,1,0) twists fingers diagonally!
+        f_dir = np.array([0.65, -0.30, -0.70], dtype=np.float64)
+        f_dir /= np.linalg.norm(f_dir)
+        spread = np.array([-0.25, 0.85, -0.46], dtype=np.float64)
+        spread = spread - np.dot(spread, f_dir) * f_dir
+        spread /= np.linalg.norm(spread)
+        # Palm-ward curl direction: perpendicular to both f_dir and spread
+        palm_curl = np.cross(spread, f_dir)
+        palm_curl /= np.linalg.norm(palm_curl)
+
+        wrist = np.array([58.0, -8.0, 92.0], dtype=np.float64)
+        palm_ctr = wrist + f_dir * 10.0
+        hand_l = Bone.from_points("Hand_L", wrist, palm_ctr, radius=2.0)
+
+        # Construct 4x 3-phalanx fingers with NAIVE default hint_up=(0,1,0) -> reproduces diagonal hinges!
+        finger_names = ("Index", "Middle", "Ring", "Pinky")
+        offsets = (-4.5, -1.5, 1.5, 4.5)
+        fingers = {}
+        orig_positions = {}
+        for fname, off in zip(finger_names, offsets):
+            p0 = palm_ctr + spread * off
+            p1 = p0 + f_dir * 4.0
+            p2 = p1 + f_dir * 3.0
+            p3 = p2 + f_dir * 2.5
+            b1 = hand_l.add_child_bone_world(f"{fname}_01_L", p0, p1, radius=0.8)
+            b2 = b1.add_child_bone_world(f"{fname}_02_L", p1, p2, radius=0.7)
+            b3 = b2.add_child_bone_world(f"{fname}_03_L", p2, p3, radius=0.6)
+            fingers[fname] = (b1, b2, b3)
+            for b in (b1, b2, b3):
+                orig_positions[b.name] = (b.world_head.copy(), b.world_tail.copy())
+
+        # Also add a thumb
+        t0 = wrist + f_dir * 4.0 - spread * 4.5 + palm_curl * 2.0
+        t_dir = (0.7 * f_dir - 0.6 * spread + 0.3 * palm_curl)
+        t_dir /= np.linalg.norm(t_dir)
+        t1 = t0 + t_dir * 3.5
+        t2 = t1 + t_dir * 3.0
+        th1 = hand_l.add_child_bone_world("Thumb_01_L", t0, t1, radius=0.9)
+        th2 = th1.add_child_bone_world("Thumb_02_L", t1, t2, radius=0.8)
+
+        # 1. BEFORE auto-orientation: verify_rig MUST detect the diagonal digit hinges!
+        rep_before = verify_rig(hand_l, bones=hand_l.get_all_bones())
+        assert len(rep_before.hinge_warnings) > 0
+        assert any("Index_01_L" in w for w in rep_before.hinge_warnings)
+
+        # 2. Run Bone.orient_hand_digits(hand_l, bend_direction=palm_curl)
+        deltas = Bone.orient_hand_digits(hand_l, bend_direction=palm_curl)
+        assert len(deltas) >= 12
+
+        # All joint world heads & tails MUST be preserved exactly!
+        for fname in finger_names:
+            for b in fingers[fname]:
+                exp_h, exp_t = orig_positions[b.name]
+                np.testing.assert_allclose(b.world_head, exp_h, atol=1e-3)
+                np.testing.assert_allclose(b.world_tail, exp_t, atol=1e-3)
+
+        # 3. AFTER auto-orientation: verify_rig has ZERO hinge warnings!
+        rep_after = verify_rig(hand_l, bones=hand_l.get_all_bones())
+        assert rep_after.hinge_warnings == []
+
+        # 4. Pure local +X rotation curls EVERY finger cleanly into the palm (0 deg sideways drift!)
+        for fname in finger_names:
+            b1 = fingers[fname][0]
+            b1.set_pose_offset(60.0, 0.0, 0.0)
+            curled_dir = b1.world_tail - b1.world_head
+            curled_dir /= np.linalg.norm(curled_dir)
+            # Zero sideways/diagonal component along knuckle spread!
+            assert abs(float(np.dot(curled_dir, spread))) < 1e-3
+            # Positive projection directly into palm_curl!
+            assert float(np.dot(curled_dir, palm_curl)) == pytest.approx(np.sin(np.radians(60.0)), abs=1e-3)
+        hand_l.reset_pose()
+
+        # 5. PreviewRenderer.align_bone_hinges supports atomic Global Undo/Redo
+        # Perturb Index_01_L roll and verify align_bone_hinges + undo/redo
+        fingers["Index"][0].align_roll_to_axis(palm_curl, local_axis="X")
+        bad_x = fingers["Index"][0].world_rotation_matrix[:, 0].copy()
+        renderer = PreviewRenderer(use_opengl=False)
+        renderer._current_model = hand_l
+        renderer.align_bone_hinges(hand_l)
+        fixed_x = fingers["Index"][0].world_rotation_matrix[:, 0].copy()
+        assert abs(float(np.dot(fixed_x, spread))) > 0.99
+        assert renderer.undo() == "Align Hand Hinges Hand_L"
+        np.testing.assert_allclose(fingers["Index"][0].world_rotation_matrix[:, 0], bad_x, atol=1e-4)
+        assert renderer.redo() == "Align Hand Hinges Hand_L"
+        np.testing.assert_allclose(fingers["Index"][0].world_rotation_matrix[:, 0], fixed_x, atol=1e-4)
+
+    def test_verify_rig_catches_serial_chain_twist_jump_and_orient_chain_hinges_fixes_it(self):
+        from cad.core.analysis.anatomy import verify_rig
+
+        b1 = Bone.from_points("Seg_01", [0.0, 0.0, 0.0], [0.0, 0.0, 10.0], roll=0.0)
+        b2 = b1.add_child_bone_world("Seg_02", [0.0, 0.0, 10.0], [0.0, -2.0, 20.0], roll=75.0)
+        b3 = b2.add_child_bone_world("Seg_03", [0.0, -2.0, 20.0], [0.0, -6.0, 29.0], roll=0.0)
+
+        rep_bad = verify_rig(b1, bones=[b1, b2, b3])
+        assert any("twist jump" in w.lower() for w in rep_bad.hinge_warnings)
+
+        Bone.orient_chain_hinges([b1, b2, b3])
+        rep_good = verify_rig(b1, bones=[b1, b2, b3])
+        assert rep_good.hinge_warnings == []
+
+    def test_local_bone_axes_rendering_in_viewport_and_headless_image(self):
+        from cad.core.rendering.camera import FlyingCamera
+        from cad.core.rendering.image_renderer import render_scene_to_image
+
+        root = Bone.from_points("Root", [0.0, 0.0, 0.0], [0.0, 0.0, 20.0], radius=2.5)
+        child = root.add_child_bone_world("Child", [0.0, 0.0, 20.0], [10.0, 0.0, 30.0], radius=2.0)
+
+        cam = FlyingCamera(eye=[0.0, -60.0, 15.0], target=[5.0, 0.0, 15.0])
+        mock_dpg = MagicMock()
+        mock_dpg.does_item_exist.return_value = True
+
+        with patch("cad.core.geometry.bone.dpg", mock_dpg):
+            root.render_skeleton_overlay(
+                camera=cam, view_width=640, view_height=480,
+                drawlist_tag="vp", selected_object=None, show_axes=False,
+            )
+            calls_no_axes = mock_dpg.draw_line.call_count
+            mock_dpg.draw_line.reset_mock()
+
+            root.render_skeleton_overlay(
+                camera=cam, view_width=640, view_height=480,
+                drawlist_tag="vp", selected_object=None, show_axes=True,
+            )
+            calls_with_axes = mock_dpg.draw_line.call_count
+
+        # 2 bones x 3 RGB axes x 2 lines (shadow + colored) = +12 draw_line calls
+        assert calls_with_axes == calls_no_axes + 12
+
+        # Headless image renderer with bone_axes=True draws RGB axis ticks visibly over bone gizmo
+        img_plain = render_scene_to_image(root, width=180, height=180, show_bones=True, bone_axes=False)
+        img_axes = render_scene_to_image(root, width=180, height=180, show_bones=True, bone_axes=True)
+        diff = np.abs(np.asarray(img_axes, dtype=np.int16) - np.asarray(img_plain, dtype=np.int16))
+        assert int(np.sum(diff > 10)) > 20

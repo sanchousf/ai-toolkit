@@ -679,6 +679,11 @@ examples:
         help="Draw bone names next to joint pivots when rendering bone gizmos."
     )
     parser.add_argument(
+        "--bone-axes",
+        action="store_true",
+        help="Draw local RGB hinge (+X Red), dorsal (+Y Green), and shaft (+Z Blue) axes on each bone."
+    )
+    parser.add_argument(
         "--rulers",
         "--grid-overlay",
         dest="show_rulers",
@@ -1423,6 +1428,7 @@ def main(argv: Optional[List[str]] = None):
             show_bones = bool(getattr(args, "show_bones", False))
             xray_bones = bool(getattr(args, "xray_bones", False))
             bone_labels = bool(getattr(args, "bone_labels", False))
+            bone_axes = bool(getattr(args, "bone_axes", False))
             show_rulers = bool(getattr(args, "show_rulers", False))
             ruler_step = getattr(args, "ruler_step", None)
             views_raw = getattr(args, "views", None)
@@ -1448,6 +1454,7 @@ def main(argv: Optional[List[str]] = None):
                         show_bones=show_bones,
                         xray_bones=xray_bones,
                         bone_labels=bone_labels,
+                        bone_axes=bone_axes,
                         show_rulers=show_rulers,
                         ruler_step=ruler_step,
                     )
@@ -1488,6 +1495,7 @@ def main(argv: Optional[List[str]] = None):
                         show_bones=show_bones,
                         xray_bones=xray_bones,
                         bone_labels=bone_labels,
+                        bone_axes=bone_axes,
                         show_rulers=show_rulers,
                         ruler_step=ruler_step,
                     )

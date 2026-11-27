@@ -287,6 +287,7 @@ def render_scene_to_image(
     show_bones: bool = False,
     xray_bones: bool = False,
     bone_labels: bool = False,
+    bone_axes: bool = False,
     show_rulers: bool = False,
     ruler_step: Optional[float] = None,
     ruler_bbox: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None,
@@ -299,7 +300,7 @@ def render_scene_to_image(
     scale = max(1, min(4, int(supersample)))
     w_render = width * scale
     h_render = height * scale
-    draw_bones = bool(show_bones or xray_bones)
+    draw_bones = bool(show_bones or xray_bones or bone_axes)
     bones = _collect_bones(model) if draw_bones else []
 
     # Setup camera if not provided
@@ -422,7 +423,10 @@ def render_scene_to_image(
 
     # 8. Draw optional skeleton / X-ray bone gizmo overlay on top
     if draw_bones and bones:
-        _draw_bones_overlay(draw, camera, bones, w_render, h_render, scale=scale, show_labels=bone_labels)
+        _draw_bones_overlay(
+            draw, camera, bones, w_render, h_render,
+            scale=scale, show_labels=bone_labels, show_axes=bone_axes,
+        )
 
     # 9. Draw optional bounding box cage
     if show_bbox:
@@ -650,6 +654,7 @@ def _draw_bones_overlay(
     view_height: int,
     scale: int = 1,
     show_labels: bool = False,
+    show_axes: bool = False,
 ) -> None:
     """Draw Maya-style bone diamond wireframes and joint pivots over a rendered image."""
     shadow_col = (10, 12, 18, 220)
@@ -690,6 +695,33 @@ def _draw_bones_overlay(
             )
             if show_labels:
                 draw.text((hx + joint_r + 3, hy - joint_r), str(bone.name), fill=(255, 245, 200, 255))
+            if show_axes:
+                R_w = np.asarray(bone.world_rotation_matrix, dtype=np.float32)
+                h_pos = np.asarray(bone.world_head, dtype=np.float32)
+                ax_len = float(
+                    np.clip(
+                        float(bone.length) * 0.4,
+                        max(float(bone.radius) * 1.8, 1.5),
+                        max(float(bone.length) * 0.7, 2.5),
+                    )
+                )
+                tips = np.vstack([
+                    h_pos + R_w[:, 0] * ax_len,
+                    h_pos + R_w[:, 1] * ax_len,
+                    h_pos + R_w[:, 2] * (ax_len * 0.8),
+                ])
+                t_scr, _, t_val = camera.project_points(tips, view_width, view_height)
+                ax_cols = (
+                    (255, 75, 75, 255),   # +X Red (Hinge)
+                    (75, 240, 110, 255),  # +Y Green (Dorsal)
+                    (85, 165, 255, 255),  # +Z Blue (Shaft)
+                )
+                ax_w = max(1, int(round(1.8 * scale)))
+                for ax_i in range(3):
+                    if ax_i < len(t_val) and t_val[ax_i]:
+                        tp = (float(t_scr[ax_i, 0]), float(t_scr[ax_i, 1]))
+                        draw.line([(hx, hy), tp], fill=shadow_col, width=ax_w + max(1, scale))
+                        draw.line([(hx, hy), tp], fill=ax_cols[ax_i], width=ax_w)
 
 
 def _choose_nice_ruler_step(span_mm: float, target_ticks: int = 8) -> float:

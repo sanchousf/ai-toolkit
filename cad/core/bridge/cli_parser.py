@@ -233,6 +233,12 @@ def build_parser(
         help="Draw bone name labels in screenshot output",
     )
     parser.add_argument(
+        "--bone-axes",
+        dest="bone_axes",
+        action="store_true",
+        help="Draw local RGB hinge (+X Red), dorsal (+Y Green), and shaft (+Z Blue) axes on each bone",
+    )
+    parser.add_argument(
         "--views",
         dest="views",
         type=str,

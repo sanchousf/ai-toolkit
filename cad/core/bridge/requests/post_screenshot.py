@@ -29,6 +29,7 @@ class PostScreenshotRequest(BridgeRequest):
         xray_bones = bool(ctx.data.get("xray_bones", False))
         show_bones = bool(ctx.data.get("show_bones", xray_bones))
         bone_labels = bool(ctx.data.get("bone_labels", False))
+        bone_axes = bool(ctx.data.get("bone_axes", False))
         show_rulers = bool(ctx.data.get("show_rulers", ctx.data.get("rulers", False)))
         ruler_step_raw = ctx.data.get("ruler_step")
         ruler_step = float(ruler_step_raw) if ruler_step_raw is not None else None
@@ -72,6 +73,7 @@ class PostScreenshotRequest(BridgeRequest):
                     show_bones=show_bones,
                     xray_bones=xray_bones,
                     bone_labels=bone_labels,
+                    bone_axes=bone_axes,
                     show_rulers=show_rulers,
                     ruler_step=ruler_step,
                 )
@@ -106,6 +108,7 @@ class PostScreenshotRequest(BridgeRequest):
                 show_bones=show_bones,
                 xray_bones=xray_bones,
                 bone_labels=bone_labels,
+                bone_axes=bone_axes,
                 show_rulers=show_rulers,
                 ruler_step=ruler_step,
                 ruler_bbox=(focus_obj.bounding_box if focus_obj is not None else None),

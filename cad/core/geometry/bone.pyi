@@ -77,6 +77,8 @@ class Bone(ObjectGroup):
         parent: Optional[Bone] = ...,
         color: Tuple[int, int, int, int] = ...,
         show_gizmo: bool = ...,
+        bend_axis: Optional[Sequence[float]] = ...,
+        bend_direction: Optional[Sequence[float]] = ...,
         **kwargs: Any,
     ) -> Bone: ...
     def add_child_bone_world(
@@ -87,6 +89,8 @@ class Bone(ObjectGroup):
         radius: Optional[float] = ...,
         roll: float = ...,
         hint_up: Sequence[float] = ...,
+        bend_axis: Optional[Sequence[float]] = ...,
+        bend_direction: Optional[Sequence[float]] = ...,
         **kwargs: Any,
     ) -> Bone: ...
     @property
@@ -186,6 +190,35 @@ class Bone(ObjectGroup):
         center: float = ...,
         recursive: bool = ...,
     ) -> List[Bone]: ...
+    def align_roll_to_axis(
+        self,
+        target_axis: Sequence[float],
+        *,
+        local_axis: str = ...,
+        preserve_children: bool = ...,
+        update_rest_pose: bool = ...,
+    ) -> float: ...
+    @staticmethod
+    def orient_chain_hinges(
+        bones: Sequence[Bone],
+        *,
+        bend_axis: Optional[Sequence[float]] = ...,
+        dorsal_normal: Optional[Sequence[float]] = ...,
+        palm_normal: Optional[Sequence[float]] = ...,
+        bend_direction: Optional[Sequence[float]] = ...,
+        update_rest_pose: bool = ...,
+    ) -> dict[str, float]: ...
+    @staticmethod
+    def orient_hand_digits(
+        hand_bone: Bone,
+        *,
+        palm_normal: Optional[Sequence[float]] = ...,
+        dorsal_normal: Optional[Sequence[float]] = ...,
+        bend_direction: Optional[Sequence[float]] = ...,
+        include_thumb: bool = ...,
+        thumb_curl_direction: Optional[Sequence[float]] = ...,
+        update_rest_pose: bool = ...,
+    ) -> dict[str, float]: ...
 
     def distance_to_point(self, point: Sequence[float]) -> float: ...
 
@@ -213,6 +246,7 @@ class Bone(ObjectGroup):
         visited: Optional[Set[int]] = ...,
         max_distance: Optional[float] = ...,
         hovered_bone: Optional[Any] = ...,
+        show_axes: bool = ...,
         **kwargs: Any,
     ) -> None: ...
 
@@ -227,5 +261,6 @@ class Bone(ObjectGroup):
         origin_y: float = ...,
         max_distance: Optional[float] = ...,
         hovered_bone: Optional[Any] = ...,
+        show_axes: bool = ...,
     ) -> None: ...
 

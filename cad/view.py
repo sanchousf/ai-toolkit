@@ -1081,6 +1081,25 @@ class InMemScene(CadScene):
             dpg.set_value("text_status", msg)
         self._update_rig_status_label(custom_msg=msg)
 
+    def _on_rig_align_hinges_clicked(self) -> None:
+        """Auto-align local +X hinge axes on the selected hand (all digits) or limb chain."""
+        from cad.core.geometry.bone import Bone
+        sel = getattr(self.renderer, "selected_object", None)
+        if not isinstance(sel, Bone):
+            msg = "Select a hand or limb root bone first to align hinges."
+            self.status_message = msg
+            if dpg.does_item_exist("text_status"):
+                dpg.set_value("text_status", msg)
+            self._update_rig_status_label(custom_msg=msg)
+            return
+        deltas = self.renderer.align_bone_hinges(sel)
+        moved = sum(1 for v in deltas.values() if abs(v) > 0.1)
+        msg = f"Aligned hinges under '{sel.name}' ({moved}/{len(deltas)} bone(s) rolled cleanly)."
+        self.status_message = msg
+        if dpg.does_item_exist("text_status"):
+            dpg.set_value("text_status", msg)
+        self._update_rig_status_label(custom_msg=msg)
+
     # ---------------- Scene Graph Hierarchy & Object Selection ----------------
 
     def compute_scene_hierarchy_fingerprint(self, root: Any) -> Tuple:
@@ -3948,6 +3967,14 @@ class InMemScene(CadScene):
                                 default_value=getattr(self.renderer, "show_skeleton_gizmos", True),
                                 callback=lambda s, v: (setattr(self.renderer, "show_skeleton_gizmos", bool(v)), self.renderer.mark_dirty(False))
                             )
+                            dpg.add_checkbox(
+                                label="Show Bone Axes (RGB)",
+                                tag="chk_show_bone_axes",
+                                default_value=bool(getattr(self.renderer, "show_bone_axes", False)),
+                                callback=lambda s, v: (setattr(self.renderer, "show_bone_axes", bool(v)), self.renderer.mark_dirty(False))
+                            )
+                        with dpg.tooltip("chk_show_bone_axes"):
+                            dpg.add_text("Show local Red (+X hinge), Green (+Y dorsal), Blue (+Z shaft) axes on all visible bones.\nSelected bone always displays its local RGB axes.")
 
                         with dpg.group(horizontal=True):
                             dpg.add_text("Nearby Bones:", color=(200, 200, 200, 255))
@@ -4010,13 +4037,19 @@ class InMemScene(CadScene):
                             )
                         with dpg.group(horizontal=True):
                             dpg.add_button(
+                                label="Align Branch Hinges",
+                                width=172,
+                                callback=lambda: self._on_rig_align_hinges_clicked(),
+                            )
+                            dpg.add_button(
                                 label="Recompute Weights",
                                 width=172,
                                 callback=lambda: self._on_rig_recompute_weights_clicked(),
                             )
+                        with dpg.group(horizontal=True):
                             dpg.add_button(
                                 label="Reset Rig Pose",
-                                width=172,
+                                width=352,
                                 callback=lambda: self._on_rig_reset_pose_clicked(),
                             )
                         dpg.add_text(

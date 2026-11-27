@@ -39,6 +39,8 @@ class ScreenshotCommand(BridgeCommand):
             payload["xray_bones"] = True
         if getattr(args, "bone_labels", False):
             payload["bone_labels"] = True
+        if getattr(args, "bone_axes", False):
+            payload["bone_axes"] = True
         if getattr(args, "focus", None):
             payload["focus"] = str(args.focus)
         if getattr(args, "show_rulers", False):

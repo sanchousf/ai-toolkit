@@ -381,6 +381,8 @@ class RigVerificationReport:
     outside_bones: List[str] = field(default_factory=list)
     symmetry_pairs: List[Dict[str, Any]] = field(default_factory=list)
     symmetry_warnings: List[str] = field(default_factory=list)
+    hinge_checks: List[Dict[str, Any]] = field(default_factory=list)
+    hinge_warnings: List[str] = field(default_factory=list)
     skinning_checks: List[Dict[str, Any]] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
 
@@ -394,6 +396,8 @@ class RigVerificationReport:
             "outside_bones": list(self.outside_bones),
             "symmetry_pairs": list(self.symmetry_pairs),
             "symmetry_warnings": list(self.symmetry_warnings),
+            "hinge_checks": list(self.hinge_checks),
+            "hinge_warnings": list(self.hinge_warnings),
             "skinning_checks": list(self.skinning_checks),
             "warnings": list(self.warnings),
         }
@@ -406,6 +410,7 @@ class RigVerificationReport:
             f"  * Outside Bones   : {len(self.outside_bones)}"
             + (f" ({', '.join(self.outside_bones)})" if self.outside_bones else ""),
             f"  * Symmetry Pairs  : {len(self.symmetry_pairs)} | Symmetry Warnings: {len(self.symmetry_warnings)}",
+            f"  * Hinge Checks    : {len(self.hinge_checks)} | Hinge Warnings: {len(self.hinge_warnings)}",
         ]
         for sc in self.skinning_checks:
             lines.append(
@@ -428,6 +433,8 @@ def verify_rig(
     symmetry_center: Optional[float] = None,
     symmetry_tolerance_mm: float = 2.0,
     surface_tolerance_mm: float = 0.25,
+    max_chain_twist_deg: float = 35.0,
+    finger_hinge_tolerance_deg: float = 25.0,
 ) -> RigVerificationReport:
     """
     Validate skeletal bone placement, bilateral symmetry, and skinning weights on a rigged model.
@@ -650,7 +657,137 @@ def verify_rig(
             "cross_side_leak_vertices": leak_count,
         })
 
-    passed = (len(outside_bones) == 0) and (len(symmetry_warnings) == 0) and (len(warnings) == 0)
+    # 4. Hinge orientation, chain twist continuity, and finger palm-plane checks
+    hinge_checks: List[Dict[str, Any]] = []
+    hinge_warnings: List[str] = []
+    bone_id_set = {id(b) for b in bone_list}
+    chain_twist_lim = float(max(1.0, max_chain_twist_deg))
+    finger_hinge_lim = float(max(1.0, finger_hinge_tolerance_deg))
+
+    # 4a. Serial chain axial twist jumps (e.g. Index_01 -> Index_02 -> Index_03, UpperArm -> Forearm)
+    for parent in bone_list:
+        cbs = [c for c in parent.child_bones if id(c) in bone_id_set]
+        if len(cbs) != 1:
+            continue
+        child = cbs[0]
+        R_p = np.asarray(parent.world_rotation_matrix, dtype=np.float64)
+        R_c = np.asarray(child.world_rotation_matrix, dtype=np.float64)
+        x_p = R_p[:, 0]
+        x_c = R_c[:, 0]
+        z_c = R_c[:, 2]
+
+        x_exp = x_p - float(np.dot(x_p, z_c)) * z_c
+        x_exp_norm = float(np.linalg.norm(x_exp))
+        if x_exp_norm <= 0.25:
+            continue
+        x_exp = x_exp / x_exp_norm
+        twist_deg = math.degrees(math.acos(float(np.clip(np.dot(x_c, x_exp), -1.0, 1.0))))
+        ok_twist = twist_deg <= chain_twist_lim
+        hinge_checks.append({
+            "type": "chain_twist",
+            "parent": parent.name,
+            "bone": child.name,
+            "twist_jump_deg": round(twist_deg, 2),
+            "aligned": ok_twist,
+        })
+        if not ok_twist:
+            msg = (
+                f"Chain hinge twist jump between '{parent.name}' and '{child.name}': "
+                f"{twist_deg:.1f} deg (max {chain_twist_lim:.1f} deg). "
+                f"Use Bone.orient_chain_hinges(...) to align hinge axes."
+            )
+            hinge_warnings.append(msg)
+            warnings.append(msg)
+
+    # 4b. Hand / finger palm-plane hinge alignment (catches diagonally twisted A-pose digit hinges)
+    digit_keywords = ("index", "middle", "ring", "pinky", "little", "finger")
+    hand_keywords = ("hand", "palm", "wrist")
+    for hand in bone_list:
+        cbs = [c for c in hand.child_bones if id(c) in bone_id_set]
+        if len(cbs) < 2:
+            continue
+        is_hand_named = any(kw in hand.name.lower() for kw in hand_keywords)
+        finger_roots = []
+        for cb in cbs:
+            low = cb.name.lower()
+            if "thumb" in low:
+                continue
+            if is_hand_named or any(kw in low for kw in digit_keywords):
+                finger_roots.append(cb)
+        if len(finger_roots) < 2:
+            continue
+
+        # Sort anatomically when named
+        def _drank(b: Bone) -> Tuple[int, str]:
+            low = b.name.lower()
+            for idx, kw in enumerate(("index", "middle", "ring", "pinky", "little")):
+                if kw in low:
+                    return (idx, low)
+            return (99, low)
+        finger_roots.sort(key=_drank)
+
+        knuckle_heads = np.array([b.world_head for b in finger_roots], dtype=np.float64)
+        span_vec = knuckle_heads[-1] - knuckle_heads[0]
+        if len(knuckle_heads) >= 3:
+            centered = knuckle_heads - np.mean(knuckle_heads, axis=0, keepdims=True)
+            _, _, vt = np.linalg.svd(centered, full_matrices=False)
+            spread = vt[0]
+            if float(np.dot(spread, span_vec)) < 0.0:
+                spread = -spread
+        else:
+            spread = span_vec
+        if float(np.linalg.norm(spread)) < 1e-5:
+            continue
+        spread = spread / float(np.linalg.norm(spread))
+
+        ref_prox_x: Optional[np.ndarray] = None
+        ref_prox_name: str = ""
+        for froot in finger_roots:
+            chain = [b for b in Bone._extract_serial_chain(froot) if id(b) in bone_id_set]
+            for idx_in_chain, b in enumerate(chain):
+                R_b = np.asarray(b.world_rotation_matrix, dtype=np.float64)
+                x_b = R_b[:, 0]
+                z_b = R_b[:, 2]
+                x_ideal = spread - float(np.dot(spread, z_b)) * z_b
+                if float(np.linalg.norm(x_ideal)) <= 0.2:
+                    continue
+                x_ideal = x_ideal / float(np.linalg.norm(x_ideal))
+                diag_err_deg = math.degrees(math.acos(float(np.clip(abs(np.dot(x_b, x_ideal)), 0.0, 1.0))))
+                ok_digit = diag_err_deg <= finger_hinge_lim
+                hinge_checks.append({
+                    "type": "digit_hinge",
+                    "hand": hand.name,
+                    "bone": b.name,
+                    "diagonal_error_deg": round(diag_err_deg, 2),
+                    "aligned": ok_digit,
+                })
+                if not ok_digit:
+                    msg = (
+                        f"Finger bone '{b.name}' hinge (+X) is twisted {diag_err_deg:.1f} deg off "
+                        f"the '{hand.name}' palm knuckle plane (tol={finger_hinge_lim:.1f} deg). "
+                        f"Call Bone.orient_hand_digits({hand.name}) or pass bend_axis."
+                    )
+                    hinge_warnings.append(msg)
+                    warnings.append(msg)
+
+                if idx_in_chain == 0:
+                    if ref_prox_x is None:
+                        ref_prox_x = x_b
+                        ref_prox_name = b.name
+                    elif float(np.dot(x_b, ref_prox_x)) < -0.25:
+                        msg = (
+                            f"Finger bone '{b.name}' hinge (+X) opposes sibling '{ref_prox_name}' "
+                            f"(opposite curl signs on '{hand.name}'). Call Bone.orient_hand_digits({hand.name})."
+                        )
+                        hinge_warnings.append(msg)
+                        warnings.append(msg)
+
+    passed = (
+        (len(outside_bones) == 0)
+        and (len(symmetry_warnings) == 0)
+        and (len(hinge_warnings) == 0)
+        and (len(warnings) == 0)
+    )
     return RigVerificationReport(
         passed=passed,
         bone_count=len(bone_list),
@@ -660,6 +797,8 @@ def verify_rig(
         outside_bones=outside_bones,
         symmetry_pairs=symmetry_pairs,
         symmetry_warnings=symmetry_warnings,
+        hinge_checks=hinge_checks,
+        hinge_warnings=hinge_warnings,
         skinning_checks=skinning_checks,
         warnings=warnings,
     )
