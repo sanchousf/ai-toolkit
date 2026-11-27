@@ -400,3 +400,128 @@ def test_bridge_scene_updates_preserve_camera_position():
         app.reload_active_scene.reset_mock()
         app.on_scene_changed("combo_scene_select", entry_b.key, None)
         app.reload_active_scene.assert_called_with(force_file_reload=False, reset_camera=False)
+
+
+def test_scene_reloads_when_py_module_or_local_helper_changes(tmp_path):
+    """Verify scenes reload when their .py file or imported local helper .py changes without reloading core modules."""
+    import os
+    import sys
+
+    from cad.core.geometry.file_model import FileModel as OrigFileModel
+    from cad.scene.loader import load_scene_from_file
+
+    helper_name = f"local_reload_helper_{abs(hash(str(tmp_path))) % 100000}"
+    helper_file = tmp_path / f"{helper_name}.py"
+    scene_file = tmp_path / "reloadable_scene.py"
+
+    helper_file.write_text("BOX_SIZE = 10.0\n", encoding="utf-8")
+    scene_file.write_text(
+        f"import {helper_name}\n"
+        "from cad.scene import BaseScene, BoxModel\n"
+        "class ReloadableScene(BaseScene):\n"
+        "    name = 'Reloadable'\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        f"        self.model = BoxModel({helper_name}.BOX_SIZE, 10.0, 10.0)\n"
+        "    def construct_model(self):\n"
+        "        return self.model\n",
+        encoding="utf-8",
+    )
+
+    try:
+        entry = load_scene_from_file(scene_file)
+        assert entry.has_file_changed() is False
+        assert entry.factory().get_model().length == pytest.approx(10.0)
+
+        # 1. Modify the local helper .py module on disk (advance mtime explicitly)
+        helper_file.write_text("BOX_SIZE = 42.0\n", encoding="utf-8")
+        new_helper_mtime = helper_file.stat().st_mtime + 2.0
+        os.utime(helper_file, (new_helper_mtime, new_helper_mtime))
+
+        assert entry.has_file_changed() is True
+        reloaded_scene = entry.reload()
+        assert reloaded_scene.get_model().length == pytest.approx(42.0)
+        assert entry.has_file_changed() is False
+
+        # 2. Modify the scene .py file itself on disk and verify load_scene_from_file picks it up
+        scene_file.write_text(
+            "from cad.scene import BaseScene, BoxModel\n"
+            "class ReloadableScene(BaseScene):\n"
+            "    name = 'Reloadable'\n"
+            "    def __init__(self):\n"
+            "        super().__init__()\n"
+            "        self.model = BoxModel(77.0, 10.0, 10.0)\n"
+            "    def construct_model(self):\n"
+            "        return self.model\n",
+            encoding="utf-8",
+        )
+        new_scene_mtime = scene_file.stat().st_mtime + 2.0
+        os.utime(scene_file, (new_scene_mtime, new_scene_mtime))
+
+        assert entry.has_file_changed() is True
+        fresh_entry = load_scene_from_file(scene_file)
+        assert fresh_entry.factory().get_model().length == pytest.approx(77.0)
+
+        # 3. Core framework class identity must remain untouched
+        from cad.core.geometry.file_model import FileModel as CurrentFileModel
+        assert CurrentFileModel is OrigFileModel
+    finally:
+        sys.modules.pop(helper_name, None)
+
+
+def test_viewer_auto_reloads_on_py_file_change_by_default(tmp_path):
+    """Verify SceneViewerApp auto-reloads whenever the active scene .py or helper .py changes."""
+    from unittest.mock import MagicMock
+
+    from cad.scene.loader import load_scene_from_file
+    from cad.view import SceneViewerApp
+
+    scenes_dir = tmp_path / "scenes"
+    scenes_dir.mkdir()
+    scene_file = scenes_dir / "auto_part.py"
+    scene_file.write_text(
+        "from cad.scene import BaseScene, BoxModel\n"
+        "class AutoPart(BaseScene):\n"
+        "    name = 'AutoPart'\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.model = BoxModel(10.0, 10.0, 10.0)\n"
+        "    def construct_model(self):\n"
+        "        return self.model\n",
+        encoding="utf-8",
+    )
+
+    entry = load_scene_from_file(scene_file)
+    app = SceneViewerApp.__new__(SceneViewerApp)
+    app.auto_reload_enabled = True
+    app._last_file_check_time = 0.0
+    app._last_project_check_time = 1e12  # Skip folder scan in unit test
+    app.active_scene_name = entry.key
+    app.scene_entries = {entry.key: entry}
+    app.reload_active_scene = MagicMock(return_value=True)
+
+    # No change yet -> no reload
+    app.check_active_scene_file_changes()
+    app.reload_active_scene.assert_not_called()
+
+    # Edit scene .py (even with same-second save, size & mtime_ns change) -> auto-reloads without jumping camera
+    scene_file.write_text(
+        "from cad.scene import BaseScene, BoxModel\n"
+        "class AutoPart(BaseScene):\n"
+        "    name = 'AutoPart'\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.model = BoxModel(25.0, 12.0, 10.0)\n"
+        "    def construct_model(self):\n"
+        "        return self.model\n",
+        encoding="utf-8",
+    )
+    app._last_file_check_time = 0.0
+    app.check_active_scene_file_changes()
+    app.reload_active_scene.assert_called_once_with(force_file_reload=True, reset_camera=False)
+
+    # Second check without further edits -> does not redundantly reload
+    app.reload_active_scene.reset_mock()
+    app._last_file_check_time = 0.0
+    app.check_active_scene_file_changes()
+    app.reload_active_scene.assert_not_called()

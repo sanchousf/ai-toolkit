@@ -461,7 +461,10 @@ class SceneViewerApp:
         self.deselect_object()
 
         try:
-            if force_file_reload:
+            should_reload = force_file_reload or (
+                hasattr(entry, "has_file_changed") and entry.has_file_changed()
+            )
+            if should_reload:
                 new_scene = entry.reload()
             else:
                 new_scene = entry.factory()
@@ -731,10 +734,17 @@ class InMemScene(CadScene):
             return
 
         try:
-            mtime = entry.file_path.stat().st_mtime
-            if mtime > entry.last_mtime:
-                # Update last_mtime immediately to avoid rapid duplicate reload attempts
-                entry.last_mtime = mtime
+            has_changed = (
+                entry.has_file_changed()
+                if hasattr(entry, "has_file_changed")
+                else (entry.file_path.stat().st_mtime > entry.last_mtime)
+            )
+            if has_changed:
+                # Update seen file signatures immediately to avoid rapid duplicate reload attempts
+                if hasattr(entry, "mark_file_seen"):
+                    entry.mark_file_seen()
+                elif entry.file_path and entry.file_path.exists():
+                    entry.last_mtime = entry.file_path.stat().st_mtime
                 # Small debounce delay for atomic writes
                 time.sleep(0.04)
                 print(f"[SceneViewerApp] File changed on disk: '{entry.file_path.name}'. Reloading geometry...")

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import importlib
-import sys
 import traceback
 from typing import TYPE_CHECKING, Any, Dict
 
@@ -21,13 +19,18 @@ class LoadSceneCodeAction(BridgeAction):
         scene_name = action.get("name", "in_memory_scene")
         app = bridge.app
         try:
-            for mod_name in ("cad.core.geometry.file_model", "cad.core.geometry", "cad.scene"):
-                if mod_name in sys.modules:
-                    try:
-                        importlib.reload(sys.modules[mod_name])
-                    except Exception:
-                        pass
-            from cad.scene.loader import load_scene_from_code
+            from pathlib import Path
+            from cad.scene.loader import load_scene_from_code, reload_changed_local_modules
+
+            watch_dirs = []
+            for attr in ("scenes_dir", "_config_dir"):
+                raw_dir = getattr(app, attr, None)
+                if raw_dir and isinstance(raw_dir, (str, Path)):
+                    p_dir = Path(raw_dir).expanduser().resolve()
+                    if p_dir.is_dir() and p_dir not in watch_dirs:
+                        watch_dirs.append(p_dir)
+            if watch_dirs:
+                reload_changed_local_modules(watch_dirs)
 
             entry = load_scene_from_code(code_str, name=scene_name)
             reset_camera = bool(action.get("reset_camera", False))
