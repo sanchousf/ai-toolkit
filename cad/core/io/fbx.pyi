@@ -28,11 +28,13 @@ def export_fbx(
 def load_fbx_from_bytes(
     data: bytes,
     name: str = ...,
+    split_by_material: bool = ...,
     **kwargs: Any,
 ) -> Union[MeshObject, ObjectGroup]: ...
 
 def load_fbx(
     file_path: Union[str, Path],
+    split_by_material: bool = ...,
     **kwargs: Any,
 ) -> Union[MeshObject, ObjectGroup]: ...
 

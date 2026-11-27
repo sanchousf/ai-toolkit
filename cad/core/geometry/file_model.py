@@ -322,6 +322,9 @@ class MeshFileModel(FileModel):
         loaded_verts = vertices
         loaded_faces = faces
         loaded_color = color
+        loaded_material_groups: Optional[Dict[str, Dict[str, Any]]] = None
+        loaded_face_mat_idx: Optional[np.ndarray] = None
+        loaded_skin_binding: Optional[Any] = None
 
         if file_path is not None:
             p = _resolve_file_path(file_path)
@@ -338,6 +341,9 @@ class MeshFileModel(FileModel):
                     loaded_verts = loaded._vertices
                     loaded_faces = loaded._faces
                     loaded_color = color or getattr(loaded, "color", None)
+                    loaded_material_groups = getattr(loaded, "material_groups", None) or None
+                    loaded_face_mat_idx = getattr(loaded, "face_material_indices", None)
+                    loaded_skin_binding = getattr(loaded, "skin_binding", None)
 
         self._file_path = p
         obj_name = name or (p.stem if p else "MeshFile")
@@ -363,6 +369,14 @@ class MeshFileModel(FileModel):
         if len(self._faces) > 0 and len(self._vertices) > 0:
             self._mesh_cached = True
             self.recompute_normals()
+
+        if loaded_material_groups:
+            self.material_groups = loaded_material_groups
+        if loaded_face_mat_idx is not None:
+            self.face_material_indices = loaded_face_mat_idx
+        if loaded_skin_binding is not None:
+            loaded_skin_binding.target_mesh = self
+            self.skin_binding = loaded_skin_binding
 
         self._is_watertight_override: Optional[bool] = is_watertight
         self._mesh_sdf: Optional[TriangleMeshSDF] = None
