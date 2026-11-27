@@ -302,6 +302,11 @@ class SceneViewerApp:
             height=680,
             use_opengl=resolved_opengl
         )
+        self._explicit_use_opengl: Optional[bool] = use_opengl
+        self._settings_scope: str = "workspace"
+        self._editor_settings: Dict[str, Any] = {}
+        self.load_and_apply_editor_settings(sync_ui=False)
+
         self.renderer.on_object_selected = self.on_object_selected
         self.renderer.on_pivot_changed = self._on_orbit_pivot_changed
         self.undo_manager = self.renderer.undo_manager
@@ -621,6 +626,7 @@ class SceneViewerApp:
                 new_entries.update(discovered)
                 self.scenes_dir = resolved_dir
                 self._config_dir = str(proj_path)
+                self.load_and_apply_editor_settings(sync_ui=True)
 
         if scenes:
             for idx, item in enumerate(scenes):
@@ -2705,6 +2711,7 @@ class InMemScene(CadScene):
             self.renderer.grid.plane = GridPlane.XZ
         elif "YZ" in app_data:
             self.renderer.grid.plane = GridPlane.YZ
+        self._save_editor_setting("grid_plane", str(app_data))
         self.renderer.mark_dirty(False)
 
     def _is_text_input_or_modifier(self) -> bool:
@@ -3597,7 +3604,331 @@ class InMemScene(CadScene):
         """Switch shading mode."""
         if app_data:
             self.renderer.render_mode = app_data
+            self._save_editor_setting("render_mode", str(app_data))
             self.renderer.mark_dirty(reload_geometry=True)
+
+    # ---------------- Layered Editor Settings Persistence (Workspace & Global) ----------------
+
+    def _resolve_settings_start_path(self) -> Optional[Path]:
+        """Determine starting directory for resolving workspace ``.cad/settings.json``."""
+        s_dir = getattr(self, "scenes_dir", None)
+        if s_dir is not None:
+            p = Path(s_dir).expanduser().resolve()
+            if p.name.lower() == "scenes" and p.parent.is_dir():
+                return p.parent
+            return p
+        return None
+
+    def get_workspace_settings_file(self) -> Path:
+        from cad.core.config import get_workspace_settings_path
+        return get_workspace_settings_path(
+            start_path=self._resolve_settings_start_path(),
+            config_dir=getattr(self, "_config_dir", None),
+            config_file=getattr(self, "_config_file", None),
+        )
+
+    def get_global_settings_file(self) -> Path:
+        from cad.core.config import get_global_settings_path
+        return get_global_settings_path()
+
+    def load_and_apply_editor_settings(self, *, sync_ui: bool = False) -> Dict[str, Any]:
+        """
+        Load merged editor settings (Built-in -> Global -> Workspace) and apply them
+        to the active renderer, camera, gizmo, grid, scratchpad, and measurement tool.
+        """
+        from cad.core.config import load_editor_settings
+
+        settings = load_editor_settings(
+            start_path=self._resolve_settings_start_path(),
+            config_dir=getattr(self, "_config_dir", None),
+            config_file=getattr(self, "_config_file", None),
+        )
+        self._editor_settings = dict(settings)
+        r = getattr(self, "renderer", None)
+        if r is None:
+            return settings
+
+        # Viewport & Display
+        if "render_mode" in settings:
+            r.render_mode = str(settings["render_mode"])
+        if "selection_highlight_mode" in settings:
+            r.selection_highlight_mode = str(settings["selection_highlight_mode"])
+        if "show_selection_badge" in settings:
+            r.show_selection_badge = bool(settings["show_selection_badge"])
+        if "show_grid" in settings:
+            r.show_grid = bool(settings["show_grid"])
+            if hasattr(r, "grid"):
+                r.grid.visible = bool(settings["show_grid"])
+        if "show_axes" in settings:
+            r.show_axes = bool(settings["show_axes"])
+        if "show_bbox" in settings:
+            r.show_bbox = bool(settings["show_bbox"])
+        if "show_hud" in settings:
+            r.show_hud = bool(settings["show_hud"])
+        if "backface_culling" in settings:
+            r.backface_culling = bool(settings["backface_culling"])
+        if "use_opengl" in settings and settings["use_opengl"] is not None and getattr(self, "_explicit_use_opengl", None) is None:
+            try:
+                r.set_use_opengl(bool(settings["use_opengl"]))
+            except Exception:
+                pass
+
+        # Camera & Navigation
+        if "invert_x" in settings:
+            r.invert_x = bool(settings["invert_x"])
+        if "invert_y" in settings:
+            r.invert_y = bool(settings["invert_y"])
+        if "orbit_selected_object" in settings:
+            r.orbit_selected_object = bool(settings["orbit_selected_object"])
+        if "camera_speed_coef" in settings and hasattr(r, "camera"):
+            r.camera.speed_coef = float(settings["camera_speed_coef"])
+
+        # Gizmo, Grid & Snapping
+        if hasattr(r, "gizmo"):
+            if "gizmo_space" in settings:
+                sp = str(settings["gizmo_space"]).strip().upper()
+                r.gizmo.space = GizmoSpace.LOCAL if sp == "LOCAL" else GizmoSpace.WORLD
+            if "gizmo_snap_enabled" in settings:
+                r.gizmo.snap_enabled = bool(settings["gizmo_snap_enabled"])
+            if "gizmo_snap_step_translate" in settings:
+                step_t = float(settings["gizmo_snap_step_translate"])
+                r.gizmo.snap_step_translate = step_t
+                if hasattr(r, "grid"):
+                    r.grid.grid_step = step_t
+            if "gizmo_snap_step_rotate_deg" in settings:
+                r.gizmo.snap_step_rotate_deg = float(settings["gizmo_snap_step_rotate_deg"])
+        if hasattr(r, "grid"):
+            if "grid_snap_enabled" in settings:
+                r.grid.snap_enabled = bool(settings["grid_snap_enabled"])
+            if "grid_plane" in settings:
+                gp = str(settings["grid_plane"])
+                if "XZ" in gp:
+                    r.grid.plane = GridPlane.XZ
+                elif "YZ" in gp:
+                    r.grid.plane = GridPlane.YZ
+                else:
+                    r.grid.plane = GridPlane.XY
+            if "grid_elevation" in settings:
+                r.grid.elevation = float(settings["grid_elevation"])
+
+        # Rigging & Skeleton
+        if "show_skeleton_gizmos" in settings:
+            r.show_skeleton_gizmos = bool(settings["show_skeleton_gizmos"])
+        if "show_bone_axes" in settings:
+            r.show_bone_axes = bool(settings["show_bone_axes"])
+        if "bone_max_distance" in settings:
+            r.bone_max_distance = max(0.0, float(settings["bone_max_distance"]))
+        if "rig_mirror_x" in settings:
+            r.rig_mirror_x = bool(settings["rig_mirror_x"])
+
+        # Scratchpad & Measurements
+        if hasattr(r, "scratchpad"):
+            if "show_drawings" in settings:
+                r.scratchpad.is_enabled = bool(settings["show_drawings"])
+            if "scratchpad_eraser_radius_px" in settings:
+                r.scratchpad.eraser_radius_px = float(settings["scratchpad_eraser_radius_px"])
+        if hasattr(r, "measure_tool"):
+            if "measure_snap_to_vertices" in settings:
+                r.measure_tool.snap_to_vertices = bool(settings["measure_snap_to_vertices"])
+            if "measure_show_bbox_dims" in settings:
+                r.measure_tool.show_bounding_box_dims = bool(settings["measure_show_bbox_dims"])
+
+        if sync_ui:
+            self._sync_editor_settings_ui()
+            r.mark_dirty(reload_geometry=True)
+        return settings
+
+    def collect_current_editor_settings(self) -> Dict[str, Any]:
+        """Collect all current editor settings from the live renderer and UI widgets."""
+        r = self.renderer
+        gp_map = {
+            GridPlane.XY: "XY (Ground)",
+            GridPlane.XZ: "XZ (Front)",
+            GridPlane.YZ: "YZ (Side)",
+        }
+        cur_plane = gp_map.get(getattr(getattr(r, "grid", None), "plane", GridPlane.XY), "XY (Ground)")
+        recomp = (
+            bool(dpg.get_value("chk_rig_recompute_weights"))
+            if dpg.does_item_exist("chk_rig_recompute_weights")
+            else bool(self._editor_settings.get("rig_recompute_weights_on_exit", False))
+        )
+        data: Dict[str, Any] = {
+            "render_mode": str(getattr(r, "render_mode", "Shaded + Wireframe")),
+            "selection_highlight_mode": str(getattr(r, "selection_highlight_mode", "AABB Box")),
+            "show_selection_badge": bool(getattr(r, "show_selection_badge", True)),
+            "show_grid": bool(getattr(r, "show_grid", True)),
+            "show_axes": bool(getattr(r, "show_axes", True)),
+            "show_bbox": bool(getattr(r, "show_bbox", True)),
+            "show_hud": bool(getattr(r, "show_hud", True)),
+            "backface_culling": bool(getattr(r, "backface_culling", True)),
+            "invert_x": bool(getattr(r, "invert_x", True)),
+            "invert_y": bool(getattr(r, "invert_y", True)),
+            "orbit_selected_object": bool(getattr(r, "orbit_selected_object", True)),
+            "camera_speed_coef": round(float(getattr(r.camera, "speed_coef", 1.0)), 4),
+            "gizmo_space": "LOCAL" if getattr(r.gizmo, "space", GizmoSpace.WORLD) == GizmoSpace.LOCAL else "WORLD",
+            "gizmo_snap_enabled": bool(getattr(r.gizmo, "snap_enabled", True)),
+            "gizmo_snap_step_translate": round(float(getattr(r.gizmo, "snap_step_translate", 5.0)), 4),
+            "gizmo_snap_step_rotate_deg": round(float(getattr(r.gizmo, "snap_step_rotate_deg", 15.0)), 4),
+            "grid_snap_enabled": bool(getattr(r.grid, "snap_enabled", True)),
+            "grid_plane": cur_plane,
+            "grid_elevation": round(float(getattr(r.grid, "elevation", 0.0)), 4),
+            "show_skeleton_gizmos": bool(getattr(r, "show_skeleton_gizmos", True)),
+            "show_bone_axes": bool(getattr(r, "show_bone_axes", False)),
+            "bone_max_distance": round(float(getattr(r, "bone_max_distance", 0.0)), 4),
+            "rig_mirror_x": bool(getattr(r, "rig_mirror_x", False)),
+            "rig_recompute_weights_on_exit": recomp,
+            "show_drawings": bool(getattr(r.scratchpad, "is_enabled", True)),
+            "scratchpad_eraser_radius_px": round(float(getattr(r.scratchpad, "eraser_radius_px", 14.0)), 4),
+            "measure_snap_to_vertices": bool(getattr(r.measure_tool, "snap_to_vertices", True)),
+            "measure_show_bbox_dims": bool(getattr(r.measure_tool, "show_bounding_box_dims", False)),
+        }
+        if dpg.does_item_exist("combo_printer_bed"):
+            pb = dpg.get_value("combo_printer_bed")
+            if pb and pb != "[NONE]":
+                data["printer_bed"] = str(pb)
+        elif self._editor_settings.get("printer_bed"):
+            data["printer_bed"] = str(self._editor_settings["printer_bed"])
+        return data
+
+    def _sync_editor_settings_ui(self) -> None:
+        """Synchronize sidebar DearPyGui widgets with the loaded editor settings."""
+        s = self._editor_settings
+        r = self.renderer
+        widget_vals = {
+            "combo_render_mode": str(r.render_mode),
+            "combo_selection_highlight": str(r.selection_highlight_mode),
+            "chk_show_selection_badge": bool(r.show_selection_badge),
+            "chk_show_grid": bool(r.show_grid),
+            "chk_show_grid_display": bool(r.show_grid),
+            "chk_show_axes": bool(r.show_axes),
+            "chk_show_bbox": bool(r.show_bbox),
+            "chk_show_hud": bool(r.show_hud),
+            "chk_use_opengl": bool(r.use_opengl),
+            "chk_backface_culling": bool(r.backface_culling),
+            "chk_invert_x": bool(r.invert_x),
+            "chk_invert_y": bool(r.invert_y),
+            "chk_orbit_selected_object": bool(r.orbit_selected_object),
+            "slider_camera_speed_coef": float(r.camera.speed_coef),
+            "combo_gizmo_space": "LOCAL" if r.gizmo.space == GizmoSpace.LOCAL else "WORLD",
+            "chk_gizmo_snap": bool(r.gizmo.snap_enabled),
+            "drag_snap_translate": float(r.gizmo.snap_step_translate),
+            "drag_snap_rotate": float(r.gizmo.snap_step_rotate_deg),
+            "chk_snap_to_grid": bool(r.grid.snap_enabled),
+            "combo_grid_plane": str(s.get("grid_plane", "XY (Ground)")),
+            "drag_grid_elevation": float(r.grid.elevation),
+            "chk_measure_snap": bool(r.measure_tool.snap_to_vertices),
+            "chk_measure_bbox": bool(r.measure_tool.show_bounding_box_dims),
+            "chk_show_skeleton_gizmos": bool(r.show_skeleton_gizmos),
+            "chk_show_bone_axes": bool(r.show_bone_axes),
+            "sld_bone_max_distance": float(r.bone_max_distance),
+            "chk_rig_mirror_x": bool(r.rig_mirror_x),
+            "chk_rig_recompute_weights": bool(s.get("rig_recompute_weights_on_exit", False)),
+            "sld_scratchpad_eraser_size": float(r.scratchpad.eraser_radius_px),
+            "chk_show_drawings": bool(r.scratchpad.is_enabled),
+        }
+        if s.get("printer_bed"):
+            widget_vals["combo_printer_bed"] = str(s["printer_bed"])
+
+        for tag, val in widget_vals.items():
+            if dpg.does_item_exist(tag):
+                try:
+                    dpg.set_value(tag, val)
+                except Exception:
+                    pass
+        if dpg.does_item_exist("text_settings_paths"):
+            dpg.set_value(
+                "text_settings_paths",
+                f"Workspace: {self.get_workspace_settings_file()}\nGlobal: {self.get_global_settings_file()}",
+            )
+
+    def _save_editor_setting(self, key: str, value: Any, *, scope: Optional[str] = None) -> None:
+        """Persist a single editor setting to the active scope ('workspace' or 'global')."""
+        if os.environ.get("CAD_DISABLE_SETTINGS_SAVE", "").strip().lower() in ("1", "true", "yes"):
+            return
+        from cad.core.config import save_editor_settings
+
+        eff_scope = str(scope or getattr(self, "_settings_scope", "workspace")).strip().lower()
+        self._editor_settings[key] = value
+        try:
+            save_editor_settings(
+                {key: value},
+                scope=eff_scope,
+                start_path=self._resolve_settings_start_path(),
+                config_dir=getattr(self, "_config_dir", None),
+                config_file=getattr(self, "_config_file", None),
+                prune_workspace_overrides=(eff_scope == "global"),
+            )
+            if dpg.does_item_exist("text_settings_status"):
+                dest = "Global (all workspaces)" if eff_scope == "global" else "Workspace (.cad/settings.json)"
+                dpg.set_value("text_settings_status", f"Saved '{key}' -> {dest}")
+        except Exception as e:
+            if dpg.does_item_exist("text_settings_status"):
+                dpg.set_value("text_settings_status", f"Settings save error: {e}")
+
+    def _on_settings_scope_changed(self, sender: Any, app_data: str) -> None:
+        is_global = "global" in str(app_data).lower()
+        self._settings_scope = "global" if is_global else "workspace"
+        msg = (
+            "Editing Global Defaults: changes will apply to ALL workspaces."
+            if is_global
+            else "Editing Workspace Settings: changes save to this workspace's .cad/settings.json."
+        )
+        self.status_message = msg
+        if dpg.does_item_exist("text_status"):
+            dpg.set_value("text_status", msg)
+        if dpg.does_item_exist("text_settings_status"):
+            dpg.set_value("text_settings_status", msg)
+
+    def _on_save_all_as_global_clicked(self) -> None:
+        """Promote all current editor settings into Global Defaults for all workspaces."""
+        from cad.core.config import save_editor_settings
+
+        data = self.collect_current_editor_settings()
+        path = save_editor_settings(
+            data,
+            scope="global",
+            start_path=self._resolve_settings_start_path(),
+            config_dir=getattr(self, "_config_dir", None),
+            config_file=getattr(self, "_config_file", None),
+            prune_workspace_overrides=True,
+        )
+        msg = f"Saved current settings as Global Defaults ({path.name})."
+        self.status_message = msg
+        if dpg.does_item_exist("text_status"):
+            dpg.set_value("text_status", msg)
+        if dpg.does_item_exist("text_settings_status"):
+            dpg.set_value("text_settings_status", msg)
+
+    def _on_reset_workspace_settings_clicked(self) -> None:
+        """Clear workspace overrides so this workspace inherits Global / built-in defaults."""
+        from cad.core.config import reset_editor_settings
+
+        reset_editor_settings(
+            scope="workspace",
+            start_path=self._resolve_settings_start_path(),
+            config_dir=getattr(self, "_config_dir", None),
+            config_file=getattr(self, "_config_file", None),
+        )
+        self.load_and_apply_editor_settings(sync_ui=True)
+        msg = "Cleared workspace overrides; reloaded Global Defaults."
+        self.status_message = msg
+        if dpg.does_item_exist("text_status"):
+            dpg.set_value("text_status", msg)
+        if dpg.does_item_exist("text_settings_status"):
+            dpg.set_value("text_settings_status", msg)
+
+    def _on_reset_global_settings_clicked(self) -> None:
+        """Clear global user defaults back to built-in defaults."""
+        from cad.core.config import reset_editor_settings
+
+        reset_editor_settings(scope="global")
+        self.load_and_apply_editor_settings(sync_ui=True)
+        msg = "Cleared Global Defaults back to built-in defaults."
+        self.status_message = msg
+        if dpg.does_item_exist("text_status"):
+            dpg.set_value("text_status", msg)
+        if dpg.does_item_exist("text_settings_status"):
+            dpg.set_value("text_settings_status", msg)
 
     def _setup_fonts(self) -> None:
         """Load modern system font with full Unicode and Emoji support."""
@@ -3838,33 +4169,50 @@ class InMemScene(CadScene):
                             dpg.add_text("Gizmo Space:", color=(180, 200, 220, 255))
                             dpg.add_combo(
                                 items=["WORLD", "LOCAL"],
-                                default_value="WORLD",
+                                tag="combo_gizmo_space",
+                                default_value="LOCAL" if getattr(self.renderer.gizmo, "space", GizmoSpace.WORLD) == GizmoSpace.LOCAL else "WORLD",
                                 width=90,
-                                callback=lambda s, v: setattr(self.renderer.gizmo, "space", GizmoSpace.WORLD if v == "WORLD" else GizmoSpace.LOCAL)
+                                callback=lambda s, v: (
+                                    setattr(self.renderer.gizmo, "space", GizmoSpace.WORLD if v == "WORLD" else GizmoSpace.LOCAL),
+                                    self._save_editor_setting("gizmo_space", str(v)),
+                                ),
                             )
                             dpg.add_checkbox(
                                 label="Snap",
-                                default_value=True,
-                                callback=lambda s, v: setattr(self.renderer.gizmo, "snap_enabled", v)
+                                tag="chk_gizmo_snap",
+                                default_value=bool(getattr(self.renderer.gizmo, "snap_enabled", True)),
+                                callback=lambda s, v: (
+                                    setattr(self.renderer.gizmo, "snap_enabled", bool(v)),
+                                    self._save_editor_setting("gizmo_snap_enabled", bool(v)),
+                                ),
                             )
 
                         with dpg.group(horizontal=True):
                             dpg.add_text("Snap Step:", color=(180, 200, 220, 255))
                             dpg.add_drag_float(
-                                default_value=5.0,
+                                tag="drag_snap_translate",
+                                default_value=float(getattr(self.renderer.gizmo, "snap_step_translate", 5.0)),
                                 min_value=0.1,
                                 max_value=100.0,
                                 format="%.1f mm",
                                 width=95,
-                                callback=lambda s, v: (setattr(self.renderer.gizmo, "snap_step_translate", v), setattr(self.renderer.grid, "grid_step", v))
+                                callback=lambda s, v: (
+                                    setattr(self.renderer.gizmo, "snap_step_translate", float(v)),
+                                    setattr(self.renderer.grid, "grid_step", float(v)),
+                                    self._save_editor_setting("gizmo_snap_step_translate", round(float(v), 4)),
+                                ),
                             )
                             dpg.add_drag_float(
-                                default_value=15.0,
+                                tag="drag_snap_rotate",
+                                default_value=float(getattr(self.renderer.gizmo, "snap_step_rotate_deg", 15.0)),
                                 min_value=1.0,
                                 max_value=90.0,
                                 format="%.1f deg",
                                 width=90,
-                                callback=lambda s, v: setattr(self.renderer.gizmo, "snap_step_rotate_deg", v)
+                                callback=lambda s, v: (
+                                    setattr(self.renderer.gizmo, "snap_step_rotate_deg", float(v)),
+                                    self._save_editor_setting("gizmo_snap_step_rotate_deg", round(float(v), 4)),
+                                ),
                             )
 
                     # ---------------- MULTI-PLANE GRID & SNAPPING ----------------
@@ -3873,32 +4221,47 @@ class InMemScene(CadScene):
                             dpg.add_checkbox(
                                 label="Show Grid",
                                 tag="chk_show_grid",
-                                default_value=True,
-                                callback=lambda s, v: (setattr(self.renderer, "show_grid", v), setattr(self.renderer.grid, "visible", v), self.renderer.mark_dirty(False))
+                                default_value=bool(getattr(self.renderer, "show_grid", True)),
+                                callback=lambda s, v: (
+                                    setattr(self.renderer, "show_grid", bool(v)),
+                                    setattr(self.renderer.grid, "visible", bool(v)),
+                                    dpg.set_value("chk_show_grid_display", bool(v)) if dpg.does_item_exist("chk_show_grid_display") else None,
+                                    self._save_editor_setting("show_grid", bool(v)),
+                                    self.renderer.mark_dirty(False),
+                                ),
                             )
                             dpg.add_checkbox(
                                 label="Snap to Grid",
                                 tag="chk_snap_to_grid",
-                                default_value=True,
-                                callback=lambda s, v: setattr(self.renderer.grid, "snap_enabled", v)
+                                default_value=bool(getattr(self.renderer.grid, "snap_enabled", True)),
+                                callback=lambda s, v: (
+                                    setattr(self.renderer.grid, "snap_enabled", bool(v)),
+                                    self._save_editor_setting("grid_snap_enabled", bool(v)),
+                                ),
                             )
                         with dpg.group(horizontal=True):
                             dpg.add_text("Grid Plane:", color=(180, 200, 220, 255))
                             dpg.add_combo(
                                 items=["XY (Ground)", "XZ (Front)", "YZ (Side)"],
-                                default_value="XY (Ground)",
+                                tag="combo_grid_plane",
+                                default_value=str(self._editor_settings.get("grid_plane", "XY (Ground)")),
                                 width=150,
-                                callback=self._on_grid_plane_changed
+                                callback=self._on_grid_plane_changed,
                             )
                         with dpg.group(horizontal=True):
                             dpg.add_text("Elevation:", color=(180, 200, 220, 255))
                             dpg.add_drag_float(
-                                default_value=0.0,
+                                tag="drag_grid_elevation",
+                                default_value=float(getattr(self.renderer.grid, "elevation", 0.0)),
                                 min_value=-500.0,
                                 max_value=500.0,
                                 format="%.1f mm",
                                 width=120,
-                                callback=lambda s, v: (setattr(self.renderer.grid, "elevation", v), self.renderer.mark_dirty(False))
+                                callback=lambda s, v: (
+                                    setattr(self.renderer.grid, "elevation", float(v)),
+                                    self._save_editor_setting("grid_elevation", round(float(v), 4)),
+                                    self.renderer.mark_dirty(False),
+                                ),
                             )
 
                     # ---------------- CALIPER & DIMENSIONS ----------------
@@ -3906,13 +4269,22 @@ class InMemScene(CadScene):
                         with dpg.group(horizontal=True):
                             dpg.add_checkbox(
                                 label="Vertex Snapping",
-                                default_value=True,
-                                callback=lambda s, v: setattr(self.renderer.measure_tool, "snap_to_vertices", v)
+                                tag="chk_measure_snap",
+                                default_value=bool(getattr(self.renderer.measure_tool, "snap_to_vertices", True)),
+                                callback=lambda s, v: (
+                                    setattr(self.renderer.measure_tool, "snap_to_vertices", bool(v)),
+                                    self._save_editor_setting("measure_snap_to_vertices", bool(v)),
+                                ),
                             )
                             dpg.add_checkbox(
                                 label="Show Bounding Box Dim",
-                                default_value=False,
-                                callback=lambda s, v: (setattr(self.renderer.measure_tool, "show_bounding_box_dims", v), self.renderer.mark_dirty(False))
+                                tag="chk_measure_bbox",
+                                default_value=bool(getattr(self.renderer.measure_tool, "show_bounding_box_dims", False)),
+                                callback=lambda s, v: (
+                                    setattr(self.renderer.measure_tool, "show_bounding_box_dims", bool(v)),
+                                    self._save_editor_setting("measure_show_bbox_dims", bool(v)),
+                                    self.renderer.mark_dirty(False),
+                                ),
                             )
                         with dpg.group(horizontal=True):
                             dpg.add_button(label="Clear Measurements", width=160, callback=self._on_clear_measurements_clicked)
@@ -3964,14 +4336,22 @@ class InMemScene(CadScene):
                             dpg.add_checkbox(
                                 label="Show Skeleton Gizmos",
                                 tag="chk_show_skeleton_gizmos",
-                                default_value=getattr(self.renderer, "show_skeleton_gizmos", True),
-                                callback=lambda s, v: (setattr(self.renderer, "show_skeleton_gizmos", bool(v)), self.renderer.mark_dirty(False))
+                                default_value=bool(getattr(self.renderer, "show_skeleton_gizmos", True)),
+                                callback=lambda s, v: (
+                                    setattr(self.renderer, "show_skeleton_gizmos", bool(v)),
+                                    self._save_editor_setting("show_skeleton_gizmos", bool(v)),
+                                    self.renderer.mark_dirty(False),
+                                ),
                             )
                             dpg.add_checkbox(
                                 label="Show Bone Axes (RGB)",
                                 tag="chk_show_bone_axes",
                                 default_value=bool(getattr(self.renderer, "show_bone_axes", False)),
-                                callback=lambda s, v: (setattr(self.renderer, "show_bone_axes", bool(v)), self.renderer.mark_dirty(False))
+                                callback=lambda s, v: (
+                                    setattr(self.renderer, "show_bone_axes", bool(v)),
+                                    self._save_editor_setting("show_bone_axes", bool(v)),
+                                    self.renderer.mark_dirty(False),
+                                ),
                             )
                         with dpg.tooltip("chk_show_bone_axes"):
                             dpg.add_text("Show local Red (+X hinge), Green (+Y dorsal), Blue (+Z shaft) axes on all visible bones.\nSelected bone always displays its local RGB axes.")
@@ -3986,7 +4366,10 @@ class InMemScene(CadScene):
                                 clamped=False,
                                 format="%.0f mm",
                                 width=195,
-                                callback=lambda s, v: self.renderer.set_bone_max_distance(float(v))
+                                callback=lambda s, v: (
+                                    self.renderer.set_bone_max_distance(float(v)),
+                                    self._save_editor_setting("bone_max_distance", round(max(0.0, float(v)), 4)),
+                                ),
                             )
                             with dpg.tooltip("sld_bone_max_distance"):
                                 dpg.add_text("Hide bone gizmos farther than this distance from the camera.\n0 = show all bones. Ctrl+Click slider to enter a custom value.")
@@ -3996,6 +4379,7 @@ class InMemScene(CadScene):
                                 callback=lambda: (
                                     dpg.set_value("sld_bone_max_distance", 0.0) if dpg.does_item_exist("sld_bone_max_distance") else None,
                                     self.renderer.set_bone_max_distance(0.0),
+                                    self._save_editor_setting("bone_max_distance", 0.0),
                                 )
                             )
 
@@ -4014,12 +4398,17 @@ class InMemScene(CadScene):
                                 label="Live Mirror L<>R",
                                 tag="chk_rig_mirror_x",
                                 default_value=bool(getattr(self.renderer, "rig_mirror_x", False)),
-                                callback=lambda s, v: (setattr(self.renderer, "rig_mirror_x", bool(v)), self.renderer.mark_dirty(False))
+                                callback=lambda s, v: (
+                                    setattr(self.renderer, "rig_mirror_x", bool(v)),
+                                    self._save_editor_setting("rig_mirror_x", bool(v)),
+                                    self.renderer.mark_dirty(False),
+                                ),
                             )
                             dpg.add_checkbox(
                                 label="Recompute Weights on Exit",
                                 tag="chk_rig_recompute_weights",
-                                default_value=False,
+                                default_value=bool(self._editor_settings.get("rig_recompute_weights_on_exit", False)),
+                                callback=lambda s, v: self._save_editor_setting("rig_recompute_weights_on_exit", bool(v)),
                             )
                         with dpg.tooltip("chk_rig_recompute_weights"):
                             dpg.add_text("Also recompute geodesic vertex weights when exiting Rig Edit Mode.\nLeave off to keep existing/FBX weights while updating the bind pose.")
@@ -4081,23 +4470,45 @@ class InMemScene(CadScene):
                     with dpg.group(horizontal=True):
                         dpg.add_checkbox(
                             label="Grid",
-                            default_value=True,
-                            callback=lambda s, v: (setattr(self.renderer, "show_grid", v), self.renderer.mark_dirty(False))
+                            tag="chk_show_grid_display",
+                            default_value=bool(getattr(self.renderer, "show_grid", True)),
+                            callback=lambda s, v: (
+                                setattr(self.renderer, "show_grid", bool(v)),
+                                setattr(self.renderer.grid, "visible", bool(v)),
+                                dpg.set_value("chk_show_grid", bool(v)) if dpg.does_item_exist("chk_show_grid") else None,
+                                self._save_editor_setting("show_grid", bool(v)),
+                                self.renderer.mark_dirty(False),
+                            ),
                         )
                         dpg.add_checkbox(
                             label="Axes",
-                            default_value=True,
-                            callback=lambda s, v: (setattr(self.renderer, "show_axes", v), self.renderer.mark_dirty(False))
+                            tag="chk_show_axes",
+                            default_value=bool(getattr(self.renderer, "show_axes", True)),
+                            callback=lambda s, v: (
+                                setattr(self.renderer, "show_axes", bool(v)),
+                                self._save_editor_setting("show_axes", bool(v)),
+                                self.renderer.mark_dirty(False),
+                            ),
                         )
                         dpg.add_checkbox(
                             label="Bounding Box",
-                            default_value=True,
-                            callback=lambda s, v: (setattr(self.renderer, "show_bbox", v), self.renderer.mark_dirty(False))
+                            tag="chk_show_bbox",
+                            default_value=bool(getattr(self.renderer, "show_bbox", True)),
+                            callback=lambda s, v: (
+                                setattr(self.renderer, "show_bbox", bool(v)),
+                                self._save_editor_setting("show_bbox", bool(v)),
+                                self.renderer.mark_dirty(False),
+                            ),
                         )
                         dpg.add_checkbox(
                             label="HUD",
-                            default_value=True,
-                            callback=lambda s, v: (setattr(self.renderer, "show_hud", v), self.renderer.mark_dirty(False))
+                            tag="chk_show_hud",
+                            default_value=bool(getattr(self.renderer, "show_hud", True)),
+                            callback=lambda s, v: (
+                                setattr(self.renderer, "show_hud", bool(v)),
+                                self._save_editor_setting("show_hud", bool(v)),
+                                self.renderer.mark_dirty(False),
+                            ),
                         )
 
                     with dpg.group(horizontal=True):
@@ -4109,6 +4520,7 @@ class InMemScene(CadScene):
                             width=165,
                             callback=lambda s, v: (
                                 setattr(self.renderer, "selection_highlight_mode", str(v)),
+                                self._save_editor_setting("selection_highlight_mode", str(v)),
                                 self.renderer.mark_dirty(False),
                             ),
                         )
@@ -4127,6 +4539,7 @@ class InMemScene(CadScene):
                             default_value=bool(getattr(self.renderer, "show_selection_badge", True)),
                             callback=lambda s, v: (
                                 setattr(self.renderer, "show_selection_badge", bool(v)),
+                                self._save_editor_setting("show_selection_badge", bool(v)),
                                 self.renderer.mark_dirty(False),
                             ),
                         )
@@ -4134,32 +4547,52 @@ class InMemScene(CadScene):
                     with dpg.group(horizontal=True):
                         dpg.add_checkbox(
                             label="OpenGL Z-Buffer",
-                            default_value=self.renderer.use_opengl,
-                            callback=lambda s, v: self.renderer.set_use_opengl(v)
+                            tag="chk_use_opengl",
+                            default_value=bool(self.renderer.use_opengl),
+                            callback=lambda s, v: (
+                                self.renderer.set_use_opengl(bool(v)),
+                                self._save_editor_setting("use_opengl", bool(v)),
+                            ),
                         )
                         dpg.add_checkbox(
                             label="Cull Backfaces",
-                            default_value=True,
-                            callback=lambda s, v: (setattr(self.renderer, "backface_culling", v), self.renderer.mark_dirty(False))
+                            tag="chk_backface_culling",
+                            default_value=bool(getattr(self.renderer, "backface_culling", True)),
+                            callback=lambda s, v: (
+                                setattr(self.renderer, "backface_culling", bool(v)),
+                                self._save_editor_setting("backface_culling", bool(v)),
+                                self.renderer.mark_dirty(False),
+                            ),
                         )
 
                     with dpg.group(horizontal=True):
                         dpg.add_checkbox(
                             label="Invert Mouse X",
-                            default_value=True,
-                            callback=lambda s, v: setattr(self.renderer, "invert_x", v)
+                            tag="chk_invert_x",
+                            default_value=bool(getattr(self.renderer, "invert_x", True)),
+                            callback=lambda s, v: (
+                                setattr(self.renderer, "invert_x", bool(v)),
+                                self._save_editor_setting("invert_x", bool(v)),
+                            ),
                         )
                         dpg.add_checkbox(
                             label="Invert Mouse Y",
-                            default_value=True,
-                            callback=lambda s, v: setattr(self.renderer, "invert_y", v)
+                            tag="chk_invert_y",
+                            default_value=bool(getattr(self.renderer, "invert_y", True)),
+                            callback=lambda s, v: (
+                                setattr(self.renderer, "invert_y", bool(v)),
+                                self._save_editor_setting("invert_y", bool(v)),
+                            ),
                         )
 
                     dpg.add_checkbox(
                         label="Orbit Selected Object Center",
                         tag="chk_orbit_selected_object",
                         default_value=bool(getattr(self.renderer, "orbit_selected_object", True)),
-                        callback=lambda s, v: self.renderer.set_orbit_selected_object(bool(v))
+                        callback=lambda s, v: (
+                            self.renderer.set_orbit_selected_object(bool(v)),
+                            self._save_editor_setting("orbit_selected_object", bool(v)),
+                        ),
                     )
 
                     dpg.add_text("Orbit Pivot: Auto (Object / Target)", tag="text_orbit_pivot_status", color=(170, 185, 205, 255))
@@ -4176,7 +4609,58 @@ class InMemScene(CadScene):
                             max_value=5.0,
                             format="%.2fx",
                             width=240,
-                            callback=lambda s, v: (setattr(self.renderer.camera, "speed_coef", float(v)), self.renderer.mark_dirty(False))
+                            callback=lambda s, v: (
+                                setattr(self.renderer.camera, "speed_coef", float(v)),
+                                self._save_editor_setting("camera_speed_coef", round(float(v), 4)),
+                                self.renderer.mark_dirty(False),
+                            ),
+                        )
+                    dpg.add_separator()
+
+                    # 4. Editor Settings Persistence (Workspace & Global Defaults)
+                    with dpg.collapsing_header(label="⚙  Editor Settings (Workspace / Global)", tag="header_editor_settings", default_open=False):
+                        with dpg.group(horizontal=True):
+                            dpg.add_text("Save Changes To:", color=(180, 200, 220, 255))
+                            dpg.add_combo(
+                                items=["Workspace (This Folder)", "Global (All Workspaces)"],
+                                tag="combo_settings_scope",
+                                default_value="Workspace (This Folder)",
+                                width=220,
+                                callback=self._on_settings_scope_changed,
+                            )
+                        with dpg.tooltip("combo_settings_scope"):
+                            dpg.add_text(
+                                "Workspace (This Folder): changes auto-save to <workspace>/.cad/settings.json.\n"
+                                "Global (All Workspaces): changes save to your user config so they become the default across all workspaces."
+                            )
+                        with dpg.group(horizontal=True):
+                            dpg.add_button(
+                                label="Save Current as Global",
+                                width=172,
+                                callback=lambda: self._on_save_all_as_global_clicked(),
+                            )
+                            dpg.add_button(
+                                label="Reset Workspace",
+                                width=172,
+                                callback=lambda: self._on_reset_workspace_settings_clicked(),
+                            )
+                        with dpg.group(horizontal=True):
+                            dpg.add_button(
+                                label="Reset Global Defaults",
+                                width=352,
+                                callback=lambda: self._on_reset_global_settings_clicked(),
+                            )
+                        dpg.add_text(
+                            f"Workspace: {self.get_workspace_settings_file()}\nGlobal: {self.get_global_settings_file()}",
+                            tag="text_settings_paths",
+                            color=(150, 170, 195, 255),
+                            wrap=345,
+                        )
+                        dpg.add_text(
+                            "Settings auto-save when modified.",
+                            tag="text_settings_status",
+                            color=(140, 220, 175, 255),
+                            wrap=345,
                         )
                     dpg.add_separator()
 
@@ -4206,7 +4690,11 @@ class InMemScene(CadScene):
                                 max_value=36.0,
                                 format="%.0f px",
                                 width=120,
-                                callback=lambda s, v: (setattr(self.renderer.scratchpad, "eraser_radius_px", float(v)), self.renderer.mark_dirty(False))
+                                callback=lambda s, v: (
+                                    setattr(self.renderer.scratchpad, "eraser_radius_px", float(v)),
+                                    self._save_editor_setting("scratchpad_eraser_radius_px", round(float(v), 4)),
+                                    self.renderer.mark_dirty(False),
+                                ),
                             )
 
                         # Color Palette & Active Swatch
@@ -4250,8 +4738,13 @@ class InMemScene(CadScene):
                             dpg.add_button(label="Stroke to Polyline", width=160, callback=self._on_stroke_to_polyline)
                         dpg.add_checkbox(
                             label="Show Drawings",
-                            default_value=True,
-                            callback=lambda s, v: (setattr(self.renderer.scratchpad, "is_enabled", v), self.renderer.mark_dirty(False))
+                            tag="chk_show_drawings",
+                            default_value=bool(getattr(self.renderer.scratchpad, "is_enabled", True)),
+                            callback=lambda s, v: (
+                                setattr(self.renderer.scratchpad, "is_enabled", bool(v)),
+                                self._save_editor_setting("show_drawings", bool(v)),
+                                self.renderer.mark_dirty(False),
+                            ),
                         )
                     dpg.add_separator()
 
@@ -4261,7 +4754,8 @@ class InMemScene(CadScene):
                         default_printer = printer_items[0] if printer_items else "[NONE]"
                         try:
                             from cad.core.config import get_printer_bed
-                            cfg_bed = get_printer_bed(config_dir=self._config_dir, config_file=self._config_file)
+                            saved_bed = self._editor_settings.get("printer_bed")
+                            cfg_bed = saved_bed or get_printer_bed(config_dir=self._config_dir, config_file=self._config_file)
                             resolved_bed = PrinterBedSpec.from_name_or_dimensions(cfg_bed)
                             if resolved_bed.name not in printer_items:
                                 printer_items.append(resolved_bed.name)
@@ -4276,7 +4770,8 @@ class InMemScene(CadScene):
                                 items=printer_items,
                                 default_value=default_printer,
                                 width=220,
-                                tag="combo_printer_bed"
+                                tag="combo_printer_bed",
+                                callback=lambda s, v: self._save_editor_setting("printer_bed", str(v)),
                             )
                         with dpg.group(horizontal=True):
                             dpg.add_button(label="Print Check", width=175, callback=self.run_printability_check)
