@@ -115,7 +115,47 @@ class RigGuideSet:
     fingers_r: Dict[str, List[List[float]]] = field(default_factory=dict)
     metadata: Dict[str, Any] = field(default_factory=dict)
 
+    @staticmethod
+    def _parse_finger_pin_key(name: str) -> Optional[Tuple[str, int, str]]:
+        """Parse ``finger_<Name>_<idx>_<l|r>`` (e.g. ``finger_Index_0_l``) -> ``('Index', 0, 'l')``."""
+        raw = str(name).strip()
+        low = raw.lower()
+        if not low.startswith("finger_"):
+            return None
+        parts = raw.split("_")
+        if len(parts) != 4:
+            return None
+        side = parts[3].lower()
+        if side not in ("l", "r"):
+            return None
+        try:
+            idx = int(parts[2])
+        except ValueError:
+            return None
+        fname = parts[1].capitalize()
+        return fname, idx, side
+
+    def iter_all_pins(self) -> List[Tuple[str, np.ndarray]]:
+        """Return ``(pin_name, xyz)`` for all body pins AND all finger joint pins."""
+        out: List[Tuple[str, np.ndarray]] = [
+            (k, np.asarray(v, dtype=np.float64).reshape(3))
+            for k, v in self.pins.items()
+        ]
+        for side_char, fdict in (("l", self.fingers_l), ("r", self.fingers_r)):
+            for fname, jpts in (fdict or {}).items():
+                for idx, pt in enumerate(jpts):
+                    out.append((f"finger_{fname}_{idx}_{side_char}", np.asarray(pt, dtype=np.float64).reshape(3)))
+        return out
+
     def get_pin(self, name: str) -> Optional[np.ndarray]:
+        fp = self._parse_finger_pin_key(name)
+        if fp is not None:
+            fname, idx, side = fp
+            fdict = self.fingers_l if side == "l" else self.fingers_r
+            jpts = fdict.get(fname)
+            if jpts is not None and 0 <= idx < len(jpts):
+                return np.asarray(jpts[idx], dtype=np.float64).reshape(3)
+            return None
         key = str(name).strip().lower()
         val = self.pins.get(key)
         return np.asarray(val, dtype=np.float64).reshape(3) if val is not None else None
@@ -129,12 +169,28 @@ class RigGuideSet:
         snap_mesh: Optional[Any] = None,
         snap_axis: Union[str, Sequence[float]] = "Z",
     ) -> np.ndarray:
-        """Set a guide pin position (optionally snapping inside ``snap_mesh`` and mirroring L<->R)."""
-        key = str(name).strip().lower()
+        """Set a body or finger guide pin position (optionally snapping inside ``snap_mesh`` and mirroring L<->R)."""
         pt = np.asarray(point, dtype=np.float64).reshape(3)
         if snap_mesh is not None:
             pt = _snap_to_slice_center(snap_mesh, pt, snap_axis)
-        self.pins[key] = [round(float(x), 4) for x in pt]
+        rounded = [round(float(x), 4) for x in pt]
+
+        fp = self._parse_finger_pin_key(name)
+        if fp is not None:
+            fname, idx, side = fp
+            fdict = self.fingers_l if side == "l" else self.fingers_r
+            if fname in fdict and 0 <= idx < len(fdict[fname]):
+                fdict[fname][idx] = rounded
+            if mirror:
+                opp_dict = self.fingers_r if side == "l" else self.fingers_l
+                if fname in opp_dict and 0 <= idx < len(opp_dict[fname]):
+                    mir = pt.copy()
+                    mir[int(self.symmetry_axis)] = 2.0 * float(self.symmetry_center) - mir[int(self.symmetry_axis)]
+                    opp_dict[fname][idx] = [round(float(x), 4) for x in mir]
+            return pt
+
+        key = str(name).strip().lower()
+        self.pins[key] = rounded
 
         if mirror:
             opp = _mirror_pin_name(key)
@@ -203,6 +259,193 @@ class RigGuideSet:
             detect_fingers=detect_fingers,
             detect_eyes=detect_eyes,
         )
+
+
+def _detect_hand_fingers(
+    primary_mesh: Any,
+    all_verts: np.ndarray,
+    wrist_pos: np.ndarray,
+    hand_pos: np.ndarray,
+    *,
+    height_mm: float,
+    facing_sign: float = -1.0,
+) -> Dict[str, List[List[float]]]:
+    """
+    3-tier pose-agnostic hand finger detector (Thumb, Index, Middle, Ring, Pinky; 4 joints each:
+    MCP, PIP, DIP, Tip):
+      1. Multi-loop cross-section tracking along ``wrist -> hand`` (for splayed/separated fingers).
+      2. Hand vertex strip snapping along actual hand mesh width & length (for relaxed/curled hands).
+      3. Anatomical 5-finger template fitted inside hand bounds (guaranteed fallback).
+    """
+    H = max(1.0, float(height_mm))
+    w = np.asarray(wrist_pos, dtype=np.float64).reshape(3)
+    h = np.asarray(hand_pos, dtype=np.float64).reshape(3)
+    hd = h - w
+    hd_norm = float(np.linalg.norm(hd))
+    if hd_norm < 1e-4:
+        return {}
+    hand_dir = hd / hd_norm
+
+    # Collect hand-region vertices forward of wrist
+    if len(all_verts) > 0:
+        rel = all_verts - w[None, :]
+        along = rel @ hand_dir
+        perp = rel - along[:, None] * hand_dir[None, :]
+        perp_d = np.linalg.norm(perp, axis=1)
+        mask = (along >= -0.005 * H) & (along <= 0.14 * H) & (perp_d <= 0.08 * H)
+        hand_v = all_verts[mask]
+    else:
+        hand_v = np.zeros((0, 3), dtype=np.float64)
+
+    if len(hand_v) >= 12:
+        rel_h = hand_v - w[None, :]
+        along_h = rel_h @ hand_dir
+        total_hand_len = float(np.percentile(along_h, 99))
+        total_hand_len = float(np.clip(total_hand_len, max(hd_norm * 1.4, 0.05 * H), 0.14 * H))
+    else:
+        total_hand_len = max(hd_norm * 1.85, 0.095 * H)
+
+    # Local width axis (anterior/Thumb -> posterior/Pinky), refined by PCA of hand vertices
+    ref_ant = np.array([0.0, facing_sign, 0.0], dtype=np.float64)
+    width_axis = ref_ant - float(np.dot(ref_ant, hand_dir)) * hand_dir
+    if float(np.linalg.norm(width_axis)) < 1e-4:
+        width_axis = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        width_axis = width_axis - float(np.dot(width_axis, hand_dir)) * hand_dir
+    width_axis /= max(1e-8, float(np.linalg.norm(width_axis)))
+
+    hand_half_width = 0.022 * H
+    if len(hand_v) >= 20:
+        rel_h = hand_v - w[None, :]
+        along_h = rel_h @ hand_dir
+        palm_v = hand_v[(along_h >= 0.15 * total_hand_len) & (along_h <= 0.65 * total_hand_len)]
+        if len(palm_v) >= 10:
+            p_ctr = np.median(palm_v, axis=0)
+            p_rel = palm_v - p_ctr[None, :]
+            p_perp = p_rel - (p_rel @ hand_dir)[:, None] * hand_dir[None, :]
+            cov = p_perp.T @ p_perp
+            _, eigvecs = np.linalg.eigh(cov)
+            major = eigvecs[:, -1]
+            major = major - float(np.dot(major, hand_dir)) * hand_dir
+            if float(np.linalg.norm(major)) > 1e-4:
+                major /= float(np.linalg.norm(major))
+                if float(np.dot(major, width_axis)) < 0.0:
+                    major = -major
+                width_axis = major
+            w_coords = p_perp @ width_axis
+            hand_half_width = float(np.clip(0.5 * (np.percentile(w_coords, 95) - np.percentile(w_coords, 5)), 0.012 * H, 0.042 * H))
+
+    # Tier 1: Multi-loop cross-section tracking along hand_dir
+    if primary_mesh is not None:
+        try:
+            hand_scan = scan_sections(
+                primary_mesh,
+                axis=hand_dir,
+                num_slices=12,
+                min_coord=total_hand_len * 0.32,
+                max_coord=total_hand_len * 0.95,
+                origin=w,
+                radius_mm=max(hand_half_width * 2.2, 0.075 * H),
+            )
+            multi_slices = [s for s in hand_scan.slices if 3 <= int(s["loop_count"]) <= 5]
+            if len(multi_slices) >= 2:
+                base_s = multi_slices[0]
+                tip_s = multi_slices[-1]
+                base_loops = sorted(
+                    base_s["loops"],
+                    key=lambda lp: -float(np.dot(np.asarray(lp["centroid"], dtype=np.float64) - w, width_axis)),
+                )
+                n_loops = len(base_loops)
+                if n_loops == 5:
+                    fnames = ["Thumb", "Index", "Middle", "Ring", "Pinky"]
+                elif n_loops == 4:
+                    fnames = ["Index", "Middle", "Ring", "Pinky"]
+                else:
+                    fnames = ["Index", "Middle", "Ring"]
+
+                fingers_l: Dict[str, List[List[float]]] = {}
+                for idx_f, blp in enumerate(base_loops[: len(fnames)]):
+                    fname = fnames[idx_f]
+                    p_knuckle = np.asarray(blp["centroid"], dtype=np.float64)
+                    best_tip = min(
+                        tip_s["loops"],
+                        key=lambda lp: float(np.linalg.norm(np.asarray(lp["centroid"]) - p_knuckle)),
+                    )
+                    p_tip = np.asarray(best_tip["centroid"], dtype=np.float64)
+                    if float(np.linalg.norm(p_tip - p_knuckle)) < 0.01 * H:
+                        p_tip = p_knuckle + hand_dir * (0.45 * total_hand_len)
+                    p_mid = p_knuckle + 0.44 * (p_tip - p_knuckle)
+                    p_dist = p_knuckle + 0.76 * (p_tip - p_knuckle)
+                    fingers_l[fname] = [
+                        [round(float(x), 4) for x in p]
+                        for p in (p_knuckle, p_mid, p_dist, p_tip)
+                    ]
+
+                if "Thumb" not in fingers_l and "Index" in fingers_l:
+                    idx_mcp = np.asarray(fingers_l["Index"][0], dtype=np.float64)
+                    th_base = w + 0.28 * total_hand_len * hand_dir + 0.85 * hand_half_width * width_axis
+                    th_tip = idx_mcp + 0.15 * total_hand_len * hand_dir + 0.55 * hand_half_width * width_axis
+                    th_mid = th_base + 0.45 * (th_tip - th_base)
+                    th_dist = th_base + 0.78 * (th_tip - th_base)
+                    fingers_l["Thumb"] = [
+                        [round(float(x), 4) for x in p]
+                        for p in (th_base, th_mid, th_dist, th_tip)
+                    ]
+                if len(fingers_l) >= 4:
+                    return fingers_l
+        except Exception:
+            pass
+
+    # Tier 2 & 3: Fit anatomical 5-finger layout directly inside actual hand mesh volume
+    finger_specs = [
+        ("Thumb",  +0.92, 0.24, 0.64),
+        ("Index",  +0.62, 0.46, 0.93),
+        ("Middle", +0.16, 0.48, 1.00),
+        ("Ring",   -0.28, 0.46, 0.94),
+        ("Pinky",  -0.72, 0.42, 0.79),
+    ]
+    palm_center = w + 0.46 * total_hand_len * hand_dir
+    if len(hand_v) >= 12:
+        rel_h = hand_v - w[None, :]
+        along_h = rel_h @ hand_dir
+        mid_v = hand_v[(along_h >= 0.30 * total_hand_len) & (along_h <= 0.65 * total_hand_len)]
+        if len(mid_v) >= 6:
+            palm_center = np.median(mid_v, axis=0)
+
+    fingers_out: Dict[str, List[List[float]]] = {}
+    for fname, w_frac, mcp_f, tip_f in finger_specs:
+        lat_off = w_frac * hand_half_width * width_axis
+        p_mcp = palm_center + (mcp_f - 0.46) * total_hand_len * hand_dir + lat_off
+        p_tip = palm_center + (tip_f - 0.46) * total_hand_len * hand_dir + lat_off * (1.12 if fname == "Thumb" else 1.0)
+
+        if len(hand_v) >= 20:
+            w_proj = (hand_v - palm_center[None, :]) @ width_axis
+            strip_half = max(0.28 * hand_half_width, 0.005 * H)
+            target_w = w_frac * hand_half_width
+            strip_v = hand_v[np.abs(w_proj - target_w) <= strip_half]
+            if len(strip_v) >= 6:
+                s_along = (strip_v - w[None, :]) @ hand_dir
+                tip_band = strip_v[s_along >= float(np.percentile(s_along, 82))]
+                mcp_band = strip_v[
+                    (s_along >= (mcp_f - 0.08) * total_hand_len)
+                    & (s_along <= (mcp_f + 0.08) * total_hand_len)
+                ]
+                if len(mcp_band) >= 3:
+                    p_mcp = np.median(mcp_band, axis=0)
+                if len(tip_band) >= 3:
+                    p_tip = np.median(tip_band, axis=0)
+                    p_tip = p_mcp + 0.92 * (p_tip - p_mcp)
+
+        if float(np.linalg.norm(p_tip - p_mcp)) < 0.012 * H:
+            p_tip = p_mcp + hand_dir * ((tip_f - mcp_f) * total_hand_len)
+
+        p_pip = p_mcp + 0.44 * (p_tip - p_mcp)
+        p_dip = p_mcp + 0.76 * (p_tip - p_mcp)
+        fingers_out[fname] = [
+            [round(float(x), 4) for x in p]
+            for p in (p_mcp, p_pip, p_dip, p_tip)
+        ]
+
+    return fingers_out
 
 
 def auto_detect_humanoid_guides(
@@ -481,50 +724,18 @@ def auto_detect_humanoid_guides(
         except Exception:
             pass
 
-    # 9. Optional Automatic Hand Finger Extraction (1 palm -> 3..5 finger loops along hand_dir)
-    if detect_fingers and hand_len > 0.02 * H:
+    # 9. Automatic Hand Finger Extraction (3-tier: multi-loop -> hand strip snap -> anatomical fit)
+    if detect_fingers and hand_len > 0.01 * H:
         try:
-            hand_scan = scan_sections(
+            fingers_l = _detect_hand_fingers(
                 primary_mesh,
-                axis=hand_dir,
-                num_slices=10,
-                min_coord=hand_len * 0.25,
-                max_coord=hand_len * 0.95,
-                origin=wrist_l,
-                radius_mm=0.08 * H,
+                all_v,
+                wrist_l,
+                hand_l,
+                height_mm=H,
+                facing_sign=facing_sign,
             )
-            multi_slices = [s for s in hand_scan.slices if 3 <= int(s["loop_count"]) <= 5]
-            if len(multi_slices) >= 2:
-                # Track finger chains across multi-loop slices by nearest-neighbor centroid
-                base_s = multi_slices[0]
-                tip_s = multi_slices[-1]
-                # Sort loops by anterior-to-posterior Y (Thumb/Index -> Pinky)
-                sort_sign = 1.0 if facing_sign < 0 else -1.0
-                base_loops = sorted(base_s["loops"], key=lambda lp: sort_sign * float(lp["centroid"][1]))
-                finger_names = ["Thumb", "Index", "Middle", "Ring", "Pinky"]
-                if len(base_loops) == 4:
-                    finger_names = ["Index", "Middle", "Ring", "Pinky"]
-                elif len(base_loops) == 3:
-                    finger_names = ["Index", "Middle", "Ring"]
-
-                fingers_l: Dict[str, List[List[float]]] = {}
-                for idx_f, blp in enumerate(base_loops[: len(finger_names)]):
-                    fname = finger_names[idx_f]
-                    p_knuckle = np.asarray(blp["centroid"], dtype=np.float64)
-                    # Find nearest loop in distal slice
-                    best_tip = min(
-                        tip_s["loops"],
-                        key=lambda lp: float(np.linalg.norm(np.asarray(lp["centroid"]) - p_knuckle)),
-                    )
-                    p_tip = np.asarray(best_tip["centroid"], dtype=np.float64)
-                    if float(np.linalg.norm(p_tip - p_knuckle)) < 0.01 * H:
-                        p_tip = p_knuckle + hand_dir * (0.45 * hand_len)
-                    p_mid = p_knuckle + 0.45 * (p_tip - p_knuckle)
-                    p_dist = p_knuckle + 0.78 * (p_tip - p_knuckle)
-                    fingers_l[fname] = [
-                        [round(float(x), 4) for x in p]
-                        for p in (p_knuckle, p_mid, p_dist, p_tip)
-                    ]
+            if fingers_l:
                 guides.fingers_l = fingers_l
                 guides.mirror_left_to_right()
         except Exception:
@@ -635,8 +846,27 @@ def build_rig_from_guides(
         palm_inward = np.array([-sign, 0.0, 0.0], dtype=np.float64)
         bones[f"Hand_{side}"] = bones[f"Forearm_{side}"].add_child_bone_world(f"Hand_{side}", wr, ha, radius=r_hand, bend_direction=palm_inward)
 
-        # Fingers if present
+        # Fingers: auto-refit to current wrist/hand pins if missing or if user moved wrist/hand pins
         if include_fingers:
+            if side == "L":
+                need_refit = not bool(guides.fingers_l)
+                if not need_refit and "Middle" in guides.fingers_l:
+                    mid_mcp = np.asarray(guides.fingers_l["Middle"][0], dtype=np.float64)
+                    if float(np.linalg.norm(mid_mcp - ha)) > 0.06 * H:
+                        need_refit = True
+                if need_refit:
+                    primary_m = max(meshes, key=lambda m: getattr(m, "vertex_count", 0)) if meshes else None
+                    detected = _detect_hand_fingers(
+                        primary_m,
+                        all_v,
+                        wr,
+                        ha,
+                        height_mm=H,
+                        facing_sign=facing_sign,
+                    )
+                    if detected:
+                        guides.fingers_l = detected
+                        guides.mirror_left_to_right()
             fdict = guides.fingers_l if side == "L" else guides.fingers_r
             for fname, jpts in fdict.items():
                 if len(jpts) < 4:
@@ -664,7 +894,7 @@ def build_rig_from_guides(
         Bone.orient_chain_hinges([bones["UpperArm_L"], bones["Forearm_L"]], bend_direction=fwd)
         Bone.orient_chain_hinges([bones["Thigh_L"], bones["Shin_L"], bones["Foot_L"]], bend_axis=[1.0, 0.0, 0.0])
         if bones["Hand_L"].child_bones:
-            Bone.orient_hand_digits(bones["Hand_L"], bend_direction=[-1.0, 0.0, 0.0])
+            Bone.orient_hand_digits(bones["Hand_L"])
         bones["Clavicle_L"].mirror_to_opposite(axis=int(guides.symmetry_axis), center=float(guides.symmetry_center), recursive=True)
         bones["Thigh_L"].mirror_to_opposite(axis=int(guides.symmetry_axis), center=float(guides.symmetry_center), recursive=True)
 

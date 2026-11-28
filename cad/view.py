@@ -1013,11 +1013,26 @@ class InMemScene(CadScene):
         self._update_rig_status_label(custom_msg=msg)
 
     def _on_rig_mirror_clicked(self, recursive: bool = False) -> None:
-        """Mirror the currently selected bone (or its entire branch) onto the opposite L/R side."""
+        """Mirror the currently selected bone or Guide Pin (or its entire branch) onto the opposite L/R side."""
         from cad.core.geometry.bone import Bone
         sel = getattr(self.renderer, "selected_object", None)
+        if getattr(sel, "object_type", "") == "GuidePin":
+            pin_name = getattr(sel, "pin_name", "")
+            mirrored = self.renderer.mirror_guide_pin(pin_name, recursive=recursive)
+            if mirrored:
+                if recursive:
+                    msg = f"Mirrored pin branch '{pin_name}' ({len(mirrored)} pin(s)) to opposite side."
+                else:
+                    msg = f"Mirrored pin {pin_name} -> {mirrored[0]}."
+            else:
+                msg = f"No opposite L/R pin found for '{pin_name}'."
+            self.status_message = msg
+            if dpg.does_item_exist("text_status"):
+                dpg.set_value("text_status", msg)
+            self._update_rig_status_label(custom_msg=msg)
+            return
         if not isinstance(sel, Bone):
-            msg = "Select a bone first (e.g. UpperArm_L) to mirror."
+            msg = "Select a bone or Guide Pin first (e.g. UpperArm_L / shoulder_l) to mirror."
             self.status_message = msg
             if dpg.does_item_exist("text_status"):
                 dpg.set_value("text_status", msg)
@@ -1140,8 +1155,13 @@ class InMemScene(CadScene):
         }
         sel_label = dpg.get_value("combo_autorig_weight_method") if dpg.does_item_exist("combo_autorig_weight_method") else "Geodesic Voxel"
         method = label_to_method.get(str(sel_label), "voxel")
+        include_fingers = bool(dpg.get_value("chk_autorig_include_fingers")) if dpg.does_item_exist("chk_autorig_include_fingers") else True
         try:
-            res = self.renderer.build_rig_from_active_guides(model, weight_method=method)
+            res = self.renderer.build_rig_from_active_guides(
+                model,
+                weight_method=method,
+                include_fingers=include_fingers,
+            )
             self.check_scene_hierarchy_changes(model=model, force=True)
             out_cnt = res.verification.outside_count if res.verification is not None else 0
             msg = (
@@ -4508,7 +4528,12 @@ class InMemScene(CadScene):
                                 items=["Geodesic Voxel", "Bone Heat", "Geodesic Surface", "Distance"],
                                 default_value="Geodesic Voxel",
                                 tag="combo_autorig_weight_method",
-                                width=290,
+                                width=170,
+                            )
+                            dpg.add_checkbox(
+                                label="5 Fingers",
+                                tag="chk_autorig_include_fingers",
+                                default_value=True,
                             )
                         with dpg.group(horizontal=True):
                             dpg.add_button(

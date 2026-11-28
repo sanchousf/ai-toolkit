@@ -2083,10 +2083,12 @@ class PreviewRenderer:
                         if self.pin_name.endswith("_l")
                         else (self.pin_name[:-2] + "_l" if self.pin_name.endswith("_r") else None)
                     )
-                    if opp and opp in renderer_ref._guide_pin_handles and opp in renderer_ref.rig_guides.pins:
-                        renderer_ref._guide_pin_handles[opp].transform.position = np.asarray(
-                            renderer_ref.rig_guides.pins[opp], dtype=np.float32
-                        )
+                    if opp and opp in renderer_ref._guide_pin_handles:
+                        opp_pt = renderer_ref.rig_guides.get_pin(opp)
+                        if opp_pt is not None:
+                            renderer_ref._guide_pin_handles[opp].transform.position = np.asarray(
+                                opp_pt, dtype=np.float32
+                            )
 
             @property
             def world_position(self) -> np.ndarray:
@@ -2152,11 +2154,16 @@ class PreviewRenderer:
             def invalidate_transform_cache(self) -> None:
                 pass
 
-        active_names = set(self.rig_guides.pins.keys())
+        all_pins = (
+            self.rig_guides.iter_all_pins()
+            if hasattr(self.rig_guides, "iter_all_pins")
+            else [(k, np.asarray(v, dtype=np.float64)) for k, v in self.rig_guides.pins.items()]
+        )
+        active_names = {k for k, _ in all_pins}
         for stale in list(self._guide_pin_handles.keys()):
             if stale not in active_names:
                 del self._guide_pin_handles[stale]
-        for pname, pos in self.rig_guides.pins.items():
+        for pname, pos in all_pins:
             handle = self._guide_pin_handles.get(pname)
             if handle is None:
                 self._guide_pin_handles[pname] = _GuidePinHandle(pname, pos)
@@ -2204,6 +2211,105 @@ class PreviewRenderer:
         self.rig_guides = None
         self._guide_pin_handles.clear()
         self.mark_dirty(reload_geometry=False)
+
+    def mirror_guide_pin(
+        self,
+        pin_name: str,
+        *,
+        recursive: bool = False,
+    ) -> List[str]:
+        """
+        Mirror a Guide Pin (or its downstream limb/hand/finger branch when ``recursive=True``)
+        onto the opposite L <-> R side, recording an atomic Global Undo/Redo step.
+        Returns the list of mirrored target pin names.
+        """
+        if self.rig_guides is None:
+            return []
+        guides = self.rig_guides
+        pname = str(pin_name).strip()
+
+        # Determine source pins to mirror
+        sources: List[str] = []
+        fp = guides._parse_finger_pin_key(pname) if hasattr(guides, "_parse_finger_pin_key") else None
+        if fp is not None:
+            fname, idx, side = fp
+            fdict = guides.fingers_l if side == "l" else guides.fingers_r
+            n_j = len(fdict.get(fname, []))
+            if recursive:
+                sources = [f"finger_{fname}_{k}_{side}" for k in range(idx, n_j)]
+            else:
+                sources = [f"finger_{fname}_{idx}_{side}"]
+        else:
+            low = pname.lower()
+            if not recursive:
+                sources = [low]
+            else:
+                side = "l" if low.endswith("_l") else ("r" if low.endswith("_r") else None)
+                if side is None:
+                    # Midline pin with Mirror Branch -> mirror all left pins + all left fingers to right
+                    sources = [k for k, _ in guides.iter_all_pins() if k.endswith("_l")]
+                else:
+                    base = low[:-2]
+                    arm_chain = ["shoulder", "elbow", "wrist", "hand"]
+                    leg_chain = ["hip", "knee", "ankle", "toe"]
+                    fdict = guides.fingers_l if side == "l" else guides.fingers_r
+                    if base in arm_chain:
+                        start_i = arm_chain.index(base)
+                        sources = [f"{b}_{side}" for b in arm_chain[start_i:] if guides.get_pin(f"{b}_{side}") is not None]
+                        for fn, jpts in (fdict or {}).items():
+                            for k in range(len(jpts)):
+                                sources.append(f"finger_{fn}_{k}_{side}")
+                    elif base in leg_chain:
+                        start_i = leg_chain.index(base)
+                        sources = [f"{b}_{side}" for b in leg_chain[start_i:] if guides.get_pin(f"{b}_{side}") is not None]
+                    else:
+                        sources = [low]
+
+        # Snapshot before state for Undo/Redo
+        before_snap: List[Tuple[str, np.ndarray]] = []
+        mirrored_targets: List[str] = []
+        for src in sources:
+            opp = (
+                src[:-2] + "_r"
+                if src.endswith("_l")
+                else (src[:-2] + "_l" if src.endswith("_r") else None)
+            )
+            if not opp:
+                continue
+            src_pt = guides.get_pin(src)
+            if src_pt is None:
+                continue
+            opp_before = guides.get_pin(opp)
+            if opp_before is not None:
+                before_snap.append((opp, opp_before.copy()))
+            guides.set_pin(src, src_pt, mirror=True)
+            mirrored_targets.append(opp)
+
+        if not mirrored_targets:
+            return []
+
+        after_snap: List[Tuple[str, np.ndarray]] = []
+        for opp in mirrored_targets:
+            pt_after = guides.get_pin(opp)
+            if pt_after is not None:
+                after_snap.append((opp, pt_after.copy()))
+
+        self._sync_guide_pin_handles()
+        self.mark_dirty(reload_geometry=False)
+
+        if hasattr(self, "undo_manager") and not self.undo_manager.is_suspended and before_snap:
+            def _apply_snap(snap: List[Tuple[str, np.ndarray]]) -> None:
+                if self.rig_guides is None:
+                    return
+                for k, v in snap:
+                    self.rig_guides.set_pin(k, v, mirror=False)
+                self._sync_guide_pin_handles()
+                self.mark_dirty(reload_geometry=False)
+
+            lbl = f"Mirror Pin Branch {pname}" if recursive else f"Mirror Pin {pname}"
+            self.undo_manager.record(lbl, lambda s=before_snap: _apply_snap(s), lambda s=after_snap: _apply_snap(s))
+
+        return mirrored_targets
 
     def build_rig_from_active_guides(
         self,
@@ -2258,12 +2364,19 @@ class PreviewRenderer:
         screen_y: float,
         pick_radius_px: float = 15.0,
     ) -> List[Tuple[float, Any, np.ndarray, Optional[Any]]]:
-        """Screen-space hit-test against active Auto-Rig Guide Pins."""
+        """Screen-space hit-test against active Auto-Rig Guide Pins (body + all finger joints)."""
         if self.rig_guides is None or not self.rig_guides.pins:
             return []
         self._sync_guide_pin_handles()
-        pin_names = list(self.rig_guides.pins.keys())
-        pts = np.array([self.rig_guides.pins[k] for k in pin_names], dtype=np.float64)
+        all_pins = (
+            self.rig_guides.iter_all_pins()
+            if hasattr(self.rig_guides, "iter_all_pins")
+            else [(k, np.asarray(v, dtype=np.float64)) for k, v in self.rig_guides.pins.items()]
+        )
+        if not all_pins:
+            return []
+        pin_names = [k for k, _ in all_pins]
+        pts = np.array([p for _, p in all_pins], dtype=np.float64)
         sc, depths, valid = self.camera.project_points(
             pts,
             view_width=self.width,
@@ -2279,7 +2392,8 @@ class PreviewRenderer:
             dx = float(sc[i, 0]) - float(screen_x)
             dy = float(sc[i, 1]) - float(screen_y)
             d_px = float(np.hypot(dx, dy))
-            if d_px <= pick_radius_px:
+            rad = 11.0 if pname.startswith("finger_") else pick_radius_px
+            if d_px <= rad:
                 handle = self._guide_pin_handles.get(pname)
                 if handle is not None:
                     cam_dist = float(np.linalg.norm(pts[i] - eye))
@@ -2323,6 +2437,45 @@ class PreviewRenderer:
                 dpg.draw_line(proj[a], proj[b], color=(235, 130, 255, 220), thickness=2.0, parent=self.drawlist_tag)
 
         sel_pin = getattr(self.selected_object, "pin_name", None) if getattr(self.selected_object, "object_type", "") == "GuidePin" else None
+
+        # Planned finger preview chains (clickable & draggable joint pins!)
+        joint_tags = ("MCP", "PIP", "DIP", "Tip")
+        for side_char, side_dict, fcol in (
+            ("l", getattr(self.rig_guides, "fingers_l", None) or {}, (255, 130, 230, 230)),
+            ("r", getattr(self.rig_guides, "fingers_r", None) or {}, (110, 230, 255, 230)),
+        ):
+            for fname, jpts in side_dict.items():
+                if not jpts or len(jpts) < 2:
+                    continue
+                farr = np.asarray(jpts, dtype=np.float64)
+                fsc, _, fval = self.camera.project_points(
+                    farr,
+                    view_width=self.width,
+                    view_height=self.height,
+                    origin_x=origin_x,
+                    origin_y=origin_y,
+                )
+                for k in range(len(farr) - 1):
+                    if bool(fval[k]) and bool(fval[k + 1]):
+                        p0 = (float(fsc[k, 0]), float(fsc[k, 1]))
+                        p1 = (float(fsc[k + 1, 0]), float(fsc[k + 1, 1]))
+                        dpg.draw_line(p0, p1, color=(0, 0, 0, 160), thickness=3.0, parent=self.drawlist_tag)
+                        dpg.draw_line(p0, p1, color=fcol, thickness=1.5, parent=self.drawlist_tag)
+                for k in range(len(farr)):
+                    if bool(fval[k]):
+                        fkey = f"finger_{fname}_{k}_{side_char}"
+                        is_fsel = (sel_pin == fkey)
+                        px, py = float(fsc[k, 0]), float(fsc[k, 1])
+                        r = 6.0 if is_fsel else 3.5
+                        c = (255, 230, 50, 255) if is_fsel else fcol
+                        dpg.draw_circle((px, py), radius=r + 1.5, color=(0, 0, 0, 200), thickness=1.8, parent=self.drawlist_tag)
+                        dpg.draw_circle((px, py), radius=r, color=(255, 255, 255, 240), fill=c, thickness=1.2, parent=self.drawlist_tag)
+                        if is_fsel:
+                            jtag = joint_tags[k] if k < len(joint_tags) else str(k)
+                            lbl = f"{fname}:{jtag}_{side_char.upper()}"
+                            dpg.draw_text((px + r + 4.0, py - 6.0), lbl, color=(0, 0, 0, 220), size=12, parent=self.drawlist_tag)
+                            dpg.draw_text((px + r + 3.0, py - 7.0), lbl, color=c, size=12, parent=self.drawlist_tag)
+
         for pname, (px, py) in proj.items():
             is_sel = (pname == sel_pin)
             if is_sel:

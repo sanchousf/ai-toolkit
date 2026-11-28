@@ -232,7 +232,7 @@ def test_preview_renderer_guide_pin_workflow():
 
     guides = renderer.auto_detect_rig_guides(humanoid, detect_eyes=False)
     assert renderer.rig_guides is guides
-    assert len(renderer._guide_pin_handles) == len(guides.pins)
+    assert len(renderer._guide_pin_handles) == len(guides.iter_all_pins())
 
     renderer.set_rig_guide_pin("shoulder_l", [19.0, 1.0, 138.0], mirror=True)
     np.testing.assert_allclose(renderer.rig_guides.pins["shoulder_r"], [-19.0, 1.0, 138.0])
@@ -257,6 +257,25 @@ def test_preview_renderer_guide_pin_workflow():
     renderer.gizmo.on_mouse_up()
     assert not np.allclose(renderer.rig_guides.pins["shoulder_l"], [19.0, 1.0, 138.0])
     assert renderer.rig_guides.pins["shoulder_r"][0] == pytest.approx(-renderer.rig_guides.pins["shoulder_l"][0])
+
+    # Verify finger joint pins are also selectable, draggable, and live-mirrored
+    assert "finger_Index_0_l" in renderer._guide_pin_handles
+    f_handle = renderer._guide_pin_handles["finger_Index_0_l"]
+    f_orig = f_handle.position.copy()
+    f_handle.position = f_orig + np.array([1.5, -0.5, 0.5], dtype=np.float32)
+    np.testing.assert_allclose(renderer.rig_guides.get_pin("finger_Index_0_l"), f_orig + [1.5, -0.5, 0.5], atol=1e-3)
+    assert renderer.rig_guides.get_pin("finger_Index_0_r")[0] == pytest.approx(-(f_orig[0] + 1.5), abs=1e-3)
+
+    # Verify Mirror Bone (single pin) and Mirror Branch (whole arm + all 5 fingers) with Undo/Redo
+    renderer.rig_mirror_x = False
+    renderer.set_rig_guide_pin("elbow_l", [42.0, -3.0, 134.0], mirror=False)
+    renderer.set_rig_guide_pin("finger_Middle_3_l", [85.0, 0.0, 136.0], mirror=False)
+    mirrored_branch = renderer.mirror_guide_pin("shoulder_l", recursive=True)
+    assert "elbow_r" in mirrored_branch
+    assert "finger_Middle_3_r" in mirrored_branch
+    assert len(mirrored_branch) >= 24  # 4 arm pins + 20 finger pins
+    np.testing.assert_allclose(renderer.rig_guides.get_pin("elbow_r"), [-42.0, -3.0, 134.0], atol=1e-3)
+    np.testing.assert_allclose(renderer.rig_guides.get_pin("finger_Middle_3_r"), [-85.0, 0.0, 136.0], atol=1e-3)
 
     res = renderer.build_rig_from_active_guides(humanoid, weight_method="distance", include_fingers=False)
     assert res.bone_count >= 19
