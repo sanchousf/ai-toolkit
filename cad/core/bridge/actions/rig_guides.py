@@ -1,0 +1,53 @@
+"""Main-thread viewer action for Auto-Rig Guide Pin manipulation."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any, Dict
+
+from .base import BridgeAction
+
+if TYPE_CHECKING:
+    from ..collab_bridge import CollabBridge
+
+
+class RigGuidesAction(BridgeAction):
+    action_type = "rig_guides"
+
+    def execute(self, bridge: CollabBridge, action: Dict[str, Any]) -> None:
+        app = bridge.app
+        renderer = getattr(app, "renderer", None) if app is not None else None
+        if renderer is None:
+            return
+
+        op = str(action.get("op", "auto_detect")).strip().lower()
+        if op == "clear":
+            renderer.clear_rig_guides()
+            print("[CollabBridge] Cleared Auto-Rig Guide Pins.")
+            return
+
+        if op == "set_pin":
+            pin = action.get("pin")
+            pos = action.get("position")
+            mirror = action.get("mirror", True)
+            if pin and pos is not None:
+                renderer.set_rig_guide_pin(str(pin), pos, mirror=bool(mirror))
+                print(f"[CollabBridge] Updated Guide Pin '{pin}' -> {pos} (mirror={mirror})")
+            return
+
+        if op == "set_pins" and isinstance(action.get("pins"), dict):
+            for k, v in action["pins"].items():
+                renderer.set_rig_guide_pin(str(k), v, mirror=False)
+            print(f"[CollabBridge] Updated {len(action['pins'])} Guide Pin(s).")
+            return
+
+        # Default: auto_detect
+        model = self.get_active_model(bridge)
+        target_name = action.get("target")
+        target_obj = bridge._find_object_by_name(model, target_name) if (target_name and model is not None) else model
+        if target_obj is None:
+            return
+        guides = renderer.auto_detect_rig_guides(
+            target_obj,
+            detect_eyes=bool(action.get("detect_eyes", True)),
+        )
+        print(f"[CollabBridge] Auto-detected {len(guides.pins)} Auto-Rig Guide Pins.")

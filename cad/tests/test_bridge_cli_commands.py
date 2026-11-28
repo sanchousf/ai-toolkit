@@ -180,7 +180,7 @@ def test_run_commands_with_custom_command_map():
 
 def test_action_discovery_covers_all_expected_actions():
     classes = discover_action_classes()
-    assert len(classes) == 23
+    assert len(classes) == 25
     for cls in classes:
         assert issubclass(cls, BridgeAction)
         assert cls.action_type
@@ -213,6 +213,8 @@ def test_action_discovery_covers_all_expected_actions():
         "set_section_plane",
         "fill_cavity",
         "export_cad",
+        "rig_guides",
+        "auto_rig",
     }
     assert expected_types == set(action_map.keys())
     assert (
@@ -244,7 +246,7 @@ def test_build_action_map_rejects_duplicates():
 
 def test_request_discovery_and_router_resolution():
     classes = discover_request_classes()
-    assert len(classes) == 47
+    assert len(classes) == 50
     for cls in classes:
         assert issubclass(cls, BridgeRequest)
         assert cls.method in ("GET", "POST")
@@ -262,6 +264,7 @@ def test_request_discovery_and_router_resolution():
         "/analysis/topology", "/diagnostics/topology", "/topology",
         "/analysis/scan_sections", "/scan_sections", "/scan-sections", "/analysis/anatomy",
         "/analysis/rig_check", "/rig_check", "/rig-check", "/analysis/verify_rig",
+        "/rig/guides", "/rig-guides", "/analysis/rig_guides",
         "/assembly/status", "/assembly", "/object",
         "/schema", "/schemas", "/scene/tree", "/tree",
         "/scene/code", "/code",

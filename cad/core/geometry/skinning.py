@@ -1034,6 +1034,255 @@ def _prune_and_normalize_weights(
     return (w / safe_sums).astype(np.float32)
 
 
+def _build_cotangent_laplacian(verts: np.ndarray, faces: np.ndarray):
+    """
+    Build symmetric positive-semidefinite cotangent Laplacian ``L`` and lumped mass vector ``M_diag``
+    for Bone Heat Diffusion skinning (Baran & Popovic 2007).
+    Automatically uses ``robust_laplacian`` if installed; otherwise uses pure vectorized NumPy/SciPy.
+    """
+    from scipy.sparse import coo_matrix, diags
+
+    N = len(verts)
+    try:
+        import robust_laplacian  # type: ignore
+
+        L_rob, M_rob = robust_laplacian.mesh_laplacian(
+            np.asarray(verts, dtype=np.float64),
+            np.asarray(faces, dtype=np.int32),
+        )
+        m_diag = np.asarray(M_rob.diagonal(), dtype=np.float64)
+        m_diag = np.maximum(m_diag, 1e-10)
+        return L_rob.tocsc(), m_diag
+    except Exception:
+        pass
+
+    f0, f1, f2 = faces[:, 0], faces[:, 1], faces[:, 2]
+    v0, v1, v2 = verts[f0], verts[f1], verts[f2]
+
+    e0 = v2 - v1
+    e1 = v0 - v2
+    e2 = v1 - v0
+
+    cross = np.cross(e2, -e1)
+    dbl_area = np.linalg.norm(cross, axis=1)
+    dbl_area_safe = np.maximum(dbl_area, 1e-12)
+    tri_area = 0.5 * dbl_area
+
+    cot0 = np.clip(np.einsum("ij,ij->i", -e1, e2) / dbl_area_safe, 0.0, 1e4)
+    cot1 = np.clip(np.einsum("ij,ij->i", -e2, e0) / dbl_area_safe, 0.0, 1e4)
+    cot2 = np.clip(np.einsum("ij,ij->i", -e0, e1) / dbl_area_safe, 0.0, 1e4)
+
+    w01 = 0.5 * cot2
+    w12 = 0.5 * cot0
+    w20 = 0.5 * cot1
+
+    rows = np.concatenate([f0, f1, f1, f2, f2, f0])
+    cols = np.concatenate([f1, f0, f2, f1, f0, f2])
+    vals = np.concatenate([w01, w01, w12, w12, w20, w20])
+
+    W_adj = coo_matrix((vals, (rows, cols)), shape=(N, N)).tocsc()
+    deg = np.asarray(W_adj.sum(axis=1)).reshape(-1)
+    L = (diags(deg, format="csc") - W_adj).tocsc()
+
+    m_diag = np.zeros(N, dtype=np.float64)
+    np.add.at(m_diag, f0, tri_area / 3.0)
+    np.add.at(m_diag, f1, tri_area / 3.0)
+    np.add.at(m_diag, f2, tri_area / 3.0)
+    pos_m = m_diag[m_diag > 1e-12]
+    floor_m = float(np.median(pos_m)) * 1e-4 if len(pos_m) > 0 else 1e-6
+    m_diag = np.maximum(m_diag, max(floor_m, 1e-10))
+    return L, m_diag
+
+
+def _compute_bone_heat_weights(
+    verts: np.ndarray,
+    faces: np.ndarray,
+    raw_dists: np.ndarray,
+    allowed: np.ndarray,
+    eps: float = 1e-4,
+) -> np.ndarray:
+    """
+    Solve the Baran & Popovic (2007) Bone Heat Equilibrium PDE:
+        (L + M * diag(H)) W = M * (H * P)
+    producing smooth, topology-respecting automatic skinning weights.
+    """
+    from scipy.sparse import diags
+    from scipy.sparse.linalg import spsolve
+
+    N, K = raw_dists.shape
+    masked = np.where(allowed, raw_dists, np.inf)
+    closest = np.argmin(masked, axis=1)
+    min_d = masked[np.arange(N), closest]
+    finite_mask = np.isfinite(min_d)
+    if not np.any(finite_mask):
+        return np.zeros((N, K), dtype=np.float64)
+
+    b_ext = np.max(verts, axis=0) - np.min(verts, axis=0)
+    char_scale = max(float(np.linalg.norm(b_ext)) * 0.02, eps, 1e-3)
+    d_norm = np.where(finite_mask, np.maximum(min_d, char_scale * 0.05) / char_scale, 1e6)
+    H = np.where(finite_mask, 1.0 / (d_norm ** 2), 0.0)
+    H = np.clip(H, 0.0, 1e4)
+
+    L, m_diag = _build_cotangent_laplacian(verts, faces)
+    mh = m_diag * H
+    A = (L + diags(mh + 1e-10, format="csc")).tocsc()
+
+    RHS = np.zeros((N, K), dtype=np.float64)
+    valid_idx = np.nonzero(finite_mask)[0]
+    RHS[valid_idx, closest[valid_idx]] = mh[valid_idx]
+
+    W = spsolve(A, RHS)
+    if W.ndim == 1:
+        W = W.reshape(N, 1)
+    W = np.where(np.isfinite(W) & allowed, np.maximum(W, 0.0), 0.0)
+    return W
+
+
+def _compute_geodesic_voxel_distances(
+    verts: np.ndarray,
+    faces: Optional[np.ndarray],
+    heads: np.ndarray,
+    tails: np.ndarray,
+    raw_dists: np.ndarray,
+    allowed: np.ndarray,
+    voxel_res: int = 56,
+) -> np.ndarray:
+    """
+    Geodesic Voxel Binding (Maya / IKMAX style): rasterizes the mesh onto a sparse 3D
+    voxel grid, fills interior cavities, and computes 26-neighbor volumetric Dijkstra
+    distances from each bone without crossing exterior air gaps.
+    """
+    from scipy.ndimage import binary_fill_holes
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import dijkstra
+
+    N, K = raw_dists.shape
+    bmin = np.min(verts, axis=0)
+    bmax = np.max(verts, axis=0)
+    span = np.maximum(bmax - bmin, 1e-3)
+    res = max(12, min(128, int(voxel_res)))
+    h = float(np.max(span)) / float(res)
+    origin = bmin - 1.5 * h
+    dims = np.ceil((bmax - origin) / h).astype(np.int32) + 2
+    nx, ny, nz = int(dims[0]), int(dims[1]), int(dims[2])
+
+    def _pts_to_ijk(pts: np.ndarray) -> np.ndarray:
+        ijk = np.floor((pts - origin[None, :]) / h).astype(np.int32)
+        ijk[:, 0] = np.clip(ijk[:, 0], 0, nx - 1)
+        ijk[:, 1] = np.clip(ijk[:, 1], 0, ny - 1)
+        ijk[:, 2] = np.clip(ijk[:, 2], 0, nz - 1)
+        return ijk
+
+    occ = np.zeros((nx, ny, nz), dtype=bool)
+    v_ijk = _pts_to_ijk(verts)
+    occ[v_ijk[:, 0], v_ijk[:, 1], v_ijk[:, 2]] = True
+
+    if faces is not None and len(faces) > 0:
+        v0, v1, v2 = verts[faces[:, 0]], verts[faces[:, 1]], verts[faces[:, 2]]
+        extra_pts = np.vstack([
+            (v0 + v1 + v2) / 3.0,
+            0.5 * (v0 + v1),
+            0.5 * (v1 + v2),
+            0.5 * (v2 + v0),
+        ])
+        e_ijk = _pts_to_ijk(extra_pts)
+        occ[e_ijk[:, 0], e_ijk[:, 1], e_ijk[:, 2]] = True
+
+    occ = binary_fill_holes(occ) | occ
+
+    occ_coords = np.argwhere(occ)
+    M = len(occ_coords)
+    if M == 0:
+        return np.where(allowed, raw_dists, np.inf)
+
+    grid_id = np.full((nx, ny, nz), -1, dtype=np.int32)
+    grid_id[occ_coords[:, 0], occ_coords[:, 1], occ_coords[:, 2]] = np.arange(M, dtype=np.int32)
+
+    src_list = []
+    dst_list = []
+    wt_list = []
+    for dx in (-1, 0, 1):
+        for dy in (-1, 0, 1):
+            for dz in (-1, 0, 1):
+                if (dx, dy, dz) <= (0, 0, 0):
+                    continue
+                step_len = float(np.sqrt(dx * dx + dy * dy + dz * dz)) * h
+                nx0 = occ_coords[:, 0] + dx
+                ny0 = occ_coords[:, 1] + dy
+                nz0 = occ_coords[:, 2] + dz
+                in_b = (
+                    (nx0 >= 0) & (nx0 < nx)
+                    & (ny0 >= 0) & (ny0 < ny)
+                    & (nz0 >= 0) & (nz0 < nz)
+                )
+                idx_a = np.nonzero(in_b)[0]
+                if len(idx_a) == 0:
+                    continue
+                idx_b = grid_id[nx0[idx_a], ny0[idx_a], nz0[idx_a]]
+                valid = idx_b >= 0
+                if np.any(valid):
+                    a_ok = idx_a[valid]
+                    b_ok = idx_b[valid]
+                    src_list.append(a_ok)
+                    dst_list.append(b_ok)
+                    wt_list.append(np.full(len(a_ok), step_len, dtype=np.float64))
+
+    if not src_list:
+        return np.where(allowed, raw_dists, np.inf)
+
+    u_all = np.concatenate(src_list)
+    v_all = np.concatenate(dst_list)
+    w_all = np.concatenate(wt_list)
+    voxel_graph = coo_matrix(
+        (np.concatenate([w_all, w_all]), (np.concatenate([u_all, v_all]), np.concatenate([v_all, u_all]))),
+        shape=(M, M),
+    ).tocsr()
+
+    vert_vid = grid_id[v_ijk[:, 0], v_ijk[:, 1], v_ijk[:, 2]]
+    occ_centers = origin[None, :] + (occ_coords.astype(np.float64) + 0.5) * h
+
+    masked_euclid = np.where(allowed, raw_dists, np.inf)
+    closest_bone = np.argmin(masked_euclid, axis=1)
+    eff_dists = np.full((N, K), np.inf, dtype=np.float64)
+
+    for j in range(K):
+        valid_j = allowed[:, j]
+        if not np.any(valid_j):
+            continue
+
+        seg_len = float(np.linalg.norm(tails[j] - heads[j]))
+        n_samp = max(2, int(np.ceil(seg_len / max(h * 0.5, 1e-4))) + 1)
+        ts = np.linspace(0.0, 1.0, n_samp)[:, None]
+        bone_pts = heads[j][None, :] * (1.0 - ts) + tails[j][None, :] * ts
+        b_ijk = _pts_to_ijk(bone_pts)
+        b_vids = grid_id[b_ijk[:, 0], b_ijk[:, 1], b_ijk[:, 2]]
+        b_vids = b_vids[b_vids >= 0]
+
+        owned_vids = vert_vid[(closest_bone == j) & valid_j]
+        owned_vids = owned_vids[owned_vids >= 0]
+
+        if len(b_vids) > 0 and len(owned_vids) > 0:
+            seeds = np.unique(np.concatenate([b_vids, owned_vids]))
+        elif len(owned_vids) > 0:
+            seeds = np.unique(owned_vids)
+        elif len(b_vids) > 0:
+            seeds = np.unique(b_vids)
+        else:
+            mid_j = 0.5 * (heads[j] + tails[j])
+            nearest_vid = int(np.argmin(np.linalg.norm(occ_centers - mid_j[None, :], axis=1)))
+            seeds = np.array([nearest_vid], dtype=np.int32)
+
+        v_geo = dijkstra(voxel_graph, directed=False, indices=seeds, min_only=True)
+        d_vert = np.where(vert_vid >= 0, v_geo[np.maximum(vert_vid, 0)], np.inf)
+        combined = np.where(np.isfinite(d_vert), np.maximum(raw_dists[:, j], d_vert + 0.5 * h), np.inf)
+        eff_dists[:, j] = np.where(valid_j, combined, np.inf)
+
+    unreached = np.all(~np.isfinite(eff_dists), axis=1)
+    if np.any(unreached):
+        eff_dists[unreached] = masked_euclid[unreached]
+    return eff_dists
+
+
 def compute_bone_weights(
     mesh: Union[MeshObject, np.ndarray],
     bones: Sequence[Bone],
@@ -1049,6 +1298,7 @@ def compute_bone_weights(
     region_masks: Optional[Dict[str, np.ndarray]] = None,
     smooth_iters: int = 0,
     smooth_alpha: float = 0.35,
+    voxel_res: int = 56,
     eps: float = 1e-4,
 ) -> np.ndarray:
     """
@@ -1150,12 +1400,21 @@ def compute_bone_weights(
                 rad = float(bone_radii[b.name])
                 allowed[:, j] &= raw_dists[:, j] <= rad
 
-    # 4. Effective distances: Euclidean or Mesh-Edge Geodesic Dijkstra
+    # 4. Effective distances / weights: Euclidean, Geodesic Surface, Geodesic Voxel, or Bone Heat Diffusion
     method_key = str(method).strip().lower()
-    if method_key not in ("distance", "euclidean", "geodesic"):
-        raise ValueError(f"Unknown skinning weight method {method!r}. Expected 'distance' or 'geodesic'.")
+    if method_key not in ("distance", "euclidean", "geodesic", "heat", "bone_heat", "voxel", "geodesic_voxel"):
+        raise ValueError(
+            f"Unknown skinning weight method {method!r}. Expected 'distance', 'geodesic', 'heat', or 'voxel'."
+        )
 
-    if method_key == "geodesic" and faces is not None and len(faces) > 0:
+    weights: Optional[np.ndarray] = None
+    if method_key in ("heat", "bone_heat") and faces is not None and len(faces) > 0:
+        weights = _compute_bone_heat_weights(verts, faces, raw_dists, allowed, eps=eps)
+    elif method_key in ("voxel", "geodesic_voxel"):
+        eff_dists = _compute_geodesic_voxel_distances(
+            verts, faces, heads, tails, raw_dists, allowed, voxel_res=voxel_res
+        )
+    elif method_key == "geodesic" and faces is not None and len(faces) > 0:
         from scipy.sparse.csgraph import dijkstra
 
         graph = _build_mesh_edge_graph(verts, faces)
@@ -1194,15 +1453,16 @@ def compute_bone_weights(
     else:
         eff_dists = np.where(allowed, raw_dists, np.inf)
 
-    # 5. Inverse-distance weighting
-    p_exp = float(max(0.1, power))
-    safe_eps = float(max(1e-8, eps))
-    with np.errstate(divide="ignore", invalid="ignore"):
-        weights = np.where(
-            np.isfinite(eff_dists),
-            1.0 / np.power(np.maximum(eff_dists, safe_eps), p_exp),
-            0.0,
-        )
+    # 5. Inverse-distance weighting (skipped when Bone Heat already solved W directly)
+    if weights is None:
+        p_exp = float(max(0.1, power))
+        safe_eps = float(max(1e-8, eps))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            weights = np.where(
+                np.isfinite(eff_dists),
+                1.0 / np.power(np.maximum(eff_dists, safe_eps), p_exp),
+                0.0,
+            )
 
     # Use masked raw_dists for fallback when possible so side-isolation is respected
     fallback_dists = np.where(allowed, raw_dists, np.inf)

@@ -25,12 +25,42 @@ This skill teaches agents how to build hierarchical bone rigs (`Bone`), bind def
 | Component | Purpose | Module |
 | :--- | :--- | :--- |
 | **`Bone`** | Hierarchical joint/bone node (`Bone.from_points`, `add_child_bone_world`, `set_pose_offset`, `reset_pose`, `world_head`/`world_tail`) | `cad.scene` / `cad.core.geometry.bone` |
-| **`compute_bone_weights`** | Vectorized distance & mesh-surface **geodesic** skinning weights with `_L`/`_R` side isolation, `region_masks`, `bone_radii`, and smoothing | `cad.scene` / `cad.core.geometry.skinning` |
+| **`compute_bone_weights`** | Vectorized **`voxel`** (Geodesic Voxel Binding), **`heat`** (Bone Heat Diffusion PDE), **`geodesic`**, & **`distance`** skinning weights with `_L`/`_R` side isolation, `region_masks`, `bone_radii`, and smoothing | `cad.scene` / `cad.core.geometry.skinning` |
+| **`RigGuideSet` / `auto_rig_humanoid`** | **Collaborative Auto-Rig Pipeline**: auto-detects editable 3D Guide Pins (`auto_detect_humanoid_guides`), lets artists drag pins in the viewer or agents tweak via `cad-bridge rig-guides`, builds oriented humanoid skeleton + weights (`build_rig_from_guides`) | `cad.core.rigging` / `cad-bridge` |
+| **`solve_two_bone_ik` / `solve_fabrik_ik`** | Lightweight cross-platform 2-bone analytical IK (with pole vector) and multi-bone FABRIK IK | `cad.core.rigging` |
 | **`SkinBinding`** | Binds a `MeshObject` to a list of `Bone`s (vertex weights and/or transform weights) | `cad.scene` / `cad.core.geometry.skinning` |
 | **`SkinMethod`** | `SkinMethod.DUAL_QUATERNION` (`"dual_quaternion"`, default) or `SkinMethod.CLASSIC_LINEAR` (`"classic_linear"`) | `cad.core.geometry.skinning` |
 | **`slice_center` / `scan_sections` / `extract_skeleton_graph` / `verify_rig`** | Arbitrary-axis cross-section centering & oblique limb slicing, pose-agnostic geodesic curve-skeleton/extremity/bend-joint extraction, and numeric rig containment/symmetry/leak validation | `cad.core.analysis` / `cad-bridge` |
 | **`FileModel` / FBX I/O** | Pure-Python Binary/ASCII FBX import/export preserving `Bone`, `SkinBinding`, per-material `material_groups`, `split_by_material=True`, and `mesh.split_islands()` | `cad.scene` / `cad.core.io.fbx` |
 | **Visual Verification** | Headless X-ray bone, millimeter ruler/grid overlay (`--rulers`), & multi-view contact sheet snapshots (`cad save -i ... --xray-bones --rulers --views front,side,iso --param ...`, `cad-bridge screenshot`) | `cad.save` / `cad-bridge` |
+
+---
+
+## 0. Collaborative Auto-Rigging Pipeline (Fast Initial Rig Setup)
+
+Instead of manually placing 50+ bones from scratch, start with the **Guide-Pin Auto-Rig Pipeline** so both artists (in the 3D viewer) and AI agents (via Python or `cad-bridge`) share the exact same editable workflow:
+
+1. **Auto-Detect Guide Pins**: `guides = auto_detect_humanoid_guides(model)` (or click **`1. Auto Guides`** in `🦴 Rigging & Skeleton`, or run `cad-bridge rig-guides auto`). Places ~17 anatomical 3D pins (`pelvis`, `spine`, `chest`, `neck`, `chin`, `head_top`, `shoulder_l/r`, `elbow_l/r`, `wrist_l/r`, `hand_l/r`, `hip_l/r`, `knee_l/r`, `ankle_l/r`, `toe_l/r`, optional `eye_l/r`).
+2. **Collaboratively Refine Pins**: Artist drags pins in the viewport with the **`W`** Move gizmo (with `Live Mirror L<>R`), or agent adjusts pins via `guides.set_pin("shoulder_l", [20, 5, 145], mirror=True)` / `cad-bridge rig-guides shoulder_l 20,5,145`.
+3. **Build & Skin**: `result = build_rig_from_guides(model, guides, weight_method="voxel")` (or click **`2. Build & Skin`**, or run `cad-bridge auto-rig voxel`). Builds the full hinge-oriented humanoid skeleton (including 3-phalanx fingers), binds weights using **Geodesic Voxel Binding (`"voxel"`)** (handles non-manifold/multi-island/layered clothing meshes!) or **Bone Heat Diffusion (`"heat"`)**, and runs `verify_rig(model)`.
+4. **One-Shot Headless Auto-Rig**: `result = auto_rig_humanoid(model, weight_method="voxel")`.
+
+```python
+from cad.core.rigging import (
+    auto_detect_humanoid_guides,
+    build_rig_from_guides,
+    solve_two_bone_ik,
+    solve_fabrik_ik,
+)
+
+guides = auto_detect_humanoid_guides(model)
+guides.set_pin("shoulder_l", [20.5, 5.5, 145.0], mirror=True)
+res = build_rig_from_guides(model, guides, weight_method="voxel", include_fingers=True)
+print(res.verification.summary_text())
+
+# Pose limbs effortlessly with 2-bone analytical IK or FABRIK:
+solve_two_bone_ik(res.bones["UpperArm_L"], res.bones["Forearm_L"], target_pos=[35, -30, 120], pole_vector=[40, 20, 110])
+```
 
 ---
 

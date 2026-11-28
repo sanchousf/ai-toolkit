@@ -1106,6 +1106,64 @@ class InMemScene(CadScene):
             dpg.set_value("text_status", msg)
         self._update_rig_status_label(custom_msg=msg)
 
+    def _on_autorig_detect_guides_clicked(self) -> None:
+        """Auto-detect editable 3D Auto-Rig Guide Pins on the active scene model."""
+        model = self.active_scene.get_model() if self.active_scene else None
+        if model is None:
+            msg = "Load a 3D model first to auto-detect rig guides."
+            self.status_message = msg
+            self._update_rig_status_label(custom_msg=msg)
+            return
+        try:
+            guides = self.renderer.auto_detect_rig_guides(model)
+            msg = f"Detected {len(guides.pins)} Guide Pins. Drag pins with W gizmo, then click '2. Build & Skin'."
+        except Exception as e:
+            msg = f"Guide detection failed: {e}"
+        self.status_message = msg
+        if dpg.does_item_exist("text_status"):
+            dpg.set_value("text_status", msg)
+        self._update_rig_status_label(custom_msg=msg)
+
+    def _on_autorig_build_clicked(self) -> None:
+        """Build full skeleton & skinning weights from active Guide Pins."""
+        model = self.active_scene.get_model() if self.active_scene else None
+        if model is None:
+            msg = "Load a 3D model first to build a rig."
+            self.status_message = msg
+            self._update_rig_status_label(custom_msg=msg)
+            return
+        label_to_method = {
+            "Geodesic Voxel": "voxel",
+            "Bone Heat": "heat",
+            "Geodesic Surface": "geodesic",
+            "Distance": "distance",
+        }
+        sel_label = dpg.get_value("combo_autorig_weight_method") if dpg.does_item_exist("combo_autorig_weight_method") else "Geodesic Voxel"
+        method = label_to_method.get(str(sel_label), "voxel")
+        try:
+            res = self.renderer.build_rig_from_active_guides(model, weight_method=method)
+            self.check_scene_hierarchy_changes(model=model, force=True)
+            out_cnt = res.verification.outside_count if res.verification is not None else 0
+            msg = (
+                f"Auto-Rig built {res.bone_count} bones ({method}, {res.elapsed_seconds:.2f}s) "
+                f"— {out_cnt} outside."
+            )
+        except Exception as e:
+            msg = f"Auto-Rig build failed: {e}"
+        self.status_message = msg
+        if dpg.does_item_exist("text_status"):
+            dpg.set_value("text_status", msg)
+        self._update_rig_status_label(custom_msg=msg)
+
+    def _on_autorig_clear_guides_clicked(self) -> None:
+        """Clear active Auto-Rig Guide Pins from the viewport."""
+        self.renderer.clear_rig_guides()
+        msg = "Cleared Auto-Rig Guide Pins."
+        self.status_message = msg
+        if dpg.does_item_exist("text_status"):
+            dpg.set_value("text_status", msg)
+        self._update_rig_status_label(custom_msg=msg)
+
     # ---------------- Scene Graph Hierarchy & Object Selection ----------------
 
     def compute_scene_hierarchy_fingerprint(self, root: Any) -> Tuple:
@@ -4440,6 +4498,33 @@ class InMemScene(CadScene):
                                 label="Reset Rig Pose",
                                 width=352,
                                 callback=lambda: self._on_rig_reset_pose_clicked(),
+                            )
+                        dpg.add_spacer(height=4)
+                        dpg.add_separator()
+                        dpg.add_text("Auto-Rig Pipeline (Guide Pins):", color=(235, 175, 255, 255))
+                        with dpg.group(horizontal=True):
+                            dpg.add_text("Weights:", color=(200, 200, 200, 255))
+                            dpg.add_combo(
+                                items=["Geodesic Voxel", "Bone Heat", "Geodesic Surface", "Distance"],
+                                default_value="Geodesic Voxel",
+                                tag="combo_autorig_weight_method",
+                                width=290,
+                            )
+                        with dpg.group(horizontal=True):
+                            dpg.add_button(
+                                label="1. Auto Guides",
+                                width=124,
+                                callback=lambda: self._on_autorig_detect_guides_clicked(),
+                            )
+                            dpg.add_button(
+                                label="2. Build & Skin",
+                                width=134,
+                                callback=lambda: self._on_autorig_build_clicked(),
+                            )
+                            dpg.add_button(
+                                label="Clear",
+                                width=78,
+                                callback=lambda: self._on_autorig_clear_guides_clicked(),
                             )
                         dpg.add_text(
                             "Select a bone to mirror a single bone or whole branch.",

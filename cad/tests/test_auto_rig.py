@@ -1,0 +1,286 @@
+"""
+Comprehensive unit & integration tests for the Collaborative Auto-Rigging Pipeline:
+- Bone Heat Diffusion (method="heat") & Geodesic Voxel Binding (method="voxel")
+- Editable Guide-Pin Auto-Rigger (RigGuideSet, auto_detect_humanoid_guides, build_rig_from_guides, auto_rig_humanoid)
+- Cross-platform 2-Bone Analytical IK & Multi-Bone FABRIK IK
+- Interactive PreviewRenderer Guide Pin workflow
+- CollabBridge rig-guides & auto-rig endpoints/CLI commands
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from cad.core.geometry.bone import Bone
+from cad.core.geometry.object import MeshObject, ObjectGroup
+from cad.core.geometry.skinning import compute_bone_weights
+from cad.core.primitives import BoxModel, SphereModel
+from cad.core.rigging import (
+    AutoRigResult,
+    RigGuideSet,
+    auto_detect_humanoid_guides,
+    auto_rig_humanoid,
+    build_rig_from_guides,
+    solve_fabrik_ik,
+    solve_two_bone_ik,
+)
+
+
+def _make_synthetic_humanoid() -> ObjectGroup:
+    """Build a clean, watertight multi-part humanoid (~175 mm tall, Z-up, facing -Y)."""
+    pelvis = BoxModel(28.0, 18.0, 22.0, name="Pelvis").translate(0.0, 0.0, 88.0)
+    chest = BoxModel(34.0, 20.0, 44.0, name="Chest").translate(0.0, 0.0, 121.0)
+    neck = BoxModel(10.0, 10.0, 14.0, name="Neck").translate(0.0, 0.0, 148.0)
+    head = SphereModel(radius=12.0, name="Head").translate(0.0, 0.0, 163.0)
+
+    # Legs (X = +/- 9.5, Z from 0 to 82)
+    leg_l = BoxModel(11.0, 12.0, 82.0, name="Leg_L").translate(9.5, 0.0, 41.0)
+    leg_r = BoxModel(11.0, 12.0, 82.0, name="Leg_R").translate(-9.5, 0.0, 41.0)
+    foot_l = BoxModel(10.0, 22.0, 8.0, name="Foot_L").translate(9.5, -5.0, 4.0)
+    foot_r = BoxModel(10.0, 22.0, 8.0, name="Foot_R").translate(-9.5, -5.0, 4.0)
+
+    # Arms (T-pose along +/- X at Z=136, X from 17 to 82)
+    arm_l = BoxModel(65.0, 9.0, 9.0, name="Arm_L").translate(49.5, 0.0, 136.0)
+    arm_r = BoxModel(65.0, 9.0, 9.0, name="Arm_R").translate(-49.5, 0.0, 136.0)
+
+    grp = ObjectGroup(name="SyntheticHumanoid")
+    for part in (pelvis, chest, neck, head, leg_l, leg_r, foot_l, foot_r, arm_l, arm_r):
+        grp.add(part)
+    return grp
+
+
+# ---------------------------------------------------------------------------
+# 1. Bone Heat Diffusion & Geodesic Voxel Skinning Solvers
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("method", ["heat", "voxel"])
+def test_advanced_skinning_weights_properties_and_side_isolation(method: str):
+    """Heat and Voxel weights must be non-negative, unit-sum, and cleanly isolate L/R limbs."""
+    leg_l = BoxModel(10.0, 10.0, 60.0, name="Leg_L").translate(7.0, 0.0, 30.0)
+    leg_r = BoxModel(10.0, 10.0, 60.0, name="Leg_R").translate(-7.0, 0.0, 30.0)
+    v_l, f_l = leg_l.get_vertices(), leg_l.get_faces()
+    v_r, f_r = leg_r.get_vertices(), leg_r.get_faces()
+    v_all = np.vstack([v_l, v_r])
+    f_all = np.vstack([f_l, f_r + len(v_l)])
+    mesh_obj = MeshObject(vertices=v_all, faces=f_all, name="TwoLegs")
+
+    root = Bone("Pelvis", length=10.0, radius=3.0)
+    root.transform.position = (0.0, 0.0, 58.0)
+    b_l = Bone.from_points("Thigh_L", [7.0, 0.0, 56.0], [7.0, 0.0, 4.0], radius=2.5, parent=root)
+    b_r = Bone.from_points("Thigh_R", [-7.0, 0.0, 56.0], [-7.0, 0.0, 4.0], radius=2.5, parent=root)
+
+    bones = [b_l, b_r]
+    weights = compute_bone_weights(mesh_obj, bones, method=method, max_influences=4, voxel_res=40)
+
+    assert weights.shape == (len(v_all), 2)
+    assert np.all(np.isfinite(weights))
+    assert np.all(weights >= -1e-9)
+    np.testing.assert_allclose(weights.sum(axis=1), 1.0, atol=1e-5)
+
+    # Left leg vertices (X > 0) should be dominated by Thigh_L (col 0)
+    left_mask = v_all[:, 0] > 0.0
+    right_mask = v_all[:, 0] < 0.0
+    assert float(np.mean(weights[left_mask, 0])) > 0.85
+    assert float(np.mean(weights[right_mask, 1])) > 0.85
+
+
+def test_bone_skin_accepts_heat_and_voxel():
+    """Bone.skin(...) should work seamlessly with weights from method='heat' and method='voxel'."""
+    for method in ("heat", "voxel"):
+        arm = BoxModel(40.0, 8.0, 8.0, name="Arm").translate(20.0, 0.0, 0.0)
+        b1 = Bone.from_points("UpperArm", [2.0, 0.0, 0.0], [20.0, 0.0, 0.0], radius=2.0)
+        b2 = Bone.from_points("Forearm", [20.0, 0.0, 0.0], [38.0, 0.0, 0.0], radius=1.8, parent=b1)
+        w = compute_bone_weights(arm, [b1, b2], method=method)
+        binding = b1.skin(arm, bones=[b1, b2], weights=w)
+        assert binding.weights.shape == (len(arm.get_vertices()), 2)
+        np.testing.assert_allclose(binding.weights.sum(axis=1), 1.0, atol=1e-5)
+
+
+# ---------------------------------------------------------------------------
+# 2. Collaborative Guide-Pin Auto-Rigger
+# ---------------------------------------------------------------------------
+
+
+def test_rig_guide_set_mirroring_and_serialization():
+    """RigGuideSet.set_pin should auto-mirror L <-> R and round-trip cleanly via dict."""
+    guides = RigGuideSet(symmetry_axis=0, symmetry_center=0.0)
+    guides.set_pin("shoulder_l", [20.0, 5.0, 140.0], mirror=True)
+    assert "shoulder_r" in guides.pins
+    np.testing.assert_allclose(guides.pins["shoulder_r"], [-20.0, 5.0, 140.0])
+
+    # Midline pin stays at its exact coordinates
+    guides.set_pin("pelvis", [0.0, 2.0, 90.0], mirror=True)
+    np.testing.assert_allclose(guides.pins["pelvis"], [0.0, 2.0, 90.0])
+
+    # Round-trip JSON dict
+    d = guides.to_dict()
+    restored = RigGuideSet.from_dict(d)
+    assert restored.symmetry_center == pytest.approx(0.0)
+    np.testing.assert_allclose(restored.pins["shoulder_l"], [20.0, 5.0, 140.0])
+    np.testing.assert_allclose(restored.pins["shoulder_r"], [-20.0, 5.0, 140.0])
+
+
+def test_auto_detect_and_build_humanoid_rig():
+    """Full end-to-end auto-detect -> editable pin tweak -> build_rig_from_guides -> verify_rig."""
+    humanoid = _make_synthetic_humanoid()
+    guides = auto_detect_humanoid_guides(humanoid, detect_eyes=False)
+
+    for required in (
+        "pelvis", "spine", "chest", "neck", "head_top",
+        "shoulder_l", "elbow_l", "wrist_l", "hip_l", "knee_l", "ankle_l",
+    ):
+        assert required in guides.pins, f"Missing detected guide pin: {required}"
+
+    # Anatomical ordering sanity checks
+    assert guides.pins["head_top"][2] > guides.pins["neck"][2] > guides.pins["chest"][2] > guides.pins["pelvis"][2]
+    assert guides.pins["hip_l"][2] > guides.pins["knee_l"][2] > guides.pins["ankle_l"][2]
+    assert guides.pins["wrist_l"][0] > guides.pins["elbow_l"][0] > guides.pins["shoulder_l"][0] > 0.0
+    assert guides.pins["shoulder_r"][0] < 0.0
+
+    # Collaborative tweak: move shoulder_l slightly with mirror=True
+    orig_sh = guides.pins["shoulder_l"].copy()
+    guides.set_pin("shoulder_l", orig_sh + np.array([0.0, 0.0, 1.5]), mirror=True)
+    assert guides.pins["shoulder_r"][2] == pytest.approx(orig_sh[2] + 1.5)
+
+    # Build & skin with Geodesic Voxel weights
+    result = build_rig_from_guides(
+        humanoid,
+        guides,
+        weight_method="voxel",
+        include_fingers=True,
+        voxel_res=36,
+        verify=True,
+    )
+    assert isinstance(result, AutoRigResult)
+    assert result.bone_count >= 19
+    assert result.root_bone.name == "Pelvis"
+    assert len(result.bindings) == len(humanoid.children)
+    assert result.verification is not None
+    assert result.verification.symmetry_warnings == []
+
+    # Verify DQS deformation runs cleanly when posing an arm bone
+    upper_arm_l = result.bones.get("UpperArm_L")
+    assert upper_arm_l is not None
+    upper_arm_l.set_pose_offset(0.0, 0.0, 25.0)
+    arm_mesh = humanoid.children[-2]  # Arm_L
+    deformed_v = arm_mesh.get_vertices()
+    assert len(deformed_v) > 0
+    assert np.all(np.isfinite(deformed_v))
+
+
+def test_auto_rig_humanoid_one_shot_with_heat():
+    """One-shot auto_rig_humanoid(..., weight_method='heat') should succeed end-to-end."""
+    humanoid = _make_synthetic_humanoid()
+    result = auto_rig_humanoid(
+        humanoid,
+        weight_method="heat",
+        include_fingers=False,
+        verify=True,
+    )
+    assert result.bone_count >= 19
+    assert result.weight_method == "heat"
+    assert result.to_dict()["bone_count"] == result.bone_count
+
+
+# ---------------------------------------------------------------------------
+# 3. Cross-Platform 2-Bone Analytical IK & FABRIK IK
+# ---------------------------------------------------------------------------
+
+
+def test_two_bone_analytical_ik_reaches_target_and_respects_pole():
+    """2-bone IK should move end effector onto target within < 0.5 mm and bend toward pole."""
+    upper = Bone.from_points("UpperArm_L", [0.0, 0.0, 0.0], [30.0, 0.0, 0.0], radius=2.0)
+    lower = Bone.from_points("Forearm_L", [30.0, 0.0, 0.0], [60.0, 0.0, 0.0], radius=1.8, parent=upper)
+
+    target = np.array([35.0, -25.0, 5.0], dtype=np.float64)
+    pole = np.array([15.0, 40.0, 0.0], dtype=np.float64)  # Bend elbow toward +Y
+
+    err = solve_two_bone_ik(upper, lower, target, pole_vector=pole)
+    assert err < 0.5
+    np.testing.assert_allclose(lower.world_tail, target, atol=0.5)
+    # Elbow (lower head) should bend toward +Y pole
+    assert lower.world_head[1] > 0.0
+
+
+def test_fabrik_ik_multi_bone_chain_reaches_target():
+    """FABRIK IK should solve a 3-bone chain to a 3D target while preserving bone lengths."""
+    b0 = Bone.from_points("Seg0", [0.0, 0.0, 0.0], [0.0, 0.0, 20.0], radius=1.5)
+    b1 = Bone.from_points("Seg1", [0.0, 0.0, 20.0], [0.0, 0.0, 40.0], radius=1.3, parent=b0)
+    b2 = Bone.from_points("Seg2", [0.0, 0.0, 40.0], [0.0, 0.0, 60.0], radius=1.0, parent=b1)
+
+    target = np.array([25.0, 15.0, 35.0], dtype=np.float64)
+    err = solve_fabrik_ik([b0, b1, b2], target, tol_mm=0.2, max_iters=40)
+    assert err < 0.5
+    np.testing.assert_allclose(b2.world_tail, target, atol=0.5)
+    np.testing.assert_allclose(b0.world_head, [0.0, 0.0, 0.0], atol=1e-4)
+
+
+# ---------------------------------------------------------------------------
+# 4. PreviewRenderer Interactive Guide Pins & Bridge Discovery
+# ---------------------------------------------------------------------------
+
+
+def test_preview_renderer_guide_pin_workflow():
+    """PreviewRenderer should support auto-detect, tweak, build, and clear without a GUI."""
+    from cad.core.rendering.preview import PreviewRenderer
+
+    renderer = PreviewRenderer(width=320, height=240, use_opengl=False)
+    humanoid = _make_synthetic_humanoid()
+    renderer._current_model = humanoid
+
+    guides = renderer.auto_detect_rig_guides(humanoid, detect_eyes=False)
+    assert renderer.rig_guides is guides
+    assert len(renderer._guide_pin_handles) == len(guides.pins)
+
+    renderer.set_rig_guide_pin("shoulder_l", [19.0, 1.0, 138.0], mirror=True)
+    np.testing.assert_allclose(renderer.rig_guides.pins["shoulder_r"], [-19.0, 1.0, 138.0])
+
+    # Verify screen-space picking & TransformGizmo dragging of a Guide Pin
+    sh_pos = np.asarray(renderer.rig_guides.pins["shoulder_l"], dtype=np.float64).reshape(1, 3)
+    renderer.camera.reset_view(center=np.array([0.0, 0.0, 100.0], dtype=np.float32), extent=120.0)
+    sc, _, valid = renderer.camera.project_points(sh_pos, view_width=renderer.width, view_height=renderer.height)
+    assert bool(valid[0])
+    picked = renderer.pick_at_screen(float(sc[0, 0]), float(sc[0, 1]))
+    assert picked is not None
+    assert getattr(picked, "object_type", "") == "GuidePin"
+    assert getattr(picked, "pin_name", "") == "shoulder_l"
+
+    # Simulate gizmo translate drag on the picked Guide Pin with live X-mirror
+    from cad.core.rendering.gizmo import GizmoMode
+    renderer.rig_mirror_x = True
+    renderer.gizmo.mode = GizmoMode.TRANSLATE
+    assert renderer.gizmo.on_mouse_down((float(sc[0, 0]), float(sc[0, 1])), picked, renderer.camera, renderer.width, renderer.height)
+    renderer.gizmo.on_mouse_drag((float(sc[0, 0]) + 12.0, float(sc[0, 1]) - 10.0), picked, renderer.camera, renderer.width, renderer.height)
+    renderer.rig_guides.set_pin(picked.pin_name, picked.position, mirror=True)
+    renderer.gizmo.on_mouse_up()
+    assert not np.allclose(renderer.rig_guides.pins["shoulder_l"], [19.0, 1.0, 138.0])
+    assert renderer.rig_guides.pins["shoulder_r"][0] == pytest.approx(-renderer.rig_guides.pins["shoulder_l"][0])
+
+    res = renderer.build_rig_from_active_guides(humanoid, weight_method="distance", include_fingers=False)
+    assert res.bone_count >= 19
+    assert renderer.rig_guides is None
+    assert any(isinstance(c, Bone) for c in humanoid.children)
+
+
+def test_bridge_discovers_rig_guides_and_auto_rig():
+    """CollabBridge should auto-discover rig-guides & auto-rig commands, requests, and actions."""
+    from cad.core.bridge.actions import get_action_map
+    from cad.core.bridge.commands import get_command_map
+    from cad.core.bridge.requests import get_request_router
+
+    cmd_map = get_command_map(refresh=True)
+    assert "rig-guides" in cmd_map
+    assert "guides" in cmd_map
+    assert "auto-rig" in cmd_map
+    assert "autorig" in cmd_map
+
+    action_map = get_action_map(refresh=True)
+    assert "rig_guides" in action_map
+    assert "auto_rig" in action_map
+
+    router = get_request_router(refresh=True)
+    assert router.resolve("GET", "/rig/guides") is not None
+    assert router.resolve("POST", "/rig/guides") is not None
+    assert router.resolve("POST", "/rig/auto_rig") is not None

@@ -27,6 +27,7 @@ def compute_bone_weights(
     region_masks: Optional[Dict[str, np.ndarray]] = ...,
     smooth_iters: int = ...,
     smooth_alpha: float = ...,
+    voxel_res: int = ...,
     eps: float = ...,
 ) -> np.ndarray: ...
 

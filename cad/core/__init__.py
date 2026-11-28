@@ -189,6 +189,16 @@ from .introspection import (
     PRIMITIVES_SCHEMA,
     OPERATIONS_SCHEMA,
 )
+from .rigging import (
+    STANDARD_GUIDE_PINS,
+    RigGuideSet,
+    AutoRigResult,
+    auto_detect_humanoid_guides,
+    build_rig_from_guides,
+    auto_rig_humanoid,
+    solve_two_bone_ik,
+    solve_fabrik_ik,
+)
 
 
 __all__ = [
@@ -363,6 +373,15 @@ __all__ = [
     "run_introspection_cli",
     "PRIMITIVES_SCHEMA",
     "OPERATIONS_SCHEMA",
+    # Rigging & Auto-Rigging
+    "STANDARD_GUIDE_PINS",
+    "RigGuideSet",
+    "AutoRigResult",
+    "auto_detect_humanoid_guides",
+    "build_rig_from_guides",
+    "auto_rig_humanoid",
+    "solve_two_bone_ik",
+    "solve_fabrik_ik",
 ]
 
 

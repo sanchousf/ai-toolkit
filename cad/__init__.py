@@ -81,6 +81,18 @@ from .core.sdf import (
     merge_to_sdf_group,
 )
 
+# Collaborative Auto-Rigging & IK
+from .core.rigging import (
+    STANDARD_GUIDE_PINS,
+    RigGuideSet,
+    AutoRigResult,
+    auto_detect_humanoid_guides,
+    build_rig_from_guides,
+    auto_rig_humanoid,
+    solve_two_bone_ik,
+    solve_fabrik_ik,
+)
+
 # In-memory & file saving tools
 from .save import save_scene, save_to_memory
 from .core.io import CADExporter, CADLoader
@@ -154,5 +166,14 @@ __all__ = [
     "SDFOps",
     "SDFMesher",
     "merge_to_sdf_group",
+    # Rigging & Auto-Rigging
+    "STANDARD_GUIDE_PINS",
+    "RigGuideSet",
+    "AutoRigResult",
+    "auto_detect_humanoid_guides",
+    "build_rig_from_guides",
+    "auto_rig_humanoid",
+    "solve_two_bone_ik",
+    "solve_fabrik_ik",
 ]
 

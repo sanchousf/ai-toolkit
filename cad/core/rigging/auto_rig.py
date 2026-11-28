@@ -1,0 +1,750 @@
+"""
+Collaborative Guide-Pin Auto-Rigging Engine (100% Pure NumPy/SciPy/Trimesh).
+
+Provides an inspectable, editable 2-stage workflow shared by artists (in the 3D viewer)
+and AI agents (via Python API and CollabBridge):
+  1. ``RigGuideSet.auto_detect(mesh)`` -> places ~18 high-level landmark Guide Pins
+     (Pelvis, Spine, Chest, Neck, Chin, Head_Top, Shoulder/Elbow/Wrist/Hand L&R,
+     Hip/Knee/Ankle/Toe L&R, optional Eyes & 5-finger chains).
+     Artists or agents can drag/edit any Guide Pin with optional L<->R mirroring.
+  2. ``build_rig_from_guides(mesh, guides, weight_method="voxel"|"heat"|"geodesic")`` ->
+     fits a full hierarchical Bone skeleton, orients all limb & digit hinges cleanly,
+     mirrors L->R, binds DQS skin weights, and runs ``verify_rig``.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+import numpy as np
+
+from ..analysis.anatomy import (
+    RigVerificationReport,
+    _collect_meshes_and_bones,
+    scan_sections,
+    verify_rig,
+)
+from ..analysis.slice import slice_center
+from ..geometry.bone import Bone
+from ..geometry.object import MeshObject, ObjectGroup
+from ..geometry.skinning import SkinBinding, compute_bone_weights
+
+
+STANDARD_GUIDE_PINS: Tuple[str, ...] = (
+    "pelvis",
+    "spine",
+    "chest",
+    "neck",
+    "chin",
+    "head_top",
+    "shoulder_l",
+    "elbow_l",
+    "wrist_l",
+    "hand_l",
+    "shoulder_r",
+    "elbow_r",
+    "wrist_r",
+    "hand_r",
+    "hip_l",
+    "knee_l",
+    "ankle_l",
+    "toe_l",
+    "hip_r",
+    "knee_r",
+    "ankle_r",
+    "toe_r",
+)
+
+
+def _mirror_pin_name(name: str) -> Optional[str]:
+    low = str(name or "").strip().lower()
+    if low.endswith("_l"):
+        return low[:-2] + "_r"
+    if low.endswith("_r"):
+        return low[:-2] + "_l"
+    return None
+
+
+def _combine_mesh_geometry(mesh_or_group: Any) -> Tuple[List[MeshObject], np.ndarray, np.ndarray]:
+    meshes, _ = _collect_meshes_and_bones(mesh_or_group)
+    if not meshes and isinstance(mesh_or_group, MeshObject):
+        meshes = [mesh_or_group]
+    v_list, f_list = [], []
+    offset = 0
+    for m in meshes:
+        mv = np.asarray(m.get_vertices(), dtype=np.float64)
+        mf = np.asarray(m.get_faces(), dtype=np.int32)
+        if len(mv) > 0:
+            v_list.append(mv)
+            if len(mf) > 0:
+                f_list.append(mf + offset)
+            offset += len(mv)
+    if not v_list:
+        return meshes, np.empty((0, 3), dtype=np.float64), np.empty((0, 3), dtype=np.int32)
+    all_v = np.vstack(v_list)
+    all_f = np.vstack(f_list) if f_list else np.empty((0, 3), dtype=np.int32)
+    return meshes, all_v, all_f
+
+
+def _snap_to_slice_center(mesh: Any, pt: Sequence[float], normal: Union[str, Sequence[float]] = "Z") -> np.ndarray:
+    p = np.asarray(pt, dtype=np.float64).reshape(3)
+    try:
+        res = slice_center(mesh, p, normal)
+        if res is not None and res.centroid is not None:
+            c = np.asarray(res.centroid, dtype=np.float64).reshape(3)
+            if np.all(np.isfinite(c)):
+                return c
+    except Exception:
+        pass
+    return p
+
+
+@dataclass
+class RigGuideSet:
+    """
+    Editable set of named 3D landmark Guide Pins (e.g. ``shoulder_l``, ``elbow_l``,
+    ``wrist_l``, ``hip_l``, ``knee_l``, ``ankle_l``, ``pelvis``, ``neck``, ``head_top``)
+    shared between interactive viewport editing and AI agent CollabBridge automation.
+    """
+
+    pins: Dict[str, List[float]] = field(default_factory=dict)
+    symmetry_axis: int = 0
+    symmetry_center: float = 0.0
+    fingers_l: Dict[str, List[List[float]]] = field(default_factory=dict)
+    fingers_r: Dict[str, List[List[float]]] = field(default_factory=dict)
+    metadata: Dict[str, Any] = field(default_factory=dict)
+
+    def get_pin(self, name: str) -> Optional[np.ndarray]:
+        key = str(name).strip().lower()
+        val = self.pins.get(key)
+        return np.asarray(val, dtype=np.float64).reshape(3) if val is not None else None
+
+    def set_pin(
+        self,
+        name: str,
+        point: Sequence[float],
+        *,
+        mirror: bool = True,
+        snap_mesh: Optional[Any] = None,
+        snap_axis: Union[str, Sequence[float]] = "Z",
+    ) -> np.ndarray:
+        """Set a guide pin position (optionally snapping inside ``snap_mesh`` and mirroring L<->R)."""
+        key = str(name).strip().lower()
+        pt = np.asarray(point, dtype=np.float64).reshape(3)
+        if snap_mesh is not None:
+            pt = _snap_to_slice_center(snap_mesh, pt, snap_axis)
+        self.pins[key] = [round(float(x), 4) for x in pt]
+
+        if mirror:
+            opp = _mirror_pin_name(key)
+            if opp is not None:
+                mir = pt.copy()
+                mir[int(self.symmetry_axis)] = 2.0 * float(self.symmetry_center) - mir[int(self.symmetry_axis)]
+                self.pins[opp] = [round(float(x), 4) for x in mir]
+        return pt
+
+    def mirror_left_to_right(self) -> None:
+        """Mirror all ``*_l`` pins and ``fingers_l`` onto ``*_r`` across ``symmetry_axis``."""
+        ax = int(self.symmetry_axis)
+        c = float(self.symmetry_center)
+        for k, v in list(self.pins.items()):
+            if k.endswith("_l"):
+                mir = list(v)
+                mir[ax] = round(2.0 * c - float(mir[ax]), 4)
+                self.pins[k[:-2] + "_r"] = mir
+        if self.fingers_l:
+            self.fingers_r = {}
+            for fname, pts in self.fingers_l.items():
+                mir_pts = []
+                for p in pts:
+                    mp = [float(x) for x in p]
+                    mp[ax] = round(2.0 * c - mp[ax], 4)
+                    mir_pts.append([round(x, 4) for x in mp])
+                self.fingers_r[fname] = mir_pts
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "pins": {k: [round(float(x), 4) for x in v] for k, v in sorted(self.pins.items())},
+            "symmetry_axis": int(self.symmetry_axis),
+            "symmetry_center": round(float(self.symmetry_center), 4),
+            "fingers_l": {k: [[round(float(x), 4) for x in p] for p in pts] for k, pts in self.fingers_l.items()},
+            "fingers_r": {k: [[round(float(x), 4) for x in p] for p in pts] for k, pts in self.fingers_r.items()},
+            "metadata": dict(self.metadata),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> RigGuideSet:
+        return cls(
+            pins={str(k).lower(): [float(x) for x in v] for k, v in (data.get("pins") or {}).items()},
+            symmetry_axis=int(data.get("symmetry_axis", 0)),
+            symmetry_center=float(data.get("symmetry_center", 0.0)),
+            fingers_l={str(k): [[float(x) for x in p] for p in pts] for k, pts in (data.get("fingers_l") or {}).items()},
+            fingers_r={str(k): [[float(x) for x in p] for p in pts] for k, pts in (data.get("fingers_r") or {}).items()},
+            metadata=dict(data.get("metadata") or {}),
+        )
+
+    @classmethod
+    def auto_detect(
+        cls,
+        mesh_or_group: Any,
+        *,
+        symmetry_axis: int = 0,
+        detect_fingers: bool = True,
+        detect_eyes: bool = True,
+    ) -> RigGuideSet:
+        """
+        Automatically detect humanoid Guide Pins from a raw 3D character mesh using
+        cross-section topology transitions, area pinches, oblique arm sweeps, and island analysis.
+        """
+        return auto_detect_humanoid_guides(
+            mesh_or_group,
+            symmetry_axis=symmetry_axis,
+            detect_fingers=detect_fingers,
+            detect_eyes=detect_eyes,
+        )
+
+
+def auto_detect_humanoid_guides(
+    mesh_or_group: Any,
+    *,
+    symmetry_axis: int = 0,
+    detect_fingers: bool = True,
+    detect_eyes: bool = True,
+) -> RigGuideSet:
+    """
+    Analyze a bipedal humanoid mesh (A-pose or T-pose, +Z up) and return a populated
+    ``RigGuideSet`` with anatomically centered landmark pins.
+    """
+    meshes, all_v, all_f = _combine_mesh_geometry(mesh_or_group)
+    if len(all_v) == 0:
+        raise ValueError("Cannot auto-detect rig guides on an empty mesh.")
+
+    # Choose primary body mesh (largest vertex count) for slicing/island queries
+    primary_mesh = max(meshes, key=lambda m: getattr(m, "vertex_count", 0)) if meshes else mesh_or_group
+
+    bmin = all_v.min(axis=0)
+    bmax = all_v.max(axis=0)
+    ext = bmax - bmin
+    H = max(float(ext[2]), 1.0)
+    z0 = float(bmin[2])
+    z1 = float(bmax[2])
+    sym_x = float(0.5 * (bmin[0] + bmax[0]))
+
+    # 1. Global Z cross-section scan
+    z_report = scan_sections(primary_mesh, axis="Z", num_slices=36)
+    slices = z_report.slices
+
+    def _slices_in_z(lo_frac: float, hi_frac: float) -> List[Dict[str, Any]]:
+        lo_z = z0 + lo_frac * H
+        hi_z = z0 + hi_frac * H
+        return [s for s in slices if lo_z <= float(s["coord_mm"]) <= hi_z and s["loop_count"] > 0]
+
+    # 2. Detect Crotch Z (highest 2->1 leg merge transition in [0.35H, 0.56H])
+    z_crotch = z0 + 0.47 * H
+    for tr in z_report.transitions:
+        mz = float(tr["midpoint_coord_mm"])
+        if z0 + 0.34 * H <= mz <= z0 + 0.56 * H:
+            if int(tr["from_loops"]) >= 2 and int(tr["to_loops"]) == 1:
+                z_crotch = mz
+
+    # 3. Detect Neck Z (smallest total cross-section area in [0.78H, 0.90H])
+    neck_band = _slices_in_z(0.78, 0.90)
+    if neck_band:
+        neck_slice = min(neck_band, key=lambda s: float(s["total_area_mm2"]))
+        z_neck = float(neck_slice["coord_mm"])
+        # Pick the loop closest to midline sym_x
+        neck_loop = min(neck_slice["loops"], key=lambda lp: abs(float(lp["centroid"][0]) - sym_x))
+        y_neck = float(neck_loop["centroid"][1])
+    else:
+        z_neck = z0 + 0.835 * H
+        y_neck = float(0.5 * (bmin[1] + bmax[1]))
+
+    # 4. Detect Torso width at waist (between crotch and chest) for arm isolation
+    z_waist = z_crotch + 0.35 * (z_neck - z_crotch)
+    waist_band = [s for s in slices if abs(float(s["coord_mm"]) - z_waist) <= 0.05 * H and s["loop_count"] > 0]
+    torso_hw = 0.095 * H
+    y_waist = y_neck
+    if waist_band:
+        ws = min(waist_band, key=lambda s: abs(float(s["coord_mm"]) - z_waist))
+        # Midline torso loop (largest area containing sym_x)
+        mid_loops = [lp for lp in ws["loops"] if float(lp["bounds_min_mm"][0]) <= sym_x <= float(lp["bounds_max_mm"][0])]
+        torso_lp = max(mid_loops, key=lambda lp: float(lp["area_mm2"])) if mid_loops else max(ws["loops"], key=lambda lp: float(lp["area_mm2"]))
+        torso_hw = max(0.05 * H, 0.5 * (float(torso_lp["bounds_max_mm"][0]) - float(torso_lp["bounds_min_mm"][0])))
+        y_waist = float(torso_lp["centroid"][1])
+
+    # Determine facing direction (-Y vs +Y) from foot extension below ankle
+    foot_verts = all_v[all_v[:, 2] <= z0 + 0.08 * H]
+    if len(foot_verts) > 0:
+        y_foot_min = float(foot_verts[:, 1].min())
+        y_foot_max = float(foot_verts[:, 1].max())
+        facing_sign = -1.0 if abs(y_foot_min - y_waist) >= abs(y_foot_max - y_waist) else 1.0
+    else:
+        facing_sign = -1.0
+
+    # 5. Legs: Hip_L, Knee_L, Ankle_L, Toe_L
+    def _left_leg_centroid(target_z: float, fallback_x: float) -> np.ndarray:
+        band = [s for s in slices if abs(float(s["coord_mm"]) - target_z) <= 0.05 * H and s["loop_count"] > 0]
+        if band:
+            sl = min(band, key=lambda s: abs(float(s["coord_mm"]) - target_z))
+            left_lps = [lp for lp in sl["loops"] if float(lp["centroid"][0]) > sym_x + 0.01 * H]
+            if left_lps:
+                best = max(left_lps, key=lambda lp: float(lp["area_mm2"]))
+                return np.asarray(best["centroid"], dtype=np.float64)
+        return np.array([sym_x + fallback_x, y_waist, target_z], dtype=np.float64)
+
+    upper_thigh = _left_leg_centroid(z_crotch - 0.02 * H, 0.06 * H)
+    z_hip = z_crotch + 0.032 * H
+    hip_x = sym_x + (upper_thigh[0] - sym_x) * 0.92  # slightly medial into acetabulum
+    hip_l = np.array([hip_x, upper_thigh[1], z_hip], dtype=np.float64)
+    pelvis = np.array([sym_x, upper_thigh[1] + 0.002 * H, z_hip - 0.003 * H], dtype=np.float64)
+
+    knee_z = z0 + 0.52 * (z_crotch - z0)
+    knee_l = _left_leg_centroid(knee_z, 0.065 * H)
+
+    # Ankle pinch in [0.03H, 0.09H]
+    ankle_band = _slices_in_z(0.03, 0.09)
+    if ankle_band:
+        ankle_sl = min(ankle_band, key=lambda s: float(s["total_area_mm2"]))
+        ankle_z = float(ankle_sl["coord_mm"])
+    else:
+        ankle_z = z0 + 0.048 * H
+    ankle_l = _left_leg_centroid(ankle_z, 0.07 * H)
+
+    # Toe_L: anterior extremity of left foot
+    l_foot_v = all_v[(all_v[:, 2] <= z0 + 0.06 * H) & (all_v[:, 0] > sym_x + 0.01 * H)]
+    if len(l_foot_v) > 0:
+        toe_y = float(l_foot_v[:, 1].min()) if facing_sign < 0 else float(l_foot_v[:, 1].max())
+        toe_y_in = toe_y - facing_sign * (0.01 * H)
+        toe_l = np.array([ankle_l[0], toe_y_in, z0 + 0.012 * H], dtype=np.float64)
+    else:
+        toe_l = np.array([ankle_l[0], ankle_l[1] + facing_sign * 0.08 * H, z0 + 0.012 * H], dtype=np.float64)
+
+    # 6. Spine, Chest, Neck, Chin, Head_Top
+    z_chest = z_neck - 0.055 * H
+    z_spine = pelvis[2] + 0.52 * (z_chest - pelvis[2])
+    chest_v = all_v[(np.abs(all_v[:, 2] - z_chest) <= 0.025 * H) & (np.abs(all_v[:, 0] - sym_x) <= torso_hw)]
+    y_chest = float(np.median(chest_v[:, 1])) if len(chest_v) > 0 else y_neck
+    spine_v = all_v[(np.abs(all_v[:, 2] - z_spine) <= 0.025 * H) & (np.abs(all_v[:, 0] - sym_x) <= torso_hw)]
+    y_spine = float(np.median(spine_v[:, 1])) if len(spine_v) > 0 else y_waist
+
+    spine = np.array([sym_x, y_spine, z_spine], dtype=np.float64)
+    chest = np.array([sym_x, y_chest, z_chest], dtype=np.float64)
+    neck = np.array([sym_x, y_neck, z_neck], dtype=np.float64)
+
+    head_v = all_v[all_v[:, 2] >= z_neck + 0.01 * H]
+    if len(head_v) > 0:
+        y_head_ctr = float(np.median(head_v[:, 1]))
+        y_face_front = float(np.percentile(head_v[:, 1], 5 if facing_sign < 0 else 95))
+    else:
+        y_head_ctr = y_neck
+        y_face_front = y_neck + facing_sign * 0.05 * H
+    chin = np.array([sym_x, y_face_front - facing_sign * 0.008 * H, z_neck + 0.048 * H], dtype=np.float64)
+    head_top = np.array([sym_x, y_head_ctr, z1 - 0.006 * H], dtype=np.float64)
+
+    # 7. Arms (Pose-agnostic: works for T-pose and A-pose!)
+    arm_mask = (all_v[:, 0] > sym_x + torso_hw * 0.90) & (all_v[:, 2] > z_crotch - 0.10 * H)
+    arm_verts = all_v[arm_mask]
+
+    # Shoulder deltoid cap height at X near torso_hw
+    sh_x = sym_x + torso_hw * 1.05
+    sh_band = all_v[
+        (all_v[:, 0] >= sym_x + torso_hw * 0.85)
+        & (all_v[:, 0] <= sym_x + torso_hw * 1.35)
+        & (all_v[:, 2] >= z_chest - 0.08 * H)
+        & (all_v[:, 2] <= z_neck + 0.03 * H)
+    ]
+    if len(sh_band) > 10:
+        sh_z_top = float(np.percentile(sh_band[:, 2], 95))
+        sh_z_bot = float(np.percentile(sh_band[:, 2], 15))
+        sh_z = sh_z_bot + 0.62 * (sh_z_top - sh_z_bot)
+        sh_y = float(np.median(sh_band[:, 1]))
+    else:
+        sh_z = z_neck - 0.038 * H
+        sh_y = y_chest
+    shoulder_l = np.array([sh_x, sh_y, sh_z], dtype=np.float64)
+
+    if len(arm_verts) > 10:
+        dists_from_sh = np.linalg.norm(arm_verts - shoulder_l[None, :], axis=1)
+        far_idx = int(np.argmax(dists_from_sh))
+        hand_tip = arm_verts[far_idx].copy()
+        arm_span = float(dists_from_sh[far_idx])
+        arm_dir = (hand_tip - shoulder_l) / max(1e-6, arm_span)
+
+        # Sweep oblique slices along shoulder -> hand_tip to find true interior elbow & wrist centers
+        arm_scan = scan_sections(
+            primary_mesh,
+            axis=arm_dir,
+            num_slices=12,
+            min_coord=arm_span * 0.12,
+            max_coord=arm_span * 0.96,
+            origin=shoulder_l,
+            radius_mm=0.14 * H,
+        )
+        valid_arm_s = [s for s in arm_scan.slices if s["loop_count"] > 0]
+
+        def _arm_loop_near(frac: float) -> Optional[np.ndarray]:
+            target_t = frac * arm_span
+            if not valid_arm_s:
+                return None
+            sl = min(valid_arm_s, key=lambda s: abs(float(s["coord_mm"]) - target_t))
+            lp = max(sl["loops"], key=lambda x: float(x["area_mm2"]))
+            return np.asarray(lp["centroid"], dtype=np.float64)
+
+        elbow_l = _arm_loop_near(0.42)
+        if elbow_l is None:
+            elbow_l = shoulder_l + arm_dir * (0.42 * arm_span)
+
+        # Wrist pinch in [0.72, 0.86] of shoulder -> fingertip span
+        wrist_band = [
+            s for s in valid_arm_s
+            if 0.70 * arm_span <= float(s["coord_mm"]) <= 0.86 * arm_span
+        ]
+        if wrist_band:
+            w_sl = min(wrist_band, key=lambda s: float(s["total_area_mm2"]))
+            w_lp = max(w_sl["loops"], key=lambda x: float(x["area_mm2"]))
+            wrist_l = np.asarray(w_lp["centroid"], dtype=np.float64)
+        else:
+            wrist_l = _arm_loop_near(0.78)
+            if wrist_l is None:
+                wrist_l = shoulder_l + arm_dir * (0.78 * arm_span)
+
+        # Palm center ~35% from wrist toward hand_tip
+        hand_vec = hand_tip - wrist_l
+        hand_len = max(1e-3, float(np.linalg.norm(hand_vec)))
+        hand_dir = hand_vec / hand_len
+        hand_l = wrist_l + hand_dir * (0.35 * hand_len)
+    else:
+        elbow_l = shoulder_l + np.array([0.12 * H, 0.0, -0.10 * H])
+        wrist_l = elbow_l + np.array([0.10 * H, facing_sign * 0.04 * H, -0.10 * H])
+        hand_l = wrist_l + np.array([0.02 * H, facing_sign * 0.01 * H, -0.02 * H])
+        hand_tip = hand_l + np.array([0.04 * H, facing_sign * 0.02 * H, -0.04 * H])
+        hand_dir = (hand_tip - wrist_l) / max(1e-6, float(np.linalg.norm(hand_tip - wrist_l)))
+        hand_len = float(np.linalg.norm(hand_tip - wrist_l))
+
+    guides = RigGuideSet(
+        symmetry_axis=int(symmetry_axis),
+        symmetry_center=sym_x,
+        metadata={
+            "height_mm": round(H, 3),
+            "facing_sign_y": facing_sign,
+            "crotch_z_mm": round(z_crotch, 3),
+            "neck_z_mm": round(z_neck, 3),
+        },
+    )
+
+    # Set midline pins
+    for pname, pval in [
+        ("pelvis", pelvis),
+        ("spine", spine),
+        ("chest", chest),
+        ("neck", neck),
+        ("chin", chin),
+        ("head_top", head_top),
+    ]:
+        guides.set_pin(pname, pval, mirror=False)
+
+    # Set bilateral pins (auto-mirrors L -> R)
+    for pname, pval in [
+        ("shoulder_l", shoulder_l),
+        ("elbow_l", elbow_l),
+        ("wrist_l", wrist_l),
+        ("hand_l", hand_l),
+        ("hip_l", hip_l),
+        ("knee_l", knee_l),
+        ("ankle_l", ankle_l),
+        ("toe_l", toe_l),
+    ]:
+        guides.set_pin(pname, pval, mirror=True)
+
+    # 8. Optional Eyeball Island Detection
+    if detect_eyes and isinstance(primary_mesh, MeshObject):
+        try:
+            islands = primary_mesh.get_islands_info()
+            eye_cands = []
+            for isl in islands:
+                ctr = np.asarray(isl["centroid_mm"], dtype=np.float64)
+                i_ext = np.asarray(isl["extents_mm"], dtype=np.float64)
+                max_e = float(np.max(i_ext))
+                min_e = float(np.min(i_ext))
+                if (
+                    ctr[2] > z_neck + 0.03 * H
+                    and ctr[0] > sym_x + 0.005 * H
+                    and 0.008 * H <= max_e <= 0.04 * H
+                    and min_e / max(1e-6, max_e) > 0.55
+                ):
+                    eye_cands.append(ctr)
+            if eye_cands:
+                # Pick anterior-most eyeball candidate
+                best_eye = min(eye_cands, key=lambda c: c[1]) if facing_sign < 0 else max(eye_cands, key=lambda c: c[1])
+                guides.set_pin("eye_l", best_eye, mirror=True)
+        except Exception:
+            pass
+
+    # 9. Optional Automatic Hand Finger Extraction (1 palm -> 3..5 finger loops along hand_dir)
+    if detect_fingers and hand_len > 0.02 * H:
+        try:
+            hand_scan = scan_sections(
+                primary_mesh,
+                axis=hand_dir,
+                num_slices=10,
+                min_coord=hand_len * 0.25,
+                max_coord=hand_len * 0.95,
+                origin=wrist_l,
+                radius_mm=0.08 * H,
+            )
+            multi_slices = [s for s in hand_scan.slices if 3 <= int(s["loop_count"]) <= 5]
+            if len(multi_slices) >= 2:
+                # Track finger chains across multi-loop slices by nearest-neighbor centroid
+                base_s = multi_slices[0]
+                tip_s = multi_slices[-1]
+                # Sort loops by anterior-to-posterior Y (Thumb/Index -> Pinky)
+                sort_sign = 1.0 if facing_sign < 0 else -1.0
+                base_loops = sorted(base_s["loops"], key=lambda lp: sort_sign * float(lp["centroid"][1]))
+                finger_names = ["Thumb", "Index", "Middle", "Ring", "Pinky"]
+                if len(base_loops) == 4:
+                    finger_names = ["Index", "Middle", "Ring", "Pinky"]
+                elif len(base_loops) == 3:
+                    finger_names = ["Index", "Middle", "Ring"]
+
+                fingers_l: Dict[str, List[List[float]]] = {}
+                for idx_f, blp in enumerate(base_loops[: len(finger_names)]):
+                    fname = finger_names[idx_f]
+                    p_knuckle = np.asarray(blp["centroid"], dtype=np.float64)
+                    # Find nearest loop in distal slice
+                    best_tip = min(
+                        tip_s["loops"],
+                        key=lambda lp: float(np.linalg.norm(np.asarray(lp["centroid"]) - p_knuckle)),
+                    )
+                    p_tip = np.asarray(best_tip["centroid"], dtype=np.float64)
+                    if float(np.linalg.norm(p_tip - p_knuckle)) < 0.01 * H:
+                        p_tip = p_knuckle + hand_dir * (0.45 * hand_len)
+                    p_mid = p_knuckle + 0.45 * (p_tip - p_knuckle)
+                    p_dist = p_knuckle + 0.78 * (p_tip - p_knuckle)
+                    fingers_l[fname] = [
+                        [round(float(x), 4) for x in p]
+                        for p in (p_knuckle, p_mid, p_dist, p_tip)
+                    ]
+                guides.fingers_l = fingers_l
+                guides.mirror_left_to_right()
+        except Exception:
+            pass
+
+    return guides
+
+
+@dataclass
+class AutoRigResult:
+    """Result returned by ``build_rig_from_guides`` / ``auto_rig_humanoid``."""
+
+    root_bone: Bone
+    bones: Dict[str, Bone]
+    guides: RigGuideSet
+    bindings: List[SkinBinding] = field(default_factory=list)
+    verification: Optional[RigVerificationReport] = None
+    weight_method: str = "voxel"
+    skin_method: str = "dual_quaternion"
+    elapsed_seconds: float = 0.0
+
+    @property
+    def bone_count(self) -> int:
+        return len(self.bones)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "bone_count": len(self.bones),
+            "bone_names": list(self.bones.keys()),
+            "weight_method": self.weight_method,
+            "skin_method": self.skin_method,
+            "elapsed_seconds": round(float(self.elapsed_seconds), 4),
+            "guides": self.guides.to_dict(),
+            "verification": self.verification.to_dict() if self.verification is not None else None,
+        }
+
+
+def build_rig_from_guides(
+    mesh_or_group: Any,
+    guides: RigGuideSet,
+    *,
+    skin_method: str = "dual_quaternion",
+    weight_method: str = "voxel",
+    include_fingers: bool = True,
+    orient_hinges: bool = True,
+    verify: bool = True,
+    smooth_iters: int = 1,
+    voxel_res: int = 56,
+) -> AutoRigResult:
+    """
+    Construct a full hierarchical humanoid ``Bone`` rig from ``guides``, automatically
+    orient all limb & digit hinges, mirror L->R frames, bind skin weights (``"voxel"``,
+    ``"heat"``, ``"geodesic"``, or ``"distance"``), and run ``verify_rig``.
+    """
+    import time
+    t0 = time.perf_counter()
+    meshes, all_v, _ = _combine_mesh_geometry(mesh_or_group)
+    H = float(guides.metadata.get("height_mm", 170.0))
+    if H <= 1.0 and len(all_v) > 0:
+        H = max(1.0, float(all_v[:, 2].max() - all_v[:, 2].min()))
+    facing_sign = float(guides.metadata.get("facing_sign_y", -1.0))
+
+    def _p(name: str, fallback: Sequence[float]) -> np.ndarray:
+        pt = guides.get_pin(name)
+        return pt if pt is not None else np.asarray(fallback, dtype=np.float64)
+
+    pelvis_p = _p("pelvis", [0.0, 0.0, 0.50 * H])
+    spine_p = _p("spine", [0.0, 0.0, 0.64 * H])
+    chest_p = _p("chest", [0.0, 0.0, 0.78 * H])
+    neck_p = _p("neck", [0.0, 0.0, 0.84 * H])
+    head_base_p = neck_p + np.array([0.0, 0.0, 0.045 * H])
+    head_top_p = _p("head_top", [0.0, 0.0, H])
+
+    r_torso = max(1.0, 0.018 * H)
+    r_limb = max(0.8, 0.012 * H)
+    r_hand = max(0.4, 0.006 * H)
+
+    bones: Dict[str, Bone] = {}
+
+    # Midline spine & head (curl forward toward facing_sign * Y)
+    fwd = np.array([0.0, facing_sign, 0.0], dtype=np.float64)
+    bones["Pelvis"] = Bone.from_points("Pelvis", pelvis_p, spine_p, radius=r_torso, bend_direction=fwd)
+    bones["Spine"] = bones["Pelvis"].add_child_bone_world("Spine", spine_p, chest_p, radius=r_torso * 0.9, bend_direction=fwd)
+    bones["Chest"] = bones["Spine"].add_child_bone_world("Chest", chest_p, neck_p, radius=r_torso * 0.85, bend_direction=fwd)
+    bones["Neck"] = bones["Chest"].add_child_bone_world("Neck", neck_p, head_base_p, radius=r_limb, bend_direction=fwd)
+    bones["Head"] = bones["Neck"].add_child_bone_world("Head", head_base_p, head_top_p, radius=r_limb * 1.2, bend_direction=fwd)
+
+    # Optional eyes
+    for side in ("L", "R"):
+        ep = guides.get_pin(f"eye_{side.lower()}")
+        if ep is not None:
+            bones[f"Eye_{side}"] = bones["Head"].add_child_bone_world(
+                f"Eye_{side}", ep, ep + fwd * (0.018 * H), radius=max(0.3, 0.0045 * H), bend_direction=[0.0, 0.0, -1.0]
+            )
+
+    # Arms & Legs (L and R)
+    for side in ("L", "R"):
+        s = side.lower()
+        sign = 1.0 if side == "L" else -1.0
+        sh = _p(f"shoulder_{s}", [sign * 0.11 * H, 0.0, 0.80 * H])
+        el = _p(f"elbow_{s}", [sign * 0.19 * H, 0.0, 0.67 * H])
+        wr = _p(f"wrist_{s}", [sign * 0.27 * H, facing_sign * 0.04 * H, 0.56 * H])
+        ha = _p(f"hand_{s}", wr + np.array([sign * 0.02 * H, facing_sign * 0.01 * H, -0.02 * H]))
+
+        bones[f"Clavicle_{side}"] = bones["Chest"].add_child_bone_world(f"Clavicle_{side}", chest_p, sh, radius=r_limb * 0.9, bend_direction=fwd)
+        bones[f"UpperArm_{side}"] = bones[f"Clavicle_{side}"].add_child_bone_world(f"UpperArm_{side}", sh, el, radius=r_limb, bend_direction=fwd)
+        bones[f"Forearm_{side}"] = bones[f"UpperArm_{side}"].add_child_bone_world(f"Forearm_{side}", el, wr, radius=r_limb * 0.8, bend_direction=fwd)
+        palm_inward = np.array([-sign, 0.0, 0.0], dtype=np.float64)
+        bones[f"Hand_{side}"] = bones[f"Forearm_{side}"].add_child_bone_world(f"Hand_{side}", wr, ha, radius=r_hand, bend_direction=palm_inward)
+
+        # Fingers if present
+        if include_fingers:
+            fdict = guides.fingers_l if side == "L" else guides.fingers_r
+            for fname, jpts in fdict.items():
+                if len(jpts) < 4:
+                    continue
+                prev_b = bones[f"Hand_{side}"]
+                for k in range(3):
+                    bname = f"{fname}{k + 1}_{side}"
+                    prev_b = prev_b.add_child_bone_world(
+                        bname, jpts[k], jpts[k + 1], radius=max(0.15, r_hand * (0.45 - 0.08 * k)), bend_direction=palm_inward
+                    )
+                    bones[bname] = prev_b
+
+        # Legs
+        hip = _p(f"hip_{s}", [sign * 0.055 * H, 0.0, 0.50 * H])
+        knee = _p(f"knee_{s}", [sign * 0.065 * H, 0.0, 0.27 * H])
+        ankle = _p(f"ankle_{s}", [sign * 0.075 * H, 0.0, 0.048 * H])
+        toe = _p(f"toe_{s}", [sign * 0.075 * H, facing_sign * 0.08 * H, 0.012 * H])
+
+        bones[f"Thigh_{side}"] = bones["Pelvis"].add_child_bone_world(f"Thigh_{side}", hip, knee, radius=r_limb * 1.25, bend_axis=[1.0, 0.0, 0.0])
+        bones[f"Shin_{side}"] = bones[f"Thigh_{side}"].add_child_bone_world(f"Shin_{side}", knee, ankle, radius=r_limb, bend_axis=[1.0, 0.0, 0.0])
+        bones[f"Foot_{side}"] = bones[f"Shin_{side}"].add_child_bone_world(f"Foot_{side}", ankle, toe, radius=r_limb * 0.8, bend_axis=[1.0, 0.0, 0.0])
+
+    # Orient limb & hand digit hinges cleanly, then mirror L -> R frames for exact symmetry
+    if orient_hinges:
+        Bone.orient_chain_hinges([bones["UpperArm_L"], bones["Forearm_L"]], bend_direction=fwd)
+        Bone.orient_chain_hinges([bones["Thigh_L"], bones["Shin_L"], bones["Foot_L"]], bend_axis=[1.0, 0.0, 0.0])
+        if bones["Hand_L"].child_bones:
+            Bone.orient_hand_digits(bones["Hand_L"], bend_direction=[-1.0, 0.0, 0.0])
+        bones["Clavicle_L"].mirror_to_opposite(axis=int(guides.symmetry_axis), center=float(guides.symmetry_center), recursive=True)
+        bones["Thigh_L"].mirror_to_opposite(axis=int(guides.symmetry_axis), center=float(guides.symmetry_center), recursive=True)
+
+    root = bones["Pelvis"]
+    root.capture_rest_pose(recursive=True)
+    bone_list = root.skeleton_bones
+
+    # Skin all target meshes
+    bindings: List[SkinBinding] = []
+    for m in meshes:
+        if getattr(m, "vertex_count", 0) == 0:
+            continue
+        W = compute_bone_weights(
+            m,
+            bone_list,
+            method=weight_method,
+            power=4.0,
+            max_influences=4,
+            isolate_sides=True,
+            symmetry_axis=int(guides.symmetry_axis),
+            symmetry_center=float(guides.symmetry_center),
+            smooth_iters=int(smooth_iters),
+            voxel_res=int(voxel_res),
+        )
+        b = root.skin(m, bones=bone_list, weights=W, skin_method=skin_method)
+        bindings.append(b)
+
+    report = None
+    if verify:
+        report = verify_rig(
+            mesh_or_group,
+            bones=bone_list,
+            symmetry_axis=int(guides.symmetry_axis),
+            symmetry_center=float(guides.symmetry_center),
+        )
+
+    return AutoRigResult(
+        root_bone=root,
+        bones=bones,
+        guides=guides,
+        bindings=bindings,
+        verification=report,
+        weight_method=str(weight_method),
+        skin_method=str(skin_method),
+        elapsed_seconds=float(time.perf_counter() - t0),
+    )
+
+
+def auto_rig_humanoid(
+    mesh_or_group: Any,
+    *,
+    skin_method: str = "dual_quaternion",
+    weight_method: str = "voxel",
+    include_fingers: bool = True,
+    detect_eyes: bool = True,
+    orient_hinges: bool = True,
+    verify: bool = True,
+) -> AutoRigResult:
+    """One-call convenience wrapper: auto-detects humanoid guide pins and builds a skinned rig."""
+    guides = RigGuideSet.auto_detect(
+        mesh_or_group,
+        detect_fingers=include_fingers,
+        detect_eyes=detect_eyes,
+    )
+    return build_rig_from_guides(
+        mesh_or_group,
+        guides,
+        skin_method=skin_method,
+        weight_method=weight_method,
+        include_fingers=include_fingers,
+        orient_hinges=orient_hinges,
+        verify=verify,
+    )
+
+
+__all__ = [
+    "STANDARD_GUIDE_PINS",
+    "RigGuideSet",
+    "AutoRigResult",
+    "auto_detect_humanoid_guides",
+    "build_rig_from_guides",
+    "auto_rig_humanoid",
+]
