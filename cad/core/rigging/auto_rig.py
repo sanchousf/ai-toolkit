@@ -248,17 +248,241 @@ class RigGuideSet:
         symmetry_axis: int = 0,
         detect_fingers: bool = True,
         detect_eyes: bool = True,
+        prefer_existing_skeleton: bool = True,
     ) -> RigGuideSet:
         """
-        Automatically detect humanoid Guide Pins from a raw 3D character mesh using
-        cross-section topology transitions, area pinches, oblique arm sweeps, and island analysis.
+        Automatically detect humanoid Guide Pins from a 3D character model.
+        If the model already contains a skeleton and ``prefer_existing_skeleton=True``,
+        Guide Pins (including all 5 fingers L/R) are seeded directly from the existing
+        bone joints so artists can rapidly refine and re-skin an existing rig.
         """
         return auto_detect_humanoid_guides(
             mesh_or_group,
             symmetry_axis=symmetry_axis,
             detect_fingers=detect_fingers,
             detect_eyes=detect_eyes,
+            prefer_existing_skeleton=prefer_existing_skeleton,
         )
+
+
+def _collect_existing_bones(root_obj: Any) -> List[Bone]:
+    """Collect all unique Bone nodes anywhere under ``root_obj``."""
+    bones: List[Bone] = []
+    visited: set[int] = set()
+
+    def _walk(node: Any) -> None:
+        if node is None or id(node) in visited:
+            return
+        visited.add(id(node))
+        if isinstance(node, Bone):
+            bones.append(node)
+        for ch in getattr(node, "children", []):
+            _walk(ch)
+
+    _walk(root_obj)
+    return bones
+
+
+def _extract_guides_from_skeleton(
+    bones: Sequence[Bone],
+    guides: RigGuideSet,
+    *,
+    detect_fingers: bool = True,
+) -> int:
+    """
+    Overlay Guide Pin positions (and 5-finger joint chains) from an existing skeleton
+    onto ``guides``. Supports AI-Toolkit, Mixamo, Rigify/Blender, and Unity/Unreal naming.
+    Returns the number of pins populated from existing bones.
+    """
+    if len(bones) < 4:
+        return 0
+
+    def _norm(name: str) -> str:
+        s = str(name).lower().strip()
+        for prefix in ("mixamorig:", "mixamorig_", "bip01_", "bip001_", "def-", "def_", "jnt_", "bone_"):
+            if s.startswith(prefix):
+                s = s[len(prefix):]
+        return s
+
+    norm_bones = [(_norm(b.name), b) for b in bones]
+
+    def _side_of(n: str) -> Optional[str]:
+        if n.endswith(("_l", ".l", "-l", " left", "_left")) or n.startswith(("left", "l_", "l.")):
+            return "l"
+        if n.endswith(("_r", ".r", "-r", " right", "_right")) or n.startswith(("right", "r_", "r.")):
+            return "r"
+        return None
+
+    def _strip_side(n: str) -> str:
+        for suf in ("_left", "_right", " left", " right", "_l", "_r", ".l", ".r", "-l", "-r"):
+            if n.endswith(suf):
+                return n[: -len(suf)]
+        for pre in ("left_", "right_", "left", "right", "l_", "r_", "l.", "r."):
+            if n.startswith(pre) and len(n) > len(pre):
+                return n[len(pre):]
+        return n
+
+    def _find(tokens: Sequence[str], side: Optional[str] = None) -> Optional[Bone]:
+        # 1. Exact stripped match
+        for n, b in norm_bones:
+            if side is not None and _side_of(n) != side:
+                continue
+            if side is None and _side_of(n) is not None:
+                continue
+            base = _strip_side(n).replace("_", "").replace("-", "").replace(".", "").replace(" ", "")
+            for tok in tokens:
+                if base == tok:
+                    return b
+        # 2. Substring match
+        for n, b in norm_bones:
+            if side is not None and _side_of(n) != side:
+                continue
+            if side is None and _side_of(n) is not None:
+                continue
+            base = _strip_side(n).replace("_", "").replace("-", "").replace(".", "").replace(" ", "")
+            for tok in tokens:
+                if tok in base:
+                    return b
+        return None
+
+    count = 0
+
+    def _put(pin_name: str, pt: Sequence[float]) -> None:
+        nonlocal count
+        guides.set_pin(pin_name, pt, mirror=False)
+        count += 1
+
+    # Midline
+    b_pelvis = _find(("pelvis", "hips", "hip", "root"))
+    b_spine = _find(("spinelower", "spine1", "spine", "abdomen"))
+    b_chest = _find(("chest", "spine2", "spineupper", "upperchest", "thorax"))
+    b_neck = _find(("neck", "neck1"))
+    b_head = _find(("head",))
+
+    if b_pelvis is not None:
+        _put("pelvis", b_pelvis.world_head)
+    if b_spine is not None:
+        _put("spine", b_spine.world_head)
+    elif b_pelvis is not None:
+        _put("spine", b_pelvis.world_tail)
+    if b_chest is not None:
+        _put("chest", b_chest.world_head)
+    elif b_spine is not None:
+        _put("chest", b_spine.world_tail)
+    if b_neck is not None:
+        _put("neck", b_neck.world_head)
+    elif b_chest is not None:
+        _put("neck", b_chest.world_tail)
+    if b_head is not None:
+        _put("chin", b_head.world_head)
+        _put("head_top", b_head.world_tail)
+
+    # Bilateral limbs + eyes
+    for s in ("l", "r"):
+        b_clav = _find(("clavicle", "collar", "shoulder"), side=s)
+        b_uarm = _find(("upperarm", "arm", "humerus"), side=s)
+        b_farm = _find(("forearm", "lowerarm", "elbow"), side=s)
+        b_hand = _find(("hand", "wrist"), side=s)
+        b_thigh = _find(("thigh", "upleg", "upperleg", "hip"), side=s)
+        b_shin = _find(("shin", "lowerleg", "calf", "leg", "knee"), side=s)
+        b_foot = _find(("foot", "ankle"), side=s)
+        b_toe = _find(("toe", "toebase", "ball"), side=s)
+        b_eye = _find(("eye", "eyeball"), side=s)
+
+        if b_uarm is not None:
+            _put(f"shoulder_{s}", b_uarm.world_head)
+        elif b_clav is not None:
+            _put(f"shoulder_{s}", b_clav.world_tail)
+
+        if b_farm is not None:
+            _put(f"elbow_{s}", b_farm.world_head)
+        elif b_uarm is not None:
+            _put(f"elbow_{s}", b_uarm.world_tail)
+
+        if b_hand is not None:
+            _put(f"wrist_{s}", b_hand.world_head)
+            _put(f"hand_{s}", b_hand.world_tail)
+        elif b_farm is not None:
+            _put(f"wrist_{s}", b_farm.world_tail)
+
+        if b_thigh is not None:
+            _put(f"hip_{s}", b_thigh.world_head)
+        if b_shin is not None:
+            _put(f"knee_{s}", b_shin.world_head)
+        elif b_thigh is not None:
+            _put(f"knee_{s}", b_thigh.world_tail)
+        if b_foot is not None:
+            _put(f"ankle_{s}", b_foot.world_head)
+            _put(f"toe_{s}", b_toe.world_tail if b_toe is not None else b_foot.world_tail)
+        elif b_shin is not None:
+            _put(f"ankle_{s}", b_shin.world_tail)
+
+        if b_eye is not None:
+            _put(f"eye_{s}", b_eye.world_head)
+
+    # Finger chains (Thumb, Index, Middle, Ring, Pinky; 3 phalanges -> 4 joint pins each)
+    if detect_fingers:
+        finger_aliases = {
+            "Thumb": ("thumb",),
+            "Index": ("index",),
+            "Middle": ("middle",),
+            "Ring": ("ring",),
+            "Pinky": ("pinky", "little"),
+        }
+        for s in ("l", "r"):
+            f_out: Dict[str, List[List[float]]] = {}
+            for fname, aliases in finger_aliases.items():
+                seg_bones: List[Tuple[int, Bone]] = []
+                for n, b in norm_bones:
+                    if _side_of(n) != s:
+                        continue
+                    base = _strip_side(n).replace("_", "").replace("-", "").replace(".", "").replace(" ", "")
+                    if any(al in base for al in aliases):
+                        # Extract phalanx index (1, 2, 3 or proximal/intermediate/distal)
+                        idx = 1
+                        if "3" in base or "distal" in base or "tip" in base:
+                            idx = 3
+                        elif "2" in base or "inter" in base or "mid" in base:
+                            idx = 2
+                        elif "1" in base or "prox" in base or "meta" in base:
+                            idx = 1
+                        seg_bones.append((idx, b))
+                if not seg_bones:
+                    continue
+                seg_bones.sort(key=lambda item: item[0])
+                ordered = [b for _, b in seg_bones[:3]]
+                if len(ordered) == 3:
+                    pts = [ordered[0].world_head, ordered[1].world_head, ordered[2].world_head, ordered[2].world_tail]
+                elif len(ordered) == 2:
+                    p0, p1, p3 = ordered[0].world_head, ordered[1].world_head, ordered[1].world_tail
+                    pts = [p0, p1, 0.5 * (p1 + p3), p3]
+                else:
+                    p0, p3 = ordered[0].world_head, ordered[0].world_tail
+                    pts = [p0, p0 + 0.44 * (p3 - p0), p0 + 0.76 * (p3 - p0), p3]
+                f_out[fname] = [[round(float(x), 4) for x in p] for p in pts]
+                count += len(pts)
+            if f_out:
+                if s == "l":
+                    guides.fingers_l = f_out
+                else:
+                    guides.fingers_r = f_out
+
+    # Update symmetry center from existing skeleton midline / bilateral pairs
+    ax = int(guides.symmetry_axis)
+    sym_samples: List[float] = []
+    for mid_k in ("pelvis", "chest", "neck"):
+        p = guides.get_pin(mid_k)
+        if p is not None:
+            sym_samples.append(float(p[ax]))
+    for pair_base in ("shoulder", "hip"):
+        pl = guides.get_pin(f"{pair_base}_l")
+        pr = guides.get_pin(f"{pair_base}_r")
+        if pl is not None and pr is not None:
+            sym_samples.append(0.5 * (float(pl[ax]) + float(pr[ax])))
+    if sym_samples:
+        guides.symmetry_center = float(np.median(sym_samples))
+
+    return count
 
 
 def _detect_hand_fingers(
@@ -454,6 +678,7 @@ def auto_detect_humanoid_guides(
     symmetry_axis: int = 0,
     detect_fingers: bool = True,
     detect_eyes: bool = True,
+    prefer_existing_skeleton: bool = True,
 ) -> RigGuideSet:
     """
     Analyze a bipedal humanoid mesh (A-pose or T-pose, +Z up) and return a populated
@@ -740,6 +965,19 @@ def auto_detect_humanoid_guides(
                 guides.mirror_left_to_right()
         except Exception:
             pass
+
+    # 10. If the model already has an existing skeleton, seed Guide Pins directly from its bones!
+    if prefer_existing_skeleton:
+        existing_bones = _collect_existing_bones(mesh_or_group)
+        if len(existing_bones) >= 4:
+            extracted = _extract_guides_from_skeleton(
+                existing_bones,
+                guides,
+                detect_fingers=detect_fingers,
+            )
+            if extracted > 0:
+                guides.metadata["source"] = "existing_skeleton"
+                guides.metadata["extracted_bone_pins"] = int(extracted)
 
     return guides
 

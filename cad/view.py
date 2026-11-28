@@ -1136,7 +1136,18 @@ class InMemScene(CadScene):
             return
         try:
             guides = self.renderer.auto_detect_rig_guides(model)
-            msg = f"Detected {len(guides.pins)} Guide Pins. Drag pins with W gizmo, then click '2. Build & Skin'."
+            src = guides.metadata.get("source", "mesh")
+            f_cnt = len(guides.fingers_l)
+            if src == "existing_skeleton":
+                msg = (
+                    f"Seeded {len(guides.pins)} pins + {f_cnt} fingers from existing skeleton! "
+                    "Drag (W) or Shift+Click to refine, then '2. Build & Skin'."
+                )
+            else:
+                msg = (
+                    f"Detected {len(guides.pins)} pins + {f_cnt} fingers from mesh. "
+                    "Drag (W) or Shift+Click to refine, then '2. Build & Skin'."
+                )
         except Exception as e:
             msg = f"Guide detection failed: {e}"
         self._set_autorig_status(msg)

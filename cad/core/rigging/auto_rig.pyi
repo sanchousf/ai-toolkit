@@ -41,6 +41,7 @@ class RigGuideSet:
         symmetry_axis: int = ...,
         detect_fingers: bool = ...,
         detect_eyes: bool = ...,
+        prefer_existing_skeleton: bool = ...,
     ) -> RigGuideSet: ...
 
 @dataclass
@@ -63,6 +64,7 @@ def auto_detect_humanoid_guides(
     symmetry_axis: int = ...,
     detect_fingers: bool = ...,
     detect_eyes: bool = ...,
+    prefer_existing_skeleton: bool = ...,
 ) -> RigGuideSet: ...
 
 def build_rig_from_guides(

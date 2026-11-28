@@ -301,6 +301,21 @@ def test_preview_renderer_guide_pin_workflow():
     assert renderer.rig_guides is None
     assert any(isinstance(c, Bone) for c in humanoid.children)
 
+    # Now re-running Auto Guides on the already-rigged model should seed pins from existing bones!
+    seeded = renderer.auto_detect_rig_guides(humanoid, detect_eyes=False)
+    assert seeded.metadata.get("source") == "existing_skeleton"
+    assert seeded.metadata.get("extracted_bone_pins", 0) >= 12
+    np.testing.assert_allclose(
+        seeded.get_pin("shoulder_l"),
+        res.bones["UpperArm_L"].world_head,
+        atol=1e-2,
+    )
+    np.testing.assert_allclose(
+        seeded.get_pin("knee_l"),
+        res.bones["Shin_L"].world_head,
+        atol=1e-2,
+    )
+
 
 def test_bridge_discovers_rig_guides_and_auto_rig():
     """CollabBridge should auto-discover rig-guides & auto-rig commands, requests, and actions."""
