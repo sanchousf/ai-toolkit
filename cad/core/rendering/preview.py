@@ -2043,6 +2043,8 @@ class PreviewRenderer:
             return
         from ..geometry.transform import Transform
 
+        renderer_ref = self
+
         class _GuidePinHandle:
             object_type = "GuidePin"
             face_count = 0
@@ -2067,7 +2069,24 @@ class PreviewRenderer:
 
             @position.setter
             def position(self, value: Any) -> None:
-                self.transform.position = np.asarray(value, dtype=np.float32).reshape(3)
+                arr = np.asarray(value, dtype=np.float32).reshape(3)
+                self.transform.position = arr
+                if renderer_ref.rig_guides is not None:
+                    renderer_ref.rig_guides.set_pin(
+                        self.pin_name,
+                        arr,
+                        mirror=bool(getattr(renderer_ref, "rig_mirror_x", False)),
+                    )
+                    # Keep opposite-side handle synced without recursion
+                    opp = (
+                        self.pin_name[:-2] + "_r"
+                        if self.pin_name.endswith("_l")
+                        else (self.pin_name[:-2] + "_l" if self.pin_name.endswith("_r") else None)
+                    )
+                    if opp and opp in renderer_ref._guide_pin_handles and opp in renderer_ref.rig_guides.pins:
+                        renderer_ref._guide_pin_handles[opp].transform.position = np.asarray(
+                            renderer_ref.rig_guides.pins[opp], dtype=np.float32
+                        )
 
             @property
             def world_position(self) -> np.ndarray:
@@ -2082,8 +2101,20 @@ class PreviewRenderer:
                 self.transform.rotation = np.asarray(value, dtype=np.float32)
 
             @property
+            def rotation_quaternion(self) -> np.ndarray:
+                return self.rotation
+
+            @property
             def rotation_euler(self) -> np.ndarray:
                 return np.asarray(self.transform.rotation_euler, dtype=np.float32)
+
+            @property
+            def euler_angles(self) -> np.ndarray:
+                return self.rotation_euler
+
+            @euler_angles.setter
+            def euler_angles(self, value: Any) -> None:
+                self.transform.rotation_euler = np.asarray(value, dtype=np.float32).reshape(3)
 
             @property
             def scale(self) -> np.ndarray:
@@ -2130,7 +2161,7 @@ class PreviewRenderer:
             if handle is None:
                 self._guide_pin_handles[pname] = _GuidePinHandle(pname, pos)
             else:
-                handle.position = pos
+                handle.transform.position = np.asarray(pos, dtype=np.float32).reshape(3)
 
     def auto_detect_rig_guides(self, model: Optional[Any] = None, *, detect_eyes: bool = True) -> Any:
         """Auto-detect editable humanoid Auto-Rig Guide Pins for the active model."""

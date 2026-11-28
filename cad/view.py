@@ -1106,31 +1106,31 @@ class InMemScene(CadScene):
             dpg.set_value("text_status", msg)
         self._update_rig_status_label(custom_msg=msg)
 
+    def _set_autorig_status(self, msg: str) -> None:
+        self.status_message = msg
+        if dpg.does_item_exist("text_status"):
+            dpg.set_value("text_status", msg)
+        if dpg.does_item_exist("text_autorig_status"):
+            dpg.set_value("text_autorig_status", msg)
+
     def _on_autorig_detect_guides_clicked(self) -> None:
         """Auto-detect editable 3D Auto-Rig Guide Pins on the active scene model."""
         model = self.active_scene.get_model() if self.active_scene else None
         if model is None:
-            msg = "Load a 3D model first to auto-detect rig guides."
-            self.status_message = msg
-            self._update_rig_status_label(custom_msg=msg)
+            self._set_autorig_status("Load a 3D model first to auto-detect rig guides.")
             return
         try:
             guides = self.renderer.auto_detect_rig_guides(model)
             msg = f"Detected {len(guides.pins)} Guide Pins. Drag pins with W gizmo, then click '2. Build & Skin'."
         except Exception as e:
             msg = f"Guide detection failed: {e}"
-        self.status_message = msg
-        if dpg.does_item_exist("text_status"):
-            dpg.set_value("text_status", msg)
-        self._update_rig_status_label(custom_msg=msg)
+        self._set_autorig_status(msg)
 
     def _on_autorig_build_clicked(self) -> None:
         """Build full skeleton & skinning weights from active Guide Pins."""
         model = self.active_scene.get_model() if self.active_scene else None
         if model is None:
-            msg = "Load a 3D model first to build a rig."
-            self.status_message = msg
-            self._update_rig_status_label(custom_msg=msg)
+            self._set_autorig_status("Load a 3D model first to build a rig.")
             return
         label_to_method = {
             "Geodesic Voxel": "voxel",
@@ -1150,19 +1150,12 @@ class InMemScene(CadScene):
             )
         except Exception as e:
             msg = f"Auto-Rig build failed: {e}"
-        self.status_message = msg
-        if dpg.does_item_exist("text_status"):
-            dpg.set_value("text_status", msg)
-        self._update_rig_status_label(custom_msg=msg)
+        self._set_autorig_status(msg)
 
     def _on_autorig_clear_guides_clicked(self) -> None:
         """Clear active Auto-Rig Guide Pins from the viewport."""
         self.renderer.clear_rig_guides()
-        msg = "Cleared Auto-Rig Guide Pins."
-        self.status_message = msg
-        if dpg.does_item_exist("text_status"):
-            dpg.set_value("text_status", msg)
-        self._update_rig_status_label(custom_msg=msg)
+        self._set_autorig_status("Cleared Auto-Rig Guide Pins.")
 
     # ---------------- Scene Graph Hierarchy & Object Selection ----------------
 
@@ -4252,6 +4245,7 @@ class InMemScene(CadScene):
                                 default_value=float(getattr(self.renderer.gizmo, "snap_step_translate", 5.0)),
                                 min_value=0.1,
                                 max_value=100.0,
+                                speed=0.1,
                                 format="%.1f mm",
                                 width=95,
                                 callback=lambda s, v: (
@@ -4499,6 +4493,12 @@ class InMemScene(CadScene):
                                 width=352,
                                 callback=lambda: self._on_rig_reset_pose_clicked(),
                             )
+                        dpg.add_text(
+                            "Select a bone to mirror a single bone or whole branch.",
+                            tag="text_rig_status",
+                            color=(170, 200, 225, 255),
+                            wrap=345,
+                        )
                         dpg.add_spacer(height=4)
                         dpg.add_separator()
                         dpg.add_text("Auto-Rig Pipeline (Guide Pins):", color=(235, 175, 255, 255))
@@ -4527,9 +4527,9 @@ class InMemScene(CadScene):
                                 callback=lambda: self._on_autorig_clear_guides_clicked(),
                             )
                         dpg.add_text(
-                            "Select a bone to mirror a single bone or whole branch.",
-                            tag="text_rig_status",
-                            color=(170, 200, 225, 255),
+                            "Tip: Adjust Transform Snap (or uncheck Snap) for fine pin placement.",
+                            tag="text_autorig_status",
+                            color=(205, 175, 225, 255),
                             wrap=345,
                         )
                     dpg.add_spacer(height=4)
