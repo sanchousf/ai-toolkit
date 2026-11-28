@@ -277,6 +277,25 @@ def test_preview_renderer_guide_pin_workflow():
     np.testing.assert_allclose(renderer.rig_guides.get_pin("elbow_r"), [-42.0, -3.0, 134.0], atol=1e-3)
     np.testing.assert_allclose(renderer.rig_guides.get_pin("finger_Middle_3_r"), [-85.0, 0.0, 136.0], atol=1e-3)
 
+    # Verify entry/exit surface midpoint placement on a solid limb (Leg_L centered at [9.5, 0.0, 41.0])
+    renderer.rig_mirror_x = True
+    knee_handle = renderer._guide_pin_handles["knee_l"]
+    renderer.select_object(knee_handle, knee_handle.name, {"name": knee_handle.name}, np.eye(4, dtype=np.float32))
+    leg_center = np.array([[9.5, 0.0, 41.0]], dtype=np.float64)
+    sc_leg, _, valid_leg = renderer.camera.project_points(leg_center, view_width=renderer.width, view_height=renderer.height)
+    assert bool(valid_leg[0])
+    snap_hit = renderer.place_selected_pin_at_surface_midpoint(float(sc_leg[0, 0]), float(sc_leg[0, 1]))
+    assert snap_hit is not None
+    assert snap_hit["thickness_mm"] > 5.0
+    assert snap_hit["sample_count"] >= 1
+    placed_knee = renderer.rig_guides.get_pin("knee_l")
+    # Pin must land strictly inside Leg_L's volume (X in [4, 15], Y in [-6, 6], Z near 41)
+    assert 4.0 < placed_knee[0] < 15.0
+    assert -6.0 < placed_knee[1] < 6.0
+    assert abs(placed_knee[2] - 41.0) < 4.0
+    # And live-mirrored onto knee_r!
+    assert renderer.rig_guides.get_pin("knee_r")[0] == pytest.approx(-placed_knee[0], abs=1e-3)
+
     res = renderer.build_rig_from_active_guides(humanoid, weight_method="distance", include_fingers=False)
     assert res.bone_count >= 19
     assert renderer.rig_guides is None

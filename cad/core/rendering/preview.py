@@ -2311,6 +2311,82 @@ class PreviewRenderer:
 
         return mirrored_targets
 
+    def place_selected_pin_at_surface_midpoint(
+        self,
+        screen_x: float,
+        screen_y: float,
+        *,
+        sample_radius_px: float = 5.0,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Raycast a multi-ray cluster through ``(screen_x, screen_y)``, detect the front entry
+        and back exit surfaces of the struck mesh region, and place the currently selected
+        Auto-Rig Guide Pin at the interior volume midpoint (with Live Mirror & Undo/Redo).
+        """
+        if self.rig_guides is None or getattr(self.selected_object, "object_type", "") != "GuidePin":
+            return None
+        model = self._current_model if self._current_model is not None else self._cached_model_ref
+        if model is None:
+            return None
+
+        from ..spatial.raycast import raycast_surface_midpoint
+
+        active_clip = self.clip_plane if getattr(self, "clip_plane_enabled", False) else None
+        hit = raycast_surface_midpoint(
+            model,
+            self.camera,
+            screen_x,
+            screen_y,
+            self.width,
+            self.height,
+            sample_radius_px=sample_radius_px,
+            clip_plane=active_clip,
+        )
+        if hit is None:
+            return None
+
+        pin_name = str(getattr(self.selected_object, "pin_name", ""))
+        if not pin_name:
+            return None
+
+        do_mirror = bool(getattr(self, "rig_mirror_x", False))
+        before_pt = self.rig_guides.get_pin(pin_name)
+        opp_name = (
+            pin_name[:-2] + "_r"
+            if pin_name.endswith("_l")
+            else (pin_name[:-2] + "_l" if pin_name.endswith("_r") else None)
+        )
+        opp_before = self.rig_guides.get_pin(opp_name) if (do_mirror and opp_name) else None
+
+        new_pt = np.asarray(hit["midpoint"], dtype=np.float64)
+        self.rig_guides.set_pin(pin_name, new_pt, mirror=do_mirror)
+        self._sync_guide_pin_handles()
+        self.update_selected_object_info(rebuild_props=True)
+        self.mark_dirty(reload_geometry=False)
+
+        if hasattr(self, "undo_manager") and not self.undo_manager.is_suspended and before_pt is not None:
+            after_pt = self.rig_guides.get_pin(pin_name)
+            opp_after = self.rig_guides.get_pin(opp_name) if (do_mirror and opp_name) else None
+
+            def _apply_pts(p_main, p_opp) -> None:
+                if self.rig_guides is None:
+                    return
+                if p_main is not None:
+                    self.rig_guides.set_pin(pin_name, p_main, mirror=False)
+                if opp_name and p_opp is not None:
+                    self.rig_guides.set_pin(opp_name, p_opp, mirror=False)
+                self._sync_guide_pin_handles()
+                self.update_selected_object_info(rebuild_props=True)
+                self.mark_dirty(reload_geometry=False)
+
+            self.undo_manager.record(
+                f"Place Pin {pin_name}",
+                lambda m=before_pt.copy(), o=(opp_before.copy() if opp_before is not None else None): _apply_pts(m, o),
+                lambda m=(after_pt.copy() if after_pt is not None else new_pt.copy()), o=(opp_after.copy() if opp_after is not None else None): _apply_pts(m, o),
+            )
+
+        return hit
+
     def build_rig_from_active_guides(
         self,
         model: Optional[Any] = None,
@@ -2686,18 +2762,30 @@ class PreviewRenderer:
         # Highlight active Auto-Rig Guide Pin mode banner
         if getattr(self, "rig_guides", None) is not None:
             mirror_tag = " [X-Mirror ON]" if getattr(self, "rig_mirror_x", False) else ""
+            if getattr(self, "tool_mode", "") == "place_pin":
+                banner_txt = f"🎯 AIM & PLACE PIN{mirror_tag}: Click any joint on mesh to center pin (click pin to switch, Esc exit)"
+                banner_w = 640
+                border_col = (255, 220, 70, 245)
+                fill_col = (68, 48, 12, 235)
+                txt_col = (255, 235, 130, 255)
+            else:
+                banner_txt = f"📌 AUTO-RIG GUIDES{mirror_tag}: Drag (W) or Shift+Click mesh to center selected pin"
+                banner_w = 570
+                border_col = (235, 110, 255, 240)
+                fill_col = (58, 18, 68, 230)
+                txt_col = (250, 190, 255, 255)
             dpg.draw_rectangle(
                 (origin_x + 12, origin_y + 12 + hud_h + 8),
-                (origin_x + 495, origin_y + 12 + hud_h + 38),
-                color=(235, 110, 255, 240),
-                fill=(58, 18, 68, 230),
+                (origin_x + 12 + banner_w, origin_y + 12 + hud_h + 38),
+                color=border_col,
+                fill=fill_col,
                 rounding=6,
                 parent=self.drawlist_tag
             )
             dpg.draw_text(
                 (origin_x + 22, origin_y + hud_h + 23),
-                f"📌 AUTO-RIG GUIDES{mirror_tag}: Drag pins (W) -> Click '2. Build & Skin'",
-                color=(250, 190, 255, 255),
+                banner_txt,
+                color=txt_col,
                 size=12,
                 parent=self.drawlist_tag
             )
@@ -3269,11 +3357,16 @@ class PreviewRenderer:
                 self._click_start_pos = mouse_pos
                 self._click_max_drag = 0.0
                 self._left_click_alt = bool(alt_down)
+                shift_down = bool(
+                    dpg.is_key_down(dpg.mvKey_LShift) or dpg.is_key_down(dpg.mvKey_RShift)
+                )
+                self._left_click_shift = shift_down
 
-                # Check if clicking directly on a gizmo handle (skip if Alt-clicking or in pivot pick mode)
+                # Check if clicking directly on a gizmo handle (skip if Alt/Shift-clicking or in pivot/place_pin mode)
                 if (
                     not alt_down
-                    and getattr(self, "tool_mode", "") != "pivot"
+                    and not (shift_down and getattr(self.selected_object, "object_type", "") == "GuidePin")
+                    and getattr(self, "tool_mode", "") not in ("pivot", "place_pin")
                     and hasattr(self, "gizmo")
                     and self.gizmo.enabled
                     and self.gizmo.mode != GizmoMode.NONE
@@ -3361,7 +3454,9 @@ class PreviewRenderer:
             if self._was_left_down:
                 self._was_left_down = False
                 was_alt_click = bool(getattr(self, "_left_click_alt", False))
+                was_shift_click = bool(getattr(self, "_left_click_shift", False))
                 self._left_click_alt = False
+                self._left_click_shift = False
                 if self._click_start_pos is not None and self._click_max_drag < 5.0 and is_in_viewport:
                     local_x = self._click_start_pos[0] - vx
                     local_y = self._click_start_pos[1] - vy
@@ -3371,6 +3466,21 @@ class PreviewRenderer:
                         if getattr(self, "tool_mode", "") == "pivot":
                             prev_mode = getattr(self, "_prev_tool_mode_before_pivot", "translate")
                             self.set_tool_mode(prev_mode)
+                    elif (
+                        was_shift_click
+                        and getattr(self.selected_object, "object_type", "") == "GuidePin"
+                        and self.rig_guides is not None
+                    ):
+                        self.place_selected_pin_at_surface_midpoint(local_x, local_y)
+                    elif getattr(self, "tool_mode", "") == "place_pin" and self.rig_guides is not None:
+                        # In Aim & Place mode: clicking another pin switches selection; clicking mesh snaps selected pin!
+                        pin_hits = self._pick_guide_pins_at_screen(local_x, local_y)
+                        if pin_hits:
+                            self.pick_at_screen(local_x, local_y)
+                        elif getattr(self.selected_object, "object_type", "") == "GuidePin":
+                            self.place_selected_pin_at_surface_midpoint(local_x, local_y)
+                        else:
+                            self.pick_at_screen(local_x, local_y)
                     elif hasattr(self, "measure_tool") and self.measure_tool.active:
                         active_model = getattr(self, "_current_model", None) or self._cached_model_ref
                         active_clip = self.clip_plane if getattr(self, "clip_plane_enabled", False) else None

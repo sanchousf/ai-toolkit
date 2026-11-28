@@ -1174,8 +1174,21 @@ class InMemScene(CadScene):
 
     def _on_autorig_clear_guides_clicked(self) -> None:
         """Clear active Auto-Rig Guide Pins from the viewport."""
+        if getattr(self.renderer, "tool_mode", "") == "place_pin":
+            self.renderer.set_tool_mode("translate")
         self.renderer.clear_rig_guides()
         self._set_autorig_status("Cleared Auto-Rig Guide Pins.")
+
+    def _on_autorig_aim_place_toggled(self) -> None:
+        """Toggle Aim & Place Pin mode (click any joint on mesh to snap selected pin to entry/exit midpoint)."""
+        if getattr(self.renderer, "tool_mode", "") == "place_pin":
+            self.renderer.set_tool_mode("translate")
+            self._set_autorig_status("Aim & Place mode OFF (Shift+Click still snaps selected pin).")
+        else:
+            if getattr(self.renderer, "rig_guides", None) is None:
+                self._on_autorig_detect_guides_clicked()
+            self.renderer.set_tool_mode("place_pin")
+            self._set_autorig_status("Aim & Place ON: select a pin, then click any joint on mesh to center it inside.")
 
     # ---------------- Scene Graph Hierarchy & Object Selection ----------------
 
@@ -4538,21 +4551,26 @@ class InMemScene(CadScene):
                         with dpg.group(horizontal=True):
                             dpg.add_button(
                                 label="1. Auto Guides",
-                                width=124,
+                                width=114,
                                 callback=lambda: self._on_autorig_detect_guides_clicked(),
                             )
                             dpg.add_button(
                                 label="2. Build & Skin",
-                                width=134,
+                                width=116,
                                 callback=lambda: self._on_autorig_build_clicked(),
                             )
                             dpg.add_button(
+                                label="Aim Pin",
+                                width=60,
+                                callback=lambda: self._on_autorig_aim_place_toggled(),
+                            )
+                            dpg.add_button(
                                 label="Clear",
-                                width=78,
+                                width=46,
                                 callback=lambda: self._on_autorig_clear_guides_clicked(),
                             )
                         dpg.add_text(
-                            "Tip: Adjust Transform Snap (or uncheck Snap) for fine pin placement.",
+                            "Tip: Drag (W) or Shift+Click any joint on mesh to center pin inside volume.",
                             tag="text_autorig_status",
                             color=(205, 175, 225, 255),
                             wrap=345,
