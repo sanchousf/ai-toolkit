@@ -38,6 +38,10 @@ STANDARD_GUIDE_PINS: Tuple[str, ...] = (
     "neck",
     "chin",
     "head_top",
+    "jaw",
+    "jaw_tip",
+    "mouth_l",
+    "mouth_r",
     "shoulder_l",
     "elbow_l",
     "wrist_l",
@@ -358,6 +362,7 @@ def _extract_guides_from_skeleton(
     b_chest = _find(("chest", "spine2", "spineupper", "upperchest", "thorax"))
     b_neck = _find(("neck", "neck1"))
     b_head = _find(("head",))
+    b_jaw = _find(("jaw", "mandible", "chin"))
 
     if b_pelvis is not None:
         _put("pelvis", b_pelvis.world_head)
@@ -376,6 +381,9 @@ def _extract_guides_from_skeleton(
     if b_head is not None:
         _put("chin", b_head.world_head)
         _put("head_top", b_head.world_tail)
+    if b_jaw is not None:
+        _put("jaw", b_jaw.world_head)
+        _put("jaw_tip", b_jaw.world_tail)
 
     # Bilateral limbs + eyes
     for s in ("l", "r"):
@@ -388,6 +396,7 @@ def _extract_guides_from_skeleton(
         b_foot = _find(("foot", "ankle"), side=s)
         b_toe = _find(("toe", "toebase", "ball"), side=s)
         b_eye = _find(("eye", "eyeball"), side=s)
+        b_mouth = _find(("mouth", "lip", "mouthcorner"), side=s)
 
         if b_uarm is not None:
             _put(f"shoulder_{s}", b_uarm.world_head)
@@ -419,6 +428,8 @@ def _extract_guides_from_skeleton(
 
         if b_eye is not None:
             _put(f"eye_{s}", b_eye.world_head)
+        if b_mouth is not None:
+            _put(f"mouth_{s}", b_mouth.world_head)
 
     # Finger chains (Thumb, Index, Middle, Ring, Pinky; 3 phalanges -> 4 joint pins each)
     if detect_fingers:
@@ -801,14 +812,22 @@ def auto_detect_humanoid_guides(
     neck = np.array([sym_x, y_neck, z_neck], dtype=np.float64)
 
     head_v = all_v[all_v[:, 2] >= z_neck + 0.01 * H]
+    y_head_ctr = float(np.median(head_v[:, 1])) if len(head_v) > 0 else y_neck
     if len(head_v) > 0:
-        y_head_ctr = float(np.median(head_v[:, 1]))
         y_face_front = float(np.percentile(head_v[:, 1], 5 if facing_sign < 0 else 95))
     else:
-        y_head_ctr = y_neck
         y_face_front = y_neck + facing_sign * 0.05 * H
-    chin = np.array([sym_x, y_face_front - facing_sign * 0.008 * H, z_neck + 0.048 * H], dtype=np.float64)
+    # Head base / jaw-level pivot between Neck and Head (centered inside skull)
+    chin = np.array([sym_x, y_head_ctr, z_neck + 0.045 * H], dtype=np.float64)
     head_top = np.array([sym_x, y_head_ctr, z1 - 0.006 * H], dtype=np.float64)
+
+    # Jaw hinge (inside skull below ear), Jaw tip (front chin/lower lip), and Mouth corners (L/R)
+    head_h = max(0.06 * H, float(head_top[2] - chin[2]))
+    jaw = np.array([sym_x, y_head_ctr + facing_sign * 0.012 * H, chin[2] + 0.24 * head_h], dtype=np.float64)
+    jaw_tip = np.array([sym_x, y_face_front - facing_sign * 0.012 * H, chin[2] + 0.06 * head_h], dtype=np.float64)
+    mouth_y = y_face_front - facing_sign * 0.014 * H
+    mouth_z = chin[2] + 0.20 * head_h
+    mouth_l = np.array([sym_x + 0.014 * H, mouth_y, mouth_z], dtype=np.float64)
 
     # 7. Arms (Pose-agnostic: works for T-pose and A-pose!)
     arm_mask = (all_v[:, 0] > sym_x + torso_hw * 0.90) & (all_v[:, 2] > z_crotch - 0.10 * H)
@@ -909,11 +928,14 @@ def auto_detect_humanoid_guides(
         ("neck", neck),
         ("chin", chin),
         ("head_top", head_top),
+        ("jaw", jaw),
+        ("jaw_tip", jaw_tip),
     ]:
         guides.set_pin(pname, pval, mirror=False)
 
     # Set bilateral pins (auto-mirrors L -> R)
     for pname, pval in [
+        ("mouth_l", mouth_l),
         ("shoulder_l", shoulder_l),
         ("elbow_l", elbow_l),
         ("wrist_l", wrist_l),
@@ -1044,7 +1066,7 @@ def build_rig_from_guides(
     spine_p = _p("spine", [0.0, 0.0, 0.64 * H])
     chest_p = _p("chest", [0.0, 0.0, 0.78 * H])
     neck_p = _p("neck", [0.0, 0.0, 0.84 * H])
-    head_base_p = neck_p + np.array([0.0, 0.0, 0.045 * H])
+    head_base_p = _p("chin", neck_p + np.array([0.0, 0.0, 0.045 * H]))
     head_top_p = _p("head_top", [0.0, 0.0, H])
 
     r_torso = max(1.0, 0.018 * H)
@@ -1060,6 +1082,22 @@ def build_rig_from_guides(
     bones["Chest"] = bones["Spine"].add_child_bone_world("Chest", chest_p, neck_p, radius=r_torso * 0.85, bend_direction=fwd)
     bones["Neck"] = bones["Chest"].add_child_bone_world("Neck", neck_p, head_base_p, radius=r_limb, bend_direction=fwd)
     bones["Head"] = bones["Neck"].add_child_bone_world("Head", head_base_p, head_top_p, radius=r_limb * 1.2, bend_direction=fwd)
+
+    # Optional Jaw & Mouth corner bones (parented under Head)
+    jaw_p = guides.get_pin("jaw")
+    jaw_tip_p = guides.get_pin("jaw_tip")
+    if jaw_p is not None and jaw_tip_p is not None and float(np.linalg.norm(jaw_tip_p - jaw_p)) > 1e-3:
+        bones["Jaw"] = bones["Head"].add_child_bone_world(
+            "Jaw", jaw_p, jaw_tip_p, radius=max(0.35, 0.006 * H), bend_axis=[1.0, 0.0, 0.0]
+        )
+
+    for side in ("L", "R"):
+        mp = guides.get_pin(f"mouth_{side.lower()}")
+        if mp is not None:
+            m_tail = mp + fwd * (0.010 * H)
+            bones[f"Mouth_{side}"] = bones["Head"].add_child_bone_world(
+                f"Mouth_{side}", mp, m_tail, radius=max(0.25, 0.0035 * H), bend_direction=[0.0, 0.0, -1.0]
+            )
 
     # Optional eyes
     for side in ("L", "R"):

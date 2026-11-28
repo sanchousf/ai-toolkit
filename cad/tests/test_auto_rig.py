@@ -129,6 +129,7 @@ def test_auto_detect_and_build_humanoid_rig():
 
     for required in (
         "pelvis", "spine", "chest", "neck", "head_top",
+        "jaw", "jaw_tip", "mouth_l", "mouth_r",
         "shoulder_l", "elbow_l", "wrist_l", "hip_l", "knee_l", "ankle_l",
     ):
         assert required in guides.pins, f"Missing detected guide pin: {required}"

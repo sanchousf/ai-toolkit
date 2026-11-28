@@ -2502,6 +2502,8 @@ class PreviewRenderer:
         preview_edges = [
             ("pelvis", "spine"), ("spine", "chest"), ("chest", "neck"),
             ("neck", "chin"), ("chin", "head_top"),
+            ("chin", "jaw"), ("jaw", "jaw_tip"),
+            ("jaw_tip", "mouth_l"), ("jaw_tip", "mouth_r"),
             ("chest", "shoulder_l"), ("shoulder_l", "elbow_l"), ("elbow_l", "wrist_l"), ("wrist_l", "hand_l"),
             ("chest", "shoulder_r"), ("shoulder_r", "elbow_r"), ("elbow_r", "wrist_r"), ("wrist_r", "hand_r"),
             ("pelvis", "hip_l"), ("hip_l", "knee_l"), ("knee_l", "ankle_l"), ("ankle_l", "toe_l"),
