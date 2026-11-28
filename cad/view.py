@@ -4069,6 +4069,36 @@ class InMemScene(CadScene):
 
     def setup_ui(self) -> None:
         """Construct Dear ImGui interface layout and widgets."""
+        icon_file = self._setup_viewport()
+
+        with dpg.window(tag="main_window", label="CAD Workspace", no_title_bar=True):
+            with dpg.group(horizontal=True):
+                self._setup_left_control_panel()
+                self._setup_viewport_panel()
+
+        self._setup_viewport_theme()
+        self._setup_input_handlers()
+        self._setup_file_dialog()
+
+        dpg.setup_dearpygui()
+        if icon_file.is_file():
+            try:
+                dpg.set_viewport_small_icon(str(icon_file))
+                dpg.set_viewport_large_icon(str(icon_file))
+            except Exception:
+                pass
+        dpg.show_viewport()
+        dpg.set_primary_window("main_window", True)
+        try:
+            dpg.render_dearpygui_frame()
+        except Exception:
+            pass
+
+        self._apply_win32_window_icon_and_focus(icon_file)
+        self._apply_initial_scene_state()
+
+    def _setup_viewport(self) -> Path:
+        """Initialize Win32 desktop/AppUserModelID, DPG context, fonts, and viewport."""
         if sys.platform == "win32":
             try:
                 import ctypes
@@ -4103,950 +4133,981 @@ class InMemScene(CadScene):
             viewport_kwargs["small_icon"] = str(icon_file)
             viewport_kwargs["large_icon"] = str(icon_file)
         dpg.create_viewport(**viewport_kwargs)
+        return icon_file
 
-        with dpg.window(tag="main_window", label="CAD Workspace", no_title_bar=True):
+    def _setup_left_control_panel(self) -> None:
+        """Build the scrollable left-hand CAD control sidebar."""
+        with dpg.child_window(width=380, height=-1, border=True):
+            self._setup_ui_header_and_scene_selector()
+            self._setup_ui_file_manager()
+            self._setup_ui_scene_objects()
+            self._setup_ui_selected_object_properties()
+            self._setup_ui_cad_tools()
+
+            # Dynamic Scene Parameters Container
+            with dpg.group(tag="group_scene_controls"):
+                self._safe_setup_ui(self.active_scene, "group_scene_controls")
+            dpg.add_spacer(height=6)
+            dpg.add_separator()
+
+            self._setup_ui_remesh_panel()
+            self._setup_ui_rigging_panel()
+            self._setup_ui_camera_and_display()
+            self._setup_ui_editor_settings()
+            self._setup_ui_scratchpad()
+            self._setup_ui_printability()
+            self._setup_ui_live_slicing()
+            self._setup_ui_stats_and_status()
+
+    def _setup_ui_header_and_scene_selector(self) -> None:
+        """Build title header, Undo/Redo buttons, and active scene selector."""
+        with dpg.group(horizontal=True):
+            dpg.add_text("3D CAD & Scene Viewer", color=(80, 190, 255, 255))
+        with dpg.group(horizontal=True):
+            dpg.add_button(label="Undo (Ctrl+Z)", tag="btn_global_undo", width=170, callback=self._on_undo_clicked)
+            dpg.add_button(label="Redo (Ctrl+Y)", tag="btn_global_redo", width=170, callback=self._on_redo_clicked)
+        dpg.add_separator()
+
+        # Scene Selection Dropdown & Live Reload Controls
+        dpg.add_text("Select Active Scene:", color=(255, 200, 80, 255))
+        with dpg.group(horizontal=True):
+            dpg.add_combo(
+                tag="combo_scene_select",
+                items=self.scene_names,
+                default_value=self.active_scene_name,
+                callback=self.on_scene_changed,
+                width=240
+            )
+            dpg.add_button(
+                label="Reload (F5)",
+                tag="btn_reload_scene",
+                width=100,
+                callback=lambda: self.reload_active_scene(force_file_reload=True, reset_camera=False)
+            )
+        with dpg.group(horizontal=True):
+            dpg.add_button(
+                label="+ New In-Memory Scene",
+                tag="btn_new_memory_scene",
+                width=180,
+                callback=lambda: self._on_create_new_in_memory_scene()
+            )
+            dpg.add_checkbox(
+                label="Auto-reload",
+                tag="chk_auto_reload",
+                default_value=True,
+                callback=self._on_auto_reload_toggled
+            )
+        dpg.add_spacer(height=6)
+        dpg.add_separator()
+
+    def _setup_ui_file_manager(self) -> None:
+        """Build the Universal CAD File Manager (Save / Load Any Format)."""
+        dpg.add_text("CAD File Manager:", color=(220, 220, 220, 255))
+        hint_path = "Path (e.g. model.glb, part.stl, scene.blend)" if is_blender_installed() else "Path (e.g. model.glb, part.stl)"
+        with dpg.group(horizontal=True):
+            dpg.add_input_text(
+                tag="input_file_path",
+                default_value=self.default_file_path,
+                hint=hint_path,
+                width=275
+            )
+            dpg.add_button(
+                label="Browse...",
+                width=75,
+                callback=self._show_cad_file_dialog
+            )
+        with dpg.group(horizontal=True):
+            dpg.add_combo(
+                items=get_available_formats(include_auto=True),
+                default_value="AUTO",
+                width=95,
+                tag="combo_file_format",
+                callback=self._on_file_format_changed,
+            )
+            dpg.add_button(
+                label="Save / Export",
+                width=118,
+                height=28,
+                callback=self.save_file_callback
+            )
+            dpg.add_button(
+                label="Load / Import",
+                width=118,
+                height=28,
+                callback=self.load_file_callback
+            )
+        dpg.add_text("", tag="text_file_status", wrap=360, color=(120, 230, 150, 255), show=False)
+        dpg.add_separator()
+
+    def _setup_ui_scene_objects(self) -> None:
+        """Build the Scene Objects hierarchy tree and search filter."""
+        with dpg.collapsing_header(label="Scene Objects", default_open=True, tag="header_scene_objects"):
             with dpg.group(horizontal=True):
-                # ---------------- LEFT CONTROL PANEL ----------------
-                with dpg.child_window(width=380, height=-1, border=True):
-                    with dpg.group(horizontal=True):
-                        dpg.add_text("3D CAD & Scene Viewer", color=(80, 190, 255, 255))
-                    with dpg.group(horizontal=True):
-                        dpg.add_button(label="Undo (Ctrl+Z)", tag="btn_global_undo", width=170, callback=self._on_undo_clicked)
-                        dpg.add_button(label="Redo (Ctrl+Y)", tag="btn_global_redo", width=170, callback=self._on_redo_clicked)
-                    dpg.add_separator()
+                dpg.add_input_text(
+                    hint="Search objects...",
+                    tag="input_filter_scene_objects",
+                    callback=self._on_filter_scene_objects_changed,
+                    width=270
+                )
+                dpg.add_button(
+                    label="Clear",
+                    tag="btn_clear_filter_scene_objects",
+                    width=60,
+                    callback=self._clear_filter_scene_objects
+                )
+            with dpg.group(horizontal=True):
+                dpg.add_button(label="Expand All", tag="btn_expand_all_tree", width=105, callback=self._expand_all_tree_nodes)
+                dpg.add_button(label="Collapse All", tag="btn_collapse_all_tree", width=105, callback=self._collapse_all_tree_nodes)
+                dpg.add_button(label="Deselect", tag="btn_tree_deselect", width=105, callback=self.deselect_object)
+            with dpg.child_window(tag="container_scene_objects_tree", height=220, border=True):
+                pass
 
-                    # 1. Scene Selection Dropdown & Live Reload Controls
-                    dpg.add_text("Select Active Scene:", color=(255, 200, 80, 255))
-                    with dpg.group(horizontal=True):
-                        dpg.add_combo(
-                            tag="combo_scene_select",
-                            items=self.scene_names,
-                            default_value=self.active_scene_name,
-                            callback=self.on_scene_changed,
-                            width=240
-                        )
-                        dpg.add_button(
-                            label="Reload (F5)",
-                            tag="btn_reload_scene",
-                            width=100,
-                            callback=lambda: self.reload_active_scene(force_file_reload=True, reset_camera=False)
-                        )
-                    with dpg.group(horizontal=True):
-                        dpg.add_button(
-                            label="+ New In-Memory Scene",
-                            tag="btn_new_memory_scene",
-                            width=180,
-                            callback=lambda: self._on_create_new_in_memory_scene()
-                        )
-                        dpg.add_checkbox(
-                            label="Auto-reload",
-                            tag="chk_auto_reload",
-                            default_value=True,
-                            callback=self._on_auto_reload_toggled
-                        )
-                    dpg.add_spacer(height=6)
-                    dpg.add_separator()
+        dpg.add_spacer(height=6)
+        dpg.add_separator()
 
-                    # 2. Universal CAD File Manager (Save / Load Any Format)
-                    dpg.add_text("CAD File Manager:", color=(220, 220, 220, 255))
-                    hint_path = "Path (e.g. model.glb, part.stl, scene.blend)" if is_blender_installed() else "Path (e.g. model.glb, part.stl)"
-                    with dpg.group(horizontal=True):
-                        dpg.add_input_text(
-                            tag="input_file_path",
-                            default_value=self.default_file_path,
-                            hint=hint_path,
-                            width=275
-                        )
-                        dpg.add_button(
-                            label="Browse...",
-                            width=75,
-                            callback=self._show_cad_file_dialog
-                        )
-                    with dpg.group(horizontal=True):
-                        dpg.add_combo(
-                            items=get_available_formats(include_auto=True),
-                            default_value="AUTO",
-                            width=95,
-                            tag="combo_file_format",
-                            callback=self._on_file_format_changed,
-                        )
-                        dpg.add_button(
-                            label="Save / Export",
-                            width=118,
-                            height=28,
-                            callback=self.save_file_callback
-                        )
-                        dpg.add_button(
-                            label="Load / Import",
-                            width=118,
-                            height=28,
-                            callback=self.load_file_callback
-                        )
-                    dpg.add_text("", tag="text_file_status", wrap=360, color=(120, 230, 150, 255), show=False)
-                    dpg.add_separator()
+    def _setup_ui_selected_object_properties(self) -> None:
+        """Build the Selected Object Properties inspector and dynamic operator panel."""
+        with dpg.collapsing_header(label="Selected Object Properties", default_open=True, tag="header_object_properties"):
+            with dpg.group(horizontal=True):
+                dpg.add_text("Selected:", color=(180, 200, 220, 255))
+                dpg.add_text("(None - Click object in 3D view)", tag="prop_obj_name", color=(140, 150, 170, 255), wrap=260)
 
-                    # ---------------- SCENE OBJECTS LIST / HIERARCHY ----------------
+            with dpg.group(tag="group_selected_details", show=False):
+                dpg.add_separator()
+                with dpg.group(horizontal=True):
+                    dpg.add_text("Type:", color=(150, 160, 180, 255))
+                    dpg.add_text("", tag="prop_obj_type", color=(255, 200, 80, 255))
+                with dpg.group(horizontal=True):
+                    dpg.add_text("Parent:", color=(150, 160, 180, 255))
+                    dpg.add_text("", tag="prop_obj_parent", color=(200, 200, 200, 255))
+                    dpg.add_button(label="Select", tag="btn_select_parent", show=False, callback=self._on_select_parent_clicked)
+                with dpg.group(horizontal=True):
+                    dpg.add_text("Dimensions:", color=(150, 160, 180, 255))
+                    dpg.add_text("", tag="prop_obj_dim", color=(120, 255, 180, 255))
+                with dpg.group(horizontal=True):
+                    dpg.add_text("Center Pos:", color=(150, 160, 180, 255))
+                    dpg.add_text("", tag="prop_obj_pos", color=(255, 220, 140, 255))
+                with dpg.group(horizontal=True):
+                    dpg.add_text("Bounding Box:", color=(150, 160, 180, 255))
+                    dpg.add_text("", tag="prop_obj_bbox", color=(180, 220, 255, 255))
+                with dpg.group(horizontal=True):
+                    dpg.add_text("Color (RGBA):", color=(150, 160, 180, 255))
+                    dpg.add_text("", tag="prop_obj_color", color=(220, 220, 220, 255))
+                with dpg.group(horizontal=True):
+                    dpg.add_text("Mesh:", color=(150, 160, 180, 255))
+                    dpg.add_text("", tag="prop_obj_tris", color=(200, 200, 200, 255))
+                with dpg.group(horizontal=True):
+                    dpg.add_text("Visibility:", color=(150, 160, 180, 255))
+                    dpg.add_checkbox(label="Visible", tag="prop_obj_visible", default_value=True, callback=self._on_prop_visible_changed)
 
-                    with dpg.collapsing_header(label="Scene Objects", default_open=True, tag="header_scene_objects"):
-                        with dpg.group(horizontal=True):
-                            dpg.add_input_text(
-                                hint="Search objects...",
-                                tag="input_filter_scene_objects",
-                                callback=self._on_filter_scene_objects_changed,
-                                width=270
-                            )
-                            dpg.add_button(
-                                label="Clear",
-                                tag="btn_clear_filter_scene_objects",
-                                width=60,
-                                callback=self._clear_filter_scene_objects
-                            )
-                        with dpg.group(horizontal=True):
-                            dpg.add_button(label="Expand All", tag="btn_expand_all_tree", width=105, callback=self._expand_all_tree_nodes)
-                            dpg.add_button(label="Collapse All", tag="btn_collapse_all_tree", width=105, callback=self._collapse_all_tree_nodes)
-                            dpg.add_button(label="Deselect", tag="btn_tree_deselect", width=105, callback=self.deselect_object)
-                        with dpg.child_window(tag="container_scene_objects_tree", height=220, border=True):
-                            pass
+                dpg.add_text("User Data / Metadata:", color=(150, 160, 180, 255))
+                dpg.add_text("", tag="prop_obj_userdata", wrap=360, color=(240, 240, 160, 255))
 
-                    dpg.add_spacer(height=6)
-                    dpg.add_separator()
+                with dpg.collapsing_header(label="Quick Tweak Zone", tag="group_zone_quick_edit", default_open=True, show=False):
+                    dpg.add_slider_float(label="U", tag="prop_slider_u", min_value=0.0, max_value=1.0, format="%.3f", callback=self._on_prop_zone_slider_changed, user_data=0)
+                    dpg.add_slider_float(label="V", tag="prop_slider_v", min_value=0.0, max_value=1.0, format="%.3f", callback=self._on_prop_zone_slider_changed, user_data=1)
+                    dpg.add_slider_float(label="Width", tag="prop_slider_w", min_value=0.01, max_value=1.0, format="%.3f", callback=self._on_prop_zone_slider_changed, user_data=2)
+                    dpg.add_slider_float(label="Height", tag="prop_slider_h", min_value=0.01, max_value=1.0, format="%.3f", callback=self._on_prop_zone_slider_changed, user_data=3)
 
-                    # ---------------- SELECTED OBJECT PROPERTY PANEL ----------------
-                    with dpg.collapsing_header(label="Selected Object Properties", default_open=True, tag="header_object_properties"):
-                        with dpg.group(horizontal=True):
-                            dpg.add_text("Selected:", color=(180, 200, 220, 255))
-                            dpg.add_text("(None - Click object in 3D view)", tag="prop_obj_name", color=(140, 150, 170, 255), wrap=260)
+                with dpg.collapsing_header(label="Properties & Operators", tag="header_dynamic_properties", default_open=True):
+                    with dpg.group(tag="group_dynamic_properties"):
+                        dpg.add_text("(No object selected)", color=(140, 150, 170, 255))
 
-                        with dpg.group(tag="group_selected_details", show=False):
-                            dpg.add_separator()
-                            with dpg.group(horizontal=True):
-                                dpg.add_text("Type:", color=(150, 160, 180, 255))
-                                dpg.add_text("", tag="prop_obj_type", color=(255, 200, 80, 255))
-                            with dpg.group(horizontal=True):
-                                dpg.add_text("Parent:", color=(150, 160, 180, 255))
-                                dpg.add_text("", tag="prop_obj_parent", color=(200, 200, 200, 255))
-                                dpg.add_button(label="Select", tag="btn_select_parent", show=False, callback=self._on_select_parent_clicked)
-                            with dpg.group(horizontal=True):
-                                dpg.add_text("Dimensions:", color=(150, 160, 180, 255))
-                                dpg.add_text("", tag="prop_obj_dim", color=(120, 255, 180, 255))
-                            with dpg.group(horizontal=True):
-                                dpg.add_text("Center Pos:", color=(150, 160, 180, 255))
-                                dpg.add_text("", tag="prop_obj_pos", color=(255, 220, 140, 255))
-                            with dpg.group(horizontal=True):
-                                dpg.add_text("Bounding Box:", color=(150, 160, 180, 255))
-                                dpg.add_text("", tag="prop_obj_bbox", color=(180, 220, 255, 255))
-                            with dpg.group(horizontal=True):
-                                dpg.add_text("Color (RGBA):", color=(150, 160, 180, 255))
-                                dpg.add_text("", tag="prop_obj_color", color=(220, 220, 220, 255))
-                            with dpg.group(horizontal=True):
-                                dpg.add_text("Mesh:", color=(150, 160, 180, 255))
-                                dpg.add_text("", tag="prop_obj_tris", color=(200, 200, 200, 255))
-                            with dpg.group(horizontal=True):
-                                dpg.add_text("Visibility:", color=(150, 160, 180, 255))
-                                dpg.add_checkbox(label="Visible", tag="prop_obj_visible", default_value=True, callback=self._on_prop_visible_changed)
+                dpg.add_spacer(height=4)
+                dpg.add_button(label="Deselect Object", width=-1, callback=self.deselect_object)
 
-                            dpg.add_text("User Data / Metadata:", color=(150, 160, 180, 255))
-                            dpg.add_text("", tag="prop_obj_userdata", wrap=360, color=(240, 240, 160, 255))
+        dpg.add_spacer(height=6)
+        dpg.add_separator()
 
-                            with dpg.collapsing_header(label="Quick Tweak Zone", tag="group_zone_quick_edit", default_open=True, show=False):
-                                dpg.add_slider_float(label="U", tag="prop_slider_u", min_value=0.0, max_value=1.0, format="%.3f", callback=self._on_prop_zone_slider_changed, user_data=0)
-                                dpg.add_slider_float(label="V", tag="prop_slider_v", min_value=0.0, max_value=1.0, format="%.3f", callback=self._on_prop_zone_slider_changed, user_data=1)
-                                dpg.add_slider_float(label="Width", tag="prop_slider_w", min_value=0.01, max_value=1.0, format="%.3f", callback=self._on_prop_zone_slider_changed, user_data=2)
-                                dpg.add_slider_float(label="Height", tag="prop_slider_h", min_value=0.01, max_value=1.0, format="%.3f", callback=self._on_prop_zone_slider_changed, user_data=3)
+    def _setup_ui_cad_tools(self) -> None:
+        """Build CAD Tools, 3D Transform Gizmo, Grid & Snapping, and Caliper sections."""
+        with dpg.collapsing_header(label="🛠  CAD Tools & 3D Transform Gizmo", default_open=True, tag="header_cad_tools"):
+            dpg.add_text("Active Tool:", color=(180, 200, 220, 255))
+            with dpg.group(horizontal=True):
+                dpg.add_button(label="Select (Q)", width=105, callback=self._on_tool_mode_button, user_data="select")
+                dpg.add_button(label="Move (W)", width=105, callback=self._on_tool_mode_button, user_data="translate")
+                dpg.add_button(label="Rotate (E)", width=105, callback=self._on_tool_mode_button, user_data="rotate")
+            with dpg.group(horizontal=True):
+                dpg.add_button(label="Scale (R)", width=105, callback=self._on_tool_mode_button, user_data="scale")
+                dpg.add_button(label="Measure (M)", width=105, callback=self._on_tool_mode_button, user_data="measure")
+                dpg.add_button(label="Pivot (P)", width=105, callback=self._on_tool_mode_button, user_data="pivot")
 
-                            with dpg.collapsing_header(label="Properties & Operators", tag="header_dynamic_properties", default_open=True):
-                                with dpg.group(tag="group_dynamic_properties"):
-                                    dpg.add_text("(No object selected)", color=(140, 150, 170, 255))
+            with dpg.group(horizontal=True):
+                dpg.add_text("Gizmo Space:", color=(180, 200, 220, 255))
+                dpg.add_combo(
+                    items=["WORLD", "LOCAL"],
+                    tag="combo_gizmo_space",
+                    default_value="LOCAL" if getattr(self.renderer.gizmo, "space", GizmoSpace.WORLD) == GizmoSpace.LOCAL else "WORLD",
+                    width=90,
+                    callback=lambda s, v: (
+                        setattr(self.renderer.gizmo, "space", GizmoSpace.WORLD if v == "WORLD" else GizmoSpace.LOCAL),
+                        self._save_editor_setting("gizmo_space", str(v)),
+                    ),
+                )
+                dpg.add_checkbox(
+                    label="Snap",
+                    tag="chk_gizmo_snap",
+                    default_value=bool(getattr(self.renderer.gizmo, "snap_enabled", True)),
+                    callback=lambda s, v: (
+                        setattr(self.renderer.gizmo, "snap_enabled", bool(v)),
+                        self._save_editor_setting("gizmo_snap_enabled", bool(v)),
+                    ),
+                )
 
-                            dpg.add_spacer(height=4)
-                            dpg.add_button(label="Deselect Object", width=-1, callback=self.deselect_object)
+            with dpg.group(horizontal=True):
+                dpg.add_text("Snap Step:", color=(180, 200, 220, 255))
+                dpg.add_drag_float(
+                    tag="drag_snap_translate",
+                    default_value=float(getattr(self.renderer.gizmo, "snap_step_translate", 5.0)),
+                    min_value=0.1,
+                    max_value=100.0,
+                    speed=0.1,
+                    format="%.1f mm",
+                    width=95,
+                    callback=lambda s, v: (
+                        setattr(self.renderer.gizmo, "snap_step_translate", float(v)),
+                        setattr(self.renderer.grid, "grid_step", float(v)),
+                        self._save_editor_setting("gizmo_snap_step_translate", round(float(v), 4)),
+                    ),
+                )
+                dpg.add_drag_float(
+                    tag="drag_snap_rotate",
+                    default_value=float(getattr(self.renderer.gizmo, "snap_step_rotate_deg", 15.0)),
+                    min_value=1.0,
+                    max_value=90.0,
+                    format="%.1f deg",
+                    width=90,
+                    callback=lambda s, v: (
+                        setattr(self.renderer.gizmo, "snap_step_rotate_deg", float(v)),
+                        self._save_editor_setting("gizmo_snap_step_rotate_deg", round(float(v), 4)),
+                    ),
+                )
 
-                    dpg.add_spacer(height=6)
-                    dpg.add_separator()
+        # Multi-Plane Grid & Snapping
+        with dpg.collapsing_header(label="📐  Multi-Plane Grid & Snapping", tag="header_grid_snapping", default_open=False):
+            with dpg.group(horizontal=True):
+                dpg.add_checkbox(
+                    label="Show Grid",
+                    tag="chk_show_grid",
+                    default_value=bool(getattr(self.renderer, "show_grid", True)),
+                    callback=lambda s, v: (
+                        setattr(self.renderer, "show_grid", bool(v)),
+                        setattr(self.renderer.grid, "visible", bool(v)),
+                        dpg.set_value("chk_show_grid_display", bool(v)) if dpg.does_item_exist("chk_show_grid_display") else None,
+                        self._save_editor_setting("show_grid", bool(v)),
+                        self.renderer.mark_dirty(False),
+                    ),
+                )
+                dpg.add_checkbox(
+                    label="Snap to Grid",
+                    tag="chk_snap_to_grid",
+                    default_value=bool(getattr(self.renderer.grid, "snap_enabled", True)),
+                    callback=lambda s, v: (
+                        setattr(self.renderer.grid, "snap_enabled", bool(v)),
+                        self._save_editor_setting("grid_snap_enabled", bool(v)),
+                    ),
+                )
+            with dpg.group(horizontal=True):
+                dpg.add_text("Grid Plane:", color=(180, 200, 220, 255))
+                dpg.add_combo(
+                    items=["XY (Ground)", "XZ (Front)", "YZ (Side)"],
+                    tag="combo_grid_plane",
+                    default_value=str(self._editor_settings.get("grid_plane", "XY (Ground)")),
+                    width=150,
+                    callback=self._on_grid_plane_changed,
+                )
+            with dpg.group(horizontal=True):
+                dpg.add_text("Elevation:", color=(180, 200, 220, 255))
+                dpg.add_drag_float(
+                    tag="drag_grid_elevation",
+                    default_value=float(getattr(self.renderer.grid, "elevation", 0.0)),
+                    min_value=-500.0,
+                    max_value=500.0,
+                    format="%.1f mm",
+                    width=120,
+                    callback=lambda s, v: (
+                        setattr(self.renderer.grid, "elevation", float(v)),
+                        self._save_editor_setting("grid_elevation", round(float(v), 4)),
+                        self.renderer.mark_dirty(False),
+                    ),
+                )
 
-                    # ---------------- INTERACTIVE CAD TOOLS & GIZMOS ----------------
-                    with dpg.collapsing_header(label="🛠  CAD Tools & 3D Transform Gizmo", default_open=True, tag="header_cad_tools"):
-                        dpg.add_text("Active Tool:", color=(180, 200, 220, 255))
-                        with dpg.group(horizontal=True):
-                            dpg.add_button(label="Select (Q)", width=105, callback=self._on_tool_mode_button, user_data="select")
-                            dpg.add_button(label="Move (W)", width=105, callback=self._on_tool_mode_button, user_data="translate")
-                            dpg.add_button(label="Rotate (E)", width=105, callback=self._on_tool_mode_button, user_data="rotate")
-                        with dpg.group(horizontal=True):
-                            dpg.add_button(label="Scale (R)", width=105, callback=self._on_tool_mode_button, user_data="scale")
-                            dpg.add_button(label="Measure (M)", width=105, callback=self._on_tool_mode_button, user_data="measure")
-                            dpg.add_button(label="Pivot (P)", width=105, callback=self._on_tool_mode_button, user_data="pivot")
+        # Caliper & Dimensions
+        with dpg.collapsing_header(label="📏  Caliper & Dimensions", tag="header_measurements", default_open=False):
+            with dpg.group(horizontal=True):
+                dpg.add_checkbox(
+                    label="Vertex Snapping",
+                    tag="chk_measure_snap",
+                    default_value=bool(getattr(self.renderer.measure_tool, "snap_to_vertices", True)),
+                    callback=lambda s, v: (
+                        setattr(self.renderer.measure_tool, "snap_to_vertices", bool(v)),
+                        self._save_editor_setting("measure_snap_to_vertices", bool(v)),
+                    ),
+                )
+                dpg.add_checkbox(
+                    label="Show Bounding Box Dim",
+                    tag="chk_measure_bbox",
+                    default_value=bool(getattr(self.renderer.measure_tool, "show_bounding_box_dims", False)),
+                    callback=lambda s, v: (
+                        setattr(self.renderer.measure_tool, "show_bounding_box_dims", bool(v)),
+                        self._save_editor_setting("measure_show_bbox_dims", bool(v)),
+                        self.renderer.mark_dirty(False),
+                    ),
+                )
+            with dpg.group(horizontal=True):
+                dpg.add_button(label="Clear Measurements", width=160, callback=self._on_clear_measurements_clicked)
 
-                        with dpg.group(horizontal=True):
-                            dpg.add_text("Gizmo Space:", color=(180, 200, 220, 255))
-                            dpg.add_combo(
-                                items=["WORLD", "LOCAL"],
-                                tag="combo_gizmo_space",
-                                default_value="LOCAL" if getattr(self.renderer.gizmo, "space", GizmoSpace.WORLD) == GizmoSpace.LOCAL else "WORLD",
-                                width=90,
-                                callback=lambda s, v: (
-                                    setattr(self.renderer.gizmo, "space", GizmoSpace.WORLD if v == "WORLD" else GizmoSpace.LOCAL),
-                                    self._save_editor_setting("gizmo_space", str(v)),
-                                ),
-                            )
-                            dpg.add_checkbox(
-                                label="Snap",
-                                tag="chk_gizmo_snap",
-                                default_value=bool(getattr(self.renderer.gizmo, "snap_enabled", True)),
-                                callback=lambda s, v: (
-                                    setattr(self.renderer.gizmo, "snap_enabled", bool(v)),
-                                    self._save_editor_setting("gizmo_snap_enabled", bool(v)),
-                                ),
-                            )
+        dpg.add_spacer(height=6)
+        dpg.add_separator()
 
-                        with dpg.group(horizontal=True):
-                            dpg.add_text("Snap Step:", color=(180, 200, 220, 255))
-                            dpg.add_drag_float(
-                                tag="drag_snap_translate",
-                                default_value=float(getattr(self.renderer.gizmo, "snap_step_translate", 5.0)),
-                                min_value=0.1,
-                                max_value=100.0,
-                                speed=0.1,
-                                format="%.1f mm",
-                                width=95,
-                                callback=lambda s, v: (
-                                    setattr(self.renderer.gizmo, "snap_step_translate", float(v)),
-                                    setattr(self.renderer.grid, "grid_step", float(v)),
-                                    self._save_editor_setting("gizmo_snap_step_translate", round(float(v), 4)),
-                                ),
-                            )
-                            dpg.add_drag_float(
-                                tag="drag_snap_rotate",
-                                default_value=float(getattr(self.renderer.gizmo, "snap_step_rotate_deg", 15.0)),
-                                min_value=1.0,
-                                max_value=90.0,
-                                format="%.1f deg",
-                                width=90,
-                                callback=lambda s, v: (
-                                    setattr(self.renderer.gizmo, "snap_step_rotate_deg", float(v)),
-                                    self._save_editor_setting("gizmo_snap_step_rotate_deg", round(float(v), 4)),
-                                ),
-                            )
+    def _setup_ui_remesh_panel(self) -> None:
+        """Build optional PyVista Mesh Decimation & Remesh panel."""
+        if not is_remesh_installed():
+            return
+        with dpg.collapsing_header(label="⚡  Mesh Decimation & Remesh (PyVista)", tag="header_remesh_tool", default_open=False):
+            dpg.add_text("Polygon reduction for selected mesh:", color=(180, 200, 220, 255), wrap=340)
+            with dpg.group(horizontal=True):
+                dpg.add_text("Reduction:")
+                dpg.add_slider_float(
+                    tag="slider_remesh_reduction",
+                    default_value=0.5,
+                    min_value=0.05,
+                    max_value=0.95,
+                    format="%.0f%%",
+                    width=160,
+                )
+            with dpg.group(horizontal=True):
+                dpg.add_text("Method:")
+                dpg.add_combo(
+                    items=["Decimate Pro", "Quadric Decimation"],
+                    default_value="Decimate Pro",
+                    tag="combo_remesh_method",
+                    width=160,
+                )
+            dpg.add_button(
+                label="Decimate Selected Mesh",
+                width=260,
+                callback=self._on_decimate_selected_mesh_clicked,
+            )
+            dpg.add_text("", tag="text_remesh_status", wrap=340, color=(120, 230, 150, 255))
+        dpg.add_spacer(height=6)
+        dpg.add_separator()
 
-                    # ---------------- MULTI-PLANE GRID & SNAPPING ----------------
-                    with dpg.collapsing_header(label="📐  Multi-Plane Grid & Snapping", tag="header_grid_snapping", default_open=False):
-                        with dpg.group(horizontal=True):
-                            dpg.add_checkbox(
-                                label="Show Grid",
-                                tag="chk_show_grid",
-                                default_value=bool(getattr(self.renderer, "show_grid", True)),
-                                callback=lambda s, v: (
-                                    setattr(self.renderer, "show_grid", bool(v)),
-                                    setattr(self.renderer.grid, "visible", bool(v)),
-                                    dpg.set_value("chk_show_grid_display", bool(v)) if dpg.does_item_exist("chk_show_grid_display") else None,
-                                    self._save_editor_setting("show_grid", bool(v)),
-                                    self.renderer.mark_dirty(False),
-                                ),
-                            )
-                            dpg.add_checkbox(
-                                label="Snap to Grid",
-                                tag="chk_snap_to_grid",
-                                default_value=bool(getattr(self.renderer.grid, "snap_enabled", True)),
-                                callback=lambda s, v: (
-                                    setattr(self.renderer.grid, "snap_enabled", bool(v)),
-                                    self._save_editor_setting("grid_snap_enabled", bool(v)),
-                                ),
-                            )
-                        with dpg.group(horizontal=True):
-                            dpg.add_text("Grid Plane:", color=(180, 200, 220, 255))
-                            dpg.add_combo(
-                                items=["XY (Ground)", "XZ (Front)", "YZ (Side)"],
-                                tag="combo_grid_plane",
-                                default_value=str(self._editor_settings.get("grid_plane", "XY (Ground)")),
-                                width=150,
-                                callback=self._on_grid_plane_changed,
-                            )
-                        with dpg.group(horizontal=True):
-                            dpg.add_text("Elevation:", color=(180, 200, 220, 255))
-                            dpg.add_drag_float(
-                                tag="drag_grid_elevation",
-                                default_value=float(getattr(self.renderer.grid, "elevation", 0.0)),
-                                min_value=-500.0,
-                                max_value=500.0,
-                                format="%.1f mm",
-                                width=120,
-                                callback=lambda s, v: (
-                                    setattr(self.renderer.grid, "elevation", float(v)),
-                                    self._save_editor_setting("grid_elevation", round(float(v), 4)),
-                                    self.renderer.mark_dirty(False),
-                                ),
-                            )
+    def _setup_ui_rigging_panel(self) -> None:
+        """Build Rigging & Skeleton controls and Auto-Rig Guide Pin pipeline."""
+        with dpg.collapsing_header(label="🦴  Rigging & Skeleton", tag="header_rigging_skeleton", default_open=True):
+            with dpg.group(horizontal=True):
+                dpg.add_checkbox(
+                    label="Show Skeleton Gizmos",
+                    tag="chk_show_skeleton_gizmos",
+                    default_value=bool(getattr(self.renderer, "show_skeleton_gizmos", True)),
+                    callback=lambda s, v: (
+                        setattr(self.renderer, "show_skeleton_gizmos", bool(v)),
+                        self._save_editor_setting("show_skeleton_gizmos", bool(v)),
+                        self.renderer.mark_dirty(False),
+                    ),
+                )
+                dpg.add_checkbox(
+                    label="Show Bone Axes (RGB)",
+                    tag="chk_show_bone_axes",
+                    default_value=bool(getattr(self.renderer, "show_bone_axes", False)),
+                    callback=lambda s, v: (
+                        setattr(self.renderer, "show_bone_axes", bool(v)),
+                        self._save_editor_setting("show_bone_axes", bool(v)),
+                        self.renderer.mark_dirty(False),
+                    ),
+                )
+            with dpg.tooltip("chk_show_bone_axes"):
+                dpg.add_text("Show local Red (+X hinge), Green (+Y dorsal), Blue (+Z shaft) axes on all visible bones.\nSelected bone always displays its local RGB axes.")
 
-                    # ---------------- CALIPER & DIMENSIONS ----------------
-                    with dpg.collapsing_header(label="📏  Caliper & Dimensions", tag="header_measurements", default_open=False):
-                        with dpg.group(horizontal=True):
-                            dpg.add_checkbox(
-                                label="Vertex Snapping",
-                                tag="chk_measure_snap",
-                                default_value=bool(getattr(self.renderer.measure_tool, "snap_to_vertices", True)),
-                                callback=lambda s, v: (
-                                    setattr(self.renderer.measure_tool, "snap_to_vertices", bool(v)),
-                                    self._save_editor_setting("measure_snap_to_vertices", bool(v)),
-                                ),
-                            )
-                            dpg.add_checkbox(
-                                label="Show Bounding Box Dim",
-                                tag="chk_measure_bbox",
-                                default_value=bool(getattr(self.renderer.measure_tool, "show_bounding_box_dims", False)),
-                                callback=lambda s, v: (
-                                    setattr(self.renderer.measure_tool, "show_bounding_box_dims", bool(v)),
-                                    self._save_editor_setting("measure_show_bbox_dims", bool(v)),
-                                    self.renderer.mark_dirty(False),
-                                ),
-                            )
-                        with dpg.group(horizontal=True):
-                            dpg.add_button(label="Clear Measurements", width=160, callback=self._on_clear_measurements_clicked)
+            with dpg.group(horizontal=True):
+                dpg.add_text("Nearby Bones:", color=(200, 200, 200, 255))
+                dpg.add_slider_float(
+                    tag="sld_bone_max_distance",
+                    default_value=float(getattr(self.renderer, "bone_max_distance", 0.0)),
+                    min_value=0.0,
+                    max_value=500.0,
+                    clamped=False,
+                    format="%.0f mm",
+                    width=195,
+                    callback=lambda s, v: (
+                        self.renderer.set_bone_max_distance(float(v)),
+                        self._save_editor_setting("bone_max_distance", round(max(0.0, float(v)), 4)),
+                    ),
+                )
+                with dpg.tooltip("sld_bone_max_distance"):
+                    dpg.add_text("Hide bone gizmos farther than this distance from the camera.\n0 = show all bones. Ctrl+Click slider to enter a custom value.")
+                dpg.add_button(
+                    label="All",
+                    width=34,
+                    callback=lambda: (
+                        dpg.set_value("sld_bone_max_distance", 0.0) if dpg.does_item_exist("sld_bone_max_distance") else None,
+                        self.renderer.set_bone_max_distance(0.0),
+                        self._save_editor_setting("bone_max_distance", 0.0),
+                    )
+                )
 
-                    dpg.add_spacer(height=6)
-                    dpg.add_separator()
+            with dpg.group(horizontal=True):
+                dpg.add_checkbox(
+                    label="Rig Edit Mode (Freeze Mesh)",
+                    tag="chk_rig_edit_mode",
+                    default_value=bool(getattr(self.renderer, "rig_edit_mode", False)),
+                    callback=self._on_rig_edit_mode_toggled,
+                )
+            with dpg.tooltip("chk_rig_edit_mode"):
+                dpg.add_text("Move/rotate/resize bones without deforming the mesh.\nWhen turned off, rebinds the skeleton to the current mesh shape.")
 
-                    # 2. Dynamic Scene Parameters Container
-                    with dpg.group(tag="group_scene_controls"):
-                        self._safe_setup_ui(self.active_scene, "group_scene_controls")
+            with dpg.group(horizontal=True):
+                dpg.add_checkbox(
+                    label="Live Mirror L<>R",
+                    tag="chk_rig_mirror_x",
+                    default_value=bool(getattr(self.renderer, "rig_mirror_x", False)),
+                    callback=lambda s, v: (
+                        setattr(self.renderer, "rig_mirror_x", bool(v)),
+                        self._save_editor_setting("rig_mirror_x", bool(v)),
+                        self.renderer.mark_dirty(False),
+                    ),
+                )
+                dpg.add_checkbox(
+                    label="Recompute Weights on Exit",
+                    tag="chk_rig_recompute_weights",
+                    default_value=bool(self._editor_settings.get("rig_recompute_weights_on_exit", False)),
+                    callback=lambda s, v: self._save_editor_setting("rig_recompute_weights_on_exit", bool(v)),
+                )
+            with dpg.tooltip("chk_rig_recompute_weights"):
+                dpg.add_text("Also recompute geodesic vertex weights when exiting Rig Edit Mode.\nLeave off to keep existing/FBX weights while updating the bind pose.")
 
-                    dpg.add_spacer(height=6)
-                    dpg.add_separator()
+            with dpg.group(horizontal=True):
+                dpg.add_button(
+                    label="Mirror Bone L<>R",
+                    width=172,
+                    callback=lambda: self._on_rig_mirror_clicked(recursive=False),
+                )
+                dpg.add_button(
+                    label="Mirror Branch L<>R",
+                    width=172,
+                    callback=lambda: self._on_rig_mirror_clicked(recursive=True),
+                )
+            with dpg.group(horizontal=True):
+                dpg.add_button(
+                    label="Align Branch Hinges",
+                    width=172,
+                    callback=lambda: self._on_rig_align_hinges_clicked(),
+                )
+                dpg.add_button(
+                    label="Recompute Weights",
+                    width=172,
+                    callback=lambda: self._on_rig_recompute_weights_clicked(),
+                )
+            with dpg.group(horizontal=True):
+                dpg.add_button(
+                    label="Reset Rig Pose",
+                    width=352,
+                    callback=lambda: self._on_rig_reset_pose_clicked(),
+                )
+            dpg.add_text(
+                "Select a bone to mirror a single bone or whole branch.",
+                tag="text_rig_status",
+                color=(170, 200, 225, 255),
+                wrap=345,
+            )
+            dpg.add_spacer(height=4)
+            dpg.add_separator()
+            dpg.add_text("Auto-Rig Pipeline (Guide Pins):", color=(235, 175, 255, 255))
+            with dpg.group(horizontal=True):
+                dpg.add_text("Weights:", color=(200, 200, 200, 255))
+                dpg.add_combo(
+                    items=["Geodesic Voxel", "Bone Heat", "Geodesic Surface", "Distance"],
+                    default_value="Geodesic Voxel",
+                    tag="combo_autorig_weight_method",
+                    width=170,
+                )
+                dpg.add_checkbox(
+                    label="5 Fingers",
+                    tag="chk_autorig_include_fingers",
+                    default_value=True,
+                )
+            with dpg.group(horizontal=True):
+                dpg.add_button(
+                    label="1. Auto Guides",
+                    width=114,
+                    callback=lambda: self._on_autorig_detect_guides_clicked(),
+                )
+                dpg.add_button(
+                    label="2. Build & Skin",
+                    width=116,
+                    callback=lambda: self._on_autorig_build_clicked(),
+                )
+                dpg.add_button(
+                    label="Aim Pin",
+                    width=60,
+                    callback=lambda: self._on_autorig_aim_place_toggled(),
+                )
+                dpg.add_button(
+                    label="Clear",
+                    width=46,
+                    callback=lambda: self._on_autorig_clear_guides_clicked(),
+                )
+            dpg.add_text(
+                "Tip: Drag (W) or Shift+Click any joint on mesh to center pin inside volume.",
+                tag="text_autorig_status",
+                color=(205, 175, 225, 255),
+                wrap=345,
+            )
+        dpg.add_spacer(height=4)
+        dpg.add_separator()
 
-                    # ---------------- MESH DECIMATION & REMESH (OPTIONAL PYVISTA) ----------------
-                    if is_remesh_installed():
-                        with dpg.collapsing_header(label="⚡  Mesh Decimation & Remesh (PyVista)", tag="header_remesh_tool", default_open=False):
-                            dpg.add_text("Polygon reduction for selected mesh:", color=(180, 200, 220, 255), wrap=340)
-                            with dpg.group(horizontal=True):
-                                dpg.add_text("Reduction:")
-                                dpg.add_slider_float(
-                                    tag="slider_remesh_reduction",
-                                    default_value=0.5,
-                                    min_value=0.05,
-                                    max_value=0.95,
-                                    format="%.0f%%",
-                                    width=160,
-                                )
-                            with dpg.group(horizontal=True):
-                                dpg.add_text("Method:")
-                                dpg.add_combo(
-                                    items=["Decimate Pro", "Quadric Decimation"],
-                                    default_value="Decimate Pro",
-                                    tag="combo_remesh_method",
-                                    width=160,
-                                )
-                            dpg.add_button(
-                                label="Decimate Selected Mesh",
-                                width=260,
-                                callback=self._on_decimate_selected_mesh_clicked,
-                            )
-                            dpg.add_text("", tag="text_remesh_status", wrap=340, color=(120, 230, 150, 255))
-                        dpg.add_spacer(height=6)
-                        dpg.add_separator()
+    def _setup_ui_camera_and_display(self) -> None:
+        """Build Flying Camera & Viewport Display options."""
+        dpg.add_text("Flying Camera & Display:", color=(220, 220, 220, 255))
 
-                    # 2b. Rigging & Skeleton Section
-                    with dpg.collapsing_header(label="🦴  Rigging & Skeleton", tag="header_rigging_skeleton", default_open=True):
-                        with dpg.group(horizontal=True):
-                            dpg.add_checkbox(
-                                label="Show Skeleton Gizmos",
-                                tag="chk_show_skeleton_gizmos",
-                                default_value=bool(getattr(self.renderer, "show_skeleton_gizmos", True)),
-                                callback=lambda s, v: (
-                                    setattr(self.renderer, "show_skeleton_gizmos", bool(v)),
-                                    self._save_editor_setting("show_skeleton_gizmos", bool(v)),
-                                    self.renderer.mark_dirty(False),
-                                ),
-                            )
-                            dpg.add_checkbox(
-                                label="Show Bone Axes (RGB)",
-                                tag="chk_show_bone_axes",
-                                default_value=bool(getattr(self.renderer, "show_bone_axes", False)),
-                                callback=lambda s, v: (
-                                    setattr(self.renderer, "show_bone_axes", bool(v)),
-                                    self._save_editor_setting("show_bone_axes", bool(v)),
-                                    self.renderer.mark_dirty(False),
-                                ),
-                            )
-                        with dpg.tooltip("chk_show_bone_axes"):
-                            dpg.add_text("Show local Red (+X hinge), Green (+Y dorsal), Blue (+Z shaft) axes on all visible bones.\nSelected bone always displays its local RGB axes.")
+        with dpg.group(horizontal=True):
+            dpg.add_button(
+                label="Reset Camera",
+                width=175,
+                callback=self.reset_camera_callback
+            )
+            dpg.add_combo(
+                items=["Shaded + Wireframe", "Shaded", "Wireframe", "Skinning Heatmap"],
+                default_value=getattr(self.renderer, "render_mode", "Shaded + Wireframe"),
+                tag="combo_render_mode",
+                width=175,
+                callback=self.render_mode_callback
+            )
 
-                        with dpg.group(horizontal=True):
-                            dpg.add_text("Nearby Bones:", color=(200, 200, 200, 255))
-                            dpg.add_slider_float(
-                                tag="sld_bone_max_distance",
-                                default_value=float(getattr(self.renderer, "bone_max_distance", 0.0)),
-                                min_value=0.0,
-                                max_value=500.0,
-                                clamped=False,
-                                format="%.0f mm",
-                                width=195,
-                                callback=lambda s, v: (
-                                    self.renderer.set_bone_max_distance(float(v)),
-                                    self._save_editor_setting("bone_max_distance", round(max(0.0, float(v)), 4)),
-                                ),
-                            )
-                            with dpg.tooltip("sld_bone_max_distance"):
-                                dpg.add_text("Hide bone gizmos farther than this distance from the camera.\n0 = show all bones. Ctrl+Click slider to enter a custom value.")
-                            dpg.add_button(
-                                label="All",
-                                width=34,
-                                callback=lambda: (
-                                    dpg.set_value("sld_bone_max_distance", 0.0) if dpg.does_item_exist("sld_bone_max_distance") else None,
-                                    self.renderer.set_bone_max_distance(0.0),
-                                    self._save_editor_setting("bone_max_distance", 0.0),
-                                )
-                            )
+        with dpg.group(horizontal=True):
+            dpg.add_checkbox(
+                label="Grid",
+                tag="chk_show_grid_display",
+                default_value=bool(getattr(self.renderer, "show_grid", True)),
+                callback=lambda s, v: (
+                    setattr(self.renderer, "show_grid", bool(v)),
+                    setattr(self.renderer.grid, "visible", bool(v)),
+                    dpg.set_value("chk_show_grid", bool(v)) if dpg.does_item_exist("chk_show_grid") else None,
+                    self._save_editor_setting("show_grid", bool(v)),
+                    self.renderer.mark_dirty(False),
+                ),
+            )
+            dpg.add_checkbox(
+                label="Axes",
+                tag="chk_show_axes",
+                default_value=bool(getattr(self.renderer, "show_axes", True)),
+                callback=lambda s, v: (
+                    setattr(self.renderer, "show_axes", bool(v)),
+                    self._save_editor_setting("show_axes", bool(v)),
+                    self.renderer.mark_dirty(False),
+                ),
+            )
+            dpg.add_checkbox(
+                label="Bounding Box",
+                tag="chk_show_bbox",
+                default_value=bool(getattr(self.renderer, "show_bbox", True)),
+                callback=lambda s, v: (
+                    setattr(self.renderer, "show_bbox", bool(v)),
+                    self._save_editor_setting("show_bbox", bool(v)),
+                    self.renderer.mark_dirty(False),
+                ),
+            )
+            dpg.add_checkbox(
+                label="HUD",
+                tag="chk_show_hud",
+                default_value=bool(getattr(self.renderer, "show_hud", True)),
+                callback=lambda s, v: (
+                    setattr(self.renderer, "show_hud", bool(v)),
+                    self._save_editor_setting("show_hud", bool(v)),
+                    self.renderer.mark_dirty(False),
+                ),
+            )
 
-                        with dpg.group(horizontal=True):
-                            dpg.add_checkbox(
-                                label="Rig Edit Mode (Freeze Mesh)",
-                                tag="chk_rig_edit_mode",
-                                default_value=bool(getattr(self.renderer, "rig_edit_mode", False)),
-                                callback=self._on_rig_edit_mode_toggled,
-                            )
-                        with dpg.tooltip("chk_rig_edit_mode"):
-                            dpg.add_text("Move/rotate/resize bones without deforming the mesh.\nWhen turned off, rebinds the skeleton to the current mesh shape.")
+        with dpg.group(horizontal=True):
+            dpg.add_text("Selection:", color=(200, 200, 200, 255))
+            dpg.add_combo(
+                items=["AABB Box", "Silhouette", "Corner Brackets", "Origin Halo", "None"],
+                default_value=getattr(self.renderer, "selection_highlight_mode", "AABB Box"),
+                tag="combo_selection_highlight",
+                width=165,
+                callback=lambda s, v: (
+                    setattr(self.renderer, "selection_highlight_mode", str(v)),
+                    self._save_editor_setting("selection_highlight_mode", str(v)),
+                    self.renderer.mark_dirty(False),
+                ),
+            )
+            with dpg.tooltip("combo_selection_highlight"):
+                dpg.add_text(
+                    "Choose how the selected object is highlighted:\n"
+                    "AABB Box: full cyan bounding box\n"
+                    "Silhouette: contour outline around mesh (joint halo on bones)\n"
+                    "Corner Brackets: subtle 3D corner ticks\n"
+                    "Origin Halo: minimal center/joint ring\n"
+                    "None: no highlight wireframe"
+                )
+            dpg.add_checkbox(
+                label="Name Tag",
+                tag="chk_show_selection_badge",
+                default_value=bool(getattr(self.renderer, "show_selection_badge", True)),
+                callback=lambda s, v: (
+                    setattr(self.renderer, "show_selection_badge", bool(v)),
+                    self._save_editor_setting("show_selection_badge", bool(v)),
+                    self.renderer.mark_dirty(False),
+                ),
+            )
 
-                        with dpg.group(horizontal=True):
-                            dpg.add_checkbox(
-                                label="Live Mirror L<>R",
-                                tag="chk_rig_mirror_x",
-                                default_value=bool(getattr(self.renderer, "rig_mirror_x", False)),
-                                callback=lambda s, v: (
-                                    setattr(self.renderer, "rig_mirror_x", bool(v)),
-                                    self._save_editor_setting("rig_mirror_x", bool(v)),
-                                    self.renderer.mark_dirty(False),
-                                ),
-                            )
-                            dpg.add_checkbox(
-                                label="Recompute Weights on Exit",
-                                tag="chk_rig_recompute_weights",
-                                default_value=bool(self._editor_settings.get("rig_recompute_weights_on_exit", False)),
-                                callback=lambda s, v: self._save_editor_setting("rig_recompute_weights_on_exit", bool(v)),
-                            )
-                        with dpg.tooltip("chk_rig_recompute_weights"):
-                            dpg.add_text("Also recompute geodesic vertex weights when exiting Rig Edit Mode.\nLeave off to keep existing/FBX weights while updating the bind pose.")
+        with dpg.group(horizontal=True):
+            dpg.add_checkbox(
+                label="OpenGL Z-Buffer",
+                tag="chk_use_opengl",
+                default_value=bool(self.renderer.use_opengl),
+                callback=lambda s, v: (
+                    self.renderer.set_use_opengl(bool(v)),
+                    self._save_editor_setting("use_opengl", bool(v)),
+                ),
+            )
+            dpg.add_checkbox(
+                label="Cull Backfaces",
+                tag="chk_backface_culling",
+                default_value=bool(getattr(self.renderer, "backface_culling", True)),
+                callback=lambda s, v: (
+                    setattr(self.renderer, "backface_culling", bool(v)),
+                    self._save_editor_setting("backface_culling", bool(v)),
+                    self.renderer.mark_dirty(False),
+                ),
+            )
 
-                        with dpg.group(horizontal=True):
-                            dpg.add_button(
-                                label="Mirror Bone L<>R",
-                                width=172,
-                                callback=lambda: self._on_rig_mirror_clicked(recursive=False),
-                            )
-                            dpg.add_button(
-                                label="Mirror Branch L<>R",
-                                width=172,
-                                callback=lambda: self._on_rig_mirror_clicked(recursive=True),
-                            )
-                        with dpg.group(horizontal=True):
-                            dpg.add_button(
-                                label="Align Branch Hinges",
-                                width=172,
-                                callback=lambda: self._on_rig_align_hinges_clicked(),
-                            )
-                            dpg.add_button(
-                                label="Recompute Weights",
-                                width=172,
-                                callback=lambda: self._on_rig_recompute_weights_clicked(),
-                            )
-                        with dpg.group(horizontal=True):
-                            dpg.add_button(
-                                label="Reset Rig Pose",
-                                width=352,
-                                callback=lambda: self._on_rig_reset_pose_clicked(),
-                            )
-                        dpg.add_text(
-                            "Select a bone to mirror a single bone or whole branch.",
-                            tag="text_rig_status",
-                            color=(170, 200, 225, 255),
-                            wrap=345,
-                        )
-                        dpg.add_spacer(height=4)
-                        dpg.add_separator()
-                        dpg.add_text("Auto-Rig Pipeline (Guide Pins):", color=(235, 175, 255, 255))
-                        with dpg.group(horizontal=True):
-                            dpg.add_text("Weights:", color=(200, 200, 200, 255))
-                            dpg.add_combo(
-                                items=["Geodesic Voxel", "Bone Heat", "Geodesic Surface", "Distance"],
-                                default_value="Geodesic Voxel",
-                                tag="combo_autorig_weight_method",
-                                width=170,
-                            )
-                            dpg.add_checkbox(
-                                label="5 Fingers",
-                                tag="chk_autorig_include_fingers",
-                                default_value=True,
-                            )
-                        with dpg.group(horizontal=True):
-                            dpg.add_button(
-                                label="1. Auto Guides",
-                                width=114,
-                                callback=lambda: self._on_autorig_detect_guides_clicked(),
-                            )
-                            dpg.add_button(
-                                label="2. Build & Skin",
-                                width=116,
-                                callback=lambda: self._on_autorig_build_clicked(),
-                            )
-                            dpg.add_button(
-                                label="Aim Pin",
-                                width=60,
-                                callback=lambda: self._on_autorig_aim_place_toggled(),
-                            )
-                            dpg.add_button(
-                                label="Clear",
-                                width=46,
-                                callback=lambda: self._on_autorig_clear_guides_clicked(),
-                            )
-                        dpg.add_text(
-                            "Tip: Drag (W) or Shift+Click any joint on mesh to center pin inside volume.",
-                            tag="text_autorig_status",
-                            color=(205, 175, 225, 255),
-                            wrap=345,
-                        )
-                    dpg.add_spacer(height=4)
-                    dpg.add_separator()
+        with dpg.group(horizontal=True):
+            dpg.add_checkbox(
+                label="Invert Mouse X",
+                tag="chk_invert_x",
+                default_value=bool(getattr(self.renderer, "invert_x", True)),
+                callback=lambda s, v: (
+                    setattr(self.renderer, "invert_x", bool(v)),
+                    self._save_editor_setting("invert_x", bool(v)),
+                ),
+            )
+            dpg.add_checkbox(
+                label="Invert Mouse Y",
+                tag="chk_invert_y",
+                default_value=bool(getattr(self.renderer, "invert_y", True)),
+                callback=lambda s, v: (
+                    setattr(self.renderer, "invert_y", bool(v)),
+                    self._save_editor_setting("invert_y", bool(v)),
+                ),
+            )
 
-                    # 3. Camera & Viewport Display Options
-                    dpg.add_text("Flying Camera & Display:", color=(220, 220, 220, 255))
+        dpg.add_checkbox(
+            label="Orbit Selected Object Center",
+            tag="chk_orbit_selected_object",
+            default_value=bool(getattr(self.renderer, "orbit_selected_object", True)),
+            callback=lambda s, v: (
+                self.renderer.set_orbit_selected_object(bool(v)),
+                self._save_editor_setting("orbit_selected_object", bool(v)),
+            ),
+        )
 
-                    with dpg.group(horizontal=True):
-                        dpg.add_button(
-                            label="Reset Camera",
-                            width=175,
-                            callback=self.reset_camera_callback
-                        )
-                        dpg.add_combo(
-                            items=["Shaded + Wireframe", "Shaded", "Wireframe", "Skinning Heatmap"],
-                            default_value=getattr(self.renderer, "render_mode", "Shaded + Wireframe"),
-                            tag="combo_render_mode",
-                            width=175,
-                            callback=self.render_mode_callback
-                        )
+        dpg.add_text("Orbit Pivot: Auto (Object / Target)", tag="text_orbit_pivot_status", color=(170, 185, 205, 255))
+        with dpg.group(horizontal=True):
+            dpg.add_button(label="Pick Pivot (P)", width=158, callback=self._on_tool_mode_button, user_data="pivot")
+            dpg.add_button(label="Reset Pivot", width=158, callback=lambda: self.renderer.clear_custom_orbit_pivot())
 
-                    with dpg.group(horizontal=True):
-                        dpg.add_checkbox(
-                            label="Grid",
-                            tag="chk_show_grid_display",
-                            default_value=bool(getattr(self.renderer, "show_grid", True)),
-                            callback=lambda s, v: (
-                                setattr(self.renderer, "show_grid", bool(v)),
-                                setattr(self.renderer.grid, "visible", bool(v)),
-                                dpg.set_value("chk_show_grid", bool(v)) if dpg.does_item_exist("chk_show_grid") else None,
-                                self._save_editor_setting("show_grid", bool(v)),
-                                self.renderer.mark_dirty(False),
-                            ),
-                        )
-                        dpg.add_checkbox(
-                            label="Axes",
-                            tag="chk_show_axes",
-                            default_value=bool(getattr(self.renderer, "show_axes", True)),
-                            callback=lambda s, v: (
-                                setattr(self.renderer, "show_axes", bool(v)),
-                                self._save_editor_setting("show_axes", bool(v)),
-                                self.renderer.mark_dirty(False),
-                            ),
-                        )
-                        dpg.add_checkbox(
-                            label="Bounding Box",
-                            tag="chk_show_bbox",
-                            default_value=bool(getattr(self.renderer, "show_bbox", True)),
-                            callback=lambda s, v: (
-                                setattr(self.renderer, "show_bbox", bool(v)),
-                                self._save_editor_setting("show_bbox", bool(v)),
-                                self.renderer.mark_dirty(False),
-                            ),
-                        )
-                        dpg.add_checkbox(
-                            label="HUD",
-                            tag="chk_show_hud",
-                            default_value=bool(getattr(self.renderer, "show_hud", True)),
-                            callback=lambda s, v: (
-                                setattr(self.renderer, "show_hud", bool(v)),
-                                self._save_editor_setting("show_hud", bool(v)),
-                                self.renderer.mark_dirty(False),
-                            ),
-                        )
+        with dpg.group(horizontal=True):
+            dpg.add_text("Nav Speed:", color=(200, 200, 200, 255))
+            dpg.add_slider_float(
+                tag="slider_camera_speed_coef",
+                default_value=float(getattr(self.renderer.camera, "speed_coef", 1.0)),
+                min_value=0.1,
+                max_value=5.0,
+                format="%.2fx",
+                width=240,
+                callback=lambda s, v: (
+                    setattr(self.renderer.camera, "speed_coef", float(v)),
+                    self._save_editor_setting("camera_speed_coef", round(float(v), 4)),
+                    self.renderer.mark_dirty(False),
+                ),
+            )
+        dpg.add_separator()
 
-                    with dpg.group(horizontal=True):
-                        dpg.add_text("Selection:", color=(200, 200, 200, 255))
-                        dpg.add_combo(
-                            items=["AABB Box", "Silhouette", "Corner Brackets", "Origin Halo", "None"],
-                            default_value=getattr(self.renderer, "selection_highlight_mode", "AABB Box"),
-                            tag="combo_selection_highlight",
-                            width=165,
-                            callback=lambda s, v: (
-                                setattr(self.renderer, "selection_highlight_mode", str(v)),
-                                self._save_editor_setting("selection_highlight_mode", str(v)),
-                                self.renderer.mark_dirty(False),
-                            ),
-                        )
-                        with dpg.tooltip("combo_selection_highlight"):
-                            dpg.add_text(
-                                "Choose how the selected object is highlighted:\n"
-                                "AABB Box: full cyan bounding box\n"
-                                "Silhouette: contour outline around mesh (joint halo on bones)\n"
-                                "Corner Brackets: subtle 3D corner ticks\n"
-                                "Origin Halo: minimal center/joint ring\n"
-                                "None: no highlight wireframe"
-                            )
-                        dpg.add_checkbox(
-                            label="Name Tag",
-                            tag="chk_show_selection_badge",
-                            default_value=bool(getattr(self.renderer, "show_selection_badge", True)),
-                            callback=lambda s, v: (
-                                setattr(self.renderer, "show_selection_badge", bool(v)),
-                                self._save_editor_setting("show_selection_badge", bool(v)),
-                                self.renderer.mark_dirty(False),
-                            ),
-                        )
+    def _setup_ui_editor_settings(self) -> None:
+        """Build Editor Settings Persistence (Workspace & Global Defaults) panel."""
+        with dpg.collapsing_header(label="⚙  Editor Settings (Workspace / Global)", tag="header_editor_settings", default_open=False):
+            with dpg.group(horizontal=True):
+                dpg.add_text("Save Changes To:", color=(180, 200, 220, 255))
+                dpg.add_combo(
+                    items=["Workspace (This Folder)", "Global (All Workspaces)"],
+                    tag="combo_settings_scope",
+                    default_value="Workspace (This Folder)",
+                    width=220,
+                    callback=self._on_settings_scope_changed,
+                )
+            with dpg.tooltip("combo_settings_scope"):
+                dpg.add_text(
+                    "Workspace (This Folder): changes auto-save to <workspace>/.cad/settings.json.\n"
+                    "Global (All Workspaces): changes save to your user config so they become the default across all workspaces."
+                )
+            with dpg.group(horizontal=True):
+                dpg.add_button(
+                    label="Save Current as Global",
+                    width=172,
+                    callback=lambda: self._on_save_all_as_global_clicked(),
+                )
+                dpg.add_button(
+                    label="Reset Workspace",
+                    width=172,
+                    callback=lambda: self._on_reset_workspace_settings_clicked(),
+                )
+            with dpg.group(horizontal=True):
+                dpg.add_button(
+                    label="Reset Global Defaults",
+                    width=352,
+                    callback=lambda: self._on_reset_global_settings_clicked(),
+                )
+            dpg.add_text(
+                f"Workspace: {self.get_workspace_settings_file()}\nGlobal: {self.get_global_settings_file()}",
+                tag="text_settings_paths",
+                color=(150, 170, 195, 255),
+                wrap=345,
+            )
+            dpg.add_text(
+                "Settings auto-save when modified.",
+                tag="text_settings_status",
+                color=(140, 220, 175, 255),
+                wrap=345,
+            )
+        dpg.add_separator()
 
-                    with dpg.group(horizontal=True):
-                        dpg.add_checkbox(
-                            label="OpenGL Z-Buffer",
-                            tag="chk_use_opengl",
-                            default_value=bool(self.renderer.use_opengl),
-                            callback=lambda s, v: (
-                                self.renderer.set_use_opengl(bool(v)),
-                                self._save_editor_setting("use_opengl", bool(v)),
-                            ),
-                        )
-                        dpg.add_checkbox(
-                            label="Cull Backfaces",
-                            tag="chk_backface_culling",
-                            default_value=bool(getattr(self.renderer, "backface_culling", True)),
-                            callback=lambda s, v: (
-                                setattr(self.renderer, "backface_culling", bool(v)),
-                                self._save_editor_setting("backface_culling", bool(v)),
-                                self.renderer.mark_dirty(False),
-                            ),
-                        )
+    def _setup_ui_scratchpad(self) -> None:
+        """Build Scratchpad / 3D Polyline Annotations panel."""
+        with dpg.collapsing_header(label="✏  Scratchpad / Annotations", tag="header_scratchpad", default_open=True):
+            dpg.add_text("Ctrl+Left Drag: draw 3D polylines | Ctrl+Right Drag: erase individual strokes.", color=(170, 190, 215, 255), wrap=340)
+            with dpg.group(horizontal=True):
+                dpg.add_text("Strokes: 0", tag="text_scratchpad_count", color=(255, 220, 100, 255))
+                dpg.add_button(label="Clear All", callback=self._on_clear_scratchpad_clicked)
+                dpg.add_button(label="Undo (Ctrl+Z)", callback=self._on_undo_scratchpad_clicked)
 
-                    with dpg.group(horizontal=True):
-                        dpg.add_checkbox(
-                            label="Invert Mouse X",
-                            tag="chk_invert_x",
-                            default_value=bool(getattr(self.renderer, "invert_x", True)),
-                            callback=lambda s, v: (
-                                setattr(self.renderer, "invert_x", bool(v)),
-                                self._save_editor_setting("invert_x", bool(v)),
-                            ),
-                        )
-                        dpg.add_checkbox(
-                            label="Invert Mouse Y",
-                            tag="chk_invert_y",
-                            default_value=bool(getattr(self.renderer, "invert_y", True)),
-                            callback=lambda s, v: (
-                                setattr(self.renderer, "invert_y", bool(v)),
-                                self._save_editor_setting("invert_y", bool(v)),
-                            ),
-                        )
+            with dpg.group(horizontal=True):
+                dpg.add_checkbox(
+                    label="Eraser Mode",
+                    tag="chk_scratchpad_eraser",
+                    default_value=False,
+                    callback=lambda s, v: (
+                        self.renderer.scratchpad.set_eraser_mode(bool(v)),
+                        self.renderer.mark_dirty(False),
+                    )
+                )
+                dpg.add_text("Radius:", color=(180, 200, 220, 255))
+                dpg.add_slider_float(
+                    tag="sld_scratchpad_eraser_size",
+                    default_value=float(getattr(self.renderer.scratchpad, "eraser_radius_px", 14.0)),
+                    min_value=6.0,
+                    max_value=36.0,
+                    format="%.0f px",
+                    width=120,
+                    callback=lambda s, v: (
+                        setattr(self.renderer.scratchpad, "eraser_radius_px", float(v)),
+                        self._save_editor_setting("scratchpad_eraser_radius_px", round(float(v), 4)),
+                        self.renderer.mark_dirty(False),
+                    ),
+                )
 
-                    dpg.add_checkbox(
-                        label="Orbit Selected Object Center",
-                        tag="chk_orbit_selected_object",
-                        default_value=bool(getattr(self.renderer, "orbit_selected_object", True)),
-                        callback=lambda s, v: (
-                            self.renderer.set_orbit_selected_object(bool(v)),
-                            self._save_editor_setting("orbit_selected_object", bool(v)),
-                        ),
+            # Color Palette & Active Swatch
+            with dpg.group(horizontal=True):
+                dpg.add_text("Color: Yellow", tag="text_scratchpad_color", color=(255, 215, 0, 255))
+                dpg.add_text("(C to cycle, 1-7)", color=(140, 160, 185, 255))
+
+            palette_chips = [
+                ("Yel", "yellow"),
+                ("Red", "red"),
+                ("Grn", "green"),
+                ("Blu", "blue"),
+                ("Cyn", "cyan"),
+                ("Pur", "purple"),
+                ("Org", "orange"),
+                ("Wht", "white"),
+            ]
+            with dpg.group(horizontal=True):
+                for chip_lbl, chip_name in palette_chips:
+                    dpg.add_button(
+                        label=chip_lbl,
+                        width=38,
+                        user_data=chip_name,
+                        callback=lambda s, a, u, name=chip_name: self._on_scratchpad_color_selected(u if u is not None else name)
                     )
 
-                    dpg.add_text("Orbit Pivot: Auto (Object / Target)", tag="text_orbit_pivot_status", color=(170, 185, 205, 255))
-                    with dpg.group(horizontal=True):
-                        dpg.add_button(label="Pick Pivot (P)", width=158, callback=self._on_tool_mode_button, user_data="pivot")
-                        dpg.add_button(label="Reset Pivot", width=158, callback=lambda: self.renderer.clear_custom_orbit_pivot())
+            with dpg.group(horizontal=True):
+                dpg.add_color_edit(
+                    default_value=[255.0, 215.0, 0.0, 255.0],
+                    tag="picker_scratchpad_color",
+                    no_inputs=True,
+                    no_label=True,
+                    no_alpha=True,
+                    width=40,
+                    callback=self._on_scratchpad_color_picker_changed
+                )
+                dpg.add_button(label="Recolor Last Stroke", callback=self._on_recolor_last_stroke_clicked)
 
-                    with dpg.group(horizontal=True):
-                        dpg.add_text("Nav Speed:", color=(200, 200, 200, 255))
-                        dpg.add_slider_float(
-                            tag="slider_camera_speed_coef",
-                            default_value=float(getattr(self.renderer.camera, "speed_coef", 1.0)),
-                            min_value=0.1,
-                            max_value=5.0,
-                            format="%.2fx",
-                            width=240,
-                            callback=lambda s, v: (
-                                setattr(self.renderer.camera, "speed_coef", float(v)),
-                                self._save_editor_setting("camera_speed_coef", round(float(v), 4)),
-                                self.renderer.mark_dirty(False),
-                            ),
-                        )
-                    dpg.add_separator()
+            with dpg.group(horizontal=True):
+                dpg.add_button(label="Sweep to Solid", width=160, callback=self._on_sweep_stroke_to_solid)
+                dpg.add_button(label="Stroke to Polyline", width=160, callback=self._on_stroke_to_polyline)
+            dpg.add_checkbox(
+                label="Show Drawings",
+                tag="chk_show_drawings",
+                default_value=bool(getattr(self.renderer.scratchpad, "is_enabled", True)),
+                callback=lambda s, v: (
+                    setattr(self.renderer.scratchpad, "is_enabled", bool(v)),
+                    self._save_editor_setting("show_drawings", bool(v)),
+                    self.renderer.mark_dirty(False),
+                ),
+            )
+        dpg.add_separator()
 
-                    # 4. Editor Settings Persistence (Workspace & Global Defaults)
-                    with dpg.collapsing_header(label="⚙  Editor Settings (Workspace / Global)", tag="header_editor_settings", default_open=False):
-                        with dpg.group(horizontal=True):
-                            dpg.add_text("Save Changes To:", color=(180, 200, 220, 255))
-                            dpg.add_combo(
-                                items=["Workspace (This Folder)", "Global (All Workspaces)"],
-                                tag="combo_settings_scope",
-                                default_value="Workspace (This Folder)",
-                                width=220,
-                                callback=self._on_settings_scope_changed,
-                            )
-                        with dpg.tooltip("combo_settings_scope"):
-                            dpg.add_text(
-                                "Workspace (This Folder): changes auto-save to <workspace>/.cad/settings.json.\n"
-                                "Global (All Workspaces): changes save to your user config so they become the default across all workspaces."
-                            )
-                        with dpg.group(horizontal=True):
-                            dpg.add_button(
-                                label="Save Current as Global",
-                                width=172,
-                                callback=lambda: self._on_save_all_as_global_clicked(),
-                            )
-                            dpg.add_button(
-                                label="Reset Workspace",
-                                width=172,
-                                callback=lambda: self._on_reset_workspace_settings_clicked(),
-                            )
-                        with dpg.group(horizontal=True):
-                            dpg.add_button(
-                                label="Reset Global Defaults",
-                                width=352,
-                                callback=lambda: self._on_reset_global_settings_clicked(),
-                            )
-                        dpg.add_text(
-                            f"Workspace: {self.get_workspace_settings_file()}\nGlobal: {self.get_global_settings_file()}",
-                            tag="text_settings_paths",
-                            color=(150, 170, 195, 255),
-                            wrap=345,
-                        )
-                        dpg.add_text(
-                            "Settings auto-save when modified.",
-                            tag="text_settings_status",
-                            color=(140, 220, 175, 255),
-                            wrap=345,
-                        )
-                    dpg.add_separator()
+    def _setup_ui_printability(self) -> None:
+        """Build 3D Printability Diagnostics & Auto-Orientation panel."""
+        with dpg.collapsing_header(label="🖨  3D Printability & Auto-Orientation", tag="header_printability_ui", default_open=True):
+            printer_items = [spec.name for spec in PRINTER_PRESETS.values()]
+            default_printer = printer_items[0] if printer_items else "[NONE]"
+            try:
+                from cad.core.config import get_printer_bed
+                saved_bed = self._editor_settings.get("printer_bed")
+                cfg_bed = saved_bed or get_printer_bed(config_dir=self._config_dir, config_file=self._config_file)
+                resolved_bed = PrinterBedSpec.from_name_or_dimensions(cfg_bed)
+                if resolved_bed.name not in printer_items:
+                    printer_items.append(resolved_bed.name)
+                default_printer = resolved_bed.name
+            except Exception:
+                pass
+            if not printer_items:
+                printer_items = ["[NONE]"]
+            with dpg.group(horizontal=True):
+                dpg.add_text("Printer Bed:")
+                dpg.add_combo(
+                    items=printer_items,
+                    default_value=default_printer,
+                    width=220,
+                    tag="combo_printer_bed",
+                    callback=lambda s, v: self._save_editor_setting("printer_bed", str(v)),
+                )
+            with dpg.group(horizontal=True):
+                dpg.add_button(label="Print Check", width=175, callback=self.run_printability_check)
+                dpg.add_button(label="Auto-Orient", width=175, callback=self.run_auto_orient)
+            with dpg.group(horizontal=True):
+                dpg.add_text("Watertight: ")
+                dpg.add_text("-", tag="text_print_watertight", color=(180, 180, 180, 255))
+            with dpg.group(horizontal=True):
+                dpg.add_text("Bed Fit: ")
+                dpg.add_text("-", tag="text_print_bed_fit", color=(180, 180, 180, 255))
+            with dpg.group(horizontal=True):
+                dpg.add_text("Overhang Area: ")
+                dpg.add_text("-", tag="text_print_overhang", color=(255, 200, 100, 255))
+            with dpg.group(horizontal=True):
+                dpg.add_text("Support Vol: ")
+                dpg.add_text("-", tag="text_print_support_vol", color=(255, 180, 120, 255))
+            with dpg.group(horizontal=True):
+                dpg.add_text("Bed Contact: ")
+                dpg.add_text("-", tag="text_print_contact", color=(120, 230, 150, 255))
+        dpg.add_separator()
 
-                    # 5. Scratchpad / Polyline Annotations
-                    with dpg.collapsing_header(label="✏  Scratchpad / Annotations", tag="header_scratchpad", default_open=True):
-                        dpg.add_text("Ctrl+Left Drag: draw 3D polylines | Ctrl+Right Drag: erase individual strokes.", color=(170, 190, 215, 255), wrap=340)
-                        with dpg.group(horizontal=True):
-                            dpg.add_text("Strokes: 0", tag="text_scratchpad_count", color=(255, 220, 100, 255))
-                            dpg.add_button(label="Clear All", callback=self._on_clear_scratchpad_clicked)
-                            dpg.add_button(label="Undo (Ctrl+Z)", callback=self._on_undo_scratchpad_clicked)
+    def _setup_ui_live_slicing(self) -> None:
+        """Build Live Slicing & Cavity Inspector panel."""
+        with dpg.collapsing_header(label="🔪  Live Slicing & Cavity Inspector", tag="header_live_slicing_ui", default_open=True):
+            with dpg.group(horizontal=True):
+                dpg.add_checkbox(label="Enable Cross-Section", tag="chk_slice_enable", default_value=False, callback=self._on_live_slicing_toggled)
+                dpg.add_checkbox(label="Flip Direction", tag="chk_slice_flip", default_value=False, callback=self._on_slice_flip_toggled)
+                dpg.add_checkbox(label="Cap Cut", tag="chk_slice_cap", default_value=True, callback=self._on_slice_cap_toggled)
+            with dpg.group(horizontal=True):
+                dpg.add_text("Slice Axis:")
+                dpg.add_combo(
+                    items=[
+                        "Z (Horizontal / Layers)",
+                        "X (Side / Sagittal)",
+                        "Y (Front / Coronal)",
+                        "Camera Forward (Live)",
+                        "Camera Forward (Fixed)",
+                    ],
+                    default_value="Z (Horizontal / Layers)",
+                    width=235,
+                    tag="combo_slice_axis",
+                    callback=self._on_slice_axis_changed
+                )
+            dpg.add_slider_float(
+                label="Position (mm)",
+                tag="slider_slice_pos",
+                default_value=0.0,
+                min_value=-100.0,
+                max_value=100.0,
+                format="%.2f mm",
+                width=355,
+                callback=self._on_slice_pos_changed
+            )
+            with dpg.group(horizontal=True):
+                dpg.add_button(label="◀ Prev", width=75, callback=lambda: self._on_slice_step_clicked(-1))
+                dpg.add_input_float(tag="input_slice_step", default_value=0.2, step=0.04, width=175, format="Step: %.2f mm")
+                dpg.add_button(label="Next ▶", width=75, callback=lambda: self._on_slice_step_clicked(1))
+            with dpg.group(horizontal=True):
+                dpg.add_button(label="🔍 Analyze Layer", width=175, callback=self._on_analyze_layer_clicked)
+                dpg.add_button(label="Solidify", width=175, callback=self._on_slice_fill_cavity_clicked)
+            with dpg.group(horizontal=True):
+                dpg.add_button(label="Reset Plane", width=175, callback=self._on_slice_reset_clicked)
+                dpg.add_button(label="Export Slice SVG", width=175, callback=self._on_slice_export_svg_clicked)
+            with dpg.group(horizontal=True):
+                dpg.add_text("Contour Status: ")
+                dpg.add_text("Ready", tag="text_slice_status", color=(180, 255, 180, 255))
+            with dpg.group(horizontal=True):
+                dpg.add_text("Layer Voids: ")
+                dpg.add_text("-", tag="text_slice_details", color=(255, 220, 100, 255))
+        dpg.add_separator()
 
-                        with dpg.group(horizontal=True):
-                            dpg.add_checkbox(
-                                label="Eraser Mode",
-                                tag="chk_scratchpad_eraser",
-                                default_value=False,
-                                callback=lambda s, v: (
-                                    self.renderer.scratchpad.set_eraser_mode(bool(v)),
-                                    self.renderer.mark_dirty(False),
-                                )
-                            )
-                            dpg.add_text("Radius:", color=(180, 200, 220, 255))
-                            dpg.add_slider_float(
-                                tag="sld_scratchpad_eraser_size",
-                                default_value=float(getattr(self.renderer.scratchpad, "eraser_radius_px", 14.0)),
-                                min_value=6.0,
-                                max_value=36.0,
-                                format="%.0f px",
-                                width=120,
-                                callback=lambda s, v: (
-                                    setattr(self.renderer.scratchpad, "eraser_radius_px", float(v)),
-                                    self._save_editor_setting("scratchpad_eraser_radius_px", round(float(v), 4)),
-                                    self.renderer.mark_dirty(False),
-                                ),
-                            )
+    def _setup_ui_stats_and_status(self) -> None:
+        """Build Model Statistics, Active Capabilities, and Status footer."""
+        dpg.add_text("Model Statistics:", color=(100, 200, 255, 255))
+        with dpg.group(horizontal=True):
+            dpg.add_text("Dimensions: ")
+            dpg.add_text("", tag="text_dim", color=(255, 220, 100, 255))
+        with dpg.group(horizontal=True):
+            dpg.add_text("Volume: ")
+            dpg.add_text("", tag="text_vol", color=(180, 255, 180, 255))
+        with dpg.group(horizontal=True):
+            dpg.add_text("Surface Area: ")
+            dpg.add_text("", tag="text_area", color=(180, 255, 180, 255))
+        with dpg.group(horizontal=True):
+            dpg.add_text("Triangles: ")
+            dpg.add_text("", tag="text_tris", color=(220, 220, 220, 255))
 
-                        # Color Palette & Active Swatch
-                        with dpg.group(horizontal=True):
-                            dpg.add_text("Color: Yellow", tag="text_scratchpad_color", color=(255, 215, 0, 255))
-                            dpg.add_text("(C to cycle, 1-7)", color=(140, 160, 185, 255))
+        installed_caps = get_installed_capabilities()
+        if installed_caps:
+            dpg.add_separator()
+            with dpg.collapsing_header(label="🔌  Active Capabilities", tag="header_active_capabilities", default_open=False):
+                for cap_name, cap_info in installed_caps.items():
+                    if cap_name == "blender":
+                        b_info = cap_info.get("backend") or "available"
+                        dpg.add_text(f"  ✔ Blender (.blend) - {b_info}", color=(120, 230, 150, 255))
+                    elif cap_name == "remesh":
+                        ver = f" (v{cap_info['version']})" if cap_info.get("version") else ""
+                        dpg.add_text(f"  ✔ Remesher - PyVista{ver}", color=(120, 230, 150, 255))
 
-                        palette_chips = [
-                            ("Yel", "yellow"),
-                            ("Red", "red"),
-                            ("Grn", "green"),
-                            ("Blu", "blue"),
-                            ("Cyn", "cyan"),
-                            ("Pur", "purple"),
-                            ("Org", "orange"),
-                            ("Wht", "white"),
-                        ]
-                        with dpg.group(horizontal=True):
-                            for chip_lbl, chip_name in palette_chips:
-                                dpg.add_button(
-                                    label=chip_lbl,
-                                    width=38,
-                                    user_data=chip_name,
-                                    callback=lambda s, a, u, name=chip_name: self._on_scratchpad_color_selected(u if u is not None else name)
-                                )
+        dpg.add_separator()
+        dpg.add_text("Status:", color=(150, 160, 180, 255))
+        dpg.add_text(self.status_message, tag="text_status", wrap=360, color=(120, 230, 150, 255))
 
-                        with dpg.group(horizontal=True):
-                            dpg.add_color_edit(
-                                default_value=[255.0, 215.0, 0.0, 255.0],
-                                tag="picker_scratchpad_color",
-                                no_inputs=True,
-                                no_label=True,
-                                no_alpha=True,
-                                width=40,
-                                callback=self._on_scratchpad_color_picker_changed
-                            )
-                            dpg.add_button(label="Recolor Last Stroke", callback=self._on_recolor_last_stroke_clicked)
+    def _setup_viewport_panel(self) -> None:
+        """Build the right-hand 3D viewport container and drawlist."""
+        with dpg.child_window(
+            tag="viewport_container",
+            width=-1,
+            height=-1,
+            border=True,
+            no_scrollbar=True,
+            no_scroll_with_mouse=True
+        ):
+            self.renderer.setup_drawlist("viewport_container")
 
-                        with dpg.group(horizontal=True):
-                            dpg.add_button(label="Sweep to Solid", width=160, callback=self._on_sweep_stroke_to_solid)
-                            dpg.add_button(label="Stroke to Polyline", width=160, callback=self._on_stroke_to_polyline)
-                        dpg.add_checkbox(
-                            label="Show Drawings",
-                            tag="chk_show_drawings",
-                            default_value=bool(getattr(self.renderer.scratchpad, "is_enabled", True)),
-                            callback=lambda s, v: (
-                                setattr(self.renderer.scratchpad, "is_enabled", bool(v)),
-                                self._save_editor_setting("show_drawings", bool(v)),
-                                self.renderer.mark_dirty(False),
-                            ),
-                        )
-                    dpg.add_separator()
-
-                    # 6. 3D Printability Diagnostics & Auto-Orientation Header
-                    with dpg.collapsing_header(label="🖨  3D Printability & Auto-Orientation", tag="header_printability_ui", default_open=True):
-                        printer_items = [spec.name for spec in PRINTER_PRESETS.values()]
-                        default_printer = printer_items[0] if printer_items else "[NONE]"
-                        try:
-                            from cad.core.config import get_printer_bed
-                            saved_bed = self._editor_settings.get("printer_bed")
-                            cfg_bed = saved_bed or get_printer_bed(config_dir=self._config_dir, config_file=self._config_file)
-                            resolved_bed = PrinterBedSpec.from_name_or_dimensions(cfg_bed)
-                            if resolved_bed.name not in printer_items:
-                                printer_items.append(resolved_bed.name)
-                            default_printer = resolved_bed.name
-                        except Exception:
-                            pass
-                        if not printer_items:
-                            printer_items = ["[NONE]"]
-                        with dpg.group(horizontal=True):
-                            dpg.add_text("Printer Bed:")
-                            dpg.add_combo(
-                                items=printer_items,
-                                default_value=default_printer,
-                                width=220,
-                                tag="combo_printer_bed",
-                                callback=lambda s, v: self._save_editor_setting("printer_bed", str(v)),
-                            )
-                        with dpg.group(horizontal=True):
-                            dpg.add_button(label="Print Check", width=175, callback=self.run_printability_check)
-                            dpg.add_button(label="Auto-Orient", width=175, callback=self.run_auto_orient)
-                        with dpg.group(horizontal=True):
-                            dpg.add_text("Watertight: ")
-                            dpg.add_text("-", tag="text_print_watertight", color=(180, 180, 180, 255))
-                        with dpg.group(horizontal=True):
-                            dpg.add_text("Bed Fit: ")
-                            dpg.add_text("-", tag="text_print_bed_fit", color=(180, 180, 180, 255))
-                        with dpg.group(horizontal=True):
-                            dpg.add_text("Overhang Area: ")
-                            dpg.add_text("-", tag="text_print_overhang", color=(255, 200, 100, 255))
-                        with dpg.group(horizontal=True):
-                            dpg.add_text("Support Vol: ")
-                            dpg.add_text("-", tag="text_print_support_vol", color=(255, 180, 120, 255))
-                        with dpg.group(horizontal=True):
-                            dpg.add_text("Bed Contact: ")
-                            dpg.add_text("-", tag="text_print_contact", color=(120, 230, 150, 255))
-                    dpg.add_separator()
-
-                    # 8. Live Slicing & Cavity Inspector Header
-                    with dpg.collapsing_header(label="🔪  Live Slicing & Cavity Inspector", tag="header_live_slicing_ui", default_open=True):
-                        with dpg.group(horizontal=True):
-                            dpg.add_checkbox(label="Enable Cross-Section", tag="chk_slice_enable", default_value=False, callback=self._on_live_slicing_toggled)
-                            dpg.add_checkbox(label="Flip Direction", tag="chk_slice_flip", default_value=False, callback=self._on_slice_flip_toggled)
-                            dpg.add_checkbox(label="Cap Cut", tag="chk_slice_cap", default_value=True, callback=self._on_slice_cap_toggled)
-                        with dpg.group(horizontal=True):
-                            dpg.add_text("Slice Axis:")
-                            dpg.add_combo(
-                                items=[
-                                    "Z (Horizontal / Layers)",
-                                    "X (Side / Sagittal)",
-                                    "Y (Front / Coronal)",
-                                    "Camera Forward (Live)",
-                                    "Camera Forward (Fixed)",
-                                ],
-                                default_value="Z (Horizontal / Layers)",
-                                width=235,
-                                tag="combo_slice_axis",
-                                callback=self._on_slice_axis_changed
-                            )
-                        dpg.add_slider_float(
-                            label="Position (mm)",
-                            tag="slider_slice_pos",
-                            default_value=0.0,
-                            min_value=-100.0,
-                            max_value=100.0,
-                            format="%.2f mm",
-                            width=355,
-                            callback=self._on_slice_pos_changed
-                        )
-                        with dpg.group(horizontal=True):
-                            dpg.add_button(label="◀ Prev", width=75, callback=lambda: self._on_slice_step_clicked(-1))
-                            dpg.add_input_float(tag="input_slice_step", default_value=0.2, step=0.04, width=175, format="Step: %.2f mm")
-                            dpg.add_button(label="Next ▶", width=75, callback=lambda: self._on_slice_step_clicked(1))
-                        with dpg.group(horizontal=True):
-                            dpg.add_button(label="🔍 Analyze Layer", width=175, callback=self._on_analyze_layer_clicked)
-                            dpg.add_button(label="Solidify", width=175, callback=self._on_slice_fill_cavity_clicked)
-                        with dpg.group(horizontal=True):
-                            dpg.add_button(label="Reset Plane", width=175, callback=self._on_slice_reset_clicked)
-                            dpg.add_button(label="Export Slice SVG", width=175, callback=self._on_slice_export_svg_clicked)
-                        with dpg.group(horizontal=True):
-                            dpg.add_text("Contour Status: ")
-                            dpg.add_text("Ready", tag="text_slice_status", color=(180, 255, 180, 255))
-                        with dpg.group(horizontal=True):
-                            dpg.add_text("Layer Voids: ")
-                            dpg.add_text("-", tag="text_slice_details", color=(255, 220, 100, 255))
-                    dpg.add_separator()
-
-                    # 6. Model Statistics
-                    dpg.add_text("Model Statistics:", color=(100, 200, 255, 255))
-                    with dpg.group(horizontal=True):
-                        dpg.add_text("Dimensions: ")
-                        dpg.add_text("", tag="text_dim", color=(255, 220, 100, 255))
-                    with dpg.group(horizontal=True):
-                        dpg.add_text("Volume: ")
-                        dpg.add_text("", tag="text_vol", color=(180, 255, 180, 255))
-                    with dpg.group(horizontal=True):
-                        dpg.add_text("Surface Area: ")
-                        dpg.add_text("", tag="text_area", color=(180, 255, 180, 255))
-                    with dpg.group(horizontal=True):
-                        dpg.add_text("Triangles: ")
-                        dpg.add_text("", tag="text_tris", color=(220, 220, 220, 255))
-
-                    installed_caps = get_installed_capabilities()
-                    if installed_caps:
-                        dpg.add_separator()
-                        with dpg.collapsing_header(label="🔌  Active Capabilities", tag="header_active_capabilities", default_open=False):
-                            for cap_name, cap_info in installed_caps.items():
-                                if cap_name == "blender":
-                                    b_info = cap_info.get("backend") or "available"
-                                    dpg.add_text(f"  ✔ Blender (.blend) - {b_info}", color=(120, 230, 150, 255))
-                                elif cap_name == "remesh":
-                                    ver = f" (v{cap_info['version']})" if cap_info.get("version") else ""
-                                    dpg.add_text(f"  ✔ Remesher - PyVista{ver}", color=(120, 230, 150, 255))
-
-                    dpg.add_separator()
-                    dpg.add_text("Status:", color=(150, 160, 180, 255))
-                    dpg.add_text(self.status_message, tag="text_status", wrap=360, color=(120, 230, 150, 255))
-
-                # ---------------- RIGHT 3D VIEWPORT PANEL ----------------
-                with dpg.child_window(
-                    tag="viewport_container",
-                    width=-1,
-                    height=-1,
-                    border=True,
-                    no_scrollbar=True,
-                    no_scroll_with_mouse=True
-                ):
-                    self.renderer.setup_drawlist("viewport_container")
-
-        # Zero-padding theme for viewport container to ensure flush canvas
+    def _setup_viewport_theme(self) -> None:
+        """Apply zero-padding theme to viewport container for a flush 3D canvas."""
         with dpg.theme() as viewport_theme:
             with dpg.theme_component(dpg.mvChildWindow):
                 dpg.add_theme_style(dpg.mvStyleVar_WindowPadding, 0, 0)
                 dpg.add_theme_style(dpg.mvStyleVar_ItemSpacing, 0, 0)
         dpg.bind_item_theme("viewport_container", viewport_theme)
 
-        # Mouse wheel handler for zoom, F5 for reload, Ctrl+Z for undo scratchpad, W/E/R/Q/M/G for CAD tools
+    def _setup_input_handlers(self) -> None:
+        """Register global mouse wheel, keyboard shortcuts, and viewport resize handlers."""
         with dpg.handler_registry():
             dpg.add_mouse_wheel_handler(callback=lambda s, a: self.renderer.on_mouse_wheel(a))
             dpg.add_key_press_handler(key=dpg.mvKey_F5, callback=lambda: self.reload_active_scene(force_file_reload=True, reset_camera=False))
@@ -5075,7 +5136,8 @@ class InMemScene(CadScene):
         # Real-time smooth live window resizing callback
         dpg.set_viewport_resize_callback(self.on_viewport_resize)
 
-        # Native file dialog for multi-format CAD & scene file selection (Import & Export)
+    def _setup_file_dialog(self) -> None:
+        """Register the native multi-format CAD file import/export dialog."""
         current_folder_str = str(Path.cwd().resolve())
         with dpg.file_dialog(
             tag="cad_file_dialog",
@@ -5122,176 +5184,167 @@ class InMemScene(CadScene):
             dpg.add_file_extension(".py", color=(120, 255, 120, 255), custom_text="[PY] Parametric Python Scene (.py)")
             dpg.add_file_extension(".*", custom_text="All Files (*.*)")
 
-
-        dpg.setup_dearpygui()
-        if icon_file.is_file():
-            try:
-                dpg.set_viewport_small_icon(str(icon_file))
-                dpg.set_viewport_large_icon(str(icon_file))
-            except Exception:
-                pass
-        dpg.show_viewport()
-        dpg.set_primary_window("main_window", True)
+    def _apply_win32_window_icon_and_focus(self, icon_file: Path) -> None:
+        """Bind Win32 titlebar/taskbar icons (including MSIX IPropertyStore) and foreground window."""
+        if sys.platform != "win32":
+            return
         try:
-            dpg.render_dearpygui_frame()
+            import ctypes
+            from ctypes import wintypes
+
+            user32 = ctypes.windll.user32
+            user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+            user32.FindWindowW.restype = wintypes.HWND
+            hwnd = user32.FindWindowW(None, "3D CAD & Scene Viewer")
+
+            # Fallback: locate visible top-level window owned by current PID via EnumWindows
+            if not hwnd:
+                pid_self = os.getpid()
+                found_hwnds: List[int] = []
+                WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+                def _enum_cb(h: int, _lparam: int) -> bool:
+                    if user32.IsWindowVisible(h):
+                        proc_id = wintypes.DWORD()
+                        user32.GetWindowThreadProcessId(h, ctypes.byref(proc_id))
+                        if proc_id.value == pid_self:
+                            found_hwnds.append(h)
+                            return False
+                    return True
+
+                user32.EnumWindows(WNDENUMPROC(_enum_cb), 0)
+                if found_hwnds:
+                    hwnd = found_hwnds[0]
+
+            if not hwnd:
+                return
+
+            # Explicitly bind .ico to both titlebar (ICON_SMALL) and Windows taskbar / Alt+Tab (ICON_BIG)
+            if icon_file.is_file():
+                IMAGE_ICON = 1
+                LR_LOADFROMFILE = 0x0010
+                LR_DEFAULTSIZE = 0x0040
+                WM_SETICON = 0x0080
+                ICON_SMALL = 0
+                ICON_BIG = 1
+                GCLP_HICON = -14
+                GCLP_HICONSM = -34
+                SM_CXSMICON = 49
+                SM_CYSMICON = 50
+                SWP_NOMOVE = 0x0002
+                SWP_NOSIZE = 0x0001
+                SWP_NOZORDER = 0x0004
+                SWP_FRAMECHANGED = 0x0020
+
+                user32.LoadImageW.argtypes = [
+                    wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT,
+                    ctypes.c_int, ctypes.c_int, wintypes.UINT,
+                ]
+                user32.LoadImageW.restype = wintypes.HANDLE
+                user32.SendMessageW.argtypes = [
+                    wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+                ]
+                user32.SendMessageW.restype = ctypes.c_ssize_t
+
+                sm_w = user32.GetSystemMetrics(SM_CXSMICON) or 16
+                sm_h = user32.GetSystemMetrics(SM_CYSMICON) or 16
+                hicon_big = user32.LoadImageW(None, str(icon_file), IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE)
+                hicon_small = user32.LoadImageW(None, str(icon_file), IMAGE_ICON, sm_w, sm_h, LR_LOADFROMFILE)
+                self._win32_icon_handles = (hicon_big, hicon_small)
+                if hicon_big:
+                    user32.SendMessageW(hwnd, WM_SETICON, ICON_BIG, hicon_big)
+                if hicon_small:
+                    user32.SendMessageW(hwnd, WM_SETICON, ICON_SMALL, hicon_small)
+                try:
+                    set_class_ptr = getattr(user32, "SetClassLongPtrW", user32.SetClassLongW)
+                    set_class_ptr.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
+                    set_class_ptr.restype = ctypes.c_void_p
+                    if hicon_big:
+                        set_class_ptr(hwnd, GCLP_HICON, hicon_big)
+                    if hicon_small:
+                        set_class_ptr(hwnd, GCLP_HICONSM, hicon_small)
+                except Exception:
+                    pass
+                # Override per-window IPropertyStore (required for Microsoft Store / MSIX Python on Windows 11
+                # so Explorer displays our .ico in the taskbar instead of the Store Python package icon)
+                try:
+                    class _GUID(ctypes.Structure):
+                        _fields_ = [
+                            ("Data1", wintypes.DWORD),
+                            ("Data2", wintypes.WORD),
+                            ("Data3", wintypes.WORD),
+                            ("Data4", ctypes.c_ubyte * 8),
+                        ]
+
+                    class _PROPERTYKEY(ctypes.Structure):
+                        _fields_ = [("fmtid", _GUID), ("pid", wintypes.DWORD)]
+
+                    class _PROPVARIANT(ctypes.Structure):
+                        _fields_ = [
+                            ("vt", wintypes.WORD),
+                            ("wReserved1", wintypes.WORD),
+                            ("wReserved2", wintypes.WORD),
+                            ("wReserved3", wintypes.WORD),
+                            ("pwszVal", wintypes.LPWSTR),
+                            ("_pad", ctypes.c_void_p),
+                        ]
+
+                    IID_IPropertyStore = _GUID(
+                        0x886D8EEB, 0x8CF2, 0x4446,
+                        (ctypes.c_ubyte * 8)(0x8D, 0x02, 0xCD, 0xBA, 0x1D, 0xBD, 0xCF, 0x99),
+                    )
+                    FMTID_AppUserModel = _GUID(
+                        0x9F4C2855, 0x9F79, 0x4B39,
+                        (ctypes.c_ubyte * 8)(0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3),
+                    )
+                    PKEY_ID = _PROPERTYKEY(FMTID_AppUserModel, 5)
+                    PKEY_RelaunchIcon = _PROPERTYKEY(FMTID_AppUserModel, 3)
+                    PKEY_RelaunchName = _PROPERTYKEY(FMTID_AppUserModel, 4)
+                    VT_LPWSTR = 31
+
+                    shell32 = ctypes.windll.shell32
+                    shell32.SHGetPropertyStoreForWindow.argtypes = [
+                        wintypes.HWND, ctypes.POINTER(_GUID), ctypes.POINTER(ctypes.c_void_p),
+                    ]
+                    shell32.SHGetPropertyStoreForWindow.restype = ctypes.c_long
+
+                    pstore = ctypes.c_void_p()
+                    hr = shell32.SHGetPropertyStoreForWindow(hwnd, ctypes.byref(IID_IPropertyStore), ctypes.byref(pstore))
+                    if hr == 0 and pstore.value:
+                        vtbl = ctypes.cast(pstore, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+                        # IPropertyStore vtable: 0=QI, 1=AddRef, 2=Release, 3=GetCount, 4=GetAt, 5=GetValue, 6=SetValue, 7=Commit
+                        fn_release = ctypes.WINFUNCTYPE(wintypes.ULONG, ctypes.c_void_p)(vtbl[2])
+                        fn_set_val = ctypes.WINFUNCTYPE(
+                            ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(_PROPERTYKEY), ctypes.POINTER(_PROPVARIANT)
+                        )(vtbl[6])
+                        fn_commit = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p)(vtbl[7])
+                        for pkey, text_val in (
+                            (PKEY_ID, "sanchousf.ai_toolkit.cad"),
+                            (PKEY_RelaunchIcon, str(icon_file)),
+                            (PKEY_RelaunchName, "3D CAD & Scene Viewer"),
+                        ):
+                            pv = _PROPVARIANT()
+                            pv.vt = VT_LPWSTR
+                            pv.pwszVal = text_val
+                            fn_set_val(pstore, ctypes.byref(pkey), ctypes.byref(pv))
+                        fn_commit(pstore)
+                        fn_release(pstore)
+                except Exception:
+                    pass
+
+                # Notify Windows Shell / Explorer to refresh the titlebar & taskbar icon immediately
+                user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED)
+
+            SW_RESTORE = 9
+            SW_SHOW = 5
+            user32.ShowWindow(hwnd, SW_RESTORE)
+            user32.ShowWindow(hwnd, SW_SHOW)
+            user32.SetForegroundWindow(hwnd)
         except Exception:
             pass
 
-        if sys.platform == "win32":
-            try:
-                import ctypes
-                from ctypes import wintypes
-
-                user32 = ctypes.windll.user32
-                user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
-                user32.FindWindowW.restype = wintypes.HWND
-                hwnd = user32.FindWindowW(None, "3D CAD & Scene Viewer")
-
-                # Fallback: locate visible top-level window owned by current PID via EnumWindows
-                if not hwnd:
-                    pid_self = os.getpid()
-                    found_hwnds: List[int] = []
-                    WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-
-                    def _enum_cb(h: int, _lparam: int) -> bool:
-                        if user32.IsWindowVisible(h):
-                            proc_id = wintypes.DWORD()
-                            user32.GetWindowThreadProcessId(h, ctypes.byref(proc_id))
-                            if proc_id.value == pid_self:
-                                found_hwnds.append(h)
-                                return False
-                        return True
-
-                    user32.EnumWindows(WNDENUMPROC(_enum_cb), 0)
-                    if found_hwnds:
-                        hwnd = found_hwnds[0]
-
-                if hwnd:
-                    # Explicitly bind .ico to both titlebar (ICON_SMALL) and Windows taskbar / Alt+Tab (ICON_BIG)
-                    if icon_file.is_file():
-                        IMAGE_ICON = 1
-                        LR_LOADFROMFILE = 0x0010
-                        LR_DEFAULTSIZE = 0x0040
-                        WM_SETICON = 0x0080
-                        ICON_SMALL = 0
-                        ICON_BIG = 1
-                        GCLP_HICON = -14
-                        GCLP_HICONSM = -34
-                        SM_CXSMICON = 49
-                        SM_CYSMICON = 50
-                        SWP_NOMOVE = 0x0002
-                        SWP_NOSIZE = 0x0001
-                        SWP_NOZORDER = 0x0004
-                        SWP_FRAMECHANGED = 0x0020
-
-                        user32.LoadImageW.argtypes = [
-                            wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT,
-                            ctypes.c_int, ctypes.c_int, wintypes.UINT,
-                        ]
-                        user32.LoadImageW.restype = wintypes.HANDLE
-                        user32.SendMessageW.argtypes = [
-                            wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
-                        ]
-                        user32.SendMessageW.restype = ctypes.c_ssize_t
-
-                        sm_w = user32.GetSystemMetrics(SM_CXSMICON) or 16
-                        sm_h = user32.GetSystemMetrics(SM_CYSMICON) or 16
-                        hicon_big = user32.LoadImageW(None, str(icon_file), IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE)
-                        hicon_small = user32.LoadImageW(None, str(icon_file), IMAGE_ICON, sm_w, sm_h, LR_LOADFROMFILE)
-                        self._win32_icon_handles = (hicon_big, hicon_small)
-                        if hicon_big:
-                            user32.SendMessageW(hwnd, WM_SETICON, ICON_BIG, hicon_big)
-                        if hicon_small:
-                            user32.SendMessageW(hwnd, WM_SETICON, ICON_SMALL, hicon_small)
-                        try:
-                            set_class_ptr = getattr(user32, "SetClassLongPtrW", user32.SetClassLongW)
-                            set_class_ptr.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
-                            set_class_ptr.restype = ctypes.c_void_p
-                            if hicon_big:
-                                set_class_ptr(hwnd, GCLP_HICON, hicon_big)
-                            if hicon_small:
-                                set_class_ptr(hwnd, GCLP_HICONSM, hicon_small)
-                        except Exception:
-                            pass
-                        # Override per-window IPropertyStore (required for Microsoft Store / MSIX Python on Windows 11
-                        # so Explorer displays our .ico in the taskbar instead of the Store Python package icon)
-                        try:
-                            class _GUID(ctypes.Structure):
-                                _fields_ = [
-                                    ("Data1", wintypes.DWORD),
-                                    ("Data2", wintypes.WORD),
-                                    ("Data3", wintypes.WORD),
-                                    ("Data4", ctypes.c_ubyte * 8),
-                                ]
-
-                            class _PROPERTYKEY(ctypes.Structure):
-                                _fields_ = [("fmtid", _GUID), ("pid", wintypes.DWORD)]
-
-                            class _PROPVARIANT(ctypes.Structure):
-                                _fields_ = [
-                                    ("vt", wintypes.WORD),
-                                    ("wReserved1", wintypes.WORD),
-                                    ("wReserved2", wintypes.WORD),
-                                    ("wReserved3", wintypes.WORD),
-                                    ("pwszVal", wintypes.LPWSTR),
-                                    ("_pad", ctypes.c_void_p),
-                                ]
-
-                            IID_IPropertyStore = _GUID(
-                                0x886D8EEB, 0x8CF2, 0x4446,
-                                (ctypes.c_ubyte * 8)(0x8D, 0x02, 0xCD, 0xBA, 0x1D, 0xBD, 0xCF, 0x99),
-                            )
-                            FMTID_AppUserModel = _GUID(
-                                0x9F4C2855, 0x9F79, 0x4B39,
-                                (ctypes.c_ubyte * 8)(0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3),
-                            )
-                            PKEY_ID = _PROPERTYKEY(FMTID_AppUserModel, 5)
-                            PKEY_RelaunchIcon = _PROPERTYKEY(FMTID_AppUserModel, 3)
-                            PKEY_RelaunchName = _PROPERTYKEY(FMTID_AppUserModel, 4)
-                            VT_LPWSTR = 31
-
-                            shell32 = ctypes.windll.shell32
-                            shell32.SHGetPropertyStoreForWindow.argtypes = [
-                                wintypes.HWND, ctypes.POINTER(_GUID), ctypes.POINTER(ctypes.c_void_p),
-                            ]
-                            shell32.SHGetPropertyStoreForWindow.restype = ctypes.c_long
-
-                            pstore = ctypes.c_void_p()
-                            hr = shell32.SHGetPropertyStoreForWindow(hwnd, ctypes.byref(IID_IPropertyStore), ctypes.byref(pstore))
-                            if hr == 0 and pstore.value:
-                                vtbl = ctypes.cast(pstore, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
-                                # IPropertyStore vtable: 0=QI, 1=AddRef, 2=Release, 3=GetCount, 4=GetAt, 5=GetValue, 6=SetValue, 7=Commit
-                                fn_release = ctypes.WINFUNCTYPE(wintypes.ULONG, ctypes.c_void_p)(vtbl[2])
-                                fn_set_val = ctypes.WINFUNCTYPE(
-                                    ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(_PROPERTYKEY), ctypes.POINTER(_PROPVARIANT)
-                                )(vtbl[6])
-                                fn_commit = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p)(vtbl[7])
-                                for pkey, text_val in (
-                                    (PKEY_ID, "sanchousf.ai_toolkit.cad"),
-                                    (PKEY_RelaunchIcon, str(icon_file)),
-                                    (PKEY_RelaunchName, "3D CAD & Scene Viewer"),
-                                ):
-                                    pv = _PROPVARIANT()
-                                    pv.vt = VT_LPWSTR
-                                    pv.pwszVal = text_val
-                                    fn_set_val(pstore, ctypes.byref(pkey), ctypes.byref(pv))
-                                fn_commit(pstore)
-                                fn_release(pstore)
-                        except Exception:
-                            pass
-
-                        # Notify Windows Shell / Explorer to refresh the titlebar & taskbar icon immediately
-                        user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED)
-
-                    SW_RESTORE = 9
-                    SW_SHOW = 5
-                    user32.ShowWindow(hwnd, SW_RESTORE)
-                    user32.ShowWindow(hwnd, SW_SHOW)
-                    user32.SetForegroundWindow(hwnd)
-            except Exception:
-                pass
-
-        # Initial camera framing & scene tree construction
+    def _apply_initial_scene_state(self) -> None:
+        """Frame initial camera, populate scene tree/stats, and apply CLI startup overrides."""
         model = self.get_model_safe()
         if model is not None:
             try:
