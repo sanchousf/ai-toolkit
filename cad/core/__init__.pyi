@@ -69,6 +69,14 @@ from .config import (
     get_bridge_port,
     find_workspace_config_file,
     WORKSPACE_CONFIG_SCHEMA,
+    DEFAULT_EDITOR_SETTINGS,
+    get_global_settings_path,
+    get_workspace_settings_path,
+    load_global_editor_settings,
+    load_workspace_editor_settings,
+    load_editor_settings,
+    save_editor_settings,
+    reset_editor_settings,
 )
 from .init import (
     init_project,
@@ -76,6 +84,16 @@ from .init import (
     run_init_cli,
     run_config_cli,
     ProjectInitResult,
+)
+from .rigging import (
+    STANDARD_GUIDE_PINS,
+    RigGuideSet,
+    AutoRigResult,
+    auto_detect_humanoid_guides,
+    build_rig_from_guides,
+    auto_rig_humanoid,
+    solve_two_bone_ik,
+    solve_fabrik_ik,
 )
 
 __all__: List[str]

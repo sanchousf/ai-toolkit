@@ -57,27 +57,54 @@ def _rotation_matrix_align_z(
     direction: Sequence[float],
     hint_up: Sequence[float] = (0.0, 1.0, 0.0),
     roll_deg: float = 0.0,
+    bend_axis: Optional[Sequence[float]] = None,
+    bend_direction: Optional[Sequence[float]] = None,
 ) -> np.ndarray:
-    """Build a right-handed 3x3 rotation matrix whose local +Z axis aligns with ``direction``."""
+    """
+    Build a right-handed 3x3 rotation matrix whose local ``+Z`` axis aligns with ``direction``.
+
+    Frame orientation precedence (before optional axial ``roll_deg`` around ``+Z``):
+    1. ``bend_axis``: aligns local ``+X`` (primary hinge/curl axis) to ``bend_axis`` projected
+       perpendicular to ``+Z``, with ``+Y = +Z x +X``.
+    2. ``bend_direction``: aligns local ``-Y`` toward ``bend_direction`` (so positive ``+rx``
+       rotation around local ``+X`` curls the bone tip directly toward ``bend_direction``).
+    3. ``hint_up``: aligns local ``+Y`` (dorsal/up normal) toward ``hint_up`` projected
+       perpendicular to ``+Z``, with ``+X = +Y x +Z``.
+    """
     z = np.asarray(direction, dtype=np.float64).reshape(3)
     z_norm = float(np.linalg.norm(z))
     if z_norm < 1e-8:
         R = np.eye(3, dtype=np.float64)
     else:
         z = z / z_norm
-        up = np.asarray(hint_up, dtype=np.float64).reshape(3)
-        up_norm = float(np.linalg.norm(up))
-        if up_norm < 1e-8 or abs(float(np.dot(z, up / up_norm))) > 0.98:
-            up = np.array([1.0, 0.0, 0.0], dtype=np.float64)
-            if abs(float(np.dot(z, up))) > 0.98:
-                up = np.array([0.0, 1.0, 0.0], dtype=np.float64)
-        else:
-            up = up / up_norm
-        x = np.cross(up, z)
-        x /= max(1e-12, float(np.linalg.norm(x)))
-        y = np.cross(z, x)
-        y /= max(1e-12, float(np.linalg.norm(y)))
-        R = np.column_stack([x, y, z])
+        R = None
+        if bend_axis is not None:
+            b = np.asarray(bend_axis, dtype=np.float64).reshape(3)
+            x = b - float(np.dot(b, z)) * z
+            x_norm = float(np.linalg.norm(x))
+            if x_norm > 1e-6:
+                x = x / x_norm
+                y = np.cross(z, x)
+                y /= max(1e-12, float(np.linalg.norm(y)))
+                R = np.column_stack([x, y, z])
+
+        if R is None:
+            if bend_direction is not None:
+                up = -np.asarray(bend_direction, dtype=np.float64).reshape(3)
+            else:
+                up = np.asarray(hint_up, dtype=np.float64).reshape(3)
+            up_norm = float(np.linalg.norm(up))
+            if up_norm < 1e-8 or abs(float(np.dot(z, up / up_norm))) > 0.98:
+                up = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+                if abs(float(np.dot(z, up))) > 0.98:
+                    up = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+            else:
+                up = up / up_norm
+            x = np.cross(up, z)
+            x /= max(1e-12, float(np.linalg.norm(x)))
+            y = np.cross(z, x)
+            y /= max(1e-12, float(np.linalg.norm(y)))
+            R = np.column_stack([x, y, z])
 
     if abs(float(roll_deg)) > 1e-8:
         R_roll = np.asarray(euler_to_matrix(0.0, 0.0, float(roll_deg), order="XYZ", degrees=True), dtype=np.float64)
@@ -258,14 +285,18 @@ class Bone(ObjectGroup):
         parent: Optional[Bone] = None,
         color: Tuple[int, int, int, int] = DEFAULT_BONE_COLOR,
         show_gizmo: bool = True,
+        bend_axis: Optional[Sequence[float]] = None,
+        bend_direction: Optional[Sequence[float]] = None,
         **kwargs: Any,
     ) -> Bone:
         """
         Construct a Bone directly from world-space ``(head, tail)`` coordinates.
 
         Aligns the bone's local ``+Z`` axis from ``head`` to ``tail`` (with optional
-        axial ``roll`` in degrees around ``+Z``). If ``parent`` is supplied, transforms
-        the placement into ``parent``-local space and attaches the bone to ``parent``.
+        explicit ``bend_axis`` for local ``+X`` hinge alignment, ``bend_direction`` for
+        positive ``+rx`` curl direction, ``hint_up`` dorsal reference, and axial ``roll``
+        in degrees around ``+Z``). If ``parent`` is supplied, transforms the placement
+        into ``parent``-local space and attaches the bone to ``parent``.
         Captures the resulting placement as the bone's rest pose.
         """
         h = np.asarray(head, dtype=np.float64).reshape(3)
@@ -273,7 +304,13 @@ class Bone(ObjectGroup):
         vec = t - h
         length = max(1e-4, float(np.linalg.norm(vec)))
 
-        R_world = _rotation_matrix_align_z(vec, hint_up=hint_up, roll_deg=roll)
+        R_world = _rotation_matrix_align_z(
+            vec,
+            hint_up=hint_up,
+            roll_deg=roll,
+            bend_axis=bend_axis,
+            bend_direction=bend_direction,
+        )
         T_world = np.eye(4, dtype=np.float64)
         T_world[:3, :3] = R_world
         T_world[:3, 3] = h
@@ -310,6 +347,8 @@ class Bone(ObjectGroup):
         radius: Optional[float] = None,
         roll: float = 0.0,
         hint_up: Sequence[float] = (0.0, 1.0, 0.0),
+        bend_axis: Optional[Sequence[float]] = None,
+        bend_direction: Optional[Sequence[float]] = None,
         **kwargs: Any,
     ) -> Bone:
         """
@@ -327,6 +366,8 @@ class Bone(ObjectGroup):
                 roll=roll,
                 hint_up=hint_up,
                 parent=self,
+                bend_axis=bend_axis,
+                bend_direction=bend_direction,
                 **kwargs,
             )
 
@@ -337,7 +378,13 @@ class Bone(ObjectGroup):
         if radius is not None:
             child.radius = float(max(1e-4, radius))
 
-        R_world = _rotation_matrix_align_z(vec, hint_up=hint_up, roll_deg=roll)
+        R_world = _rotation_matrix_align_z(
+            vec,
+            hint_up=hint_up,
+            roll_deg=roll,
+            bend_axis=bend_axis,
+            bend_direction=bend_direction,
+        )
         T_world = np.eye(4, dtype=np.float64)
         T_world[:3, :3] = R_world
         T_world[:3, 3] = h
@@ -587,6 +634,628 @@ class Bone(ObjectGroup):
             target.update_skin()
         return binding
 
+    # ---------------- Rig Edit Mode & Bilateral Bone Mirroring ----------------
+
+    @property
+    def rig_edit_mode(self) -> bool:
+        """Whether this bone's skeleton is in Rig Edit Mode (bones editable without deforming bound meshes)."""
+        return bool(getattr(self.root_bone, "_rig_edit_mode", False))
+
+    def get_skinned_targets(self) -> List[Any]:
+        """Collect all unique MeshObjects bound via SkinBinding to any bone in this skeleton."""
+        targets: List[Any] = []
+        seen_ids: Set[int] = set()
+        for bone in self.root_bone.skeleton_bones:
+            for target in getattr(bone, "_skinned_targets", ()):
+                if target is not None and id(target) not in seen_ids:
+                    seen_ids.add(id(target))
+                    targets.append(target)
+        return targets
+
+    def set_rig_edit_mode(
+        self,
+        enabled: bool,
+        *,
+        apply_bind_pose: bool = True,
+        recompute_weights: bool = False,
+        capture_current_mesh: bool = True,
+    ) -> None:
+        """
+        Toggle Rig Edit Mode for this bone's entire skeleton.
+
+        - When ``enabled=True``: flushes any pending deformation so each mesh reflects its
+          current pose, then pauses all bound ``SkinBinding`` instances so bones can be
+          repositioned, rotated, or resized freely without deforming the skinned mesh(es).
+        - When ``enabled=False``: optionally recaptures both the current mesh shape (when
+          ``capture_current_mesh=True``) and the edited bone transforms as the new canonical
+          bind pose (``apply_bind_pose=True``), optionally recomputes vertex weights
+          (``recompute_weights=True``), and resumes reactive skinning.
+        """
+        root = self.root_bone
+        targets = root.get_skinned_targets()
+
+        if enabled:
+            for target in targets:
+                binding = getattr(target, "_skin_binding", None)
+                if binding is not None:
+                    if not getattr(binding, "paused", False):
+                        binding.ensure_updated(target)
+                    binding.paused = True
+            root._rig_edit_mode = True
+        else:
+            root._rig_edit_mode = False
+            if apply_bind_pose:
+                root.capture_rest_pose(recursive=True)
+            for target in targets:
+                binding = getattr(target, "_skin_binding", None)
+                if binding is not None:
+                    if apply_bind_pose and hasattr(binding, "rebind_pose"):
+                        binding.rebind_pose(
+                            recompute_weights=recompute_weights,
+                            capture_current_mesh=capture_current_mesh,
+                        )
+                    binding.paused = False
+
+    def rebind_skinned_targets(
+        self,
+        recompute_weights: bool = False,
+        method: str = "geodesic",
+        capture_current_mesh: bool = True,
+    ) -> int:
+        """
+        Recapture current mesh shape and bone transforms as the new bind pose for all skinned meshes
+        bound to this skeleton (and optionally recompute skinning weights). Returns number of rebound targets.
+        """
+        root = self.root_bone
+        root.capture_rest_pose(recursive=True)
+        count = 0
+        for target in root.get_skinned_targets():
+            binding = getattr(target, "_skin_binding", None)
+            if binding is not None and hasattr(binding, "rebind_pose"):
+                binding.rebind_pose(
+                    recompute_weights=recompute_weights,
+                    method=method,
+                    capture_current_mesh=capture_current_mesh,
+                )
+                count += 1
+        return count
+
+    @staticmethod
+    def _mirror_bone_name(name: str) -> Optional[str]:
+        """Swap lateral L/R marker in a bone name (e.g. 'UpperArm_L' <-> 'UpperArm_R', 'LeftHand' <-> 'RightHand')."""
+        import re
+
+        s = str(name or "")
+        if not s:
+            return None
+
+        # Suffix patterns: _L/_R, .L/.R, -L/-R, ' L'/' R', _Left/_Right, etc.
+        suffix_rules = [
+            (r"^(.*?)([_\.\-\s])Left$", r"\1\2Right"),
+            (r"^(.*?)([_\.\-\s])Right$", r"\1\2Left"),
+            (r"^(.*?)([_\.\-\s])left$", r"\1\2right"),
+            (r"^(.*?)([_\.\-\s])right$", r"\1\2left"),
+            (r"^(.*?)([_\.\-\s])L$", r"\1\2R"),
+            (r"^(.*?)([_\.\-\s])R$", r"\1\2L"),
+            (r"^(.*?)([_\.\-\s])l$", r"\1\2r"),
+            (r"^(.*?)([_\.\-\s])r$", r"\1\2l"),
+        ]
+        for pat, repl in suffix_rules:
+            if re.match(pat, s):
+                return re.sub(pat, repl, s)
+
+        # Prefix patterns: Left_/Right_, L_/R_, LeftHand/RightHand
+        prefix_rules = [
+            (r"^Left([_\.\-\s]?)(.+)$", r"Right\1\2"),
+            (r"^Right([_\.\-\s]?)(.+)$", r"Left\1\2"),
+            (r"^left([_\.\-\s]?)(.+)$", r"right\1\2"),
+            (r"^right([_\.\-\s]?)(.+)$", r"left\1\2"),
+            (r"^L([_\.\-\s])(.+)$", r"R\1\2"),
+            (r"^R([_\.\-\s])(.+)$", r"L\1\2"),
+        ]
+        for pat, repl in prefix_rules:
+            if re.match(pat, s):
+                return re.sub(pat, repl, s)
+
+        return None
+
+    def find_mirror_bone(self) -> Optional[Bone]:
+        """Find the opposite-side counterpart Bone in this skeleton (e.g. 'Elbow_L' -> 'Elbow_R')."""
+        target_name = self._mirror_bone_name(self.name)
+        if not target_name or target_name == self.name:
+            return None
+        bones = self.root_bone.skeleton_bones
+        for b in bones:
+            if b is not self and b.name == target_name:
+                return b
+        target_low = target_name.lower()
+        for b in bones:
+            if b is not self and b.name.lower() == target_low:
+                return b
+        return None
+
+    def mirror_to_opposite(
+        self,
+        axis: int = 0,
+        center: float = 0.0,
+        recursive: bool = False,
+    ) -> List[Bone]:
+        """
+        Mirror this bone's world position, orientation, length, and radius across the symmetry plane
+        ``coord[axis] == center`` onto its opposite-side counterpart bone (e.g. ``_L`` <-> ``_R``).
+
+        Preserves a proper right-handed rotation matrix (``det(R') == +1``) where the bone shaft
+        (``+Z``) and dorsal/up vector (``+Y``) reflect across the symmetry plane and ``+X = +Y x +Z``
+        so bilateral hinge rotations bend symmetrically.
+
+        When ``recursive=True``, mirrors the entire sub-branch top-down (parent before children).
+        Returns the list of opposite ``Bone`` instances that were updated.
+        """
+        ax = int(axis)
+        if ax not in (0, 1, 2):
+            raise ValueError(f"Symmetry axis must be 0 (X), 1 (Y), or 2 (Z), got {axis!r}")
+
+        S = np.eye(3, dtype=np.float64)
+        S[ax, ax] = -1.0
+
+        sources = self.get_all_bones() if recursive else [self]
+        mirrored: List[Bone] = []
+
+        for src in sources:
+            opp = src.find_mirror_bone()
+            if opp is None or opp is src:
+                continue
+
+            M_src = np.asarray(src.world_transform_matrix, dtype=np.float64)
+            h_src = M_src[:3, 3].copy()
+            R_src = np.asarray(src.world_rotation_matrix, dtype=np.float64)
+
+            # Mirror world head across plane coord[ax] == center
+            h_mir = h_src.copy()
+            h_mir[ax] = 2.0 * float(center) - h_src[ax]
+
+            # Mirror +Z (bone shaft) and +Y (dorsal/up), reconstruct +X = +Y x +Z for det=+1
+            z_mir = S @ R_src[:, 2]
+            z_norm = float(np.linalg.norm(z_mir))
+            z_mir = z_mir / max(1e-12, z_norm)
+
+            y_mir = S @ R_src[:, 1]
+            # Orthonormalize y_mir against z_mir
+            y_mir = y_mir - float(np.dot(y_mir, z_mir)) * z_mir
+            y_norm = float(np.linalg.norm(y_mir))
+            if y_norm < 1e-8:
+                ref = np.array([1.0, 0.0, 0.0]) if abs(z_mir[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
+                y_mir = np.cross(z_mir, ref)
+                y_norm = float(np.linalg.norm(y_mir))
+            y_mir = y_mir / max(1e-12, y_norm)
+            x_mir = np.cross(y_mir, z_mir)
+            x_mir = x_mir / max(1e-12, float(np.linalg.norm(x_mir)))
+
+            R_mir = np.column_stack([x_mir, y_mir, z_mir])
+
+            T_world_mir = np.eye(4, dtype=np.float64)
+            T_world_mir[:3, :3] = R_mir
+            T_world_mir[:3, 3] = h_mir
+
+            opp_parent = getattr(opp, "_parent", None)
+            if opp_parent is not None and hasattr(opp_parent, "world_transform_matrix"):
+                parent_M = np.asarray(opp_parent.world_transform_matrix, dtype=np.float64)
+                try:
+                    T_local = np.linalg.inv(parent_M) @ T_world_mir
+                except np.linalg.LinAlgError:
+                    T_local = T_world_mir
+            else:
+                T_local = T_world_mir
+
+            opp.length = float(src.length)
+            opp.radius = float(src.radius)
+            opp.transform = Transform(
+                position=T_local[:3, 3].astype(np.float32),
+                rotation=T_local[:3, :3].astype(np.float32),
+                scale=src.scale.copy(),
+            )
+            mirrored.append(opp)
+
+        return mirrored
+
+    # ---------------- Hinge Axis & Roll Alignment ----------------
+
+    def align_roll_to_axis(
+        self,
+        target_axis: Sequence[float],
+        *,
+        local_axis: str = "X",
+        preserve_children: bool = True,
+        update_rest_pose: bool = True,
+    ) -> float:
+        """
+        Rotate this bone around its own local ``+Z`` shaft so that its world-space
+        ``local_axis`` (``"X"``/``"+X"``, ``"-X"``, ``"Y"``/``"+Y"``, or ``"-Y"``)
+        aligns with ``target_axis`` projected perpendicular to the bone shaft.
+
+        When ``preserve_children=True`` (default), compensates all direct child transforms
+        so child bones and attached meshes keep their exact world-space positions and orientations.
+        Returns the signed axial roll angle applied in degrees.
+        """
+        R_curr = np.asarray(self.world_rotation_matrix, dtype=np.float64)
+        x_curr = R_curr[:, 0]
+        z_curr = R_curr[:, 2]
+        z_norm = float(np.linalg.norm(z_curr))
+        if z_norm < 1e-8:
+            return 0.0
+        z_curr = z_curr / z_norm
+
+        t = np.asarray(target_axis, dtype=np.float64).reshape(3)
+        t_proj = t - float(np.dot(t, z_curr)) * z_curr
+        t_norm = float(np.linalg.norm(t_proj))
+        if t_norm < 1e-6:
+            return 0.0
+        t_unit = t_proj / t_norm
+
+        ax_key = str(local_axis or "X").strip().upper()
+        if ax_key in ("X", "+X"):
+            x_new = t_unit
+            y_new = np.cross(z_curr, x_new)
+        elif ax_key == "-X":
+            x_new = -t_unit
+            y_new = np.cross(z_curr, x_new)
+        elif ax_key in ("Y", "+Y"):
+            y_new = t_unit
+            x_new = np.cross(y_new, z_curr)
+        elif ax_key == "-Y":
+            y_new = -t_unit
+            x_new = np.cross(y_new, z_curr)
+        else:
+            raise ValueError(f"Unsupported local_axis {local_axis!r}. Expected 'X', '-X', 'Y', or '-Y'.")
+
+        x_new = x_new / max(1e-12, float(np.linalg.norm(x_new)))
+        y_new = y_new / max(1e-12, float(np.linalg.norm(y_new)))
+        R_new = np.column_stack([x_new, y_new, z_curr])
+
+        cos_a = float(np.clip(np.dot(x_curr, x_new), -1.0, 1.0))
+        sin_a = float(np.dot(z_curr, np.cross(x_curr, x_new)))
+        roll_delta_deg = math.degrees(math.atan2(sin_a, cos_a))
+
+        if abs(roll_delta_deg) < 1e-6:
+            return 0.0
+
+        child_world_tfs: List[Tuple[Any, Transform]] = []
+        if preserve_children:
+            for ch in list(self.children):
+                if hasattr(ch, "world_transform"):
+                    child_world_tfs.append((ch, ch.world_transform.copy()))
+
+        T_world_new = np.eye(4, dtype=np.float64)
+        T_world_new[:3, :3] = R_new
+        T_world_new[:3, 3] = np.asarray(self.world_head, dtype=np.float64)
+
+        parent = getattr(self, "_parent", None)
+        if parent is not None and hasattr(parent, "world_transform_matrix"):
+            parent_M = np.asarray(parent.world_transform_matrix, dtype=np.float64)
+            try:
+                T_local = np.linalg.inv(parent_M) @ T_world_new
+            except np.linalg.LinAlgError:
+                T_local = T_world_new
+        else:
+            T_local = T_world_new
+
+        self.transform = Transform(
+            position=T_local[:3, 3].astype(np.float32),
+            rotation=T_local[:3, :3].astype(np.float32),
+            scale=self.scale.copy(),
+        )
+
+        if preserve_children and child_world_tfs:
+            inv_self_world = ~self.world_transform
+            for ch, w_tf in child_world_tfs:
+                ch.transform = inv_self_world @ w_tf
+                if update_rest_pose and isinstance(ch, Bone):
+                    ch.capture_rest_pose(recursive=False)
+
+        if update_rest_pose:
+            self.capture_rest_pose(recursive=False)
+
+        return float(roll_delta_deg)
+
+    @staticmethod
+    def orient_chain_hinges(
+        bones: Sequence[Bone],
+        *,
+        bend_axis: Optional[Sequence[float]] = None,
+        dorsal_normal: Optional[Sequence[float]] = None,
+        palm_normal: Optional[Sequence[float]] = None,
+        bend_direction: Optional[Sequence[float]] = None,
+        update_rest_pose: bool = True,
+    ) -> dict[str, float]:
+        """
+        Align the axial roll of an ordered bone chain (e.g. ``[Index_01, Index_02, Index_03]``
+        or ``[UpperArm, Forearm, Hand]``) so every bone shares a smooth, twist-free local ``+X``
+        hinge axis without moving any joint positions.
+
+        Orientation modes:
+        - ``bend_axis``: explicit world hinge axis (local ``+X``).
+        - ``bend_direction``: world direction the tip should curl toward under positive ``+rx``
+          rotation (aligns local ``-Y`` toward ``bend_direction``).
+        - ``dorsal_normal`` / ``palm_normal``: dorsal/outer normal away from curl (aligns local ``+Y``).
+        - If none are supplied, automatically infers the natural 3-joint bend plane
+          (``sum(cross(z_i, z_{i+1}))``) or parallel-transports the first bone's ``+X`` axis.
+
+        Returns a dict mapping ``bone.name -> roll_delta_deg``.
+        """
+        chain = [b for b in bones if isinstance(b, Bone)]
+        if not chain:
+            return {}
+
+        dorsal = dorsal_normal if dorsal_normal is not None else palm_normal
+        deltas: dict[str, float] = {}
+
+        if bend_axis is not None:
+            ref_x = np.asarray(bend_axis, dtype=np.float64).reshape(3)
+            prev_x: Optional[np.ndarray] = None
+            for b in chain:
+                z = np.asarray(b.world_rotation_matrix[:, 2], dtype=np.float64)
+                x_cand = ref_x - float(np.dot(ref_x, z)) * z
+                if float(np.linalg.norm(x_cand)) < 1e-6 and prev_x is not None:
+                    x_cand = prev_x - float(np.dot(prev_x, z)) * z
+                if float(np.linalg.norm(x_cand)) >= 1e-6:
+                    x_cand = x_cand / float(np.linalg.norm(x_cand))
+                    if prev_x is not None and float(np.dot(x_cand, prev_x)) < 0.0:
+                        x_cand = -x_cand
+                    deltas[b.name] = b.align_roll_to_axis(
+                        x_cand, local_axis="X", preserve_children=True, update_rest_pose=update_rest_pose
+                    )
+                    prev_x = np.asarray(b.world_rotation_matrix[:, 0], dtype=np.float64)
+                else:
+                    deltas[b.name] = 0.0
+            return deltas
+
+        if bend_direction is not None:
+            curl = np.asarray(bend_direction, dtype=np.float64).reshape(3)
+            for b in chain:
+                deltas[b.name] = b.align_roll_to_axis(
+                    curl, local_axis="-Y", preserve_children=True, update_rest_pose=update_rest_pose
+                )
+            return deltas
+
+        if dorsal is not None:
+            up = np.asarray(dorsal, dtype=np.float64).reshape(3)
+            for b in chain:
+                deltas[b.name] = b.align_roll_to_axis(
+                    up, local_axis="Y", preserve_children=True, update_rest_pose=update_rest_pose
+                )
+            return deltas
+
+        # Automatic inference: natural 3-joint bend plane or parallel transport along chain
+        shafts = []
+        for b in chain:
+            v = np.asarray(b.world_tail, dtype=np.float64) - np.asarray(b.world_head, dtype=np.float64)
+            nv = float(np.linalg.norm(v))
+            shafts.append(v / nv if nv > 1e-8 else np.asarray(b.world_rotation_matrix[:, 2], dtype=np.float64))
+
+        bend_accum = np.zeros(3, dtype=np.float64)
+        for i in range(len(shafts) - 1):
+            bend_accum += np.cross(shafts[i], shafts[i + 1])
+
+        if float(np.linalg.norm(bend_accum)) > 0.02:
+            inferred_hinge = bend_accum / float(np.linalg.norm(bend_accum))
+            return Bone.orient_chain_hinges(
+                chain, bend_axis=inferred_hinge, update_rest_pose=update_rest_pose
+            )
+
+        # Straight chain fallback: parallel-transport first bone's local +X to eliminate twist jumps
+        prev_x = np.asarray(chain[0].world_rotation_matrix[:, 0], dtype=np.float64)
+        deltas[chain[0].name] = 0.0
+        for b in chain[1:]:
+            z = np.asarray(b.world_rotation_matrix[:, 2], dtype=np.float64)
+            x_proj = prev_x - float(np.dot(prev_x, z)) * z
+            if float(np.linalg.norm(x_proj)) >= 1e-6:
+                x_proj = x_proj / float(np.linalg.norm(x_proj))
+                deltas[b.name] = b.align_roll_to_axis(
+                    x_proj, local_axis="X", preserve_children=True, update_rest_pose=update_rest_pose
+                )
+                prev_x = np.asarray(b.world_rotation_matrix[:, 0], dtype=np.float64)
+            else:
+                deltas[b.name] = 0.0
+        return deltas
+
+    @staticmethod
+    def _extract_serial_chain(start_bone: Bone) -> List[Bone]:
+        """Follow a single-child bone chain starting at ``start_bone``."""
+        chain = [start_bone]
+        curr = start_bone
+        visited = {id(start_bone)}
+        while True:
+            cbs = [c for c in curr.child_bones if id(c) not in visited]
+            if len(cbs) != 1:
+                break
+            curr = cbs[0]
+            visited.add(id(curr))
+            chain.append(curr)
+        return chain
+
+    @staticmethod
+    def orient_hand_digits(
+        hand_bone: Bone,
+        *,
+        palm_normal: Optional[Sequence[float]] = None,
+        dorsal_normal: Optional[Sequence[float]] = None,
+        bend_direction: Optional[Sequence[float]] = None,
+        include_thumb: bool = True,
+        thumb_curl_direction: Optional[Sequence[float]] = None,
+        update_rest_pose: bool = True,
+    ) -> dict[str, float]:
+        """
+        Automatically orient all finger & thumb chains parented under ``hand_bone`` so
+        local ``+X`` flexion curls every digit cleanly into the palm (eliminating diagonal
+        A-pose digit hinges).
+
+        When neither ``palm_normal``/``dorsal_normal`` nor ``bend_direction`` is provided,
+        infers the palm plane directly from the knuckle spread vector across the non-thumb
+        fingers (Index -> Pinky) and their average finger shaft direction.
+
+        Returns a dict mapping ``bone.name -> roll_delta_deg``.
+        """
+        if not isinstance(hand_bone, Bone):
+            return {}
+
+        child_roots = list(hand_bone.child_bones)
+        if not child_roots:
+            return {}
+
+        thumb_chains: List[List[Bone]] = []
+        finger_chains: List[List[Bone]] = []
+        for cb in child_roots:
+            chain = Bone._extract_serial_chain(cb)
+            if "thumb" in cb.name.lower():
+                thumb_chains.append(chain)
+            else:
+                finger_chains.append(chain)
+
+        if not finger_chains and thumb_chains:
+            return Bone.orient_chain_hinges(
+                thumb_chains[0],
+                dorsal_normal=dorsal_normal,
+                palm_normal=palm_normal,
+                bend_direction=bend_direction,
+                update_rest_pose=update_rest_pose,
+            )
+
+        # Sort non-thumb fingers in anatomical order when named (Index -> Middle -> Ring -> Pinky)
+        finger_order = ("index", "middle", "ring", "pinky", "little")
+        def _finger_rank(ch: List[Bone]) -> Tuple[int, str]:
+            low = ch[0].name.lower()
+            for idx, kw in enumerate(finger_order):
+                if kw in low:
+                    return (idx, low)
+            return (len(finger_order), low)
+        finger_chains.sort(key=_finger_rank)
+
+        knuckle_heads = np.array([ch[0].world_head for ch in finger_chains], dtype=np.float64)
+        finger_dirs = []
+        for ch in finger_chains:
+            v = np.asarray(ch[0].world_tail, dtype=np.float64) - np.asarray(ch[0].world_head, dtype=np.float64)
+            nv = float(np.linalg.norm(v))
+            finger_dirs.append(v / nv if nv > 1e-8 else np.asarray(ch[0].world_rotation_matrix[:, 2], dtype=np.float64))
+        f_avg = np.mean(finger_dirs, axis=0)
+        f_norm = float(np.linalg.norm(f_avg))
+        f_avg = f_avg / max(1e-12, f_norm)
+
+        dorsal = dorsal_normal if dorsal_normal is not None else palm_normal
+        hinge: Optional[np.ndarray] = None
+
+        if bend_direction is not None:
+            curl = np.asarray(bend_direction, dtype=np.float64).reshape(3)
+            # Local +Y = -curl (dorsal), +X = +Y x +Z = (-curl) x f_avg = f_avg x curl
+            cand = np.cross(f_avg, curl)
+            if float(np.linalg.norm(cand)) > 1e-6:
+                hinge = cand / float(np.linalg.norm(cand))
+        elif dorsal is not None:
+            up = np.asarray(dorsal, dtype=np.float64).reshape(3)
+            # Local +X = +Y x +Z = up x f_avg
+            cand = np.cross(up, f_avg)
+            if float(np.linalg.norm(cand)) > 1e-6:
+                hinge = cand / float(np.linalg.norm(cand))
+
+        if hinge is None and len(knuckle_heads) >= 2:
+            # Compute knuckle-spread vector across the palm (PCA principal direction for >=3, else end-to-end)
+            span_vec = knuckle_heads[-1] - knuckle_heads[0]
+            if len(knuckle_heads) >= 3:
+                centered = knuckle_heads - np.mean(knuckle_heads, axis=0, keepdims=True)
+                _, _, vt = np.linalg.svd(centered, full_matrices=False)
+                spread = vt[0]
+                if float(np.dot(spread, span_vec)) < 0.0:
+                    spread = -spread
+            else:
+                spread = span_vec
+
+            cand = spread - float(np.dot(spread, f_avg)) * f_avg
+            if float(np.linalg.norm(cand)) > 1e-6:
+                hinge = cand / float(np.linalg.norm(cand))
+
+        if hinge is None:
+            hinge = np.asarray(hand_bone.world_rotation_matrix[:, 0], dtype=np.float64)
+            hinge = hinge - float(np.dot(hinge, f_avg)) * f_avg
+            hinge = hinge / max(1e-12, float(np.linalg.norm(hinge)))
+
+        # Disambiguate hinge sign so +rx curls PALM-WARD consistently across all fingers
+        if bend_direction is not None:
+            curl_ref = np.asarray(bend_direction, dtype=np.float64).reshape(3)
+            # +rx curls +Z toward -Y = (+X) x (+Z) = hinge x f_avg
+            if float(np.dot(np.cross(hinge, f_avg), curl_ref)) < 0.0:
+                hinge = -hinge
+        elif dorsal is not None:
+            up_ref = np.asarray(dorsal, dtype=np.float64).reshape(3)
+            # +Y (dorsal) = (+Z) x (+X) = f_avg x hinge
+            if float(np.dot(np.cross(f_avg, hinge), up_ref)) < 0.0:
+                hinge = -hinge
+        else:
+            # Check natural finger pre-bend across all finger chains
+            prebend = np.zeros(3, dtype=np.float64)
+            for ch in finger_chains:
+                for i in range(len(ch) - 1):
+                    v0 = np.asarray(ch[i].world_tail, dtype=np.float64) - np.asarray(ch[i].world_head, dtype=np.float64)
+                    v1 = np.asarray(ch[i + 1].world_tail, dtype=np.float64) - np.asarray(ch[i + 1].world_head, dtype=np.float64)
+                    n0, n1 = float(np.linalg.norm(v0)), float(np.linalg.norm(v1))
+                    if n0 > 1e-6 and n1 > 1e-6:
+                        prebend += np.cross(v0 / n0, v1 / n1)
+            if float(np.linalg.norm(prebend)) > 0.02:
+                if float(np.dot(hinge, prebend)) < 0.0:
+                    hinge = -hinge
+            else:
+                hand_x = np.asarray(hand_bone.world_rotation_matrix[:, 0], dtype=np.float64)
+                if float(np.dot(hinge, hand_x)) < 0.0:
+                    hinge = -hinge
+
+        deltas: dict[str, float] = {}
+        for ch in finger_chains:
+            deltas.update(
+                Bone.orient_chain_hinges(ch, bend_axis=hinge, update_rest_pose=update_rest_pose)
+            )
+
+        if include_thumb and thumb_chains:
+            palm_curl = np.cross(hinge, f_avg)
+            pc_norm = float(np.linalg.norm(palm_curl))
+            if pc_norm > 1e-8:
+                palm_curl = palm_curl / pc_norm
+            knuckle_center = np.mean(knuckle_heads, axis=0)
+            for tch in thumb_chains:
+                if thumb_curl_direction is not None:
+                    deltas.update(
+                        Bone.orient_chain_hinges(
+                            tch, bend_direction=thumb_curl_direction, update_rest_pose=update_rest_pose
+                        )
+                    )
+                else:
+                    # Prefer thumb's natural 3-joint bend plane if pre-bent; otherwise curl across palm
+                    t_prebend = np.zeros(3, dtype=np.float64)
+                    for i in range(len(tch) - 1):
+                        v0 = np.asarray(tch[i].world_tail, dtype=np.float64) - np.asarray(tch[i].world_head, dtype=np.float64)
+                        v1 = np.asarray(tch[i + 1].world_tail, dtype=np.float64) - np.asarray(tch[i + 1].world_head, dtype=np.float64)
+                        n0, n1 = float(np.linalg.norm(v0)), float(np.linalg.norm(v1))
+                        if n0 > 1e-6 and n1 > 1e-6:
+                            t_prebend += np.cross(v0 / n0, v1 / n1)
+                    if float(np.linalg.norm(t_prebend)) > 0.03:
+                        deltas.update(
+                            Bone.orient_chain_hinges(
+                                tch, bend_axis=t_prebend, update_rest_pose=update_rest_pose
+                            )
+                        )
+                    else:
+                        toward_palm = knuckle_center - np.asarray(tch[0].world_head, dtype=np.float64)
+                        tp_norm = float(np.linalg.norm(toward_palm))
+                        if tp_norm > 1e-6:
+                            toward_palm = toward_palm / tp_norm
+                        thumb_curl = 0.75 * palm_curl + 0.65 * toward_palm
+                        if float(np.linalg.norm(thumb_curl)) < 1e-6:
+                            thumb_curl = palm_curl
+                        deltas.update(
+                            Bone.orient_chain_hinges(
+                                tch, bend_direction=thumb_curl, update_rest_pose=update_rest_pose
+                            )
+                        )
+
+        return deltas
+
     # ---------------- Automatic Reactive Skinning on Bone Movement ----------------
 
     def _register_skinned_target(self, target: Any) -> None:
@@ -605,6 +1274,8 @@ class Bone(ObjectGroup):
         Mark all skinned targets bound to this bone or any of its descendant bones
         as needing a skinning update upon next access.
         """
+        if self.rig_edit_mode:
+            return
         targets = set()
         for bone in self.get_all_bones():
             if hasattr(bone, "_skinned_targets"):
@@ -613,7 +1284,8 @@ class Bone(ObjectGroup):
         for target in targets:
             binding = getattr(target, "_skin_binding", None)
             if binding is not None:
-                binding.mark_dirty()
+                if not getattr(binding, "paused", False):
+                    binding.mark_dirty()
             elif hasattr(target, "update_skin"):
                 # If target has a custom update_skin without standard SkinBinding
                 target.update_skin()
@@ -1096,6 +1768,7 @@ class Bone(ObjectGroup):
         visited: Optional[Set[int]] = None,
         max_distance: Optional[float] = None,
         hovered_bone: Optional[Any] = None,
+        show_axes: bool = False,
         **kwargs: Any,
     ) -> None:
         """
@@ -1121,6 +1794,7 @@ class Bone(ObjectGroup):
                         origin_y=origin_y,
                         max_distance=max_distance,
                         hovered_bone=hovered_bone,
+                        show_axes=show_axes,
                     )
 
         super().draw_gizmos(
@@ -1134,6 +1808,7 @@ class Bone(ObjectGroup):
             visited=visited,
             max_distance=max_distance,
             hovered_bone=hovered_bone,
+            show_axes=show_axes,
             **kwargs,
         )
 
@@ -1149,6 +1824,7 @@ class Bone(ObjectGroup):
         origin_y: float = 0.0,
         max_distance: Optional[float] = None,
         hovered_bone: Optional[Any] = None,
+        show_axes: bool = False,
     ) -> None:
         """
         Render all bones in the skeleton onto the viewport drawlist.
@@ -1207,12 +1883,17 @@ class Bone(ObjectGroup):
             visible_entries.sort(key=lambda item: (item[0], item[1]))
 
         # Render each visible bone in back-to-front order (hovered/selected bone on top)
+        in_edit_mode = bool(getattr(self.root_bone, "_rig_edit_mode", False))
+        edit_bone_col = (255, 175, 65, 255)
+        edit_joint_col = (255, 120, 45, 255)
         for _, _, bone in visible_entries:
             is_selected = (selected_object is bone)
             is_hovered = (hovered_bone is bone) and not is_selected
             hover_col = (120, 255, 255, 255)
-            bone_col = bone.selected_color if is_selected else (hover_col if is_hovered else bone._color)
-            joint_col = bone.selected_color if is_selected else (hover_col if is_hovered else bone.joint_color)
+            base_bone_col = edit_bone_col if in_edit_mode else bone._color
+            base_joint_col = edit_joint_col if in_edit_mode else bone.joint_color
+            bone_col = bone.selected_color if is_selected else (hover_col if is_hovered else base_bone_col)
+            joint_col = bone.selected_color if is_selected else (hover_col if is_hovered else base_joint_col)
             line_thickness = 3.0 if is_selected else (2.6 if is_hovered else 2.0)
 
             # 1. Project joint pivot (head)
@@ -1270,6 +1951,53 @@ class Bone(ObjectGroup):
                 dpg.draw_circle(
                     hp, radius=jr, color=(255, 255, 255, 255), fill=joint_col, parent=drawlist_tag
                 )
+
+                # 4. Draw local RGB hinge/dorsal/shaft axes (always on selected bone, or all when show_axes=True)
+                if show_axes or is_selected:
+                    R_w = np.asarray(bone.world_rotation_matrix, dtype=np.float32)
+                    h_pos = np.asarray(bone.world_head, dtype=np.float32)
+                    ax_len = float(
+                        np.clip(
+                            bone.length * 0.4,
+                            max(float(bone.radius) * 1.8, 1.5),
+                            max(float(bone.length) * 0.7, 2.5),
+                        )
+                    )
+                    axis_tips = np.vstack([
+                        h_pos + R_w[:, 0] * ax_len,          # +X: Red (Primary Hinge / Curl Axis)
+                        h_pos + R_w[:, 1] * ax_len,          # +Y: Green (Dorsal / Up Normal)
+                        h_pos + R_w[:, 2] * (ax_len * 0.8),  # +Z: Blue (Shaft / Twist Axis)
+                    ])
+                    tips_scr, _, tips_valid = camera.project_points(
+                        axis_tips,
+                        view_width=view_width,
+                        view_height=view_height,
+                        origin_x=origin_x,
+                        origin_y=origin_y,
+                    )
+                    axis_colors = (
+                        (255, 75, 75, 255),   # +X Red (Hinge)
+                        (75, 240, 110, 255),  # +Y Green (Dorsal)
+                        (85, 165, 255, 255),  # +Z Blue (Shaft)
+                    )
+                    ax_thick = 2.6 if is_selected else 1.8
+                    for ax_idx in range(3):
+                        if ax_idx < len(tips_valid) and tips_valid[ax_idx]:
+                            tp = (float(tips_scr[ax_idx][0]), float(tips_scr[ax_idx][1]))
+                            dpg.draw_line(
+                                (hp[0] + 1.0, hp[1] + 1.0),
+                                (tp[0] + 1.0, tp[1] + 1.0),
+                                color=DEFAULT_SHADOW_COLOR,
+                                thickness=ax_thick + 1.6,
+                                parent=drawlist_tag,
+                            )
+                            dpg.draw_line(
+                                hp,
+                                tp,
+                                color=axis_colors[ax_idx],
+                                thickness=ax_thick,
+                                parent=drawlist_tag,
+                            )
 
 
 __all__ = [

@@ -107,9 +107,18 @@ class PreviewRenderer:
         self.show_axes: bool = True
         self.show_bbox: bool = True
         self.show_hud: bool = True
+        self.selection_highlight_mode: str = "AABB Box"  # "AABB Box", "Silhouette", "Corner Brackets", "Origin Halo", "None"
+        self.show_selection_badge: bool = True
+        self._silhouette_edge_cache: Optional[Tuple[Any, Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]] = None
         self.show_skeleton_gizmos: bool = True
+        self.show_bone_axes: bool = False
         self.bone_max_distance: float = 0.0  # 0.0 = show all bones; > 0 hides bones beyond distance from camera
         self.hovered_bone: Optional[Any] = None
+        self.rig_edit_mode: bool = False
+        self.rig_mirror_x: bool = False
+        self.rig_symmetry_x: float = 0.0
+        self.rig_guides: Optional[Any] = None
+        self._guide_pin_handles: Dict[str, Any] = {}
 
         # Lighting parameters
         self.light_dir: np.ndarray = np.array([0.5, -0.6, 0.8], dtype=np.float32)
@@ -980,6 +989,10 @@ class PreviewRenderer:
         if target is None or tf_snapshot is None:
             return
         target.transform = tf_snapshot.copy()
+        if getattr(target, "object_type", "") == "GuidePin" and self.rig_guides is not None:
+            pin_name = getattr(target, "pin_name", None)
+            if pin_name:
+                self.rig_guides.set_pin(pin_name, target.transform.position, mirror=False)
         if hasattr(target, "invalidate_cache"):
             target.invalidate_cache()
         if hasattr(target, "invalidate_transform_cache"):
@@ -1351,6 +1364,9 @@ class PreviewRenderer:
             self.deselect()
             return None
 
+        # 0. Screen-space Auto-Rig Guide Pin picking (highest priority when active)
+        pin_hits = self._pick_guide_pins_at_screen(screen_x, screen_y)
+
         # 1. Screen-space bone picking (when skeleton gizmos are shown)
         bone_hits = self._pick_bones_at_screen(model, screen_x, screen_y)
 
@@ -1364,7 +1380,7 @@ class PreviewRenderer:
             active_clip = self.clip_plane if getattr(self, "clip_plane_enabled", False) else None
             mesh_hits = index.pick_all(ray_origin, ray_dir, clip_plane=active_clip)
 
-        hits = bone_hits + mesh_hits
+        hits = pin_hits + bone_hits + mesh_hits
         if not hits:
             self.deselect()
             return None
@@ -1415,6 +1431,9 @@ class PreviewRenderer:
         }
 
         self.select_object(closest_obj, obj_name, info, closest_transform)
+        if getattr(closest_obj, "object_type", "") == "GuidePin" and hasattr(self, "gizmo"):
+            if getattr(self.gizmo, "mode", None) is not None and self.gizmo.mode.value == "none":
+                self.gizmo.mode = GizmoMode.TRANSLATE
         return closest_obj
 
     def refresh_selected_object_transform(self) -> None:
@@ -1548,18 +1567,154 @@ class PreviewRenderer:
         self.select_object(target_obj, obj_name, info, M)
         return True
 
+    @property
+    def show_selection_aabb(self) -> bool:
+        """Whether the selected object is highlighted with a full cyan AABB bounding box."""
+        return str(getattr(self, "selection_highlight_mode", "AABB Box")) == "AABB Box"
+
+    @show_selection_aabb.setter
+    def show_selection_aabb(self, enabled: bool) -> None:
+        self.selection_highlight_mode = "AABB Box" if bool(enabled) else "Silhouette"
+        self.mark_dirty(False)
+
+    def _get_silhouette_edge_table(
+        self, obj: Any, verts: np.ndarray, faces: np.ndarray
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """
+        Build and cache a welded undirected edge-to-adjacent-face table ``(e_u, e_v, f0, f1)``
+        for fast vectorized silhouette contour extraction.
+        """
+        cache_key = (id(obj), int(len(verts)), int(len(faces)))
+        cached = getattr(self, "_silhouette_edge_cache", None)
+        if cached is not None and cached[0] == cache_key:
+            return cached[1]
+
+        # Weld coincident vertices (handles flat-shaded BoxModel faces and UV seams cleanly)
+        quant = np.round(np.asarray(verts, dtype=np.float64), 3)
+        _, first_idx, inv = np.unique(quant, axis=0, return_index=True, return_inverse=True)
+        w_faces = inv[faces]
+        n_f = len(w_faces)
+        f_idx = np.arange(n_f, dtype=np.int32)
+
+        raw_edges = np.vstack([
+            w_faces[:, [0, 1]],
+            w_faces[:, [1, 2]],
+            w_faces[:, [2, 0]],
+        ])
+        raw_faces = np.concatenate([f_idx, f_idx, f_idx])
+
+        # Canonicalize undirected edges (u < v) and drop degenerate zero-length edges
+        u = np.minimum(raw_edges[:, 0], raw_edges[:, 1])
+        v = np.maximum(raw_edges[:, 0], raw_edges[:, 1])
+        non_deg = u != v
+        u = u[non_deg]
+        v = v[non_deg]
+        raw_faces = raw_faces[non_deg]
+
+        if len(u) == 0:
+            empty = np.empty(0, dtype=np.int32)
+            res = (empty, empty, empty, empty)
+            self._silhouette_edge_cache = (cache_key, res)
+            return res
+
+        order = np.lexsort((v, u))
+        u_s = u[order]
+        v_s = v[order]
+        f_s = raw_faces[order]
+
+        is_new = np.empty(len(u_s), dtype=bool)
+        is_new[0] = True
+        is_new[1:] = (u_s[1:] != u_s[:-1]) | (v_s[1:] != v_s[:-1])
+        starts = np.nonzero(is_new)[0]
+        counts = np.diff(np.append(starts, len(u_s)))
+
+        e_u = first_idx[u_s[starts]].astype(np.int32)
+        e_v = first_idx[v_s[starts]].astype(np.int32)
+        f0 = f_s[starts].astype(np.int32)
+        f1 = np.full(len(starts), -1, dtype=np.int32)
+        has_pair = counts >= 2
+        f1[has_pair] = f_s[starts[has_pair] + 1].astype(np.int32)
+
+        res = (e_u, e_v, f0, f1)
+        self._silhouette_edge_cache = (cache_key, res)
+        return res
+
+    def _draw_selection_silhouette(
+        self,
+        verts: np.ndarray,
+        faces: np.ndarray,
+        origin_x: float,
+        origin_y: float,
+        hl_color: Tuple[int, int, int, int],
+    ) -> bool:
+        """Draw a glowing Blender-style 3D silhouette contour outline around the selected mesh."""
+        if len(verts) == 0 or len(faces) == 0:
+            return False
+
+        e_u, e_v, f0, f1 = self._get_silhouette_edge_table(self.selected_object, verts, faces)
+        if len(e_u) == 0:
+            return False
+
+        v0 = verts[faces[:, 0]]
+        v1 = verts[faces[:, 1]]
+        v2 = verts[faces[:, 2]]
+        fn = np.cross(v1 - v0, v2 - v0)
+        cam_eye = np.asarray(self.camera.eye, dtype=np.float32).reshape(1, 3)
+        vd = v0 - cam_eye
+        front = np.einsum("ij,ij->i", fn, vd) < 0.0
+
+        is_sil = (f1 < 0) | (front[f0] != front[np.maximum(f1, 0)])
+        sil_u = e_u[is_sil]
+        sil_v = e_v[is_sil]
+        if len(sil_u) == 0:
+            return False
+
+        # Cap line count on ultra-dense sculpts to maintain 60 FPS viewport responsiveness
+        max_edges = 1000
+        if len(sil_u) > max_edges:
+            step = max(1, len(sil_u) // max_edges)
+            sil_u = sil_u[::step]
+            sil_v = sil_v[::step]
+
+        all_idx = np.concatenate([sil_u, sil_v])
+        uniq_idx, inv_idx = np.unique(all_idx, return_inverse=True)
+        scr, _, valid = self.camera.project_points(
+            verts[uniq_idx], self.width, self.height, origin_x, origin_y
+        )
+        n_e = len(sil_u)
+        iu = inv_idx[:n_e]
+        iv = inv_idx[n_e:]
+
+        glow_color = (hl_color[0], hl_color[1], hl_color[2], 95)
+        drawn = False
+        for k in range(n_e):
+            a = int(iu[k])
+            b = int(iv[k])
+            if valid[a] and valid[b]:
+                p0 = (float(scr[a, 0]), float(scr[a, 1]))
+                p1 = (float(scr[b, 0]), float(scr[b, 1]))
+                dpg.draw_line(p0, p1, color=glow_color, thickness=4.2, parent=self.drawlist_tag)
+                dpg.draw_line(p0, p1, color=hl_color, thickness=2.0, parent=self.drawlist_tag)
+                drawn = True
+        return drawn
+
     def draw_selection_highlight(self, origin_x: float, origin_y: float) -> None:
         """
-        Render 3D highlight bounding wireframe and floating name badge for the selected object.
+        Render the active selection highlight (``AABB Box``, ``Silhouette``, ``Corner Brackets``,
+        ``Origin Halo``, or ``None``) and optional floating name badge for the selected object.
         """
         if self.selected_object is None:
             return
 
         self.refresh_selected_object_transform()
 
+        from ..geometry.bone import Bone
+        is_bone = isinstance(self.selected_object, Bone) or hasattr(self.selected_object, "get_gizmo_mesh")
+        verts: Optional[np.ndarray] = None
+        faces: Optional[np.ndarray] = None
+
         try:
-            from ..geometry.bone import Bone
-            if isinstance(self.selected_object, Bone) or hasattr(self.selected_object, "get_gizmo_mesh"):
+            if is_bone:
                 min_p, max_p, _ = self.selected_object.bounding_box
             else:
                 verts = self.selected_object.get_vertices(self.selected_object_transform)
@@ -1567,44 +1722,124 @@ class PreviewRenderer:
                     return
                 min_p = np.min(verts, axis=0)
                 max_p = np.max(verts, axis=0)
+                try:
+                    faces = self.selected_object.get_faces()
+                except Exception:
+                    faces = None
         except Exception:
             return
 
-        # 1. 3D Bounding Box Wireframe (Vibrant Electric Cyan)
-        corners = np.array([
-            [min_p[0], min_p[1], min_p[2]],
-            [max_p[0], min_p[1], min_p[2]],
-            [max_p[0], max_p[1], min_p[2]],
-            [min_p[0], max_p[1], min_p[2]],
-            [min_p[0], min_p[1], max_p[2]],
-            [max_p[0], min_p[1], max_p[2]],
-            [max_p[0], max_p[1], max_p[2]],
-            [min_p[0], max_p[1], max_p[2]],
-        ], dtype=np.float32)
-
-        edges = [
-            (0, 1), (1, 2), (2, 3), (3, 0),
-            (4, 5), (5, 6), (6, 7), (7, 4),
-            (0, 4), (1, 5), (2, 6), (3, 7)
-        ]
-
-        screen_pts, depths, valid = self.camera.project_points(
-            corners, self.width, self.height, origin_x, origin_y
-        )
-
+        mode = str(getattr(self, "selection_highlight_mode", "AABB Box") or "AABB Box")
         hl_color = (0, 240, 255, 255)
-        for i0, i1 in edges:
-            if valid[i0] and valid[i1]:
-                dpg.draw_line(
-                    screen_pts[i0],
-                    screen_pts[i1],
-                    color=hl_color,
-                    thickness=2.5,
-                    parent=self.drawlist_tag
-                )
-
-        # 2. Floating 3D Badge / Name Tag hovering directly above the selected object
         centroid_3d = (min_p + max_p) / 2.0
+
+        # 1. Visual Selection Highlight
+        if mode == "AABB Box":
+            corners = np.array([
+                [min_p[0], min_p[1], min_p[2]],
+                [max_p[0], min_p[1], min_p[2]],
+                [max_p[0], max_p[1], min_p[2]],
+                [min_p[0], max_p[1], min_p[2]],
+                [min_p[0], min_p[1], max_p[2]],
+                [max_p[0], min_p[1], max_p[2]],
+                [max_p[0], max_p[1], max_p[2]],
+                [min_p[0], max_p[1], max_p[2]],
+            ], dtype=np.float32)
+            edges = [
+                (0, 1), (1, 2), (2, 3), (3, 0),
+                (4, 5), (5, 6), (6, 7), (7, 4),
+                (0, 4), (1, 5), (2, 6), (3, 7),
+            ]
+            screen_pts, _, valid = self.camera.project_points(
+                corners, self.width, self.height, origin_x, origin_y
+            )
+            for i0, i1 in edges:
+                if valid[i0] and valid[i1]:
+                    dpg.draw_line(
+                        screen_pts[i0],
+                        screen_pts[i1],
+                        color=hl_color,
+                        thickness=2.5,
+                        parent=self.drawlist_tag,
+                    )
+
+        elif mode == "Corner Brackets":
+            ext = np.maximum(max_p - min_p, 1e-4)
+            frac = 0.20
+            seg_starts = []
+            seg_ends = []
+            for sx in (0, 1):
+                for sy in (0, 1):
+                    for sz in (0, 1):
+                        c = np.array([
+                            max_p[0] if sx else min_p[0],
+                            max_p[1] if sy else min_p[1],
+                            max_p[2] if sz else min_p[2],
+                        ], dtype=np.float32)
+                        dx = -ext[0] * frac if sx else ext[0] * frac
+                        dy = -ext[1] * frac if sy else ext[1] * frac
+                        dz = -ext[2] * frac if sz else ext[2] * frac
+                        for delta in (
+                            np.array([dx, 0.0, 0.0], dtype=np.float32),
+                            np.array([0.0, dy, 0.0], dtype=np.float32),
+                            np.array([0.0, 0.0, dz], dtype=np.float32),
+                        ):
+                            seg_starts.append(c)
+                            seg_ends.append(c + delta)
+            pts_all = np.vstack([np.array(seg_starts, dtype=np.float32), np.array(seg_ends, dtype=np.float32)])
+            scr_all, _, val_all = self.camera.project_points(
+                pts_all, self.width, self.height, origin_x, origin_y
+            )
+            n_segs = len(seg_starts)
+            for i in range(n_segs):
+                if val_all[i] and val_all[i + n_segs]:
+                    dpg.draw_line(
+                        scr_all[i],
+                        scr_all[i + n_segs],
+                        color=hl_color,
+                        thickness=2.5,
+                        parent=self.drawlist_tag,
+                    )
+
+        elif mode == "Silhouette":
+            drew_sil = False
+            if not is_bone and verts is not None and faces is not None and len(faces) > 0:
+                drew_sil = self._draw_selection_silhouette(verts, faces, origin_x, origin_y, hl_color)
+            if not drew_sil:
+                # Bones (already highlighted bright green + RGB axes) or faceless geometry: clean joint/origin halo ring
+                anchor = (
+                    np.asarray(self.selected_object.world_head, dtype=np.float32)
+                    if is_bone and hasattr(self.selected_object, "world_head")
+                    else centroid_3d.astype(np.float32)
+                )
+                a_scr, _, a_val = self.camera.project_points(
+                    anchor.reshape(1, 3), self.width, self.height, origin_x, origin_y
+                )
+                if len(a_val) > 0 and bool(a_val[0]):
+                    ax, ay = float(a_scr[0, 0]), float(a_scr[0, 1])
+                    dpg.draw_circle((ax, ay), radius=12.0, color=(15, 20, 28, 200), thickness=3.5, parent=self.drawlist_tag)
+                    dpg.draw_circle((ax, ay), radius=12.0, color=hl_color, thickness=2.0, parent=self.drawlist_tag)
+                    dpg.draw_circle((ax, ay), radius=7.5, color=(hl_color[0], hl_color[1], hl_color[2], 140), thickness=1.5, parent=self.drawlist_tag)
+
+        elif mode == "Origin Halo":
+            anchor = (
+                np.asarray(self.selected_object.world_head, dtype=np.float32)
+                if is_bone and hasattr(self.selected_object, "world_head")
+                else centroid_3d.astype(np.float32)
+            )
+            a_scr, _, a_val = self.camera.project_points(
+                anchor.reshape(1, 3), self.width, self.height, origin_x, origin_y
+            )
+            if len(a_val) > 0 and bool(a_val[0]):
+                ax, ay = float(a_scr[0, 0]), float(a_scr[0, 1])
+                dpg.draw_circle((ax, ay), radius=11.0, color=(15, 20, 28, 210), thickness=3.5, parent=self.drawlist_tag)
+                dpg.draw_circle((ax, ay), radius=11.0, color=hl_color, thickness=2.0, parent=self.drawlist_tag)
+                dpg.draw_circle((ax, ay), radius=2.5, color=(255, 255, 255, 255), fill=hl_color, parent=self.drawlist_tag)
+
+        # 2. Optional Floating 3D Badge / Name Tag hovering directly above the selected object
+        if not getattr(self, "show_selection_badge", True):
+            return
+
         top_center_3d = np.array([centroid_3d[0], centroid_3d[1], max_p[2] + 3.0], dtype=np.float32)
         tag_pts, _, tag_valid = self.camera.project_points(
             np.array([top_center_3d]), self.width, self.height, origin_x, origin_y
@@ -1647,6 +1882,699 @@ class PreviewRenderer:
         self.bone_max_distance = max(0.0, float(max_distance))
         self.mark_dirty(False)
 
+    def _collect_skeleton_roots(self, model: Optional[Any] = None) -> List[Any]:
+        """Collect all unique root Bone instances in the active model hierarchy."""
+        from ..geometry.bone import Bone
+
+        target_model = model if model is not None else (getattr(self, "_current_model", None) or self._cached_model_ref)
+        roots: List[Bone] = []
+        seen_roots: Set[int] = set()
+        visited: Set[int] = set()
+
+        def _walk(node: Any) -> None:
+            if node is None or id(node) in visited:
+                return
+            visited.add(id(node))
+            if isinstance(node, Bone):
+                root = node.root_bone
+                if id(root) not in seen_roots:
+                    seen_roots.add(id(root))
+                    roots.append(root)
+            sb = getattr(node, "_skin_binding", None)
+            if sb is not None:
+                for b in getattr(sb, "bones", []) or []:
+                    if isinstance(b, Bone):
+                        root = b.root_bone
+                        if id(root) not in seen_roots:
+                            seen_roots.add(id(root))
+                            roots.append(root)
+            for child in getattr(node, "children", []) or []:
+                _walk(child)
+
+        _walk(target_model)
+        if isinstance(self.selected_object, Bone):
+            _walk(self.selected_object)
+        return roots
+
+    def set_rig_edit_mode(
+        self,
+        enabled: bool,
+        *,
+        apply_bind_pose: bool = True,
+        recompute_weights: bool = False,
+        capture_current_mesh: bool = True,
+    ) -> None:
+        """
+        Toggle Rig Edit Mode across all skeletons in the active scene.
+        When enabled, bones can be edited freely without deforming skinned meshes.
+        When disabled, recaptures current mesh shape & bind poses (and optionally recomputes weights).
+        """
+        self.rig_edit_mode = bool(enabled)
+        for root in self._collect_skeleton_roots():
+            root.set_rig_edit_mode(
+                self.rig_edit_mode,
+                apply_bind_pose=apply_bind_pose,
+                recompute_weights=recompute_weights,
+                capture_current_mesh=capture_current_mesh,
+            )
+        self.mark_dirty(reload_geometry=True)
+
+    def mirror_bone(
+        self,
+        bone: Any,
+        *,
+        recursive: bool = False,
+        axis: int = 0,
+        center: Optional[float] = None,
+    ) -> List[Any]:
+        """
+        Mirror ``bone`` (or its entire limb branch if ``recursive=True``) onto its opposite-side
+        counterpart (``_L`` <-> ``_R``), recording an atomic Global Undo/Redo step.
+        """
+        from ..geometry.bone import Bone
+
+        if not isinstance(bone, Bone):
+            return []
+        sym_c = float(self.rig_symmetry_x if center is None else center)
+        sources = bone.get_all_bones() if recursive else [bone]
+        before_pairs: List[Tuple[Bone, Any, float, float]] = []
+        for src in sources:
+            opp = src.find_mirror_bone()
+            if opp is not None and opp is not src:
+                before_pairs.append((opp, opp.transform.copy(), float(opp.length), float(opp.radius)))
+
+        mirrored = bone.mirror_to_opposite(axis=axis, center=sym_c, recursive=recursive)
+        if not mirrored:
+            return []
+
+        after_pairs = [(opp, opp.transform.copy(), float(opp.length), float(opp.radius)) for opp in mirrored]
+
+        def _apply_pairs(pairs: List[Tuple[Bone, Any, float, float]]) -> None:
+            for bn, tf, ln, rd in pairs:
+                bn.length = ln
+                bn.radius = rd
+                bn.transform = tf.copy()
+                bn.invalidate_transform_cache()
+            self.update_selected_object_info(rebuild_props=True)
+            self.mark_dirty(reload_geometry=True)
+
+        if hasattr(self, "undo_manager") and not self.undo_manager.is_suspended:
+            scope_lbl = f"Mirror Limb {bone.name}" if recursive else f"Mirror Bone {bone.name}"
+            self.undo_manager.record(
+                scope_lbl,
+                lambda p=before_pairs: _apply_pairs(p),
+                lambda p=after_pairs: _apply_pairs(p),
+            )
+
+        self.mark_dirty(reload_geometry=True)
+        return mirrored
+
+    def align_bone_hinges(self, bone: Any) -> Dict[str, float]:
+        """
+        Automatically align hinge axes / axial roll for a selected hand bone (all digit chains)
+        or serial limb/finger chain, preserving all world joint positions and recording an
+        atomic Global Undo/Redo step.
+        """
+        from ..geometry.bone import Bone
+
+        if not isinstance(bone, Bone):
+            return {}
+
+        affected = list(bone.get_all_bones())
+        before_state = [(b, b.transform.copy(), b.rest_transform.copy() if b.rest_transform is not None else None) for b in affected]
+
+        if len(bone.child_bones) >= 2:
+            deltas = Bone.orient_hand_digits(bone, update_rest_pose=True)
+            label = f"Align Hand Hinges {bone.name}"
+        else:
+            chain = Bone._extract_serial_chain(bone)
+            deltas = Bone.orient_chain_hinges(chain, update_rest_pose=True)
+            label = f"Align Chain Hinges {bone.name}"
+
+        after_state = [(b, b.transform.copy(), b.rest_transform.copy() if b.rest_transform is not None else None) for b in affected]
+        changed = any(a_tf != b_tf for (_, b_tf, _), (_, a_tf, _) in zip(before_state, after_state))
+
+        if changed and hasattr(self, "undo_manager") and not self.undo_manager.is_suspended:
+            def _apply_state(state):
+                for bn, tf, rtf in state:
+                    bn.transform = tf.copy()
+                    if rtf is not None:
+                        bn._rest_transform = rtf.copy()
+                    bn.invalidate_transform_cache()
+                self.update_selected_object_info(rebuild_props=True)
+                self.mark_dirty(reload_geometry=True)
+
+            self.undo_manager.record(
+                label,
+                lambda s=before_state: _apply_state(s),
+                lambda s=after_state: _apply_state(s),
+            )
+
+        self.update_selected_object_info(rebuild_props=True)
+        self.mark_dirty(reload_geometry=True)
+        return deltas
+
+    # ---------------- Collaborative Auto-Rig Guide Pins ----------------
+
+    def _sync_guide_pin_handles(self) -> None:
+        """Synchronize interactive gizmo proxy handles with ``self.rig_guides``."""
+        if self.rig_guides is None:
+            self._guide_pin_handles.clear()
+            return
+        from ..geometry.transform import Transform
+
+        renderer_ref = self
+
+        class _GuidePinHandle:
+            object_type = "GuidePin"
+            face_count = 0
+            vertex_count = 0
+            _parent = None
+            visible = True
+
+            def __init__(self, pin_name: str, pos: np.ndarray):
+                self.pin_name = str(pin_name)
+                self.name = f"GuidePin:{pin_name}"
+                self.transform = Transform(position=np.asarray(pos, dtype=np.float32))
+                if pin_name.endswith("_l"):
+                    self.color = (1.0, 0.35, 0.85, 1.0)
+                elif pin_name.endswith("_r"):
+                    self.color = (0.25, 0.85, 1.0, 1.0)
+                else:
+                    self.color = (1.0, 0.85, 0.2, 1.0)
+
+            @property
+            def position(self) -> np.ndarray:
+                return np.asarray(self.transform.position, dtype=np.float32)
+
+            @position.setter
+            def position(self, value: Any) -> None:
+                arr = np.asarray(value, dtype=np.float32).reshape(3)
+                self.transform.position = arr
+                if renderer_ref.rig_guides is not None:
+                    renderer_ref.rig_guides.set_pin(
+                        self.pin_name,
+                        arr,
+                        mirror=bool(getattr(renderer_ref, "rig_mirror_x", False)),
+                    )
+                    # Keep opposite-side handle synced without recursion
+                    opp = (
+                        self.pin_name[:-2] + "_r"
+                        if self.pin_name.endswith("_l")
+                        else (self.pin_name[:-2] + "_l" if self.pin_name.endswith("_r") else None)
+                    )
+                    if opp and opp in renderer_ref._guide_pin_handles:
+                        opp_pt = renderer_ref.rig_guides.get_pin(opp)
+                        if opp_pt is not None:
+                            renderer_ref._guide_pin_handles[opp].transform.position = np.asarray(
+                                opp_pt, dtype=np.float32
+                            )
+
+            @property
+            def world_position(self) -> np.ndarray:
+                return self.position.copy()
+
+            @property
+            def rotation(self) -> np.ndarray:
+                return np.asarray(self.transform.rotation, dtype=np.float32)
+
+            @rotation.setter
+            def rotation(self, value: Any) -> None:
+                self.transform.rotation = np.asarray(value, dtype=np.float32)
+
+            @property
+            def rotation_quaternion(self) -> np.ndarray:
+                return self.rotation
+
+            @property
+            def rotation_euler(self) -> np.ndarray:
+                return np.asarray(self.transform.rotation_euler, dtype=np.float32)
+
+            @property
+            def euler_angles(self) -> np.ndarray:
+                return self.rotation_euler
+
+            @euler_angles.setter
+            def euler_angles(self, value: Any) -> None:
+                self.transform.rotation_euler = np.asarray(value, dtype=np.float32).reshape(3)
+
+            @property
+            def scale(self) -> np.ndarray:
+                return np.asarray(self.transform.scale, dtype=np.float32)
+
+            @scale.setter
+            def scale(self, value: Any) -> None:
+                self.transform.scale = np.asarray(value, dtype=np.float32).reshape(3)
+
+            @property
+            def transform_matrix(self) -> np.ndarray:
+                return np.asarray(self.transform.to_matrix(), dtype=np.float32)
+
+            @property
+            def world_transform_matrix(self) -> np.ndarray:
+                return self.transform_matrix
+
+            @property
+            def bounding_box(self) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+                p = self.position
+                r = np.array([1.5, 1.5, 1.5], dtype=np.float32)
+                return p - r, p + r, r * 2.0
+
+            def get_vertices(self, transform: Optional[np.ndarray] = None) -> np.ndarray:
+                p = self.position
+                r = np.array([1.5, 1.5, 1.5], dtype=np.float32)
+                return np.vstack([p - r, p + r]).astype(np.float32)
+
+            def get_faces(self) -> np.ndarray:
+                return np.zeros((0, 3), dtype=np.int32)
+
+            def invalidate_cache(self) -> None:
+                pass
+
+            def invalidate_transform_cache(self) -> None:
+                pass
+
+        all_pins = (
+            self.rig_guides.iter_all_pins()
+            if hasattr(self.rig_guides, "iter_all_pins")
+            else [(k, np.asarray(v, dtype=np.float64)) for k, v in self.rig_guides.pins.items()]
+        )
+        active_names = {k for k, _ in all_pins}
+        for stale in list(self._guide_pin_handles.keys()):
+            if stale not in active_names:
+                del self._guide_pin_handles[stale]
+        for pname, pos in all_pins:
+            handle = self._guide_pin_handles.get(pname)
+            if handle is None:
+                self._guide_pin_handles[pname] = _GuidePinHandle(pname, pos)
+            else:
+                handle.transform.position = np.asarray(pos, dtype=np.float32).reshape(3)
+
+    def auto_detect_rig_guides(self, model: Optional[Any] = None, *, detect_eyes: bool = True) -> Any:
+        """Auto-detect editable humanoid Auto-Rig Guide Pins for the active model."""
+        from ..rigging.auto_rig import auto_detect_humanoid_guides
+
+        target = model if model is not None else (
+            self._current_model if self._current_model is not None else self._cached_model_ref
+        )
+        if target is None:
+            raise ValueError("No active model to auto-detect rig guides for.")
+        guides = auto_detect_humanoid_guides(target, detect_eyes=detect_eyes)
+        self.rig_guides = guides
+        self.rig_symmetry_x = float(guides.symmetry_center)
+        self._sync_guide_pin_handles()
+        self.mark_dirty(reload_geometry=False)
+        return guides
+
+    def set_rig_guide_pin(
+        self,
+        pin_name: str,
+        position: Any,
+        *,
+        mirror: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        """Set or move a named Auto-Rig Guide Pin (optionally mirroring L <-> R)."""
+        from ..rigging.auto_rig import RigGuideSet
+
+        if self.rig_guides is None:
+            self.rig_guides = RigGuideSet(symmetry_center=float(getattr(self, "rig_symmetry_x", 0.0)))
+        do_mirror = bool(self.rig_mirror_x) if mirror is None else bool(mirror)
+        self.rig_guides.set_pin(pin_name, position, mirror=do_mirror)
+        self._sync_guide_pin_handles()
+        self.mark_dirty(reload_geometry=False)
+        return self.rig_guides.to_dict()
+
+    def clear_rig_guides(self) -> None:
+        """Clear active Auto-Rig Guide Pins from the viewport."""
+        if getattr(self.selected_object, "object_type", "") == "GuidePin":
+            self.deselect()
+        self.rig_guides = None
+        self._guide_pin_handles.clear()
+        self.mark_dirty(reload_geometry=False)
+
+    def mirror_guide_pin(
+        self,
+        pin_name: str,
+        *,
+        recursive: bool = False,
+    ) -> List[str]:
+        """
+        Mirror a Guide Pin (or its downstream limb/hand/finger branch when ``recursive=True``)
+        onto the opposite L <-> R side, recording an atomic Global Undo/Redo step.
+        Returns the list of mirrored target pin names.
+        """
+        if self.rig_guides is None:
+            return []
+        guides = self.rig_guides
+        pname = str(pin_name).strip()
+
+        # Determine source pins to mirror
+        sources: List[str] = []
+        fp = guides._parse_finger_pin_key(pname) if hasattr(guides, "_parse_finger_pin_key") else None
+        if fp is not None:
+            fname, idx, side = fp
+            fdict = guides.fingers_l if side == "l" else guides.fingers_r
+            n_j = len(fdict.get(fname, []))
+            if recursive:
+                sources = [f"finger_{fname}_{k}_{side}" for k in range(idx, n_j)]
+            else:
+                sources = [f"finger_{fname}_{idx}_{side}"]
+        else:
+            low = pname.lower()
+            if not recursive:
+                sources = [low]
+            else:
+                side = "l" if low.endswith("_l") else ("r" if low.endswith("_r") else None)
+                if side is None:
+                    # Midline pin with Mirror Branch -> mirror all left pins + all left fingers to right
+                    sources = [k for k, _ in guides.iter_all_pins() if k.endswith("_l")]
+                else:
+                    base = low[:-2]
+                    arm_chain = ["shoulder", "elbow", "wrist", "hand"]
+                    leg_chain = ["hip", "knee", "ankle", "toe"]
+                    fdict = guides.fingers_l if side == "l" else guides.fingers_r
+                    if base in arm_chain:
+                        start_i = arm_chain.index(base)
+                        sources = [f"{b}_{side}" for b in arm_chain[start_i:] if guides.get_pin(f"{b}_{side}") is not None]
+                        for fn, jpts in (fdict or {}).items():
+                            for k in range(len(jpts)):
+                                sources.append(f"finger_{fn}_{k}_{side}")
+                    elif base in leg_chain:
+                        start_i = leg_chain.index(base)
+                        sources = [f"{b}_{side}" for b in leg_chain[start_i:] if guides.get_pin(f"{b}_{side}") is not None]
+                    else:
+                        sources = [low]
+
+        # Snapshot before state for Undo/Redo
+        before_snap: List[Tuple[str, np.ndarray]] = []
+        mirrored_targets: List[str] = []
+        for src in sources:
+            opp = (
+                src[:-2] + "_r"
+                if src.endswith("_l")
+                else (src[:-2] + "_l" if src.endswith("_r") else None)
+            )
+            if not opp:
+                continue
+            src_pt = guides.get_pin(src)
+            if src_pt is None:
+                continue
+            opp_before = guides.get_pin(opp)
+            if opp_before is not None:
+                before_snap.append((opp, opp_before.copy()))
+            guides.set_pin(src, src_pt, mirror=True)
+            mirrored_targets.append(opp)
+
+        if not mirrored_targets:
+            return []
+
+        after_snap: List[Tuple[str, np.ndarray]] = []
+        for opp in mirrored_targets:
+            pt_after = guides.get_pin(opp)
+            if pt_after is not None:
+                after_snap.append((opp, pt_after.copy()))
+
+        self._sync_guide_pin_handles()
+        self.mark_dirty(reload_geometry=False)
+
+        if hasattr(self, "undo_manager") and not self.undo_manager.is_suspended and before_snap:
+            def _apply_snap(snap: List[Tuple[str, np.ndarray]]) -> None:
+                if self.rig_guides is None:
+                    return
+                for k, v in snap:
+                    self.rig_guides.set_pin(k, v, mirror=False)
+                self._sync_guide_pin_handles()
+                self.mark_dirty(reload_geometry=False)
+
+            lbl = f"Mirror Pin Branch {pname}" if recursive else f"Mirror Pin {pname}"
+            self.undo_manager.record(lbl, lambda s=before_snap: _apply_snap(s), lambda s=after_snap: _apply_snap(s))
+
+        return mirrored_targets
+
+    def place_selected_pin_at_surface_midpoint(
+        self,
+        screen_x: float,
+        screen_y: float,
+        *,
+        sample_radius_px: float = 5.0,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Raycast a multi-ray cluster through ``(screen_x, screen_y)``, detect the front entry
+        and back exit surfaces of the struck mesh region, and place the currently selected
+        Auto-Rig Guide Pin at the interior volume midpoint (with Live Mirror & Undo/Redo).
+        """
+        if self.rig_guides is None or getattr(self.selected_object, "object_type", "") != "GuidePin":
+            return None
+        model = self._current_model if self._current_model is not None else self._cached_model_ref
+        if model is None:
+            return None
+
+        from ..spatial.raycast import raycast_surface_midpoint
+
+        active_clip = self.clip_plane if getattr(self, "clip_plane_enabled", False) else None
+        hit = raycast_surface_midpoint(
+            model,
+            self.camera,
+            screen_x,
+            screen_y,
+            self.width,
+            self.height,
+            sample_radius_px=sample_radius_px,
+            clip_plane=active_clip,
+        )
+        if hit is None:
+            return None
+
+        pin_name = str(getattr(self.selected_object, "pin_name", ""))
+        if not pin_name:
+            return None
+
+        do_mirror = bool(getattr(self, "rig_mirror_x", False))
+        before_pt = self.rig_guides.get_pin(pin_name)
+        opp_name = (
+            pin_name[:-2] + "_r"
+            if pin_name.endswith("_l")
+            else (pin_name[:-2] + "_l" if pin_name.endswith("_r") else None)
+        )
+        opp_before = self.rig_guides.get_pin(opp_name) if (do_mirror and opp_name) else None
+
+        new_pt = np.asarray(hit["midpoint"], dtype=np.float64)
+        self.rig_guides.set_pin(pin_name, new_pt, mirror=do_mirror)
+        self._sync_guide_pin_handles()
+        self.update_selected_object_info(rebuild_props=True)
+        self.mark_dirty(reload_geometry=False)
+
+        if hasattr(self, "undo_manager") and not self.undo_manager.is_suspended and before_pt is not None:
+            after_pt = self.rig_guides.get_pin(pin_name)
+            opp_after = self.rig_guides.get_pin(opp_name) if (do_mirror and opp_name) else None
+
+            def _apply_pts(p_main, p_opp) -> None:
+                if self.rig_guides is None:
+                    return
+                if p_main is not None:
+                    self.rig_guides.set_pin(pin_name, p_main, mirror=False)
+                if opp_name and p_opp is not None:
+                    self.rig_guides.set_pin(opp_name, p_opp, mirror=False)
+                self._sync_guide_pin_handles()
+                self.update_selected_object_info(rebuild_props=True)
+                self.mark_dirty(reload_geometry=False)
+
+            self.undo_manager.record(
+                f"Place Pin {pin_name}",
+                lambda m=before_pt.copy(), o=(opp_before.copy() if opp_before is not None else None): _apply_pts(m, o),
+                lambda m=(after_pt.copy() if after_pt is not None else new_pt.copy()), o=(opp_after.copy() if opp_after is not None else None): _apply_pts(m, o),
+            )
+
+        return hit
+
+    def build_rig_from_active_guides(
+        self,
+        model: Optional[Any] = None,
+        *,
+        weight_method: str = "voxel",
+        include_fingers: bool = True,
+        voxel_res: int = 56,
+        auto_detect_if_missing: bool = True,
+        clear_guides: bool = True,
+    ) -> Any:
+        """
+        Build a complete oriented skeleton and skinning weights from the active Guide Pins,
+        attaching the generated skeleton cleanly onto the active model hierarchy.
+        """
+        from ..geometry.bone import Bone
+        from ..geometry.object import ObjectGroup
+        from ..rigging.auto_rig import build_rig_from_guides
+
+        target = model if model is not None else (
+            self._current_model if self._current_model is not None else self._cached_model_ref
+        )
+        if target is None:
+            raise ValueError("No active model to rig.")
+        if self.rig_guides is None:
+            if not auto_detect_if_missing:
+                raise ValueError("No active rig guides. Run auto_detect_rig_guides() first.")
+            self.auto_detect_rig_guides(target)
+
+        result = build_rig_from_guides(
+            target,
+            self.rig_guides,
+            weight_method=weight_method,
+            include_fingers=include_fingers,
+            voxel_res=voxel_res,
+            verify=True,
+        )
+
+        # Attach generated root bone into ObjectGroup (replacing any previous root Bone)
+        if isinstance(target, ObjectGroup):
+            target.children = [c for c in target.children if not isinstance(c, Bone)]
+            target.add(result.root_bone)
+
+        if clear_guides:
+            self.clear_rig_guides()
+        self.mark_dirty(reload_geometry=True)
+        return result
+
+    def _pick_guide_pins_at_screen(
+        self,
+        screen_x: float,
+        screen_y: float,
+        pick_radius_px: float = 15.0,
+    ) -> List[Tuple[float, Any, np.ndarray, Optional[Any]]]:
+        """Screen-space hit-test against active Auto-Rig Guide Pins (body + all finger joints)."""
+        guides = getattr(self, "rig_guides", None)
+        if guides is None or not guides.pins:
+            return []
+        self._sync_guide_pin_handles()
+        all_pins = (
+            self.rig_guides.iter_all_pins()
+            if hasattr(self.rig_guides, "iter_all_pins")
+            else [(k, np.asarray(v, dtype=np.float64)) for k, v in self.rig_guides.pins.items()]
+        )
+        if not all_pins:
+            return []
+        pin_names = [k for k, _ in all_pins]
+        pts = np.array([p for _, p in all_pins], dtype=np.float64)
+        sc, depths, valid = self.camera.project_points(
+            pts,
+            view_width=self.width,
+            view_height=self.height,
+            origin_x=0.0,
+            origin_y=0.0,
+        )
+        hits: List[Tuple[float, Any, np.ndarray, Optional[Any]]] = []
+        eye = np.asarray(self.camera.eye, dtype=np.float64)
+        for i, pname in enumerate(pin_names):
+            if not bool(valid[i]):
+                continue
+            dx = float(sc[i, 0]) - float(screen_x)
+            dy = float(sc[i, 1]) - float(screen_y)
+            d_px = float(np.hypot(dx, dy))
+            rad = 11.0 if pname.startswith("finger_") else pick_radius_px
+            if d_px <= rad:
+                handle = self._guide_pin_handles.get(pname)
+                if handle is not None:
+                    cam_dist = float(np.linalg.norm(pts[i] - eye))
+                    hits.append((d_px * 0.01 + cam_dist * 1e-4, handle, np.eye(4, dtype=np.float64), None))
+        hits.sort(key=lambda h: h[0])
+        return hits
+
+    def _draw_rig_guides(self, origin_x: float = 0.0, origin_y: float = 0.0) -> None:
+        """Render interactive 3D Auto-Rig Guide Pins and planned skeleton preview edges."""
+        if self.rig_guides is None or dpg is None or not dpg.does_item_exist(self.drawlist_tag):
+            return
+        pins = self.rig_guides.pins
+        if not pins:
+            return
+        pin_names = list(pins.keys())
+        pts = np.array([pins[k] for k in pin_names], dtype=np.float64)
+        sc, _, valid = self.camera.project_points(
+            pts,
+            view_width=self.width,
+            view_height=self.height,
+            origin_x=origin_x,
+            origin_y=origin_y,
+        )
+        proj: Dict[str, Tuple[float, float]] = {}
+        for i, pname in enumerate(pin_names):
+            if bool(valid[i]):
+                proj[pname] = (float(sc[i, 0]), float(sc[i, 1]))
+
+        # Planned skeleton preview edges
+        preview_edges = [
+            ("pelvis", "spine"), ("spine", "chest"), ("chest", "neck"),
+            ("neck", "chin"), ("chin", "head_top"),
+            ("chin", "jaw"), ("jaw", "jaw_tip"),
+            ("jaw_tip", "mouth_l"), ("jaw_tip", "mouth_r"),
+            ("chest", "shoulder_l"), ("shoulder_l", "elbow_l"), ("elbow_l", "wrist_l"), ("wrist_l", "hand_l"),
+            ("chest", "shoulder_r"), ("shoulder_r", "elbow_r"), ("elbow_r", "wrist_r"), ("wrist_r", "hand_r"),
+            ("pelvis", "hip_l"), ("hip_l", "knee_l"), ("knee_l", "ankle_l"), ("ankle_l", "toe_l"),
+            ("pelvis", "hip_r"), ("hip_r", "knee_r"), ("knee_r", "ankle_r"), ("ankle_r", "toe_r"),
+        ]
+        for a, b in preview_edges:
+            if a in proj and b in proj:
+                dpg.draw_line(proj[a], proj[b], color=(0, 0, 0, 170), thickness=4.0, parent=self.drawlist_tag)
+                dpg.draw_line(proj[a], proj[b], color=(235, 130, 255, 220), thickness=2.0, parent=self.drawlist_tag)
+
+        sel_pin = getattr(self.selected_object, "pin_name", None) if getattr(self.selected_object, "object_type", "") == "GuidePin" else None
+
+        # Planned finger preview chains (clickable & draggable joint pins!)
+        joint_tags = ("MCP", "PIP", "DIP", "Tip")
+        for side_char, side_dict, fcol in (
+            ("l", getattr(self.rig_guides, "fingers_l", None) or {}, (255, 130, 230, 230)),
+            ("r", getattr(self.rig_guides, "fingers_r", None) or {}, (110, 230, 255, 230)),
+        ):
+            for fname, jpts in side_dict.items():
+                if not jpts or len(jpts) < 2:
+                    continue
+                farr = np.asarray(jpts, dtype=np.float64)
+                fsc, _, fval = self.camera.project_points(
+                    farr,
+                    view_width=self.width,
+                    view_height=self.height,
+                    origin_x=origin_x,
+                    origin_y=origin_y,
+                )
+                for k in range(len(farr) - 1):
+                    if bool(fval[k]) and bool(fval[k + 1]):
+                        p0 = (float(fsc[k, 0]), float(fsc[k, 1]))
+                        p1 = (float(fsc[k + 1, 0]), float(fsc[k + 1, 1]))
+                        dpg.draw_line(p0, p1, color=(0, 0, 0, 160), thickness=3.0, parent=self.drawlist_tag)
+                        dpg.draw_line(p0, p1, color=fcol, thickness=1.5, parent=self.drawlist_tag)
+                for k in range(len(farr)):
+                    if bool(fval[k]):
+                        fkey = f"finger_{fname}_{k}_{side_char}"
+                        is_fsel = (sel_pin == fkey)
+                        px, py = float(fsc[k, 0]), float(fsc[k, 1])
+                        r = 6.0 if is_fsel else 3.5
+                        c = (255, 230, 50, 255) if is_fsel else fcol
+                        dpg.draw_circle((px, py), radius=r + 1.5, color=(0, 0, 0, 200), thickness=1.8, parent=self.drawlist_tag)
+                        dpg.draw_circle((px, py), radius=r, color=(255, 255, 255, 240), fill=c, thickness=1.2, parent=self.drawlist_tag)
+                        if is_fsel:
+                            jtag = joint_tags[k] if k < len(joint_tags) else str(k)
+                            lbl = f"{fname}:{jtag}_{side_char.upper()}"
+                            dpg.draw_text((px + r + 4.0, py - 6.0), lbl, color=(0, 0, 0, 220), size=12, parent=self.drawlist_tag)
+                            dpg.draw_text((px + r + 3.0, py - 7.0), lbl, color=c, size=12, parent=self.drawlist_tag)
+
+        for pname, (px, py) in proj.items():
+            is_sel = (pname == sel_pin)
+            if is_sel:
+                col = (255, 230, 50, 255)
+                r = 8.5
+            elif pname.endswith("_l"):
+                col = (255, 95, 220, 255)
+                r = 6.5
+            elif pname.endswith("_r"):
+                col = (70, 220, 255, 255)
+                r = 6.5
+            else:
+                col = (255, 210, 80, 255)
+                r = 7.0
+
+            dpg.draw_circle((px, py), radius=r + 2.0, color=(0, 0, 0, 210), thickness=2.5, parent=self.drawlist_tag)
+            dpg.draw_circle((px, py), radius=r, color=(255, 255, 255, 255), fill=col, thickness=1.5, parent=self.drawlist_tag)
+            dpg.draw_text((px + r + 4.0, py - 6.0), pname, color=(0, 0, 0, 210), size=12, parent=self.drawlist_tag)
+            dpg.draw_text((px + r + 3.0, py - 7.0), pname, color=col, size=12, parent=self.drawlist_tag)
+
     def draw_gizmos(self, model: Optional[MeshObject] = None, origin_x: float = 0.0, origin_y: float = 0.0) -> None:
         """
         Render overlay gizmos for all objects in the scene.
@@ -1654,6 +2582,8 @@ class PreviewRenderer:
         """
         if dpg is None or not dpg.does_item_exist(self.drawlist_tag):
             return
+        if getattr(self, "rig_guides", None) is not None:
+            self._draw_rig_guides(origin_x=origin_x, origin_y=origin_y)
         if not getattr(self, "show_skeleton_gizmos", True):
             return
 
@@ -1661,6 +2591,7 @@ class PreviewRenderer:
         bone_dist = float(getattr(self, "bone_max_distance", 0.0))
         max_distance = bone_dist if bone_dist > 0.0 else None
         hovered_bone = getattr(self, "hovered_bone", None)
+        show_bone_axes = bool(getattr(self, "show_bone_axes", False))
 
         if model is not None and hasattr(model, "draw_gizmos"):
             model.draw_gizmos(
@@ -1674,6 +2605,7 @@ class PreviewRenderer:
                 visited=visited,
                 max_distance=max_distance,
                 hovered_bone=hovered_bone,
+                show_axes=show_bone_axes,
             )
 
         if (
@@ -1692,6 +2624,7 @@ class PreviewRenderer:
                 visited=visited,
                 max_distance=max_distance,
                 hovered_bone=hovered_bone,
+                show_axes=show_bone_axes,
             )
 
     def render_skeleton_overlay(self, model: Optional[MeshObject] = None, origin_x: float = 0.0, origin_y: float = 0.0) -> None:
@@ -1829,8 +2762,56 @@ class PreviewRenderer:
                 parent=self.drawlist_tag
             )
 
+        # Highlight active Auto-Rig Guide Pin mode banner
+        if getattr(self, "rig_guides", None) is not None:
+            mirror_tag = " [X-Mirror ON]" if getattr(self, "rig_mirror_x", False) else ""
+            if getattr(self, "tool_mode", "") == "place_pin":
+                banner_txt = f"🎯 AIM & PLACE PIN{mirror_tag}: Click any joint on mesh to center pin (click pin to switch, Esc exit)"
+                banner_w = 640
+                border_col = (255, 220, 70, 245)
+                fill_col = (68, 48, 12, 235)
+                txt_col = (255, 235, 130, 255)
+            else:
+                banner_txt = f"📌 AUTO-RIG GUIDES{mirror_tag}: Drag (W) or Shift+Click mesh to center selected pin"
+                banner_w = 570
+                border_col = (235, 110, 255, 240)
+                fill_col = (58, 18, 68, 230)
+                txt_col = (250, 190, 255, 255)
+            dpg.draw_rectangle(
+                (origin_x + 12, origin_y + 12 + hud_h + 8),
+                (origin_x + 12 + banner_w, origin_y + 12 + hud_h + 38),
+                color=border_col,
+                fill=fill_col,
+                rounding=6,
+                parent=self.drawlist_tag
+            )
+            dpg.draw_text(
+                (origin_x + 22, origin_y + hud_h + 23),
+                banner_txt,
+                color=txt_col,
+                size=12,
+                parent=self.drawlist_tag
+            )
+        # Highlight rig edit mode banner when active
+        elif getattr(self, "rig_edit_mode", False):
+            mirror_tag = " [X-Mirror ON]" if getattr(self, "rig_mirror_x", False) else ""
+            dpg.draw_rectangle(
+                (origin_x + 12, origin_y + 12 + hud_h + 8),
+                (origin_x + 445, origin_y + 12 + hud_h + 38),
+                color=(255, 165, 55, 240),
+                fill=(65, 38, 12, 230),
+                rounding=6,
+                parent=self.drawlist_tag
+            )
+            dpg.draw_text(
+                (origin_x + 22, origin_y + hud_h + 23),
+                f"🦴 RIG EDIT MODE{mirror_tag}: Mesh frozen — edit bones freely (toggle off to rebind)",
+                color=(255, 200, 110, 255),
+                size=12,
+                parent=self.drawlist_tag
+            )
         # Highlight scratchpad eraser mode or drawing mode banner
-        if getattr(self.scratchpad, "eraser_mode", False) or getattr(self.scratchpad, "is_erasing", False):
+        elif getattr(self.scratchpad, "eraser_mode", False) or getattr(self.scratchpad, "is_erasing", False):
             dpg.draw_rectangle(
                 (origin_x + 12, origin_y + 12 + hud_h + 8),
                 (origin_x + 430, origin_y + 12 + hud_h + 38),
@@ -2241,6 +3222,27 @@ class PreviewRenderer:
                 )
                 if feedback:
                     self._gizmo_feedback_msg = str(feedback)
+                # Live sync when dragging an Auto-Rig Guide Pin
+                if (
+                    self.selected_object is not None
+                    and getattr(self.selected_object, "object_type", "") == "GuidePin"
+                    and self.rig_guides is not None
+                ):
+                    pin_name = getattr(self.selected_object, "pin_name", None)
+                    if pin_name:
+                        self.rig_guides.set_pin(
+                            pin_name,
+                            self.selected_object.transform.position,
+                            mirror=bool(getattr(self, "rig_mirror_x", False)),
+                        )
+                        self._sync_guide_pin_handles()
+                # Live bilateral X-mirror when editing bones with rig_mirror_x enabled
+                elif self.selected_object is not None and getattr(self, "rig_mirror_x", False):
+                    from ..geometry.bone import Bone
+                    if isinstance(self.selected_object, Bone):
+                        self.selected_object.mirror_to_opposite(
+                            axis=0, center=float(getattr(self, "rig_symmetry_x", 0.0)), recursive=False
+                        )
                 # Invalidate parent caches if part of compound or procedural model
                 if self.selected_object is not None:
                     p = getattr(self.selected_object, "_parent", None)
@@ -2265,17 +3267,28 @@ class PreviewRenderer:
                 start_state = getattr(self, "_gizmo_drag_start_state", None)
                 self._gizmo_drag_start_state = None
                 if start_state is not None:
-                    drag_target, before_tf = start_state
+                    drag_target, before_tf, mirror_before = start_state
                     if drag_target is not None and hasattr(drag_target, "transform"):
                         after_tf = drag_target.transform.copy()
                         if after_tf != before_tf:
                             verb = {"translate": "Move", "rotate": "Rotate", "scale": "Scale"}.get(drag_mode, "Transform")
                             t_name = getattr(drag_target, "name", "Object")
-                            self.undo_manager.record(
-                                f"{verb} {t_name}",
-                                lambda tgt=drag_target, tf=before_tf: self._restore_object_transform(tgt, tf),
-                                lambda tgt=drag_target, tf=after_tf: self._restore_object_transform(tgt, tf),
-                            )
+                            if mirror_before is not None:
+                                opp_bone, opp_before_tf = mirror_before
+                                opp_after_tf = opp_bone.transform.copy()
+                                def _undo_pair(t=drag_target, tf=before_tf, ob=opp_bone, otf=opp_before_tf):
+                                    self._restore_object_transform(t, tf)
+                                    self._restore_object_transform(ob, otf)
+                                def _redo_pair(t=drag_target, tf=after_tf, ob=opp_bone, otf=opp_after_tf):
+                                    self._restore_object_transform(t, tf)
+                                    self._restore_object_transform(ob, otf)
+                                self.undo_manager.record(f"{verb} {t_name} (Mirrored)", _undo_pair, _redo_pair)
+                            else:
+                                self.undo_manager.record(
+                                    f"{verb} {t_name}",
+                                    lambda tgt=drag_target, tf=before_tf: self._restore_object_transform(tgt, tf),
+                                    lambda tgt=drag_target, tf=after_tf: self._restore_object_transform(tgt, tf),
+                                )
                 self.update_selected_object_info(rebuild_props=True)
                 self.mark_dirty(reload_geometry=True)
                 return
@@ -2347,11 +3360,16 @@ class PreviewRenderer:
                 self._click_start_pos = mouse_pos
                 self._click_max_drag = 0.0
                 self._left_click_alt = bool(alt_down)
+                shift_down = bool(
+                    dpg.is_key_down(dpg.mvKey_LShift) or dpg.is_key_down(dpg.mvKey_RShift)
+                )
+                self._left_click_shift = shift_down
 
-                # Check if clicking directly on a gizmo handle (skip if Alt-clicking or in pivot pick mode)
+                # Check if clicking directly on a gizmo handle (skip if Alt/Shift-clicking or in pivot/place_pin mode)
                 if (
                     not alt_down
-                    and getattr(self, "tool_mode", "") != "pivot"
+                    and not (shift_down and getattr(self.selected_object, "object_type", "") == "GuidePin")
+                    and getattr(self, "tool_mode", "") not in ("pivot", "place_pin")
                     and hasattr(self, "gizmo")
                     and self.gizmo.enabled
                     and self.gizmo.mode != GizmoMode.NONE
@@ -2362,7 +3380,14 @@ class PreviewRenderer:
                         local_pos, self.selected_object, self.camera, self.width, self.height
                     ):
                         if hasattr(self.selected_object, "transform"):
-                            self._gizmo_drag_start_state = (self.selected_object, self.selected_object.transform.copy())
+                            mirror_snap = None
+                            if getattr(self, "rig_mirror_x", False):
+                                from ..geometry.bone import Bone
+                                if isinstance(self.selected_object, Bone):
+                                    opp = self.selected_object.find_mirror_bone()
+                                    if opp is not None:
+                                        mirror_snap = (opp, opp.transform.copy())
+                            self._gizmo_drag_start_state = (self.selected_object, self.selected_object.transform.copy(), mirror_snap)
                         else:
                             self._gizmo_drag_start_state = None
                         self.is_dragging = True
@@ -2432,7 +3457,9 @@ class PreviewRenderer:
             if self._was_left_down:
                 self._was_left_down = False
                 was_alt_click = bool(getattr(self, "_left_click_alt", False))
+                was_shift_click = bool(getattr(self, "_left_click_shift", False))
                 self._left_click_alt = False
+                self._left_click_shift = False
                 if self._click_start_pos is not None and self._click_max_drag < 5.0 and is_in_viewport:
                     local_x = self._click_start_pos[0] - vx
                     local_y = self._click_start_pos[1] - vy
@@ -2442,6 +3469,21 @@ class PreviewRenderer:
                         if getattr(self, "tool_mode", "") == "pivot":
                             prev_mode = getattr(self, "_prev_tool_mode_before_pivot", "translate")
                             self.set_tool_mode(prev_mode)
+                    elif (
+                        was_shift_click
+                        and getattr(self.selected_object, "object_type", "") == "GuidePin"
+                        and self.rig_guides is not None
+                    ):
+                        self.place_selected_pin_at_surface_midpoint(local_x, local_y)
+                    elif getattr(self, "tool_mode", "") == "place_pin" and self.rig_guides is not None:
+                        # In Aim & Place mode: clicking another pin switches selection; clicking mesh snaps selected pin!
+                        pin_hits = self._pick_guide_pins_at_screen(local_x, local_y)
+                        if pin_hits:
+                            self.pick_at_screen(local_x, local_y)
+                        elif getattr(self.selected_object, "object_type", "") == "GuidePin":
+                            self.place_selected_pin_at_surface_midpoint(local_x, local_y)
+                        else:
+                            self.pick_at_screen(local_x, local_y)
                     elif hasattr(self, "measure_tool") and self.measure_tool.active:
                         active_model = getattr(self, "_current_model", None) or self._cached_model_ref
                         active_clip = self.clip_plane if getattr(self, "clip_plane_enabled", False) else None

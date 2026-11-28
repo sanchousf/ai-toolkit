@@ -413,3 +413,259 @@ def get_printer_bed(
     return cfg.get("printer_bed") or cfg.get("print_bed") or "bambu"
 
 
+# ---------------- Layered Editor Settings (Built-in -> Global -> Workspace) ----------------
+
+WORKSPACE_SETTINGS_RELPATH = Path(".cad") / "settings.json"
+
+DEFAULT_EDITOR_SETTINGS: Dict[str, Any] = {
+    # Viewport & Display
+    "render_mode": "Shaded + Wireframe",
+    "selection_highlight_mode": "AABB Box",
+    "show_selection_badge": True,
+    "show_grid": True,
+    "show_axes": True,
+    "show_bbox": True,
+    "show_hud": True,
+    "backface_culling": True,
+    # Camera & Navigation
+    "invert_x": True,
+    "invert_y": True,
+    "orbit_selected_object": True,
+    "camera_speed_coef": 1.0,
+    # Gizmo, Grid & Snapping
+    "gizmo_space": "WORLD",
+    "gizmo_snap_enabled": True,
+    "gizmo_snap_step_translate": 5.0,
+    "gizmo_snap_step_rotate_deg": 15.0,
+    "grid_snap_enabled": True,
+    "grid_plane": "XY (Ground)",
+    "grid_elevation": 0.0,
+    # Rigging & Skeleton
+    "show_skeleton_gizmos": True,
+    "show_bone_axes": False,
+    "bone_max_distance": 0.0,
+    "rig_mirror_x": False,
+    "rig_recompute_weights_on_exit": False,
+    # Scratchpad & Measurements
+    "show_drawings": True,
+    "scratchpad_eraser_radius_px": 14.0,
+    "measure_snap_to_vertices": True,
+    "measure_show_bbox_dims": False,
+}
+
+
+def get_global_settings_path() -> Path:
+    """
+    Resolve the cross-platform global user editor settings file path.
+    Can be overridden via ``CAD_GLOBAL_CONFIG_DIR`` environment variable.
+    """
+    env_dir = os.environ.get("CAD_GLOBAL_CONFIG_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir).expanduser().resolve() / "settings.json"
+
+    if sys.platform == "win32":
+        base = os.environ.get("APPDATA", "").strip()
+        root = Path(base) if base else (Path.home() / "AppData" / "Roaming")
+        return root / "ai-toolkit-cad" / "settings.json"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "ai-toolkit-cad" / "settings.json"
+
+    xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    root = Path(xdg) if xdg else (Path.home() / ".config")
+    return root / "ai-toolkit-cad" / "settings.json"
+
+
+def resolve_workspace_root(
+    start_path: Optional[Union[str, Path]] = None,
+    config_dir: Optional[Union[str, Path]] = None,
+    config_file: Optional[Union[str, Path]] = None,
+) -> Path:
+    """Resolve the active workspace root directory for storing ``.cad/settings.json``."""
+    if config_file:
+        cf = Path(config_file).expanduser().resolve()
+        return cf.parent if (cf.is_file() or cf.suffix) else cf
+    if config_dir:
+        cd = Path(config_dir).expanduser().resolve()
+        return cd.parent if cd.is_file() else cd
+
+    found_cfg = find_workspace_config_file(start_path=start_path)
+    if found_cfg is not None:
+        return found_cfg.parent
+
+    base = Path(start_path).expanduser().resolve() if start_path else Path.cwd().resolve()
+    if base.is_file():
+        base = base.parent
+    return base
+
+
+def get_workspace_settings_path(
+    start_path: Optional[Union[str, Path]] = None,
+    config_dir: Optional[Union[str, Path]] = None,
+    config_file: Optional[Union[str, Path]] = None,
+) -> Path:
+    """Return ``<workspace_root>/.cad/settings.json`` for the active workspace."""
+    root = resolve_workspace_root(
+        start_path=start_path,
+        config_dir=config_dir,
+        config_file=config_file,
+    )
+    return root / WORKSPACE_SETTINGS_RELPATH
+
+
+def _read_json_dict(path: Path) -> Dict[str, Any]:
+    """Safely read a JSON object file, returning ``{}`` if missing or invalid."""
+    try:
+        if not path.is_file():
+            return {}
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        return dict(raw) if isinstance(raw, dict) else {}
+    except Exception:
+        return {}
+
+
+def _write_json_dict(path: Path, data: Dict[str, Any]) -> Path:
+    """Atomically write a formatted JSON object file, creating parent directories if needed."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_suffix(path.suffix + ".tmp")
+    tmp_path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    tmp_path.replace(path)
+    return path
+
+
+def load_global_editor_settings() -> Dict[str, Any]:
+    """Load global user-wide editor default overrides."""
+    return _read_json_dict(get_global_settings_path())
+
+
+def load_workspace_editor_settings(
+    start_path: Optional[Union[str, Path]] = None,
+    config_dir: Optional[Union[str, Path]] = None,
+    config_file: Optional[Union[str, Path]] = None,
+) -> Dict[str, Any]:
+    """Load workspace-local editor settings from ``<workspace>/.cad/settings.json``."""
+    ws_path = get_workspace_settings_path(
+        start_path=start_path,
+        config_dir=config_dir,
+        config_file=config_file,
+    )
+    return _read_json_dict(ws_path)
+
+
+def load_editor_settings(
+    start_path: Optional[Union[str, Path]] = None,
+    config_dir: Optional[Union[str, Path]] = None,
+    config_file: Optional[Union[str, Path]] = None,
+) -> Dict[str, Any]:
+    """
+    Load effective editor settings by layering:
+      1. ``DEFAULT_EDITOR_SETTINGS`` (built-in defaults)
+      2. Global user settings (``get_global_settings_path()``)
+      3. Optional ``editor`` section in workspace config (``.cadrc`` / ``cad.config.json`` / ``pyproject.toml``)
+      4. Workspace editor settings (``<workspace>/.cad/settings.json``)
+    """
+    effective = dict(DEFAULT_EDITOR_SETTINGS)
+    effective.update(load_global_editor_settings())
+
+    ws_cfg = load_workspace_config(
+        start_path=start_path,
+        config_dir=config_dir,
+        config_file=config_file,
+    )
+    editor_block = ws_cfg.get("editor")
+    if isinstance(editor_block, dict):
+        for k, v in editor_block.items():
+            effective[str(k).lower().replace("-", "_")] = v
+
+    effective.update(
+        load_workspace_editor_settings(
+            start_path=start_path,
+            config_dir=config_dir,
+            config_file=config_file,
+        )
+    )
+    return effective
+
+
+def save_editor_settings(
+    updates: Dict[str, Any],
+    *,
+    scope: str = "workspace",
+    start_path: Optional[Union[str, Path]] = None,
+    config_dir: Optional[Union[str, Path]] = None,
+    config_file: Optional[Union[str, Path]] = None,
+    prune_workspace_overrides: bool = False,
+) -> Path:
+    """
+    Persist one or more editor settings to either the active workspace
+    (``scope="workspace"`` -> ``<workspace>/.cad/settings.json``) or global user defaults
+    (``scope="global"`` -> user config dir ``settings.json``).
+
+    When ``scope="global"`` and ``prune_workspace_overrides=True``, removes any matching keys
+    from the workspace overrides file so the new global default immediately takes effect.
+    """
+    scope_key = str(scope or "workspace").strip().lower()
+    if scope_key not in ("workspace", "global"):
+        raise ValueError(f"Unsupported settings scope {scope!r}. Expected 'workspace' or 'global'.")
+
+    ws_path = get_workspace_settings_path(
+        start_path=start_path,
+        config_dir=config_dir,
+        config_file=config_file,
+    )
+    target_path = get_global_settings_path() if scope_key == "global" else ws_path
+
+    current = _read_json_dict(target_path)
+    for k, v in updates.items():
+        if v is None:
+            current.pop(k, None)
+        else:
+            current[str(k)] = v
+    _write_json_dict(target_path, current)
+
+    if scope_key == "global" and prune_workspace_overrides and ws_path.is_file():
+        ws_cur = _read_json_dict(ws_path)
+        changed = False
+        for k in updates.keys():
+            if k in ws_cur:
+                ws_cur.pop(k, None)
+                changed = True
+        if changed:
+            if ws_cur:
+                _write_json_dict(ws_path, ws_cur)
+            else:
+                try:
+                    ws_path.unlink()
+                except Exception:
+                    pass
+
+    return target_path
+
+
+def reset_editor_settings(
+    *,
+    scope: str = "workspace",
+    start_path: Optional[Union[str, Path]] = None,
+    config_dir: Optional[Union[str, Path]] = None,
+    config_file: Optional[Union[str, Path]] = None,
+) -> Path:
+    """Clear saved editor overrides for ``scope`` (``'workspace'`` or ``'global'``)."""
+    scope_key = str(scope or "workspace").strip().lower()
+    if scope_key not in ("workspace", "global"):
+        raise ValueError(f"Unsupported settings scope {scope!r}. Expected 'workspace' or 'global'.")
+    target_path = (
+        get_global_settings_path()
+        if scope_key == "global"
+        else get_workspace_settings_path(
+            start_path=start_path,
+            config_dir=config_dir,
+            config_file=config_file,
+        )
+    )
+    if target_path.is_file():
+        try:
+            target_path.unlink()
+        except Exception:
+            _write_json_dict(target_path, {})
+    return target_path
+
+

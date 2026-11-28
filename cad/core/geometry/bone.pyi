@@ -77,6 +77,8 @@ class Bone(ObjectGroup):
         parent: Optional[Bone] = ...,
         color: Tuple[int, int, int, int] = ...,
         show_gizmo: bool = ...,
+        bend_axis: Optional[Sequence[float]] = ...,
+        bend_direction: Optional[Sequence[float]] = ...,
         **kwargs: Any,
     ) -> Bone: ...
     def add_child_bone_world(
@@ -87,6 +89,8 @@ class Bone(ObjectGroup):
         radius: Optional[float] = ...,
         roll: float = ...,
         hint_up: Sequence[float] = ...,
+        bend_axis: Optional[Sequence[float]] = ...,
+        bend_direction: Optional[Sequence[float]] = ...,
         **kwargs: Any,
     ) -> Bone: ...
     @property
@@ -162,6 +166,60 @@ class Bone(ObjectGroup):
     @property
     def tail(self) -> np.ndarray: ...
 
+    @property
+    def rig_edit_mode(self) -> bool: ...
+    def get_skinned_targets(self) -> List[Any]: ...
+    def set_rig_edit_mode(
+        self,
+        enabled: bool,
+        *,
+        apply_bind_pose: bool = ...,
+        recompute_weights: bool = ...,
+        capture_current_mesh: bool = ...,
+    ) -> None: ...
+    def rebind_skinned_targets(
+        self,
+        recompute_weights: bool = ...,
+        method: str = ...,
+        capture_current_mesh: bool = ...,
+    ) -> int: ...
+    def find_mirror_bone(self) -> Optional[Bone]: ...
+    def mirror_to_opposite(
+        self,
+        axis: int = ...,
+        center: float = ...,
+        recursive: bool = ...,
+    ) -> List[Bone]: ...
+    def align_roll_to_axis(
+        self,
+        target_axis: Sequence[float],
+        *,
+        local_axis: str = ...,
+        preserve_children: bool = ...,
+        update_rest_pose: bool = ...,
+    ) -> float: ...
+    @staticmethod
+    def orient_chain_hinges(
+        bones: Sequence[Bone],
+        *,
+        bend_axis: Optional[Sequence[float]] = ...,
+        dorsal_normal: Optional[Sequence[float]] = ...,
+        palm_normal: Optional[Sequence[float]] = ...,
+        bend_direction: Optional[Sequence[float]] = ...,
+        update_rest_pose: bool = ...,
+    ) -> dict[str, float]: ...
+    @staticmethod
+    def orient_hand_digits(
+        hand_bone: Bone,
+        *,
+        palm_normal: Optional[Sequence[float]] = ...,
+        dorsal_normal: Optional[Sequence[float]] = ...,
+        bend_direction: Optional[Sequence[float]] = ...,
+        include_thumb: bool = ...,
+        thumb_curl_direction: Optional[Sequence[float]] = ...,
+        update_rest_pose: bool = ...,
+    ) -> dict[str, float]: ...
+
     def distance_to_point(self, point: Sequence[float]) -> float: ...
 
     def hit_test_screen(
@@ -188,6 +246,7 @@ class Bone(ObjectGroup):
         visited: Optional[Set[int]] = ...,
         max_distance: Optional[float] = ...,
         hovered_bone: Optional[Any] = ...,
+        show_axes: bool = ...,
         **kwargs: Any,
     ) -> None: ...
 
@@ -202,5 +261,6 @@ class Bone(ObjectGroup):
         origin_y: float = ...,
         max_distance: Optional[float] = ...,
         hovered_bone: Optional[Any] = ...,
+        show_axes: bool = ...,
     ) -> None: ...
 

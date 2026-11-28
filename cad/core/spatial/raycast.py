@@ -13,6 +13,144 @@ from ..common.constants import GEOMETRIC_TOLERANCE
 
 
 
+def raycast_surface_midpoint(
+    model: Any,
+    camera: Any,
+    screen_x: float,
+    screen_y: float,
+    view_width: int,
+    view_height: int,
+    *,
+    sample_radius_px: float = 5.0,
+    clip_plane: Optional[Tuple[np.ndarray, np.ndarray]] = None,
+) -> Optional[dict]:
+    """
+    Cast a multi-ray cluster around ``(screen_x, screen_y)`` through ``model``, detect the
+    entry and exit surfaces of the struck body part (e.g. a finger, elbow, or shoulder),
+    average the local entry/exit surface patches while rejecting background outliers, and
+    return the interior volume midpoint.
+
+    Returns ``None`` if no geometry is hit, else a dict with:
+      ``midpoint``, ``entry``, ``exit``, ``thickness_mm``, ``sample_count``.
+    """
+    if model is None or camera is None:
+        return None
+
+    leaf_objects = collect_leaf_mesh_objects(model)
+    if not leaf_objects:
+        return None
+
+    # Precompute world-space triangle arrays & AABBs once for all visible meshes
+    mesh_entries: List[Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
+    for obj, parent_tf, _ in leaf_objects:
+        if not getattr(obj, "visible", True):
+            continue
+        verts = obj.get_vertices(parent_tf)
+        faces = obj.get_faces()
+        if len(verts) == 0 or len(faces) == 0:
+            continue
+        v32 = np.asarray(verts, dtype=np.float32)
+        f32 = np.asarray(faces, dtype=np.int32)
+        mn = v32.min(axis=0)
+        mx = v32.max(axis=0)
+        mesh_entries.append((mn, mx, v32[f32[:, 0]], v32[f32[:, 1]], v32[f32[:, 2]]))
+
+    if not mesh_entries:
+        return None
+
+    r_in = max(1.0, float(sample_radius_px) * 0.5)
+    r_out = max(2.0, float(sample_radius_px))
+    offsets = [
+        (0.0, 0.0),
+        (r_in, 0.0), (-r_in, 0.0), (0.0, r_in), (0.0, -r_in),
+        (r_out, r_out), (-r_out, r_out), (r_out, -r_out), (-r_out, -r_out),
+    ]
+
+    pairs: List[Tuple[float, float, np.ndarray, np.ndarray]] = []
+    singles: List[Tuple[float, np.ndarray]] = []
+
+    for dx, dy in offsets:
+        sx = float(screen_x) + dx
+        sy = float(screen_y) + dy
+        ray_origin, ray_dir = camera.screen_point_to_ray(
+            sx, sy, view_width, view_height, origin_x=0.0, origin_y=0.0
+        )
+        ro = np.asarray(ray_origin, dtype=np.float32)
+        rd = np.asarray(ray_dir, dtype=np.float32)
+
+        all_ts: List[float] = []
+        for mn, mx, v0, v1, v2 in mesh_entries:
+            if not ray_aabb_intersection(ro, rd, mn, mx, padding=0.5):
+                continue
+            hit_t = ray_triangles_intersection(ro, rd, v0, v1, v2)
+            valid = np.isfinite(hit_t)
+            if not np.any(valid):
+                continue
+            ts = hit_t[valid]
+            if clip_plane is not None:
+                c_pt, c_n = clip_plane
+                pts = ro[None, :] + ts[:, None] * rd[None, :]
+                keep = np.einsum("ij,j->i", pts - c_pt[None, :], c_n) <= 1e-3
+                ts = ts[keep]
+            if len(ts) > 0:
+                all_ts.extend(float(t) for t in ts)
+
+        if not all_ts:
+            continue
+        all_ts.sort()
+        # Deduplicate shared-edge double hits within 0.05 mm
+        dedup: List[float] = [all_ts[0]]
+        for t_val in all_ts[1:]:
+            if t_val - dedup[-1] > 0.05:
+                dedup.append(t_val)
+
+        t0 = dedup[0]
+        p0 = ro.astype(np.float64) + t0 * rd.astype(np.float64)
+        if len(dedup) >= 2:
+            t1 = dedup[1]
+            p1 = ro.astype(np.float64) + t1 * rd.astype(np.float64)
+            pairs.append((t0, t1 - t0, p0, p1))
+        else:
+            singles.append((t0, p0))
+
+    if pairs:
+        # Filter out grazing/background rays whose entry depth jumps far behind the front surface
+        t0_vals = np.array([p[0] for p in pairs], dtype=np.float64)
+        th_vals = np.array([p[1] for p in pairs], dtype=np.float64)
+        t0_min = float(np.min(t0_vals))
+        med_th = float(np.median(th_vals))
+        depth_tol = max(3.0, 0.75 * med_th)
+        inliers = [p for p in pairs if (p[0] - t0_min) <= depth_tol]
+        if not inliers:
+            inliers = pairs
+
+        entries = np.array([p[2] for p in inliers], dtype=np.float64)
+        exits = np.array([p[3] for p in inliers], dtype=np.float64)
+        entry_ctr = np.median(entries, axis=0)
+        exit_ctr = np.median(exits, axis=0)
+        midpoint = 0.5 * (entry_ctr + exit_ctr)
+        return {
+            "midpoint": midpoint,
+            "entry": entry_ctr,
+            "exit": exit_ctr,
+            "thickness_mm": float(np.linalg.norm(exit_ctr - entry_ctr)),
+            "sample_count": len(inliers),
+        }
+
+    if singles:
+        pts = np.array([s[1] for s in singles], dtype=np.float64)
+        p_med = np.median(pts, axis=0)
+        return {
+            "midpoint": p_med,
+            "entry": p_med,
+            "exit": p_med,
+            "thickness_mm": 0.0,
+            "sample_count": len(singles),
+        }
+
+    return None
+
+
 def ray_triangles_intersection(
     ray_origin: np.ndarray,
     ray_dir: np.ndarray,

@@ -151,6 +151,68 @@ def test_gizmo_drag_translation_and_snapping():
     assert gizmo.active_handle is None
 
 
+def test_gizmo_origin_handle_moves_parallel_to_camera_plane():
+    """Verify dragging the translate gizmo origin ('center') moves the object/bone strictly parallel to camera plane."""
+    from cad.core.geometry import Bone
+
+    gizmo = TransformGizmo(mode=GizmoMode.TRANSLATE)
+    # Oblique 3D isometric camera so camera plane is NOT aligned with any world XY/XZ/YZ plane!
+    cam = FlyingCamera(
+        eye=np.array([90.0, -120.0, 80.0], dtype=np.float32),
+        target=np.array([0.0, 0.0, 10.0], dtype=np.float32),
+    )
+    cam_fwd = cam.forward.copy()
+
+    box = BoxModel(10.0, 10.0, 10.0)
+    box.position = np.array([5.0, -5.0, 15.0], dtype=np.float32)
+
+    # Project box origin to screen -> hit_test MUST return "center"
+    sc_orig, _, val = cam.project_points(box.position.reshape(1, 3), 800, 600)
+    assert bool(val[0])
+    sx, sy = float(sc_orig[0, 0]), float(sc_orig[0, 1])
+    assert gizmo.hit_test((sx, sy), box, cam, 800, 600) == "center"
+
+    # 1. Free drag parallel to camera plane
+    gizmo.snap_enabled = False
+    assert gizmo.on_mouse_down((sx, sy), box, cam, 800, 600) is True
+    assert gizmo.active_handle == "center"
+
+    start_pos = box.position.copy()
+    fb = gizmo.on_mouse_drag((sx + 60.0, sy - 40.0), box, cam, 800, 600)
+    assert fb is not None and fb["handle"] == "center"
+    delta = box.position - start_pos
+    assert float(np.linalg.norm(delta)) > 5.0
+    # Motion MUST be strictly perpendicular to camera.forward (i.e. parallel to camera view plane!)
+    assert abs(float(np.dot(delta, cam_fwd))) < 1e-3
+    gizmo.on_mouse_up()
+
+    # 2. Snapped drag on camera plane still stays strictly parallel to camera plane!
+    gizmo.snap_enabled = True
+    gizmo.snap_step_translate = 5.0
+    sc_orig2, _, _ = cam.project_points(box.position.reshape(1, 3), 800, 600)
+    sx2, sy2 = float(sc_orig2[0, 0]), float(sc_orig2[0, 1])
+    start_pos2 = box.position.copy()
+    assert gizmo.on_mouse_down((sx2, sy2), box, cam, 800, 600) is True
+    gizmo.on_mouse_drag((sx2 + 45.0, sy2 + 30.0), box, cam, 800, 600)
+    delta2 = box.position - start_pos2
+    assert abs(float(np.dot(delta2, cam_fwd))) < 1e-3
+    gizmo.on_mouse_up()
+
+    # 3. Works identically on a child Bone inside a rotated parent Bone
+    parent_bone = Bone.from_points("Parent", [0.0, 0.0, 0.0], [0.0, 0.0, 20.0])
+    child_bone = parent_bone.add_child_bone_world("Child", [0.0, 0.0, 20.0], [10.0, 0.0, 35.0])
+    gizmo.snap_enabled = False
+    b_start = child_bone.world_head.copy()
+    sc_b, _, _ = cam.project_points(b_start.reshape(1, 3), 800, 600)
+    assert gizmo.on_mouse_down((float(sc_b[0, 0]), float(sc_b[0, 1])), child_bone, cam, 800, 600) is True
+    assert gizmo.active_handle == "center"
+    gizmo.on_mouse_drag((float(sc_b[0, 0]) - 35.0, float(sc_b[0, 1]) - 25.0), child_bone, cam, 800, 600)
+    b_delta = child_bone.world_head - b_start
+    assert float(np.linalg.norm(b_delta)) > 3.0
+    assert abs(float(np.dot(b_delta, cam_fwd))) < 1e-3
+    gizmo.on_mouse_up()
+
+
 def test_gizmo_drag_rotation_and_snapping():
     """Verify gizmo mouse drag rotates target orientation with 3x3 matrix math and snapping."""
     gizmo = TransformGizmo(mode=GizmoMode.ROTATE)
@@ -578,4 +640,69 @@ def test_scratchpad_live_slicing():
     )
     assert hit_pt_inside is not None
     assert math.isclose(hit_pt_inside[2], 0.0, abs_tol=0.1)
+
+
+def test_selection_highlight_modes_and_badge_toggle():
+    """Verify AABB Box, Silhouette contour, Corner Brackets, Origin Halo, None, and Name Tag toggle."""
+    from unittest.mock import MagicMock, patch
+    from cad.core.geometry.bone import Bone
+    from cad.core.rendering.preview import PreviewRenderer
+
+    box = BoxModel(20.0, 20.0, 20.0, name="Cube")
+    bone = Bone.from_points("Hand_L", [0.0, 0.0, 0.0], [10.0, 0.0, 0.0])
+    cam = FlyingCamera(eye=[50.0, -50.0, 40.0], target=[0.0, 0.0, 0.0])
+
+    renderer = PreviewRenderer(camera=cam, width=800, height=600, use_opengl=False)
+    renderer.select_by_object(box)
+
+    mock_dpg = MagicMock()
+    mock_dpg.does_item_exist.return_value = True
+
+    with patch("cad.core.rendering.preview.dpg", mock_dpg):
+        # 1. Default AABB Box: 12 cube edges + 1 badge stem = 13 draw_line calls
+        assert renderer.show_selection_aabb is True
+        renderer.draw_selection_highlight(0.0, 0.0)
+        assert mock_dpg.draw_line.call_count == 13
+        assert mock_dpg.draw_rectangle.call_count == 1
+
+        # 2. Switching show_selection_aabb = False switches to Silhouette (6 outer contour edges x 2 glow+rim + 1 stem = 13)
+        mock_dpg.reset_mock()
+        renderer.show_selection_aabb = False
+        assert renderer.selection_highlight_mode == "Silhouette"
+        renderer.draw_selection_highlight(0.0, 0.0)
+        # Welded cube viewed from corner has 6 silhouette edges (x2 lines = 12) + 1 badge stem = 13 (zero internal diagonals!)
+        assert mock_dpg.draw_line.call_count == 13
+        assert mock_dpg.draw_circle.call_count == 0
+
+        # 3. Corner Brackets: 8 corners x 3 ticks = 24 + 1 stem = 25 lines
+        mock_dpg.reset_mock()
+        renderer.selection_highlight_mode = "Corner Brackets"
+        renderer.draw_selection_highlight(0.0, 0.0)
+        assert mock_dpg.draw_line.call_count == 25
+
+        # 4. Origin Halo + hidden Name Tag: 3 circles, 0 lines, 0 badge rectangles
+        mock_dpg.reset_mock()
+        renderer.selection_highlight_mode = "Origin Halo"
+        renderer.show_selection_badge = False
+        renderer.draw_selection_highlight(0.0, 0.0)
+        assert mock_dpg.draw_line.call_count == 0
+        assert mock_dpg.draw_rectangle.call_count == 0
+        assert mock_dpg.draw_circle.call_count == 3
+
+        # 5. None mode + hidden Name Tag draws nothing
+        mock_dpg.reset_mock()
+        renderer.selection_highlight_mode = "None"
+        renderer.draw_selection_highlight(0.0, 0.0)
+        assert mock_dpg.draw_line.call_count == 0
+        assert mock_dpg.draw_circle.call_count == 0
+        assert mock_dpg.draw_rectangle.call_count == 0
+
+        # 6. Silhouette on a Bone draws a clean joint halo ring (no AABB box!)
+        mock_dpg.reset_mock()
+        renderer.select_by_object(bone)
+        renderer.selection_highlight_mode = "Silhouette"
+        renderer.draw_selection_highlight(0.0, 0.0)
+        assert mock_dpg.draw_line.call_count == 0
+        assert mock_dpg.draw_circle.call_count == 3
+
 

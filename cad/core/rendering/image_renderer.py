@@ -287,6 +287,10 @@ def render_scene_to_image(
     show_bones: bool = False,
     xray_bones: bool = False,
     bone_labels: bool = False,
+    bone_axes: bool = False,
+    show_rulers: bool = False,
+    ruler_step: Optional[float] = None,
+    ruler_bbox: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None,
 ) -> Image.Image:
     """
     Render 3D model to a crisp PIL Image using vectorized perspective projection,
@@ -296,7 +300,7 @@ def render_scene_to_image(
     scale = max(1, min(4, int(supersample)))
     w_render = width * scale
     h_render = height * scale
-    draw_bones = bool(show_bones or xray_bones)
+    draw_bones = bool(show_bones or xray_bones or bone_axes)
     bones = _collect_bones(model) if draw_bones else []
 
     # Setup camera if not provided
@@ -320,6 +324,13 @@ def render_scene_to_image(
     # 1. Draw optional ground grid (behind model)
     if show_grid:
         _draw_ground_grid(draw, camera, w_render, h_render, scale=scale)
+
+    # 1b. Draw optional world-space coordinate grid behind model (rulers drawn on top after mesh)
+    if show_rulers:
+        _draw_coordinate_rulers(
+            draw, camera, ruler_bbox if ruler_bbox is not None else model.bounding_box, w_render, h_render,
+            scale=scale, step_mm=ruler_step, draw_grid_lines=True, draw_ticks=False,
+        )
 
     if len(verts) > 0 and len(faces) > 0:
         # Project 3D World vertices to 2D Screen points
@@ -412,7 +423,10 @@ def render_scene_to_image(
 
     # 8. Draw optional skeleton / X-ray bone gizmo overlay on top
     if draw_bones and bones:
-        _draw_bones_overlay(draw, camera, bones, w_render, h_render, scale=scale, show_labels=bone_labels)
+        _draw_bones_overlay(
+            draw, camera, bones, w_render, h_render,
+            scale=scale, show_labels=bone_labels, show_axes=bone_axes,
+        )
 
     # 9. Draw optional bounding box cage
     if show_bbox:
@@ -421,6 +435,13 @@ def render_scene_to_image(
     # 10. Draw optional RGB axes
     if show_axes:
         _draw_coordinate_axes(draw, camera, w_render, h_render, scale=scale)
+
+    # 10b. Draw optional millimeter ruler tick marks & labels on top along left/bottom edges
+    if show_rulers:
+        _draw_coordinate_rulers(
+            draw, camera, ruler_bbox if ruler_bbox is not None else model.bounding_box, w_render, h_render,
+            scale=scale, step_mm=ruler_step, draw_grid_lines=False, draw_ticks=True,
+        )
 
     # 11. Downsample for Anti-Aliasing (SSAA)
     if scale > 1:
@@ -633,6 +654,7 @@ def _draw_bones_overlay(
     view_height: int,
     scale: int = 1,
     show_labels: bool = False,
+    show_axes: bool = False,
 ) -> None:
     """Draw Maya-style bone diamond wireframes and joint pivots over a rendered image."""
     shadow_col = (10, 12, 18, 220)
@@ -673,6 +695,206 @@ def _draw_bones_overlay(
             )
             if show_labels:
                 draw.text((hx + joint_r + 3, hy - joint_r), str(bone.name), fill=(255, 245, 200, 255))
+            if show_axes:
+                R_w = np.asarray(bone.world_rotation_matrix, dtype=np.float32)
+                h_pos = np.asarray(bone.world_head, dtype=np.float32)
+                ax_len = float(
+                    np.clip(
+                        float(bone.length) * 0.4,
+                        max(float(bone.radius) * 1.8, 1.5),
+                        max(float(bone.length) * 0.7, 2.5),
+                    )
+                )
+                tips = np.vstack([
+                    h_pos + R_w[:, 0] * ax_len,
+                    h_pos + R_w[:, 1] * ax_len,
+                    h_pos + R_w[:, 2] * (ax_len * 0.8),
+                ])
+                t_scr, _, t_val = camera.project_points(tips, view_width, view_height)
+                ax_cols = (
+                    (255, 75, 75, 255),   # +X Red (Hinge)
+                    (75, 240, 110, 255),  # +Y Green (Dorsal)
+                    (85, 165, 255, 255),  # +Z Blue (Shaft)
+                )
+                ax_w = max(1, int(round(1.8 * scale)))
+                for ax_i in range(3):
+                    if ax_i < len(t_val) and t_val[ax_i]:
+                        tp = (float(t_scr[ax_i, 0]), float(t_scr[ax_i, 1]))
+                        draw.line([(hx, hy), tp], fill=shadow_col, width=ax_w + max(1, scale))
+                        draw.line([(hx, hy), tp], fill=ax_cols[ax_i], width=ax_w)
+
+
+def _choose_nice_ruler_step(span_mm: float, target_ticks: int = 8) -> float:
+    """Pick a clean human/vision-readable millimeter grid step (1, 2, 5 x 10^k)."""
+    if span_mm <= 1e-6:
+        return 10.0
+    raw = span_mm / max(2, int(target_ticks))
+    exp = math.floor(math.log10(raw))
+    base = 10.0 ** exp
+    for mult in (1.0, 2.0, 2.5, 5.0, 10.0):
+        step = mult * base
+        if step >= raw:
+            return float(step)
+    return float(10.0 * base)
+
+
+def _draw_coordinate_rulers(
+    draw: ImageDraw.ImageDraw,
+    camera: FlyingCamera,
+    bbox: Tuple[np.ndarray, np.ndarray, np.ndarray],
+    view_width: int,
+    view_height: int,
+    scale: int = 1,
+    step_mm: Optional[float] = None,
+    draw_grid_lines: bool = True,
+    draw_ticks: bool = True,
+) -> None:
+    """
+    Draw a world-space millimeter coordinate grid and labeled edge rulers (X/Y/Z in mm)
+    aligned with the camera's nearest horizontal & vertical cardinal axes.
+
+    Enables multimodal agents and engineers to read exact millimeter coordinates
+    directly off orthographic front/side/top screenshots.
+    """
+    min_p, max_p, size_p = bbox
+    min_p = np.asarray(min_p, dtype=np.float64)
+    max_p = np.asarray(max_p, dtype=np.float64)
+    size_p = np.asarray(size_p, dtype=np.float64)
+    if np.all(size_p <= 1e-6):
+        min_p = np.array([-50.0, -50.0, 0.0], dtype=np.float64)
+        max_p = np.array([50.0, 50.0, 100.0], dtype=np.float64)
+        size_p = max_p - min_p
+    center = 0.5 * (min_p + max_p)
+
+    cam_right = np.asarray(camera.right, dtype=np.float64)
+    cam_up = np.asarray(camera.up, dtype=np.float64)
+    axis_names = ("X", "Y", "Z")
+    axis_colors = (
+        (245, 110, 110, 255),  # X: soft red
+        (110, 235, 130, 255),  # Y: soft green
+        (110, 180, 255, 255),  # Z: soft blue
+    )
+
+    h_idx = int(np.argmax(np.abs(cam_right)))
+    # Choose vertical axis distinct from h_idx with highest alignment to camera.up
+    v_candidates = [i for i in (0, 1, 2) if i != h_idx]
+    v_idx = max(v_candidates, key=lambda i: abs(float(cam_up[i])))
+
+    span_h = float(max(size_p[h_idx], 1.0))
+    span_v = float(max(size_p[v_idx], 1.0))
+    step = float(step_mm) if (step_mm is not None and float(step_mm) > 0.0) else _choose_nice_ruler_step(max(span_h, span_v), target_ticks=8)
+
+    pad_h = max(step, span_h * 0.25)
+    pad_v = max(step, span_v * 0.25)
+    h_start = math.floor((min_p[h_idx] - pad_h) / step) * step
+    h_end = math.ceil((max_p[h_idx] + pad_h) / step) * step
+    v_start = math.floor((min_p[v_idx] - pad_v) / step) * step
+    v_end = math.ceil((max_p[v_idx] + pad_v) / step) * step
+
+    # Cap tick count so extreme step_mm never stalls rendering
+    max_ticks = 60
+    h_ticks = np.arange(h_start, h_end + step * 0.5, step, dtype=np.float64)
+    if len(h_ticks) > max_ticks:
+        h_ticks = np.linspace(h_start, h_end, max_ticks)
+    v_ticks = np.arange(v_start, v_end + step * 0.5, step, dtype=np.float64)
+    if len(v_ticks) > max_ticks:
+        v_ticks = np.linspace(v_start, v_end, max_ticks)
+
+    grid_col = (120, 155, 200, 75)
+    zero_col = (255, 205, 85, 130)
+    tick_bg = (14, 17, 24, 210)
+    line_w = max(1, scale)
+    tick_len = 6 * scale
+    bar_h = 22 * scale
+    bar_w = 48 * scale
+
+    def _fmt(val: float) -> str:
+        if abs(val) < 1e-6:
+            return "0"
+        if abs(val - round(val)) < 1e-4:
+            return str(int(round(val)))
+        return f"{val:.1f}"
+
+    # 1. Background world-space grid lines on the focal plane through `center`
+    if draw_grid_lines:
+        for hv in h_ticks:
+            p0 = center.copy()
+            p1 = center.copy()
+            p0[h_idx] = hv
+            p1[h_idx] = hv
+            p0[v_idx] = v_start
+            p1[v_idx] = v_end
+            sc, _, val = camera.project_points(np.vstack([p0, p1]).astype(np.float32), view_width, view_height)
+            if len(val) == 2 and bool(val[0]) and bool(val[1]):
+                col = zero_col if abs(hv) < 1e-5 else grid_col
+                draw.line([(float(sc[0, 0]), float(sc[0, 1])), (float(sc[1, 0]), float(sc[1, 1]))], fill=col, width=line_w)
+
+        for vv in v_ticks:
+            p0 = center.copy()
+            p1 = center.copy()
+            p0[v_idx] = vv
+            p1[v_idx] = vv
+            p0[h_idx] = h_start
+            p1[h_idx] = h_end
+            sc, _, val = camera.project_points(np.vstack([p0, p1]).astype(np.float32), view_width, view_height)
+            if len(val) == 2 and bool(val[0]) and bool(val[1]):
+                col = zero_col if abs(vv) < 1e-5 else grid_col
+                draw.line([(float(sc[0, 0]), float(sc[0, 1])), (float(sc[1, 0]), float(sc[1, 1]))], fill=col, width=line_w)
+
+    # 2. Foreground ruler strips + numeric millimeter labels along bottom (horizontal) & left (vertical) edges
+    if draw_ticks:
+        draw.rectangle([0, view_height - bar_h, view_width, view_height], fill=tick_bg)
+        draw.rectangle([0, 0, bar_w, view_height - bar_h], fill=tick_bg)
+        draw.line([(bar_w, view_height - bar_h), (view_width, view_height - bar_h)], fill=(90, 115, 150, 200), width=line_w)
+        draw.line([(bar_w, 0), (bar_w, view_height - bar_h)], fill=(90, 115, 150, 200), width=line_w)
+
+        # Horizontal ruler ticks along bottom edge
+        h_pts = []
+        for hv in h_ticks:
+            pt = center.copy()
+            pt[h_idx] = hv
+            h_pts.append(pt)
+        if h_pts:
+            sc_h, _, val_h = camera.project_points(np.asarray(h_pts, dtype=np.float32), view_width, view_height)
+            last_x = -1e9
+            min_gap_x = 34 * scale
+            for i, hv in enumerate(h_ticks):
+                if not bool(val_h[i]):
+                    continue
+                sx = float(sc_h[i, 0])
+                if sx < bar_w + 6 * scale or sx > view_width - 30 * scale:
+                    continue
+                draw.line([(sx, view_height - bar_h), (sx, view_height - bar_h + tick_len)], fill=axis_colors[h_idx], width=line_w)
+                if abs(sx - last_x) >= min_gap_x:
+                    lbl = _fmt(float(hv))
+                    draw.text((sx - 8 * scale, view_height - bar_h + tick_len + 1), lbl, fill=(230, 240, 255, 255))
+                    last_x = sx
+
+        # Vertical ruler ticks along left edge
+        v_pts = []
+        for vv in v_ticks:
+            pt = center.copy()
+            pt[v_idx] = vv
+            v_pts.append(pt)
+        if v_pts:
+            sc_v, _, val_v = camera.project_points(np.asarray(v_pts, dtype=np.float32), view_width, view_height)
+            last_y = -1e9
+            min_gap_y = 18 * scale
+            for i, vv in enumerate(v_ticks):
+                if not bool(val_v[i]):
+                    continue
+                sy = float(sc_v[i, 1])
+                if sy < 24 * scale or sy > view_height - bar_h - 10 * scale:
+                    continue
+                draw.line([(bar_w - tick_len, sy), (bar_w, sy)], fill=axis_colors[v_idx], width=line_w)
+                if abs(sy - last_y) >= min_gap_y:
+                    lbl = _fmt(float(vv))
+                    draw.text((4 * scale, sy - 6 * scale), lbl, fill=(230, 240, 255, 255))
+                    last_y = sy
+
+        # Corner axis legend badge (e.g. "X / Z mm")
+        corner_lbl = f"{axis_names[h_idx]}/{axis_names[v_idx]}"
+        draw.text((4 * scale, view_height - bar_h + 4 * scale), corner_lbl, fill=(255, 215, 100, 255))
 
 
 def render_multiview_to_image(
@@ -704,17 +926,21 @@ def render_multiview_to_image(
             aspect=aspect,
             margin=0.06,
         )
+        panel_kwargs = dict(kwargs)
+        if panel_kwargs.get("show_rulers", False) and "ruler_bbox" not in panel_kwargs:
+            panel_kwargs["ruler_bbox"] = frame_model.bounding_box
         panel = render_scene_to_image(
             model=model,
             camera=cam,
             width=pw,
             height=ph,
-            **kwargs,
+            **panel_kwargs,
         )
         pdraw = ImageDraw.Draw(panel, "RGBA")
         label = view_name.upper()
-        pdraw.rectangle([8, 8, 18 + len(label) * 8, 30], fill=(12, 14, 20, 190))
-        pdraw.text((14, 13), label, fill=(240, 245, 255, 255))
+        x_off = 54 if kwargs.get("show_rulers", False) else 8
+        pdraw.rectangle([x_off, 8, x_off + 10 + len(label) * 8, 30], fill=(12, 14, 20, 190))
+        pdraw.text((x_off + 6, 13), label, fill=(240, 245, 255, 255))
         panels.append(panel)
 
     bg_color = kwargs.get("bg_color") or (26, 29, 36, 255)

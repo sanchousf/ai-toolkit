@@ -28,6 +28,15 @@ class GetScanSectionsRequest(BridgeRequest):
         max_raw = ctx.query.get("max_coord", [None])[0]
         min_coord = float(min_raw) if min_raw is not None else None
         max_coord = float(max_raw) if max_raw is not None else None
+        origin_raw = ctx.query.get("origin", [None])[0]
+        origin = None
+        if origin_raw:
+            parts = [p.strip() for p in str(origin_raw).replace(";", ",").split(",") if p.strip()]
+            if len(parts) != 3:
+                return HTTPStatus.BAD_REQUEST, {"error": f"Invalid origin '{origin_raw}', expected 'x,y,z'"}
+            origin = [float(p) for p in parts]
+        radius_raw = ctx.query.get("radius", [None])[0]
+        radius_mm = float(radius_raw) if radius_raw is not None else None
 
         try:
             from ...analysis.anatomy import scan_sections
@@ -38,6 +47,8 @@ class GetScanSectionsRequest(BridgeRequest):
                 num_slices=num_slices,
                 min_coord=min_coord,
                 max_coord=max_coord,
+                origin=origin,
+                radius_mm=radius_mm,
             )
             return HTTPStatus.OK, report.to_dict()
         except ValueError as e:

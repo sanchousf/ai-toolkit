@@ -528,23 +528,111 @@ def run_config_cli(argv: Optional[Sequence[str]] = None) -> int:
         print("\n[OK] Configuration is valid!")
         return 0
 
-    # Default: show / list / get
+    if subcmd in ("set", "get", "reset"):
+        from .config import (
+            DEFAULT_EDITOR_SETTINGS,
+            get_global_settings_path,
+            get_workspace_settings_path,
+            load_editor_settings,
+            reset_editor_settings,
+            save_editor_settings,
+        )
+
+        def _parse_cli_val(raw_val: str) -> Any:
+            s = str(raw_val).strip()
+            low = s.lower()
+            if low in ("true", "yes", "on"):
+                return True
+            if low in ("false", "no", "off"):
+                return False
+            try:
+                return json.loads(s)
+            except Exception:
+                return s
+
+        if subcmd == "set":
+            p = argparse.ArgumentParser(
+                prog="cad config set",
+                description="Set an editor setting in workspace (.cad/settings.json) or global defaults.",
+            )
+            p.add_argument("key", help="Setting key (e.g. selection_highlight_mode, show_selection_badge, render_mode)")
+            p.add_argument("value", help="Value (e.g. Silhouette, false, 1.5)")
+            p.add_argument("--global", dest="is_global", action="store_true", help="Save to global user defaults (all workspaces)")
+            p.add_argument("--config-dir", dest="config_dir", default=None, help="Target workspace directory")
+            p.add_argument("--json", action="store_true", help="Output JSON")
+            ns = p.parse_args(sub_args)
+            norm_key = str(ns.key).strip().lower().replace("-", "_")
+            val = _parse_cli_val(ns.value)
+            scope = "global" if ns.is_global else "workspace"
+            saved_path = save_editor_settings(
+                {norm_key: val},
+                scope=scope,
+                config_dir=ns.config_dir,
+                prune_workspace_overrides=ns.is_global,
+            )
+            if ns.json:
+                print(json.dumps({"status": "ok", "scope": scope, "key": norm_key, "value": val, "file": str(saved_path)}, indent=2))
+            else:
+                print(f"[OK] Set {norm_key} = {val!r} ({scope}: {saved_path})")
+            return 0
+
+        if subcmd == "get":
+            p = argparse.ArgumentParser(prog="cad config get", description="Read an effective editor setting.")
+            p.add_argument("key", help="Setting key")
+            p.add_argument("--config-dir", dest="config_dir", default=None, help="Target workspace directory")
+            p.add_argument("--json", action="store_true", help="Output JSON")
+            ns = p.parse_args(sub_args)
+            norm_key = str(ns.key).strip().lower().replace("-", "_")
+            eff = load_editor_settings(config_dir=ns.config_dir)
+            if norm_key not in eff:
+                print(f"[ERROR] Unknown setting key: {norm_key}", file=sys.stderr)
+                return 1
+            if ns.json:
+                print(json.dumps({"key": norm_key, "value": eff[norm_key]}, indent=2))
+            else:
+                print(f"{eff[norm_key]}")
+            return 0
+
+        if subcmd == "reset":
+            p = argparse.ArgumentParser(prog="cad config reset", description="Reset workspace or global editor settings.")
+            p.add_argument("--global", dest="is_global", action="store_true", help="Reset global user defaults instead of workspace")
+            p.add_argument("--config-dir", dest="config_dir", default=None, help="Target workspace directory")
+            p.add_argument("--json", action="store_true", help="Output JSON")
+            ns = p.parse_args(sub_args)
+            scope = "global" if ns.is_global else "workspace"
+            cleared_path = reset_editor_settings(scope=scope, config_dir=ns.config_dir)
+            if ns.json:
+                print(json.dumps({"status": "ok", "scope": scope, "file": str(cleared_path)}, indent=2))
+            else:
+                print(f"[OK] Reset {scope} editor settings ({cleared_path})")
+            return 0
+
+    # Default: show / list
     parser = argparse.ArgumentParser(prog="cad config show", description="Inspect active CAD workspace configuration.")
     parser.add_argument("--json", action="store_true", help="Output in machine-readable JSON format")
     parsed = parser.parse_args(sub_args)
 
+    from .config import get_global_settings_path, get_workspace_settings_path, load_editor_settings
     cf = find_workspace_config_file()
     cfg = load_workspace_config(config_file=cf)
+    editor_eff = load_editor_settings(config_file=cf)
+    ws_settings_path = get_workspace_settings_path(config_file=cf)
+    gl_settings_path = get_global_settings_path()
 
     if parsed.json:
         data = {
             "config_file": str(cf) if cf else None,
             "values": cfg,
+            "workspace_settings_file": str(ws_settings_path),
+            "global_settings_file": str(gl_settings_path),
+            "editor_settings": editor_eff,
         }
         print(json.dumps(data, indent=2))
     else:
         print("=== Active CAD Workspace Configuration ===")
-        print(f"Configuration File: {cf if cf else 'None (using engine defaults)'}\n")
+        print(f"Configuration File: {cf if cf else 'None (using engine defaults)'}")
+        print(f"Workspace Settings: {ws_settings_path}")
+        print(f"Global Settings   : {gl_settings_path}\n")
         if cfg:
             for k, v in cfg.items():
                 if not k.startswith("_"):

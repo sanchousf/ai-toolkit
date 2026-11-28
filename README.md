@@ -1,6 +1,20 @@
 # AI Toolkit
 
-A modular repository of specialized engineering and media tools, automation workflows, and AI agent skills designed for both autonomous AI agents and human developers.
+A modular repository of specialized engineering and media tools, automation workflows, and AI agent skills designed for **human–AI collaboration** first, and autonomous automation where it shines.
+
+![3D CAD & Scene Viewer — Exploded Electronics Enclosure Assembly](docs/images/cad_viewer_assembly.png)
+
+---
+
+## Philosophy: Building *Together* With AI
+
+The core idea behind **AI Toolkit** is that a person and an AI agent should be able to **work side-by-side on the same live artifact** — not treat AI as a black-box one-shot generator. Achieving full automation on a task is always a win, but real engineering and creative work is iterative: you want to inspect, sketch, tweak by hand, and hand control back and forth effortlessly.
+
+That is why every tool in this repository pairs **first-class manual & visual interfaces** with **machine-readable agent interfaces** over the exact same state:
+
+- **Shared Live Workspace**: An artist or engineer can open the interactive 3D viewer, draw directly on a model with the **3D Scratchpad**, expose **custom per-scene UI controls** (sliders, toggles, pose controls), or drag **Auto-Rig Guide Pins** and bones by hand — while an AI agent reads those exact strokes, parameters, and pins over **CollabBridge (`cad-bridge`)** and continues the work in real time.
+- **Editable Pipelines, Not Black Boxes**: Automated steps (such as auto-rigging, cavity solidification, or mesh slicing) produce transparent, editable intermediate states (e.g., draggable 3D Guide Pins, parametric scene scripts, and in-memory previews) so either the human or the agent can refine any detail before committing to disk.
+- **In-Memory First, Save When Ready**: Agents prototype, verify, and hot-reload changes in memory without touching your files until you review the result and ask to save.
 
 ---
 
@@ -9,8 +23,8 @@ A modular repository of specialized engineering and media tools, automation work
 | Module | PyPI Package | Description | Quick Links |
 |---|---|---|---|
 | **AI-Toolkit Manager** (`ai_toolkit/`) | `sanchousf-ai-toolkit` | Unified CLI (`ai-toolkit`) to install, update, inspect, uninstall subprojects, and install bundled AI agent skills. | [Installation](#installation--quick-start) • [CLI Manager](#ai-toolkit-cli-manager) |
-| **[3D CAD Toolkit](cad/README.md)** (`cad/`) | `sanchousf-ai-toolkit-cad` | Hardware-accelerated 3D CAD viewer, procedural & parametric modeling, Manifold3D CSG booleans, SDF meshing, cavity solidification, skeletal rigging & FBX I/O, 3D printability analysis, and AI Agent CollabBridge. | [Documentation](cad/README.md) • [Interactive Viewer](cad/README.md#3-launching-the-interactive-3d-viewer) • [AI Bridge](cad/README.md#5-ai-agent-collabbridge-cad-bridge) |
-| **[Video Toolkit](video/README.md)** (`video/`) | `sanchousf-ai-toolkit-video` | Fast, lossless (**zero-reencode**) video container and audio/subtitle track manipulation CLI & Python API powered by MKVToolNix and FFmpeg. | [Documentation](video/README.md) • [Track Commands](video/README.md#quick-start) • [Backend Setup](video/README.md#installation--backend-setup) |
+| **[3D CAD Toolkit](cad/README.md)** (`cad/`) | [`sanchousf-ai-toolkit-cad`](https://pypi.org/project/sanchousf-ai-toolkit-cad/) | Hardware-accelerated 3D CAD viewer, procedural & parametric modeling, Manifold3D CSG booleans, SDF meshing, cavity solidification, skeletal rigging & FBX I/O, 3D printability analysis, and AI Agent CollabBridge. | [Documentation](cad/README.md) • [Interactive Viewer](cad/README.md#3-launching-the-interactive-3d-viewer) • [AI Bridge](cad/README.md#5-ai-agent-collabbridge-cad-bridge) |
+| **[Video Toolkit](video/README.md)** (`video/`) | [`sanchousf-ai-toolkit-video`](https://pypi.org/project/sanchousf-ai-toolkit-video/) | Fast, lossless (**zero-reencode**) video container and audio/subtitle track manipulation CLI & Python API powered by MKVToolNix and FFmpeg. | [Documentation](video/README.md) • [Track Commands](video/README.md#quick-start) • [Backend Setup](video/README.md#installation--backend-setup) |
 
 ---
 
@@ -63,13 +77,17 @@ ai-toolkit uninstall video -y
 
 The **[CAD Toolkit](cad/README.md)** provides an end-to-end 3D modeling, validation, and visualization suite built for autonomous AI agents and interactive engineering workflows:
 
-- **Interactive 3D Viewport**: Cross-platform Dear PyGui UI with hardware-accelerated OpenGL offscreen rendering (plus CPU fallback), adaptive camera navigation with pickable 3D orbit pivot (`P` / `Alt+Click` / Middle-Click), mouse bone selection & live gizmo posing with nearby-bone distance culling, global Undo/Redo (`Ctrl+Z` / `Ctrl+Y`), live cross-section slicing planes, 3D scratchpad annotations with individual stroke eraser (`Ctrl+Right Drag`), measurement calipers, and unified multi-format load/save.
-- **In-Memory Authoring & AI Agent CollabBridge**: Zero-disk-footprint `--code` workflows and an HTTP JSON API + modular `cad-bridge` CLI (port `8765`) supporting `--then` command chaining, `push-code`, `new-scene`, `push-project`, live cross-section slicing, cavity solidification, `slice-center`, `scan-sections`, `rig-check`, X-ray `screenshot`, `drawings --json` (with full `points`/`start_point`/`end_point`), topology diagnostics, and export.
+- **Interactive 3D Viewport**: Cross-platform Dear PyGui UI with hardware-accelerated OpenGL offscreen rendering (plus CPU fallback), adaptive camera navigation with pickable 3D orbit pivot (`P` / `Alt+Click` / Middle-Click), configurable selection highlight modes (`AABB Box`, `Silhouette`, `Corner Brackets`, `Origin Halo`, `None`), layered Workspace/Global editor settings (`cad config`), mouse bone & Guide Pin dragging with `Shift+Click` surface-midpoint placement, global Undo/Redo (`Ctrl+Z` / `Ctrl+Y`), live cross-section slicing planes, 3D scratchpad annotations with stroke eraser, and measurement calipers.
+- **In-Memory Authoring & AI Agent CollabBridge**: Zero-disk-footprint `--code` workflows and an HTTP JSON API + modular `cad-bridge` CLI (port `8765`) supporting `--then` command chaining, `push-code`, `new-scene`, `push-project`, live cross-section slicing, cavity solidification, `slice-center`, `scan-sections`, `rig-guides`, `auto-rig`, `rig-check`, X-ray `screenshot`, `drawings --json`, topology diagnostics, and export.
 - **Procedural & Parametric Modeling**: Rich 3D primitives, 2D `Sketch2D` extrusions/revolves/sweeps/lofts, exact Manifold3D CSG booleans, assemblies with exploded views, geometry memoization, and universal `FileModel` loading (3MF, STL, OBJ, PLY, GLB, GLTF, FBX with per-material face groups & `split_by_material=True`, BLEND, and Python scenes) plus `mesh.split_islands()`.
-- **Skeletal Rigging, Geodesic Skinning & Verification**: Hierarchical `Bone` rigs (`Bone.from_points`, `add_child_bone_world`, `set_pose_offset`, `reset_pose`), Dual Quaternion Skinning (DQS) & Linear Blend Skinning (LBS), vectorized Euclidean & mesh-surface **geodesic** `compute_bone_weights` (with `_L`/`_R` side isolation and region masks), rigid accessory attachment, `verify_rig` placement diagnostics, X-ray bone & multi-view contact sheet rendering (`cad save -i --xray-bones --views`), and pure-Python Binary/ASCII FBX round-trip I/O.
+- **Collaborative Auto-Rigging, Skinning & IK**: Guide-Pin Auto-Rig Pipeline (`cad.core.rigging`: auto-detects or seeds body, 5-finger, jaw/mouth, and eye pins from existing skeletons, with interactive `Aim Pin` volume-midpoint placement and L↔R branch mirroring), Dual Quaternion (DQS) & Linear Blend Skinning (LBS) with **Geodesic Voxel Binding** (`voxel`), **Bone Heat Diffusion** (`heat`), `geodesic`, and `distance` weights, 2-bone analytical & FABRIK IK, `Rig Edit Mode`, `verify_rig` diagnostics, X-ray multi-view contact sheets, and pure-Python Binary/ASCII FBX round-trip I/O.
 - **Signed Distance Fields (SDF) & Cavity Solidification**: Exact `TriangleMeshSDF` evaluation, smooth polynomial CSG blending, Marching Cubes & Dual Contouring meshing, hollow cavity detection (`manifold`, `linear_slice`, `step_slice`), and declarative `SolidifyOp` / `CavitiesOp` / `PlugOp` operators.
 - **3D Printability Analysis**: Watertight/manifold checks, overhang & support volume estimation, 30+ printer build-volume presets (Creality K/Ender/CR, Bambu Lab, Prusa, Voron, Elegoo, Anycubic, Qidi, Sovol, Flashforge, RatRig), and `--auto-orient` optimization.
 - **Bundled AI Agent Skills**: Ships 6 installable agent skills (`cad-tool`, `cad-rigging`, `cad-macro-automator`, `cad-mesh-surgery`, `cad-slicer-sandbox`, `cad-visual-inspector`) and PEP 561 type stubs (`.pyi`).
+
+| Skeletal Rigging, Bone Gizmos & Weight Heatmap | Live Cross-Section Slicing & Capped Cuts |
+| :---: | :---: |
+| ![Skeletal Rigging & Skinning](docs/images/cad_viewer_rigging.png) | ![Live Cross-Section Slicing](docs/images/cad_viewer_slicing.png) |
 
 See **[cad/README.md](cad/README.md)** for full documentation, CLI flags, and setup guides.
 

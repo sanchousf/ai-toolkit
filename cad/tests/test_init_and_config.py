@@ -425,6 +425,98 @@ def test_init_full_coverage(tmp_path, capsys):
     assert init_res is not None
 
 
+def test_layered_editor_settings_workspace_and_global_persistence(tmp_path, monkeypatch, capsys):
+    """Verify Built-in -> Global -> Workspace editor settings layering, viewer auto-save/load, and CLI set/get/reset."""
+    from cad.core.config import (
+        DEFAULT_EDITOR_SETTINGS,
+        get_global_settings_path,
+        get_workspace_settings_path,
+        load_editor_settings,
+        load_global_editor_settings,
+        load_workspace_editor_settings,
+        reset_editor_settings,
+        save_editor_settings,
+    )
+    from cad.view import SceneViewerApp
+
+    global_dir = tmp_path / "global_cfg"
+    ws_a = tmp_path / "workspace_a"
+    ws_b = tmp_path / "workspace_b"
+    ws_c = tmp_path / "workspace_c"
+    for d in (ws_a, ws_b, ws_c):
+        (d / "scenes").mkdir(parents=True)
+
+    monkeypatch.delenv("CAD_DISABLE_SETTINGS_SAVE", raising=False)
+    monkeypatch.setenv("CAD_GLOBAL_CONFIG_DIR", str(global_dir))
+    assert get_global_settings_path() == (global_dir / "settings.json").resolve()
+    assert get_workspace_settings_path(config_dir=ws_a) == (ws_a / ".cad" / "settings.json").resolve()
+
+    # 1. Initially loads built-in defaults
+    eff0 = load_editor_settings(config_dir=ws_a)
+    assert eff0["selection_highlight_mode"] == DEFAULT_EDITOR_SETTINGS["selection_highlight_mode"]
+    assert eff0["show_selection_badge"] is True
+
+    # 2. Save workspace-only setting in ws_a -> ONLY ws_a gets it, ws_b still has built-in default
+    save_editor_settings({"bone_max_distance": 120.0}, scope="workspace", config_dir=ws_a)
+    assert load_workspace_editor_settings(config_dir=ws_a) == {"bone_max_distance": 120.0}
+    assert load_editor_settings(config_dir=ws_a)["bone_max_distance"] == 120.0
+    assert load_editor_settings(config_dir=ws_b)["bone_max_distance"] == 0.0
+
+    # 3. Change a Global default -> applies to ALL workspaces (including ws_a which only overrode bone_max_distance!)
+    save_editor_settings({"selection_highlight_mode": "Silhouette", "show_selection_badge": False}, scope="global")
+    assert load_global_editor_settings()["selection_highlight_mode"] == "Silhouette"
+    assert load_editor_settings(config_dir=ws_a)["selection_highlight_mode"] == "Silhouette"
+    assert load_editor_settings(config_dir=ws_a)["bone_max_distance"] == 120.0
+    assert load_editor_settings(config_dir=ws_b)["selection_highlight_mode"] == "Silhouette"
+    assert load_editor_settings(config_dir=ws_c)["show_selection_badge"] is False
+
+    # 4. Workspace override beats Global default, and global save with prune clears conflicting workspace override
+    save_editor_settings({"selection_highlight_mode": "AABB Box"}, scope="workspace", config_dir=ws_a)
+    assert load_editor_settings(config_dir=ws_a)["selection_highlight_mode"] == "AABB Box"
+    save_editor_settings(
+        {"selection_highlight_mode": "Corner Brackets"},
+        scope="global",
+        config_dir=ws_a,
+        prune_workspace_overrides=True,
+    )
+    assert load_editor_settings(config_dir=ws_a)["selection_highlight_mode"] == "Corner Brackets"
+    assert "selection_highlight_mode" not in load_workspace_editor_settings(config_dir=ws_a)
+
+    # 5. Viewer Session 1 in ws_a modifies settings -> persisted in ws_a/.cad/settings.json and restored in Session 2!
+    app1 = SceneViewerApp(config_dir=str(ws_a), start_bridge=False, use_opengl=False)
+    assert app1.renderer.selection_highlight_mode == "Corner Brackets"
+    assert app1.renderer.bone_max_distance == 120.0
+
+    app1._save_editor_setting("selection_highlight_mode", "Silhouette")
+    app1._save_editor_setting("show_bone_axes", True)
+    app1._save_editor_setting("invert_x", False)
+
+    app2 = SceneViewerApp(config_dir=str(ws_a), start_bridge=False, use_opengl=False)
+    assert app2.renderer.selection_highlight_mode == "Silhouette"
+    assert app2.renderer.show_bone_axes is True
+    assert app2.renderer.invert_x is False
+
+    # 6. Viewer switches scope to Global and updates a setting -> brand new ws_c inherits it automatically!
+    app2._on_settings_scope_changed(None, "Global (All Workspaces)")
+    assert app2._settings_scope == "global"
+    app2._save_editor_setting("selection_highlight_mode", "Origin Halo")
+    app3 = SceneViewerApp(config_dir=str(ws_c), start_bridge=False, use_opengl=False)
+    assert app3.renderer.selection_highlight_mode == "Origin Halo"
+
+    # 7. CLI 'cad config set / get / reset' works for both workspace and --global
+    assert run_config_cli(["set", "selection_highlight_mode", "Silhouette", "--global", "--json"]) == 0
+    capsys.readouterr()
+    assert run_config_cli(["get", "selection_highlight_mode", "--config-dir", str(ws_c), "--json"]) == 0
+    out_get = json.loads(capsys.readouterr().out)
+    assert out_get["value"] == "Silhouette"
+    assert load_editor_settings(config_dir=ws_c)["selection_highlight_mode"] == "Silhouette"
+    assert run_config_cli(["reset", "--global", "--json"]) == 0
+    assert load_global_editor_settings() == {}
+    reset_editor_settings(scope="workspace", config_dir=ws_a)
+    assert load_workspace_editor_settings(config_dir=ws_a) == {}
+    assert load_editor_settings(config_dir=ws_a)["selection_highlight_mode"] == DEFAULT_EDITOR_SETTINGS["selection_highlight_mode"]
+
+
 # ==============================================================================
 # 7. core.rendering.preview
 # ==============================================================================

@@ -233,6 +233,12 @@ def build_parser(
         help="Draw bone name labels in screenshot output",
     )
     parser.add_argument(
+        "--bone-axes",
+        dest="bone_axes",
+        action="store_true",
+        help="Draw local RGB hinge (+X Red), dorsal (+Y Green), and shaft (+Z Blue) axes on each bone",
+    )
+    parser.add_argument(
         "--views",
         dest="views",
         type=str,
@@ -245,6 +251,48 @@ def build_parser(
         type=str,
         default=None,
         help="Object or bone name to frame tightly in screenshot output",
+    )
+    parser.add_argument(
+        "--rulers",
+        "--grid-overlay",
+        dest="show_rulers",
+        action="store_true",
+        help="Draw world-space millimeter coordinate grid and edge rulers in screenshot output",
+    )
+    parser.add_argument(
+        "--ruler-step",
+        dest="ruler_step",
+        type=float,
+        default=None,
+        help="Optional millimeter ruler spacing for --rulers screenshots",
+    )
+    parser.add_argument(
+        "--origin",
+        dest="origin",
+        type=str,
+        default=None,
+        help="Optional 3D origin 'x,y,z' for oblique scan-sections limb isolation",
+    )
+    parser.add_argument(
+        "--radius",
+        dest="radius",
+        type=float,
+        default=None,
+        help="Optional cylindrical filter radius in mm for scan-sections with --origin",
+    )
+    parser.add_argument(
+        "--min-branch-ratio",
+        dest="min_branch_ratio",
+        type=float,
+        default=None,
+        help="Minimum geodesic branch length ratio (0..1) for skeleton-graph extremity detection",
+    )
+    parser.add_argument(
+        "--bend-angle",
+        dest="bend_angle",
+        type=float,
+        default=None,
+        help="Minimum turning angle in degrees for skeleton-graph bend joint detection",
     )
     parser.add_argument(
         "-p",

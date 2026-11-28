@@ -39,8 +39,14 @@ class ScreenshotCommand(BridgeCommand):
             payload["xray_bones"] = True
         if getattr(args, "bone_labels", False):
             payload["bone_labels"] = True
+        if getattr(args, "bone_axes", False):
+            payload["bone_axes"] = True
         if getattr(args, "focus", None):
             payload["focus"] = str(args.focus)
+        if getattr(args, "show_rulers", False):
+            payload["show_rulers"] = True
+        if getattr(args, "ruler_step", None) is not None:
+            payload["ruler_step"] = float(args.ruler_step)
 
         res = ctx.send_command("screenshot", payload)
         if getattr(args, "json", False):
