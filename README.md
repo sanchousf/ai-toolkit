@@ -2,6 +2,8 @@
 
 A modular repository of specialized engineering and media tools, automation workflows, and AI agent skills designed for **human–AI collaboration** first, and autonomous automation where it shines.
 
+![3D CAD & Scene Viewer — Exploded Electronics Enclosure Assembly](docs/images/cad_viewer_assembly.png)
+
 ---
 
 ## Philosophy: Building *Together* With AI
@@ -82,6 +84,10 @@ The **[CAD Toolkit](cad/README.md)** provides an end-to-end 3D modeling, validat
 - **Signed Distance Fields (SDF) & Cavity Solidification**: Exact `TriangleMeshSDF` evaluation, smooth polynomial CSG blending, Marching Cubes & Dual Contouring meshing, hollow cavity detection (`manifold`, `linear_slice`, `step_slice`), and declarative `SolidifyOp` / `CavitiesOp` / `PlugOp` operators.
 - **3D Printability Analysis**: Watertight/manifold checks, overhang & support volume estimation, 30+ printer build-volume presets (Creality K/Ender/CR, Bambu Lab, Prusa, Voron, Elegoo, Anycubic, Qidi, Sovol, Flashforge, RatRig), and `--auto-orient` optimization.
 - **Bundled AI Agent Skills**: Ships 6 installable agent skills (`cad-tool`, `cad-rigging`, `cad-macro-automator`, `cad-mesh-surgery`, `cad-slicer-sandbox`, `cad-visual-inspector`) and PEP 561 type stubs (`.pyi`).
+
+| Skeletal Rigging, Bone Gizmos & Weight Heatmap | Live Cross-Section Slicing & Capped Cuts |
+| :---: | :---: |
+| ![Skeletal Rigging & Skinning](docs/images/cad_viewer_rigging.png) | ![Live Cross-Section Slicing](docs/images/cad_viewer_slicing.png) |
 
 See **[cad/README.md](cad/README.md)** for full documentation, CLI flags, and setup guides.
 

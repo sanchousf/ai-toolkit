@@ -16,6 +16,18 @@ Every subsystem in `cad/` is therefore built as a **shared human + agent surface
 
 ---
 
+## Viewer Showcase
+
+| Exploded Multi-Part Assembly & 3D Gizmos | Skeletal Rigging, Bone Gizmos & Weight Heatmap |
+| :---: | :---: |
+| ![Exploded Electronics Enclosure Assembly](../docs/images/cad_viewer_assembly.png) | ![Skeletal Rigging & Skinning](../docs/images/cad_viewer_rigging.png) |
+
+| Live Cross-Section Slicing & Hollow Cavity Caps | Live Slider-Driven Parametric CAD |
+| :---: | :---: |
+| ![Live Cross-Section Slicing](../docs/images/cad_viewer_slicing.png) | ![Parametric CAD Feature Explorer](../docs/images/cad_viewer_parametric.png) |
+
+---
+
 ## Key Features
 
 - **Interactive 3D Viewport (`cad` / `cad-view`)**:
