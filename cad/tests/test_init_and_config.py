@@ -446,6 +446,7 @@ def test_layered_editor_settings_workspace_and_global_persistence(tmp_path, monk
     for d in (ws_a, ws_b, ws_c):
         (d / "scenes").mkdir(parents=True)
 
+    monkeypatch.delenv("CAD_DISABLE_SETTINGS_SAVE", raising=False)
     monkeypatch.setenv("CAD_GLOBAL_CONFIG_DIR", str(global_dir))
     assert get_global_settings_path() == (global_dir / "settings.json").resolve()
     assert get_workspace_settings_path(config_dir=ws_a) == (ws_a / ".cad" / "settings.json").resolve()

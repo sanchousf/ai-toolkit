@@ -338,3 +338,121 @@ def test_bridge_discovers_rig_guides_and_auto_rig():
     assert router.resolve("GET", "/rig/guides") is not None
     assert router.resolve("POST", "/rig/guides") is not None
     assert router.resolve("POST", "/rig/auto_rig") is not None
+
+
+def test_bridge_rig_guides_and_auto_rig_execution_end_to_end():
+    """Exercise HTTP requests, CLI commands, and main-thread actions for rig-guides & auto-rig."""
+    import argparse
+    from http import HTTPStatus
+    from unittest.mock import MagicMock
+
+    from cad.core.bridge.actions.auto_rig import AutoRigAction
+    from cad.core.bridge.actions.rig_guides import RigGuidesAction
+    from cad.core.bridge.commands.auto_rig import AutoRigCommand
+    from cad.core.bridge.commands.base import CommandContext
+    from cad.core.bridge.commands.rig_guides import RigGuidesCommand
+    from cad.core.bridge.requests.base import RequestContext
+    from cad.core.bridge.requests.get_rig_guides import GetRigGuidesRequest
+    from cad.core.bridge.requests.post_auto_rig import PostAutoRigRequest
+    from cad.core.bridge.requests.post_rig_guides import PostRigGuidesRequest
+    from cad.core.rendering.preview import PreviewRenderer
+
+    humanoid = _make_synthetic_humanoid()
+    renderer = PreviewRenderer(width=320, height=240, use_opengl=False)
+    renderer._current_model = humanoid
+
+    app = MagicMock()
+    app.renderer = renderer
+    app.active_scene.get_model.return_value = humanoid
+
+    bridge = MagicMock()
+    bridge.app = app
+    bridge.get_active_model.return_value = humanoid
+    bridge._find_object_by_name.return_value = humanoid
+
+    # 1. GET /rig/guides when none active, then with ?auto=1
+    status, body = GetRigGuidesRequest().handle(
+        RequestContext(bridge=bridge, method="GET", path="/rig/guides", raw_path="/rig/guides", query={})
+    )
+    assert status == HTTPStatus.OK and body["active"] is False
+
+    status, body = GetRigGuidesRequest().handle(
+        RequestContext(bridge=bridge, method="GET", path="/rig/guides", raw_path="/rig/guides?auto=1", query={"auto": ["1"]})
+    )
+    assert status == HTTPStatus.OK and body["active"] is True and "pelvis" in body["pins"]
+
+    # 2. POST /rig/guides + RigGuidesAction (auto_detect -> set_pin -> set_pins -> clear)
+    status, body = PostRigGuidesRequest().handle(
+        RequestContext(bridge=bridge, method="POST", path="/rig/guides", raw_path="/rig/guides", data={"action": "auto_detect"})
+    )
+    assert status == HTTPStatus.OK and body["status"] == "queued"
+
+    action = RigGuidesAction()
+    action.execute(bridge, {"op": "auto_detect", "detect_eyes": False})
+    assert renderer.rig_guides is not None
+
+    action.execute(bridge, {"op": "set_pin", "pin": "shoulder_l", "position": [18.0, 1.0, 137.0], "mirror": True})
+    np.testing.assert_allclose(renderer.rig_guides.get_pin("shoulder_r"), [-18.0, 1.0, 137.0], atol=1e-3)
+
+    action.execute(bridge, {"op": "set_pins", "pins": {"pelvis": [0.0, 0.0, 90.0]}})
+    np.testing.assert_allclose(renderer.rig_guides.get_pin("pelvis"), [0.0, 0.0, 90.0], atol=1e-3)
+
+    # GET /rig/guides now returns active guides
+    status, body = GetRigGuidesRequest().handle(
+        RequestContext(bridge=bridge, method="GET", path="/rig/guides", raw_path="/rig/guides", query={})
+    )
+    assert status == HTTPStatus.OK and body["active"] is True
+
+    # 3. POST /rig/auto_rig (invalid + valid) + AutoRigAction
+    status, body = PostAutoRigRequest().handle(
+        RequestContext(bridge=bridge, method="POST", path="/rig/auto_rig", raw_path="/rig/auto_rig", data={"weight_method": "bogus"})
+    )
+    assert status == HTTPStatus.BAD_REQUEST
+
+    status, body = PostAutoRigRequest().handle(
+        RequestContext(bridge=bridge, method="POST", path="/rig/auto_rig", raw_path="/rig/auto_rig", data={"weight_method": "distance", "include_fingers": False})
+    )
+    assert status == HTTPStatus.OK and body["status"] == "queued"
+
+    AutoRigAction().execute(bridge, {"weight_method": "distance", "include_fingers": False, "clear_guides": True})
+    assert renderer.rig_guides is None
+    assert any(isinstance(c, Bone) for c in humanoid.children)
+
+    action.execute(bridge, {"op": "clear"})
+    assert renderer.rig_guides is None
+
+    # 4. CLI Commands (RigGuidesCommand & AutoRigCommand)
+    sent = []
+    ctx = MagicMock()
+    ctx.port = 8765
+    ctx.get_json = lambda ep, timeout=10.0: {"active": True, "symmetry_center": 0.0, "pins": {"pelvis": [0.0, 0.0, 90.0]}}
+    ctx.send_command = lambda ep, data=None: (sent.append((ep, data)) or {"status": "queued"})
+    cmd_g = RigGuidesCommand()
+    cmd_g.execute(argparse.Namespace(target=None, value=None, clear=False, json=False), ctx)
+    cmd_g.execute(argparse.Namespace(target="auto", value=None, clear=False, json=False), ctx)
+    cmd_g.execute(argparse.Namespace(target="shoulder_l", value="20,5,145", clear=False, json=False), ctx)
+    cmd_g.execute(argparse.Namespace(target="clear", value=None, clear=False, json=False), ctx)
+
+    cmd_a = AutoRigCommand()
+    cmd_a.execute(argparse.Namespace(target="voxel", value="Hero", json=False), ctx)
+    cmd_a.execute(argparse.Namespace(target="Hero", value="heat", json=True), ctx)
+    assert any(ep == "rig/auto_rig" and d["weight_method"] == "voxel" for ep, d in sent)
+    assert any(ep == "rig/auto_rig" and d["weight_method"] == "heat" for ep, d in sent)
+
+
+def test_ik_edge_cases_unreachable_and_single_bone():
+    """Verify 2-bone IK unreachable clamping, default pole inference, and 1-bone/empty FABRIK."""
+    upper = Bone.from_points("UpperArm_L", [0.0, 0.0, 0.0], [20.0, 0.0, 0.0], radius=2.0)
+    lower = Bone.from_points("Forearm_L", [20.0, 0.0, 0.0], [40.0, 0.0, 0.0], radius=1.8, parent=upper)
+
+    # Beyond max reach (40 mm) -> clamps smoothly toward target without NaNs
+    err = solve_two_bone_ik(upper, lower, [100.0, 0.0, 0.0])
+    assert np.isfinite(err)
+    assert err == pytest.approx(60.0, abs=1.0)
+
+    # Empty & 1-bone FABRIK edge cases
+    assert solve_fabrik_ik([], [10.0, 0.0, 0.0]) == 0.0
+    single = Bone.from_points("Single", [0.0, 0.0, 0.0], [0.0, 0.0, 20.0], radius=1.5)
+    err1 = solve_fabrik_ik([single], [20.0, 0.0, 0.0])
+    assert err1 < 0.5
+    np.testing.assert_allclose(single.world_tail, [20.0, 0.0, 0.0], atol=0.5)

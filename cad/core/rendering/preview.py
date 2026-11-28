@@ -2441,7 +2441,8 @@ class PreviewRenderer:
         pick_radius_px: float = 15.0,
     ) -> List[Tuple[float, Any, np.ndarray, Optional[Any]]]:
         """Screen-space hit-test against active Auto-Rig Guide Pins (body + all finger joints)."""
-        if self.rig_guides is None or not self.rig_guides.pins:
+        guides = getattr(self, "rig_guides", None)
+        if guides is None or not guides.pins:
             return []
         self._sync_guide_pin_handles()
         all_pins = (
