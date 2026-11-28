@@ -40,9 +40,14 @@ This skill teaches agents how to build hierarchical bone rigs (`Bone`), bind def
 
 Instead of manually placing 50+ bones from scratch, start with the **Guide-Pin Auto-Rig Pipeline** so both artists (in the 3D viewer) and AI agents (via Python or `cad-bridge`) share the exact same editable workflow:
 
-1. **Auto-Detect Guide Pins**: `guides = auto_detect_humanoid_guides(model)` (or click **`1. Auto Guides`** in `🦴 Rigging & Skeleton`, or run `cad-bridge rig-guides auto`). Places ~17 anatomical 3D pins (`pelvis`, `spine`, `chest`, `neck`, `chin`, `head_top`, `shoulder_l/r`, `elbow_l/r`, `wrist_l/r`, `hand_l/r`, `hip_l/r`, `knee_l/r`, `ankle_l/r`, `toe_l/r`, optional `eye_l/r`).
-2. **Collaboratively Refine Pins**: Artist drags pins in the viewport with the **`W`** Move gizmo (with `Live Mirror L<>R`), or agent adjusts pins via `guides.set_pin("shoulder_l", [20, 5, 145], mirror=True)` / `cad-bridge rig-guides shoulder_l 20,5,145`.
-3. **Build & Skin**: `result = build_rig_from_guides(model, guides, weight_method="voxel")` (or click **`2. Build & Skin`**, or run `cad-bridge auto-rig voxel`). Builds the full hinge-oriented humanoid skeleton (including 3-phalanx fingers), binds weights using **Geodesic Voxel Binding (`"voxel"`)** (handles non-manifold/multi-island/layered clothing meshes!) or **Bone Heat Diffusion (`"heat"`)**, and runs `verify_rig(model)`.
+1. **Auto-Detect or Seed Guide Pins**: `guides = auto_detect_humanoid_guides(model)` (or click **`1. Auto Guides`** in `🦴 Rigging & Skeleton`, or run `cad-bridge rig-guides auto`).
+   - Places **28 body/face Guide Pins** (`pelvis`, `spine`, `chest`, `neck`, `chin` [= Neck→Head pivot], `head_top`, `jaw`, `jaw_tip`, `mouth_l/r`, `shoulder_l/r`, `elbow_l/r`, `wrist_l/r`, `hand_l/r`, `hip_l/r`, `knee_l/r`, `ankle_l/r`, `toe_l/r`, optional `eye_l/r`) **plus all 40 editable 5-finger joint pins** (`finger_<Thumb|Index|Middle|Ring|Pinky>_<0..3>_<l|r>` = MCP/PIP/DIP/Tip).
+   - **Existing Skeleton Seeding (`prefer_existing_skeleton=True`)**: If the model already has a skeleton (AI-Toolkit, Mixamo, Rigify/Blender, or Unity/Unreal naming), Guide Pins and all 5 fingers are seeded directly from the existing bone joints so you can rapidly refine and re-skin an existing rig!
+2. **Collaboratively Refine Pins**:
+   - **Drag with `W` Move gizmo** (with `Live Mirror L<>R`, or **`Mirror Bone L<>R`** / **`Mirror Branch L<>R`** which mirror single pins or entire limb+5-finger branches).
+   - **Entry/Exit Surface Volume Midpoint Placement**: **`Shift + Left-Click`** (or toggle **`Aim Pin`**) on any joint of the mesh — casts a 9-ray cluster through the cursor, detects the front entry & back exit surfaces, and drops the selected pin dead-center inside the volume (`raycast_surface_midpoint`).
+   - **Agent / Bridge control**: `guides.set_pin("shoulder_l", [20.5, 5.5, 145.0], mirror=True)` or `cad-bridge rig-guides shoulder_l 20.5,5.5,145.0` / `cad-bridge rig-guides finger_Index_0_l ...`.
+3. **Build & Skin**: `result = build_rig_from_guides(model, guides, weight_method="voxel")` (or click **`2. Build & Skin`**, or run `cad-bridge auto-rig voxel`). Builds the full 52–54 bone hinge-oriented humanoid skeleton (including 3-phalanx fingers, `Jaw`, `Mouth_L/R`, and `Eye_L/R`), binds weights using **Geodesic Voxel Binding (`"voxel"`)** (handles non-manifold/multi-island/layered clothing meshes!) or **Bone Heat Diffusion (`"heat"`)**, and runs `verify_rig(model)`.
 4. **One-Shot Headless Auto-Rig**: `result = auto_rig_humanoid(model, weight_method="voxel")`.
 
 ```python

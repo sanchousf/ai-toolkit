@@ -53,7 +53,7 @@ This skill teaches agents how to design 3D parts, write parametric scenes, perfo
 | **Geometry Memoization & Caching**| `@memoize_geometry()`, `self.memoize()`, `GeometryCache` | `cad.scene.cache` |
 | **Assemblies & Constraints** | `CADAssembly`, `CADPart`, mate constraints | `cad.scene` or `cad.core.modeling.assembly` |
 | **Procedural SDF Meshing** | `SDFModel`, `SDFGroup`, `SDFOps`, `SDFMesher` | `cad.scene` or `cad.core.sdf` |
-| **Skeletal Rigging & Skinning** | `Bone` (`from_points`, `add_child_bone_world`, `set_pose_offset`, `reset_pose`), `compute_bone_weights` (distance & geodesic), `SkinBinding`, `SkinMethod` (`cad-rigging` skill) | `cad.scene` or `cad.core.geometry` |
+| **Skeletal Rigging & Auto-Rigging** | `Bone`, `compute_bone_weights` (`voxel`, `heat`, `geodesic`, `distance`), `RigGuideSet` / `auto_rig_humanoid`, `solve_two_bone_ik` / `solve_fabrik_ik`, `cad-bridge rig-guides` / `auto-rig` (`cad-rigging` skill) | `cad.core.rigging` / `cad.core.geometry` |
 | **Visual X-Ray, Rulers & Multi-View QA** | `render_multiview_to_file()`, `cad save -i ... --xray-bones --rulers --views --focus --param`, `cad-bridge screenshot` | `cad.core.rendering` / `cad.save` / `cad-bridge` |
 | **In-Memory Scene Evaluation** | `load_scene_from_code(code, name)` | `cad.scene` or `cad.scene.loader` |
 | **Live 60 FPS Animation** | `is_animated = True`, dynamic VBO invalidation | `cad.scene.BaseScene` |
@@ -78,8 +78,12 @@ cad init [dir] [--bed 300x300x300] [--json]
 # Validate active workspace configuration
 cad config validate
 
-# Inspect active workspace settings
+# Inspect active workspace & global editor settings
 cad config show --json
+cad config set selection_highlight_mode Silhouette          # workspace scope (default)
+cad config set gizmo_snap_step_translate 1.0 --global       # global scope
+cad config get selection_highlight_mode
+cad config reset --workspace                                # reset workspace overrides
 
 # Dump workspace configuration schema (supported keys, types, defaults)
 cad schema config --json

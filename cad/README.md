@@ -1,6 +1,18 @@
 # 3D CAD Toolkit
 
-A high-performance, modular 3D Computer-Aided Design (CAD), procedural modeling, skeletal rigging, and visualization engine engineered for both interactive human workflows and autonomous AI agent collaboration.
+A high-performance, modular 3D Computer-Aided Design (CAD), procedural modeling, skeletal rigging, and visualization engine built for **collaborative human–AI creation**.
+
+---
+
+## Collaborative Philosophy
+
+This toolkit is designed around a simple premise: **humans and AI agents build better 3D work together than either does alone.** While full end-to-end automation is always a welcome outcome, complex modeling and rigging inevitably benefit from visual judgment, quick manual corrections, and rapid iteration.
+
+Every subsystem in `cad/` is therefore built as a **shared human + agent surface**:
+
+- **Interactive Viewer + Live Bridge (`cad` ↔ `cad-bridge`)**: You can orbit, slice, measure, annotate joints with the **3D Scratchpad**, tweak **custom per-scene UI elements**, drag **Auto-Rig Guide Pins** (`W` gizmo or `Shift+Click` surface-midpoint placement), or pose bones in **Rig Edit Mode** — while an AI agent inspects your exact viewport, strokes, hierarchy, and pins over the HTTP/CLI bridge and applies programmatic updates live.
+- **Same Pipeline, Two Drivers**: Features like the **Guide-Pin Auto-Rigger**, **Cavity Solidifier**, and **Cross-Section Slicer** expose the exact same editable controls to both manual GUI editing and headless/bridge automation. Start automatically, refine by hand, or have the agent finish the tedious steps (mirroring, hinge alignment, skinning, verification).
+- **Safe In-Memory Iteration**: Changes can be pushed, previewed, and verified in memory (`--code`, `cad-bridge push-code`) with zero disk footprint until you decide to save.
 
 ---
 
@@ -9,14 +21,14 @@ A high-performance, modular 3D Computer-Aided Design (CAD), procedural modeling,
 - **Interactive 3D Viewport (`cad` / `cad-view`)**:
   - Built with [Dear PyGui](https://github.com/hoffstadt/DearPyGui) for a responsive, lightweight cross-platform GUI.
   - Hardware-accelerated OpenGL offscreen rendering with per-pixel depth buffering (Z-buffer), polygon-offset shaded-wireframe overlays, and automatic CPU rasterizer fallback.
-  - Adaptive camera speed, pickable 3D orbit/zoom pivot (`P` / `Alt+Click` / Middle-Click) or selected-object pivot, first-person fly mode (WASD + Q/E), 3D translate/rotate/scale manipulator gizmos (including a center origin handle for parallel camera-plane movement) for both meshes and skeleton bones, global **Undo/Redo** (`Ctrl+Z` / `Ctrl+Y`), RGB coordinate axes, and build-plate grid.
+  - Adaptive camera speed, pickable 3D orbit/zoom pivot (`P` / `Alt+Click` / Middle-Click) or selected-object pivot, first-person fly mode (WASD + Q/E), 3D translate/rotate/scale manipulator gizmos (including a center origin handle for parallel camera-plane movement) for meshes, skeleton bones, and auto-rig Guide Pins, configurable selection highlight styles (`AABB Box`, `Silhouette`, `Corner Brackets`, `Origin Halo`, `None`), layered **Workspace + Global Editor Settings** persistence (`cad config set/get/reset`), global **Undo/Redo** (`Ctrl+Z` / `Ctrl+Y`), RGB coordinate axes, and build-plate grid.
   - **Live Cross-Section Slicing**: Interactive Z/X/Y clipping planes with hollow-aware capped cuts, relative bounding-box centering, and `--slice` startup support.
   - **3D Scratchpad & Measurements**: Freehand 3D surface polyline annotations (`Ctrl+Left Drag`) with an 8-color palette, individual stroke **Eraser** (`Ctrl+Right Drag` or Eraser Mode toggle with adjustable brush radius), sweep-to-solid / stroke-to-polyline conversion, and interactive point-to-point distance, angle, and surface area calipers.
   - **In-Memory Multi-Scene Workspace**: Edit and preview scenes with zero disk footprint (`--code`), switch seamlessly between on-disk and `[Memory]` tabs, and load/export all supported CAD formats from the sidebar.
 
 - **AI Agent CollabBridge (HTTP API & Modular `cad-bridge` CLI)**:
   - Built-in HTTP JSON API (`port 8765`) and modular CLI (`cad-bridge`) built for autonomous AI agents and live pair-programming.
-  - Supports `--then` command chaining, live in-memory scene injection (`push-code`, `new-scene`, `push-project`), scene/tree/schema inspection, object transforms, camera control, cross-section slicing, cavity solidification (`solidify`, `plug`), `slice-center`, `scan-sections`, `rig-check`, X-ray `screenshot`, `drawings --json` (full polyline vertices + endpoints), topology diagnostics, and file/in-memory export.
+  - Supports `--then` command chaining, live in-memory scene injection (`push-code`, `new-scene`, `push-project`), scene/tree/schema inspection, object transforms, camera control, cross-section slicing, cavity solidification (`solidify`, `plug`), `slice-center`, `scan-sections`, `rig-guides`, `auto-rig`, `rig-check`, X-ray `screenshot`, `drawings --json` (full polyline vertices + endpoints), topology diagnostics, and file/in-memory export.
 
 - **Procedural & Parametric Modeling**:
   - **Primitives**: `BoxModel`, `RoundedBoxModel`, `SphereModel`, `CylinderModel`, `ConeModel`, `TorusModel`, `WedgeModel`, `RegularPrismModel`, `TextModel`, and `PolylineModel`.
@@ -25,11 +37,11 @@ A high-performance, modular 3D Computer-Aided Design (CAD), procedural modeling,
   - **Universal File Asset Loading (`FileModel`)**: Polymorphic importing (`MeshFileModel`, `FileGroupModel`, `SceneFileModel`) supporting **3MF, FBX, STL, OBJ, PLY, GLB, GLTF, BLEND**, and external Python scene scripts (`.py`) with multi-part hierarchy preservation, FBX per-material face groups (`material_groups`, `get_material_vertex_mask()`, `split_by_material=True`), disconnected island decomposition (`split_islands()`, `get_islands_info()`), and exact triangle mesh SDF evaluation.
   - **Assemblies & Geometry Caching**: Hierarchical `ObjectGroup` / `CADAssembly` with mate constraints, interactive exploded views, and `@memoize_geometry()` caching.
 
-- **Skeletal Rigging, Geodesic Skinning & Verification**:
-  - Hierarchical `Bone` nodes with world-space construction (`Bone.from_points`, `add_child_bone_world`, `world_head`/`world_tail`) and non-cumulative relative posing (`capture_rest_pose`, `set_pose_offset`, `reset_pose`).
-  - **Dual Quaternion Skinning (DQS)** (default, volume-preserving) and **Linear Blend Skinning (LBS)** via `SkinBinding`, `SkinnedMesh`, and `SkinMethod`, vectorized Euclidean & mesh-surface **geodesic** `compute_bone_weights` (with `_L`/`_R` side isolation, `region_masks`, `bone_radii`, and Laplacian smoothing), rigid accessory attachment, and bone weight heatmap visualization.
+- **Collaborative Auto-Rigging, Skeletal Skinning & IK**:
+  - **Guide-Pin Auto-Rig Pipeline (`cad.core.rigging`)**: 100% cross-platform pure `numpy`/`scipy`/`trimesh` auto-rigger (`auto_detect_humanoid_guides`, `build_rig_from_guides`, `auto_rig_humanoid`) shared between artists in the 3D viewer and AI agents via `cad-bridge rig-guides` / `auto-rig`. Places 28 body/face pins (`pelvis`, `spine`, `chest`, `neck`, `chin`, `head_top`, `jaw`, `jaw_tip`, `mouth_l/r`, limbs, eyes) + 40 editable 5-finger joint pins, seeds directly from existing skeletons when present, supports **Entry/Exit Surface Volume Midpoint** pin placement (`Shift+Click` / `Aim Pin`), and mirrors single pins or entire limb+finger branches (`L ↔ R`).
+  - **Advanced Skinning Solvers & IK**: **Dual Quaternion Skinning (DQS)** (default, volume-preserving) and **Linear Blend Skinning (LBS)** with vectorized **Geodesic Voxel Binding** (`method="voxel"`, robust on non-manifold/multi-island/layered clothing meshes), **Bone Heat Diffusion PDE** (`method="heat"`), mesh-surface **geodesic**, and **distance** `compute_bone_weights`, plus closed-form 2-bone analytical IK (`solve_two_bone_ik`) and multi-bone FABRIK IK (`solve_fabrik_ik`).
   - **Interactive Rigging & Hinge Alignment**: Dedicated **🦴 Rigging & Skeleton** panel with **Rig Edit Mode (Freeze Mesh)** (rebinds edited bones to the current mesh shape without snap-back), **Live Mirror L<>R**, one-click **Mirror Bone / Branch L<>R**, **Show Bone Axes (RGB)**, **Nearby Bones** distance culling, and programmatic/UI hinge orientation (`bend_axis`, `bend_direction`, `Bone.align_roll_to_axis`, `Bone.orient_chain_hinges`, `Bone.orient_hand_digits`) to prevent diagonal finger or limb hinges.
-  - Built-in geometry & rig diagnostics: `extract_skeleton_graph` (pose-agnostic geodesic extremities, branch junctions, mid-limb bend joints & curve-skeleton centerlines), `slice_center` (cardinal & oblique cross-section centering), `scan_sections` (cardinal & arbitrary-axis limb transition & pinch scanner with cylindrical isolation), `verify_rig` (SDF interior containment, L/R mirror symmetry, digit/chain hinge twist validation, and weight leak checks), plus pure-Python Binary (7.1–7.7) and ASCII **FBX** skeletal import/export.
+  - Built-in geometry & rig diagnostics: `extract_skeleton_graph`, `slice_center`, `scan_sections`, `verify_rig` (SDF interior containment, L/R mirror symmetry, digit/chain hinge twist validation, and weight leak checks), plus pure-Python Binary (7.1–7.7) and ASCII **FBX** skeletal import/export.
 
 - **Signed Distance Fields (SDF), Cavity Detection & Solidification**:
   - Mathematical SDF representation with smooth polynomial CSG blending (`smooth_union`, `smooth_difference`, `smooth_intersection`) and exact Euclidean triangle mesh SDF (`TriangleMeshSDF`).
@@ -86,6 +98,7 @@ cad/
 │   ├── modeling/            # CSG booleans, sketches, extrude/revolve/sweep/loft, assemblies & remesh
 │   ├── primitives/          # Parametric shapes, extruded text & 3D polyline sweeps
 │   ├── rendering/           # OpenGL FBO renderer, DPG viewport, camera, gizmo, grid, measure & snapshots
+│   ├── rigging/             # Collaborative Guide-Pin auto-rigger, 5-finger/jaw/mouth detection & 2-bone/FABRIK IK
 │   ├── scratchpad/          # Interactive 3D polyline annotation canvas
 │   ├── sdf/                 # Analytical & triangle mesh SDF models, solidify ops & Marching Cubes mesher
 │   └── spatial/             # Raycasting, BVH and screen-space object picking
