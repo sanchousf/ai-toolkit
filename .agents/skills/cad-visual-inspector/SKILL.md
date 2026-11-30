@@ -13,6 +13,25 @@ When a CAD engine is a blackbox, it rarely reports whether an internal cavity is
 
 ---
 
+## Prerequisites & Installation
+
+Before running `cad-save`, `cad-bridge`, or the bundled `scripts/inspect_visuals.py` sidecar, verify the toolkit is installed:
+
+```bash
+cad --version
+```
+
+If `cad` is not found (for example, when this skill was installed standalone via `npx skills add sanchousf/ai-toolkit`), install `sanchousf-ai-toolkit-cad` (which bundles `trimesh`, `shapely`, `matplotlib`, `pillow`, and `numpy`):
+
+```bash
+pip install sanchousf-ai-toolkit-cad
+# Upgrade an existing installation if a command or flag is missing:
+pip install -U sanchousf-ai-toolkit-cad
+# (or if managed via ai-toolkit: ai-toolkit update)
+```
+
+---
+
 ## 🛠 Core Inspection Protocols
 
 ### 1. Cross-Section Planar Slicing

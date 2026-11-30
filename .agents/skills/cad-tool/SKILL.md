@@ -13,6 +13,28 @@ This skill teaches agents how to design 3D parts, write parametric scenes, perfo
 
 ---
 
+## Prerequisites & Installation
+
+Before running `cad`, `cad-save`, `cad-check`, or `cad-bridge`, verify the CLI is installed on `PATH`:
+
+```bash
+cad --version
+```
+
+If `cad` is not found (for example, when this skill was installed standalone via `npx skills add sanchousf/ai-toolkit`), install the package first:
+
+```bash
+pip install sanchousf-ai-toolkit-cad
+# Or with optional PyVista remeshing & Blender (.blend) support:
+pip install "sanchousf-ai-toolkit-cad[all]"
+
+# Upgrade an existing installation if a command or flag is missing:
+pip install -U sanchousf-ai-toolkit-cad
+# (or if managed via ai-toolkit: ai-toolkit update)
+```
+
+---
+
 ## ⚠️ CRITICAL AGENT DIRECTIVE: In-Memory Changes First
 
 > [!IMPORTANT]

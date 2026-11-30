@@ -17,6 +17,28 @@ This skill teaches agents how to inspect and edit video containers (`.mkv`, `.mp
 
 ---
 
+## Prerequisites & Installation
+
+Before running `video` or `video-tracks`, verify the CLI is installed on `PATH`:
+
+```bash
+video --version
+```
+
+If `video` is not found (for example, when this skill was installed standalone via `npx skills add sanchousf/ai-toolkit`), install the package first:
+
+```bash
+pip install sanchousf-ai-toolkit-video
+# Upgrade an existing installation if a command or flag is missing:
+pip install -U sanchousf-ai-toolkit-video
+# (or if managed via ai-toolkit: ai-toolkit update)
+
+# Verify native backends (FFmpeg is bundled; optionally install MKVToolNix for Matroska):
+video setup --check
+```
+
+---
+
 ## Core Principles
 
 1. **Zero Re-Encoding**: All operations use **MKVToolNix** (`mkvmerge`, `mkvextract`, `mkvpropedit`) for Matroska files or **FFmpeg** (`-c copy`, `ffprobe`) for universal containers. Video/audio bitstreams are never transcoded.
