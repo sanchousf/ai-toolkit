@@ -13,6 +13,25 @@ When a CAD engine is a closed binary, external CLI tool, or headless service wit
 
 ---
 
+## Prerequisites & Installation
+
+Before running `cad`, `cad-save`, `cad-check`, or `cad-bridge`, verify the CLI is installed on `PATH`:
+
+```bash
+cad --version
+```
+
+If `cad` is not found (for example, when this skill was installed standalone via `npx skills add sanchousf/ai-toolkit`), install the package first:
+
+```bash
+pip install sanchousf-ai-toolkit-cad
+# Upgrade an existing installation if a command or flag is missing:
+pip install -U sanchousf-ai-toolkit-cad
+# (or if managed via ai-toolkit: ai-toolkit update)
+```
+
+---
+
 ## 🛠 Core Responsibilities & Three-Tier Blackbox Architecture
 
 Agents operate across three distinct integration tiers when interacting with a blackbox CAD system:

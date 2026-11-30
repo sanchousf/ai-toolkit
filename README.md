@@ -69,6 +69,20 @@ ai-toolkit install cad --dry-run
 ai-toolkit uninstall video -y
 ```
 
+### Install Agent Skills (`skills.sh` / `npx skills`)
+
+All 7 bundled AI agent skills (`cad-tool`, `cad-rigging`, `cad-macro-automator`, `cad-mesh-surgery`, `cad-slicer-sandbox`, `cad-visual-inspector`, and `video-tool`) are exposed under `.agents/skills/` for direct installation via [skills.sh](https://skills.sh) / `npx skills` (works with Antigravity, Claude Code, Cursor, Codex, and OpenCode):
+
+```bash
+# List all available skills in this repository
+npx skills add sanchousf/ai-toolkit --list
+
+# Install all skills, or pick specific ones
+npx skills add sanchousf/ai-toolkit
+npx skills add sanchousf/ai-toolkit --skill cad-tool --skill cad-rigging
+npx skills add sanchousf/ai-toolkit --skill video-tool
+```
+
 ---
 
 ## Highlights

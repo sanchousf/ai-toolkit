@@ -20,6 +20,25 @@ This skill provides **two operational tiers**:
 
 ---
 
+## Prerequisites & Installation
+
+Before running `cad-check`, `cad-save`, `cad-bridge`, or the bundled `scripts/audit_printability.py` sidecar, verify the toolkit is installed:
+
+```bash
+cad --version
+```
+
+If `cad` is not found (for example, when this skill was installed standalone via `npx skills add sanchousf/ai-toolkit`), install `sanchousf-ai-toolkit-cad` (which bundles `trimesh`, `shapely`, `manifold3d`, `numpy`, and `scipy`):
+
+```bash
+pip install sanchousf-ai-toolkit-cad
+# Upgrade an existing installation if a command or flag is missing:
+pip install -U sanchousf-ai-toolkit-cad
+# (or if managed via ai-toolkit: ai-toolkit update)
+```
+
+---
+
 ## 🛠 Tier 1: Blackbox CAD Engine Interaction
 
 When the CAD tool is treated as a compiled binary or external daemon:

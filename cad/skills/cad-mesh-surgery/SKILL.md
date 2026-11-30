@@ -13,6 +13,25 @@ When working with a closed-source or blackbox CAD engine, you cannot modify the 
 
 ---
 
+## Prerequisites & Installation
+
+Before running `cad` CLI tools or the bundled `scripts/repair_mesh.py` sidecar, verify the toolkit is installed:
+
+```bash
+cad --version
+```
+
+If `cad` is not found (for example, when this skill was installed standalone via `npx skills add sanchousf/ai-toolkit`), install `sanchousf-ai-toolkit-cad` (which bundles `trimesh`, `manifold3d`, `shapely`, `numpy`, and `scipy`):
+
+```bash
+pip install sanchousf-ai-toolkit-cad
+# Upgrade an existing installation if a command or flag is missing:
+pip install -U sanchousf-ai-toolkit-cad
+# (or if managed via ai-toolkit: ai-toolkit update)
+```
+
+---
+
 ## 🛠 Core Capabilities
 
 1. **Pre-Boolean Micro-Buffering**: Dilating mating tools by +0.02 mm to prevent zero-tolerance coincident face failures.
