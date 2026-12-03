@@ -417,6 +417,7 @@ When writing scenes that inherit from `BaseScene`, adhere to the 3 distinct engi
 
 ### Phase 1: Instantiation (`__init__`)
 - **Responsibility**: Initialize instance attributes, assign default parameter values, and evaluate the initial model (`self.model = self.construct_model()`).
+- **Performance Warning**: **Always set `self.model = self.construct_model()` in `__init__`**. If `__init__` is omitted or `self.model` is left `None`, `BaseScene.get_model()` falls back to calling `self.construct_model()` on every viewport query/frame, causing 1–3 FPS lag for procedural or CSG meshes.
 - **Contract**: **Never invoke Dear PyGui functions (`dpg.*`) during `__init__`**. Instantiation must remain purely headless, safe for batch validation, CLI inspection, and automated unit testing without a display context.
 
 ### Phase 2: UI Setup (`setup_ui`)
@@ -490,8 +491,8 @@ Unless instructed otherwise, follow these engineering conventions when authoring
    * *Anti-pattern*: Updating child transforms in a loop without setting `is_animated = True`. The CAD viewer caches OpenGL VBO vertex buffers for stationary scenes and will not re-upload geometry.
    * *Fix*: Declare `is_animated: bool = True` on the `BaseScene` class. The viewer then queries `get_model()` every frame and forces GPU VBO buffer recreation (`reload_geometry=True`).
 7. **`BaseScene` vs `CadScene` & Model Caching Contract**:
-   * *Anti-pattern*: Overriding `def get_model(self): return self.construct_model()`. The 3D viewport queries `get_model()` every frame (~60 FPS). Bypassing `self.model` forces the engine to recalculate boolean operations, mesh slices, and geometry from scratch every frame.
-   * *Fix*: Define `construct_model()` and initialize `self.model = self.construct_model()` in `__init__`. Do not override `get_model()` unless necessary; `BaseScene.get_model()` returns `self.model` automatically. `get_model()` can be overridden if necessary, but in this case caching the model must be done manually.
+   * *Anti-pattern*: Omitting `__init__` (leaving `self.model` unset) or overriding `def get_model(self): return self.construct_model()`. The 3D viewport queries `get_model()` every frame (~60 FPS). When `self.model` is missing or `get_model()` bypasses it, `BaseScene.get_model()` falls back to `self.construct_model()`, forcing the engine to recalculate boolean operations, mesh slices, and procedural geometry from scratch every frame (1–3 FPS).
+   * *Fix*: Define `construct_model()` and initialize `self.model = self.construct_model()` in `__init__` (after `super().__init__()`). Do not override `get_model()` unless necessary; `BaseScene.get_model()` returns `self.model` automatically. `get_model()` can be overridden if necessary, but in this case caching the model must be done manually.
 8. **Accessing Children in Multi-Mesh `FileModel` Containers**:
    * *Anti-pattern*: Expecting `FileModel("multi.3mf").vertices` to contain all vertices directly without checking children.
    * *Fix*: Multi-object files return a `FileGroupModel`. Access individual sub-components via `model.children` (e.g. `[c.name for c in model.children]`).

@@ -312,7 +312,7 @@ class AssembledEnclosureScene(CadScene):
 - **Automatic Grouping**: If the file contains multiple objects (e.g. 3MF files with multiple parts), `FileModel` returns a `FileGroupModel` with all child meshes in `.children`.
 - **Exact SDF Support**: External meshes support exact Euclidean signed distance calculation (`.signed_distance()`), watertight sign detection (negative inside), and CSG boolean combinations.
 - **Both `CadScene` and `BaseScene`**: Either name can be imported from `cad.scene`.
-- **Model Caching & `get_model()`**: `BaseScene.get_model()` automatically caches and returns `self.model`. Avoid overriding `get_model()` with `return self.construct_model()`, as that bypasses caching and runs heavy geometry evaluations on every frame. `get_model()` can be overridden if necessary, but in this case caching the model must be done manually.
+- **Model Caching & `get_model()`**: `BaseScene.get_model()` automatically caches and returns `self.model`. Always set `self.model = self.construct_model()` in `__init__` (after `super().__init__()`) and avoid overriding `get_model()` with `return self.construct_model()`. If `self.model` is unset or `get_model()` bypasses it, the viewport falls back to running `construct_model()` on every frame (1–3 FPS for procedural/CSG scenes). `get_model()` can be overridden if necessary, but in this case caching the model must be done manually.
 
 ---
 
