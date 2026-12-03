@@ -252,6 +252,46 @@ class TestPrintability:
         rep_sphere = analyze_printability(sphere, max_overhang_angle_deg=45.0)
         assert rep_sphere.overhang_area_mm2 >= 0.0
 
+    def test_analyze_printability_single_solid_no_floating(self):
+        box = BoxModel(length=20.0, width=20.0, height=20.0)
+        report = analyze_printability(box)
+        assert report.is_manifold is True
+        assert report.non_manifold_edges_count == 0
+        assert report.component_count == 1
+        assert report.floating_objects_count == 0
+
+    def test_analyze_printability_non_manifold_edges(self):
+        import trimesh
+
+        b1 = trimesh.creation.box([10.0, 10.0, 10.0])
+        b2 = trimesh.creation.box([10.0, 10.0, 10.0]).apply_translation([10.0, 10.0, 0.0])
+        pinched = trimesh.util.concatenate([b1, b2])
+
+        report = analyze_printability(pinched)
+        assert report.is_manifold is False
+        assert report.non_manifold_edges_count >= 1
+        assert report.is_printable is False
+        assert any("non-manifold" in w.lower() for w in report.warnings)
+        d = report.to_dict()
+        assert d["non_manifold_edges_count"] == report.non_manifold_edges_count
+        assert "Non-manifold edges:" in report.summary_text()
+
+    def test_analyze_printability_floating_objects(self):
+        import trimesh
+
+        b1 = trimesh.creation.box([20.0, 20.0, 20.0])
+        b2 = trimesh.creation.box([10.0, 10.0, 10.0]).apply_translation([50.0, 0.0, 0.0])
+        floating = trimesh.util.concatenate([b1, b2])
+
+        report = analyze_printability(floating)
+        assert report.component_count == 2
+        assert report.floating_objects_count == 1
+        assert any("floating" in w.lower() for w in report.warnings)
+        d = report.to_dict()
+        assert d["component_count"] == 2
+        assert d["floating_objects_count"] == 1
+        assert "Floating objects: 1" in report.summary_text()
+
     def test_find_optimal_print_orientation(self):
         # Empty mesh fallback
         dummy = MeshObject("EmptyPart")
