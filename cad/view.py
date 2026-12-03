@@ -3212,6 +3212,24 @@ class InMemScene(CadScene):
         if dpg.does_item_exist("text_print_watertight"):
             dpg.set_value("text_print_watertight", f"{'PASS (Watertight)' if report.is_watertight else 'FAIL (Open Edges)'}")
             dpg.configure_item("text_print_watertight", color=(120, 230, 150, 255) if report.is_watertight else (255, 90, 90, 255))
+        if dpg.does_item_exist("text_print_manifold"):
+            if report.is_manifold:
+                dpg.set_value("text_print_manifold", "PASS (Manifold)")
+                dpg.configure_item("text_print_manifold", color=(120, 230, 150, 255))
+            else:
+                nm_cnt = getattr(report, "non_manifold_edges_count", 0)
+                msg = f"FAIL ({nm_cnt} non-manifold)" if nm_cnt > 0 else "FAIL (Non-manifold)"
+                dpg.set_value("text_print_manifold", msg)
+                dpg.configure_item("text_print_manifold", color=(255, 90, 90, 255))
+        if dpg.does_item_exist("text_print_floating"):
+            flt_cnt = getattr(report, "floating_objects_count", 0)
+            comp_cnt = getattr(report, "component_count", 1)
+            if flt_cnt == 0:
+                dpg.set_value("text_print_floating", "PASS (1 solid shell)")
+                dpg.configure_item("text_print_floating", color=(120, 230, 150, 255))
+            else:
+                dpg.set_value("text_print_floating", f"WARN ({flt_cnt} floating / {comp_cnt} shells)")
+                dpg.configure_item("text_print_floating", color=(255, 190, 90, 255))
         if dpg.does_item_exist("text_print_bed_fit"):
             dpg.set_value("text_print_bed_fit", f"{'FITS BED' if report.fits_bed else 'EXCEEDS BED'}")
             dpg.configure_item("text_print_bed_fit", color=(120, 230, 150, 255) if report.fits_bed else (255, 90, 90, 255))
@@ -4990,6 +5008,12 @@ class InMemScene(CadScene):
             with dpg.group(horizontal=True):
                 dpg.add_text("Watertight: ")
                 dpg.add_text("-", tag="text_print_watertight", color=(180, 180, 180, 255))
+            with dpg.group(horizontal=True):
+                dpg.add_text("Manifold: ")
+                dpg.add_text("-", tag="text_print_manifold", color=(180, 180, 180, 255))
+            with dpg.group(horizontal=True):
+                dpg.add_text("Floating Objects: ")
+                dpg.add_text("-", tag="text_print_floating", color=(180, 180, 180, 255))
             with dpg.group(horizontal=True):
                 dpg.add_text("Bed Fit: ")
                 dpg.add_text("-", tag="text_print_bed_fit", color=(180, 180, 180, 255))

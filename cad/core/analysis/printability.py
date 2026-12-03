@@ -169,7 +169,13 @@ class PrintabilityReport:
     bed_contact_area_mm2: float
     min_wall_thickness_mm: float
     has_thin_walls: bool
+    non_manifold_edges_count: int = 0
+    component_count: int = 1
     warnings: List[str] = field(default_factory=list)
+
+    @property
+    def floating_objects_count(self) -> int:
+        return max(0, int(self.component_count) - 1)
 
     @property
     def is_printable(self) -> bool:
@@ -179,7 +185,9 @@ class PrintabilityReport:
         status = "PASSED" if self.is_printable else "WARNINGS FOUND"
         lines = [
             f"=== 3D Printability Diagnostics: {self.part_name} [{status}] ===",
-            f"  * Watertight / Manifold: {self.is_watertight} (Euler: {self.euler_number})",
+            f"  * Watertight: {self.is_watertight} (Euler: {self.euler_number})",
+            f"  * Manifold: {self.is_manifold} (Non-manifold edges: {self.non_manifold_edges_count})",
+            f"  * Connected Shells: {self.component_count} (Floating objects: {self.floating_objects_count})",
             f"  * Dimensions (LxWxH): {self.dimensions_mm[0]:.1f} x {self.dimensions_mm[1]:.1f} x {self.dimensions_mm[2]:.1f} mm",
             f"  * Bed Envelope ({self.bed_spec.name}): {'Fits' if self.fits_bed else 'EXCEEDS BED LIMITS'}",
             f"  * Overhang Area (> {self.overhang_angle_threshold_deg:.0f}°): {self.overhang_area_mm2:.1f} mm² ({self.overhang_percentage:.1f}% of surface)",
@@ -215,6 +223,9 @@ class PrintabilityReport:
             "bed_contact_area_mm2": self.bed_contact_area_mm2,
             "min_wall_thickness_mm": self.min_wall_thickness_mm,
             "has_thin_walls": self.has_thin_walls,
+            "non_manifold_edges_count": self.non_manifold_edges_count,
+            "component_count": self.component_count,
+            "floating_objects_count": self.floating_objects_count,
             "warnings": self.warnings,
         }
 
@@ -276,16 +287,43 @@ def analyze_printability(
             bed_contact_area_mm2=0.0,
             min_wall_thickness_mm=0.0,
             has_thin_walls=False,
+            non_manifold_edges_count=0,
+            component_count=0,
             warnings=["Mesh has 0 vertices or faces."],
         )
 
-    # 1. Watertight & Manifold check
-    is_watertight = bool(tm.is_watertight)
-    is_manifold = bool(tm.is_winding_consistent and len(tm.edges_face) > 0)
+    # 1. Watertight, Manifold & Floating Objects check
+    # Weld identical coordinates (matching STL export behavior) to catch pinched non-manifold edges
+    tm_welded = trimesh.Trimesh(vertices=tm.vertices, faces=tm.faces, process=True)
+    if len(tm_welded.edges_sorted) > 0:
+        _, edge_counts = np.unique(tm_welded.edges_sorted, axis=0, return_counts=True)
+        non_manifold_edges_count = int(np.sum(edge_counts > 2))
+        has_open_edges = bool(np.any(edge_counts < 2))
+    else:
+        non_manifold_edges_count = 0
+        has_open_edges = True
+
+    is_watertight = bool(tm.is_watertight and tm_welded.is_watertight and not has_open_edges and non_manifold_edges_count == 0)
+    is_manifold = bool(tm.is_winding_consistent and len(tm.edges_face) > 0 and non_manifold_edges_count == 0)
     euler_num = int(tm.euler_number)
+
+    try:
+        components = tm_welded.split(only_watertight=False)
+        component_count = len(components) if len(components) > 0 else 1
+    except Exception:
+        component_count = 1
+    floating_count = max(0, component_count - 1)
 
     if not is_watertight:
         warnings.append("Mesh is NOT watertight (contains open boundary edges or holes).")
+    if non_manifold_edges_count > 0:
+        warnings.append(
+            f"Mesh has {non_manifold_edges_count} non-manifold edge(s) (>2 faces sharing an edge)."
+        )
+    if floating_count > 0:
+        warnings.append(
+            f"Mesh has {floating_count} floating/disconnected object(s) ({component_count} separate shells)."
+        )
 
     # 2. Dimensions and Bed Fit
     bounds = tm.bounds
@@ -384,6 +422,8 @@ def analyze_printability(
         bed_contact_area_mm2=bed_contact_area,
         min_wall_thickness_mm=min_thickness,
         has_thin_walls=has_thin,
+        non_manifold_edges_count=non_manifold_edges_count,
+        component_count=component_count,
         warnings=warnings,
     )
 
