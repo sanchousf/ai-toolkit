@@ -1,15 +1,13 @@
 """
 Core Presets Subpackage.
-Provides higher-level procedural and organic 3D model presets (diorama decks, cleaved rocks, etc.)
-built on top of core CAD primitives.
+Provides higher-level procedural and organic 3D model presets (noise-driven terrains, cleaved rocks, etc.)
+built on top of core CAD primitives and noise generators.
 """
 
-from .terrain import (
-    VoronoiSlabModel,
-    RockModel,
-)
+from .rock import RockModel
+from .terrain import TerrainModel
 
 __all__ = [
-    "VoronoiSlabModel",
+    "TerrainModel",
     "RockModel",
 ]

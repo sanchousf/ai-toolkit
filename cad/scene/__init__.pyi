@@ -30,7 +30,7 @@ from ..core.primitives.heightfield import (
     HeightfieldModel as HeightfieldModel,
 )
 from ..core.presets import (
-    VoronoiSlabModel as VoronoiSlabModel,
+    TerrainModel as TerrainModel,
     RockModel as RockModel,
 )
 from ..core.noise_generator import (

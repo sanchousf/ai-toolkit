@@ -60,7 +60,8 @@ pip install -U sanchousf-ai-toolkit-cad
 | Capability | Primary Class / Function | Module |
 | :--- | :--- | :--- |
 | **Standard 3D Primitives** | `BoxModel`, `RoundedBoxModel`, `CylinderModel`, `SphereModel`, `ConeModel`, `TorusModel`, `WedgeModel`, `RegularPrismModel`, `HeightfieldModel`, `TextModel`, `PolylineModel` | `cad.scene` or `cad.core.primitives` |
-| **Procedural Stone Presets** | `VoronoiSlabModel`, `RockModel` (planar-cleavage) | `cad.scene` or `cad.core.presets` |
+| **Procedural Terrain & Presets** | `TerrainModel` (any `NoiseGenerator`), `RockModel` (planar-cleavage) | `cad.scene` or `cad.core.presets` |
+| **Noise Generators (2D/3D)** | `NoiseGenerator`, `PerlinNoise`, `SimplexNoise`, `ValueNoise`, `VoronoiNoise`, `FBMNoise`, `WhiteNoise`, `CompositeNoise` | `cad.scene` or `cad.core.noise_generator` |
 | **2D Sketching** | `Sketch2D` (`rectangle`, `circle`, `polygon`, `fillet`, `chamfer`, `offset`, booleans) | `cad.scene` or `cad.core.modeling.sketch` |
 | **3D Modeling Operations** | `ExtrusionModel`, `RevolveModel`, `SweepModel`, `LoftModel` | `cad.scene` or `cad.core.modeling.operations` |
 | **Solid Modifiers & Patterns** | `linear_pattern`, `circular_pattern`, `radial_tilt`, `radial_pattern`, `radial_frame_matrix`, `mirror_object`, `align_objects` | `cad.scene` or `cad.core.modeling.modifiers` |
@@ -910,13 +911,17 @@ plug_model = SDFGroup(
 
 ---
 
-### Recipe 7: Diorama / Fractured Stone Base (Voronoi Cracks, Cleaved Rocks & Export Cleanup)
-Build 3D-printable fractured stone stands, impact craters, and organic diorama bases cleanly without raw numpy/scipy ring-indexing boilerplate:
+### Recipe 7: Diorama / Fractured Stone Base (Noise-Driven Terrain, Cleaved Rocks & Export Cleanup)
+Build 3D-printable fractured stone stands, impact craters, and organic diorama bases cleanly by combining multi-frequency noise generators into `TerrainModel`:
 ```python
 from cad.scene import (
     BaseScene,
-    VoronoiSlabModel,
+    TerrainModel,
     RockModel,
+    FBMNoise,
+    PerlinNoise,
+    VoronoiNoise,
+    CompositeNoise,
     SDFGroup,
     UnionOp,
     CADExporter,
@@ -932,19 +937,25 @@ class ImpactDioramaBaseScene(BaseScene):
         self.model = self.construct_model()
 
     def construct_model(self):
-        # 1. Watertight polar Voronoi-cracked stone deck with subtle impact crater
-        deck = VoronoiSlabModel(
+        # 1. Combine multi-frequency FBM terrain + Voronoi stone plate steps & cracks
+        stone_noise = CompositeNoise(
+            generators=[
+                FBMNoise(PerlinNoise(seed=42), octaves=4, frequency=0.04, amplitude=1.6),
+                VoronoiNoise(seed=7, frequency=0.055, mode="cell_id", amplitude=1.4, offset=-0.7),
+                VoronoiNoise(seed=7, frequency=0.055, mode="crack", crack_width=0.08, amplitude=2.8),
+            ],
+            combiner=lambda relief, plate_step, crack: relief + plate_step - crack,
+        )
+
+        # 2. Watertight polar terrain deck with subtle impact crater & rim falloff
+        deck = TerrainModel(
+            noise=stone_noise,
             mode="polar",
             radius=65.0,
             height=14.0,
-            num_cells=28,
-            crack_width=2.4,
-            crack_depth=2.8,
-            cell_height_jitter=1.2,
-            roughness=0.35,
             crater_depth=3.0,
             crater_radius=26.0,
-            seed=42,
+            edge_falloff=4.0,
             name="Cracked_Deck",
         )
 

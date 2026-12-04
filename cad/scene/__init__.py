@@ -62,7 +62,7 @@ from cad.core.primitives import (
     TextModel,
 )
 from cad.core.presets import (
-    VoronoiSlabModel,
+    TerrainModel,
     RockModel,
 )
 from cad.core.noise_generator import (
@@ -176,7 +176,7 @@ __all__ = [
     "WedgeModel",
     "RegularPrismModel",
     "HeightfieldModel",
-    "VoronoiSlabModel",
+    "TerrainModel",
     "RockModel",
     "NoiseGenerator",
     "PerlinNoise",

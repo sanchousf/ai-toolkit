@@ -63,7 +63,7 @@ from .primitives import (
     resolve_font_path,
 )
 from .presets import (
-    VoronoiSlabModel,
+    TerrainModel,
     RockModel,
 )
 from .noise_generator import (
@@ -274,7 +274,7 @@ __all__ = [
     "get_available_fonts",
     "resolve_font_path",
     # Presets
-    "VoronoiSlabModel",
+    "TerrainModel",
     "RockModel",
     # Noise Generators
     "NoiseGenerator",

@@ -27,10 +27,14 @@ from cad.scene import (
     BoxModel,
     CADExporter,
     CADPart,
+    CompositeNoise,
+    FBMNoise,
     HeightfieldModel,
     OriginMode,
+    PerlinNoise,
     RockModel,
-    VoronoiSlabModel,
+    TerrainModel,
+    VoronoiNoise,
     cleanup_mesh,
     radial_frame_matrix,
     radial_pattern,
@@ -122,59 +126,66 @@ class TestTerrainAndRockPrimitives:
         assert tm.is_watertight
         assert tm.volume > 2000.0
 
-    def test_voronoi_slab_polar_and_cartesian(self):
-        slab_polar = VoronoiSlabModel(
+    def test_terrain_model_polar_and_cartesian_with_any_noise(self):
+        # Multi-frequency composite noise (FBM + Voronoi cracks)
+        multi_noise = CompositeNoise(
+            generators=[
+                FBMNoise(PerlinNoise(seed=7), octaves=3, frequency=0.05, amplitude=1.5),
+                VoronoiNoise(seed=7, frequency=0.07, mode="crack", crack_width=0.1, amplitude=2.5),
+            ],
+            combiner=lambda relief, crack: relief - crack,
+        )
+
+        terrain_polar = TerrainModel(
+            noise=multi_noise,
             mode="polar",
             radius=50.0,
             height=12.0,
-            num_cells=16,
-            crack_width=2.5,
-            crack_depth=3.0,
-            cell_height_jitter=1.0,
-            roughness=0.25,
             crater_depth=2.5,
             crater_radius=20.0,
+            edge_falloff=5.0,
             radial_segments=20,
             angular_segments=48,
-            seed=7,
         )
-        tm_p = _as_trimesh(slab_polar)
+        tm_p = _as_trimesh(terrain_polar)
         assert tm_p.is_watertight
         assert tm_p.volume > 40000.0
-        assert not slab_polar.to_manifold().is_empty()
+        assert not terrain_polar.to_manifold().is_empty()
 
         # Determinism check
-        slab_polar_2 = VoronoiSlabModel(
+        terrain_polar_2 = TerrainModel(
+            noise=multi_noise,
             mode="polar",
             radius=50.0,
             height=12.0,
-            num_cells=16,
-            crack_width=2.5,
-            crack_depth=3.0,
-            cell_height_jitter=1.0,
-            roughness=0.25,
             crater_depth=2.5,
             crater_radius=20.0,
+            edge_falloff=5.0,
             radial_segments=20,
             angular_segments=48,
-            seed=7,
         )
-        np.testing.assert_allclose(slab_polar.vertices, slab_polar_2.vertices, atol=1e-6)
+        np.testing.assert_allclose(terrain_polar.vertices, terrain_polar_2.vertices, atol=1e-6)
 
-        slab_cart = VoronoiSlabModel(
+        # Default FBMNoise in cartesian mode + extra_height_fn
+        terrain_cart = TerrainModel(
             mode="cartesian",
             length=60.0,
             width=40.0,
             height=10.0,
-            num_cells=12,
             nx=24,
             ny=18,
+            edge_falloff=4.0,
             extra_height_fn=lambda x, y: 0.05 * np.abs(x),
             seed=99,
         )
-        tm_c = _as_trimesh(slab_cart)
+        tm_c = _as_trimesh(terrain_cart)
         assert tm_c.is_watertight
         assert tm_c.volume > 15000.0
+
+        # Swapping noise generator dynamically rebuilds mesh
+        old_verts = terrain_cart.vertices.copy()
+        terrain_cart.noise = VoronoiNoise(seed=3, frequency=0.08, mode="f1", amplitude=3.0)
+        assert not np.allclose(old_verts, terrain_cart.vertices)
 
     def test_rock_model_faceted_watertight_and_sdf(self):
         rock = RockModel(
@@ -214,16 +225,16 @@ class TestTerrainAndRockPrimitives:
         from cad.core.primitives.heightfield import HeightfieldModel as HfDirect
 
         assert prims_mod.HeightfieldModel is HfDirect
-        assert not hasattr(prims_mod, "VoronoiSlabModel")
+        assert not hasattr(prims_mod, "TerrainModel")
         assert not hasattr(prims_mod, "RockModel")
-        assert presets_mod.VoronoiSlabModel is VoronoiSlabModel
+        assert presets_mod.TerrainModel is TerrainModel
         assert presets_mod.RockModel is RockModel
 
         schema = get_primitives_schema()
         assert "HeightfieldModel" in schema
         assert schema["HeightfieldModel"]["category"] == "3D Primitive"
-        assert "VoronoiSlabModel" in schema
-        assert schema["VoronoiSlabModel"]["category"] == "3D Preset"
+        assert "TerrainModel" in schema
+        assert schema["TerrainModel"]["category"] == "3D Preset"
         assert "RockModel" in schema
         assert schema["RockModel"]["category"] == "3D Preset"
 
@@ -434,16 +445,20 @@ class TestBridgeInstantSnapshot:
 
 
 def test_end_to_end_diorama_base_watertight_stl(tmp_path: Path):
-    deck = VoronoiSlabModel(
+    stone_noise = CompositeNoise(
+        generators=[
+            FBMNoise(PerlinNoise(seed=42), octaves=3, frequency=0.05, amplitude=1.2),
+            VoronoiNoise(seed=42, frequency=0.06, mode="crack", crack_width=0.1, amplitude=2.5),
+        ],
+        combiner=lambda relief, crack: relief - crack,
+    )
+    deck = TerrainModel(
+        noise=stone_noise,
         mode="polar",
         radius=50.0,
         height=12.0,
-        num_cells=14,
-        crack_width=2.0,
-        crack_depth=2.5,
         radial_segments=16,
         angular_segments=48,
-        seed=42,
     )
     shards = [
         RockModel(size=(16.0, 12.0, 20.0), num_planes=14, angularity=0.6, flat_bottom=True, taper_top=0.3, seed=50 + i)
