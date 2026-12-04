@@ -22,16 +22,20 @@ class LoadProjectAction(BridgeAction):
         reset_camera = bool(action.get("reset_camera", False))
         app = bridge.app
         try:
+            from contextlib import nullcontext
             if hasattr(app, "load_project"):
-                load_kwargs: Dict[str, Any] = {
-                    "project_dir": proj_path,
-                    "scenes": scenes_payload,
-                    "default_scene": default_scene,
-                    "replace": replace,
-                }
-                if reset_camera:
-                    load_kwargs["reset_camera"] = True
-                loaded_keys = app.load_project(**load_kwargs)
+                scope_fn = getattr(app, "bridge_loading_scope", None)
+                ctx = scope_fn("Loading project...", "Discovering & building scenes...") if callable(scope_fn) else nullcontext()
+                with ctx:
+                    load_kwargs: Dict[str, Any] = {
+                        "project_dir": proj_path,
+                        "scenes": scenes_payload,
+                        "default_scene": default_scene,
+                        "replace": replace,
+                    }
+                    if reset_camera:
+                        load_kwargs["reset_camera"] = True
+                    loaded_keys = app.load_project(**load_kwargs)
                 print(f"[CollabBridge] Loaded project ({len(loaded_keys)} scenes): {loaded_keys}")
             else:
                 bridge.set_last_error("Viewer app does not support load_project")
