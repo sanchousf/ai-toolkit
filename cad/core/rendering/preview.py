@@ -2667,13 +2667,75 @@ class PreviewRenderer:
         dpg.draw_circle((px, py), radius=r_outer, color=accent, thickness=1.8, parent=self.drawlist_tag)
         dpg.draw_circle((px, py), radius=2.5, color=(255, 255, 255, 255), fill=accent, parent=self.drawlist_tag)
 
+    @staticmethod
+    def _estimate_hud_text_width(text: str, size: float) -> float:
+        """Estimate pixel width of a HUD text line drawn with dpg.draw_text(size=size)."""
+        narrow = "ilI1|!.,:;'`[]() "
+        wide = "WM@QOG#"
+        s = float(size)
+        width = 0.0
+        for ch in text:
+            if ord(ch) > 127:
+                width += s * 1.25
+            elif ch in narrow:
+                width += s * 0.34
+            elif ch in wide:
+                width += s * 0.78
+            elif ch.isupper():
+                width += s * 0.64
+            else:
+                width += s * 0.54
+        return width
+
     def draw_hud(self, origin_x: float, origin_y: float, model: Optional[MeshObject] = None) -> None:
         """
         Draw on-screen heads up display with navigation instructions, FPS, camera stats, and selection.
+        Automatically sizes the HUD panel to fit all active status lines cleanly.
         """
         drawings_cnt = len(self.scratchpad.strokes) if hasattr(self, "scratchpad") else 0
-        hud_w = min(490, max(300, self.width - 24))
-        hud_h = 108 if (self.selected_object is not None or drawings_cnt > 0) else 86
+
+        eye = self.camera.eye
+        backend_str = "OpenGL Z-Buffer (HW)" if self.use_opengl else "CPU Painter's"
+        cam_dist = self.camera.distance_to_anchor()
+        cam_line = f"Cam: [{eye[0]:.1f}, {eye[1]:.1f}, {eye[2]:.1f}]  Dist: {cam_dist:.1f}  FPS: {self.fps:.1f}  [{backend_str}]"
+
+        mode_str = "Flying Camera (WASD+QE)" if self.fly_mode else "Turntable Orbit (Mouse Drag)"
+        drawings_info = f" | \u270e Drawings: {drawings_cnt}" if drawings_cnt > 0 else ""
+        tool_status = ""
+        if getattr(self, "tool_mode", "") == "pivot":
+            tool_status = " | 🎯 Pick Orbit Pivot"
+        elif hasattr(self, "measure_tool") and self.measure_tool.active:
+            tool_status = " | 📐 Caliper (2 Pts)"
+        elif hasattr(self, "gizmo") and self.gizmo.enabled and self.gizmo.mode != GizmoMode.NONE:
+            mode_name = "Move" if self.gizmo.mode == GizmoMode.TRANSLATE else self.gizmo.mode.value.capitalize()
+            snap_str = " [Snap]" if self.gizmo.snap_enabled else ""
+            # Single-codepoint joystick (U+1F579 without U+FE0F variation selector) avoids extra blank glyph spacing
+            tool_status = f" | \U0001f579 Gizmo: {mode_name}{snap_str}"
+        if getattr(self, "custom_orbit_pivot", None) is not None and getattr(self, "tool_mode", "") != "pivot":
+            pv = self.custom_orbit_pivot
+            tool_status += f" | 🎯 Pivot:[{pv[0]:.1f},{pv[1]:.1f},{pv[2]:.1f}]"
+
+        mode_line = f"Mode: {mode_str}{drawings_info}{tool_status}"
+        nav_line1 = "Left-Drag: Orbit | Right-Drag: Look | Mid-Drag: Pan | Mid/Alt-Click: Pivot"
+        nav_line2 = "Click: Select | W/E/R: Gizmo | M: Measure | P: Pivot | Ctrl+LMouse: Draw"
+
+        lines_with_sizes = [
+            (cam_line, 13),
+            (mode_line, 13),
+            (nav_line1, 11),
+            (nav_line2, 11),
+        ]
+        sel_line: Optional[str] = None
+        if self.selected_object is not None:
+            sel_pos = self.selected_object.position
+            sel_line = f"Selected: {self.selected_object_name}  Pos: [{sel_pos[0]:.1f}, {sel_pos[1]:.1f}, {sel_pos[2]:.1f}]"
+            lines_with_sizes.append((sel_line, 12))
+
+        max_text_w = max(self._estimate_hud_text_width(txt, sz) for txt, sz in lines_with_sizes)
+        max_avail_w = max(300, int(self.width) - 24)
+        hud_w = min(max_avail_w, max(300, int(math.ceil(max_text_w)) + 26))
+        hud_h = 104 if self.selected_object is not None else 82
+
         hud_bg_p0 = (origin_x + 12, origin_y + 12)
         hud_bg_p1 = (origin_x + 12 + hud_w, origin_y + 12 + hud_h)
         dpg.draw_rectangle(
@@ -2685,35 +2747,17 @@ class PreviewRenderer:
             parent=self.drawlist_tag
         )
 
-        eye = self.camera.eye
-        backend_str = "OpenGL Z-Buffer (HW)" if self.use_opengl else "CPU Painter's"
-        cam_dist = self.camera.distance_to_anchor()
         dpg.draw_text(
             (origin_x + 22, origin_y + 18),
-            f"Cam: [{eye[0]:.1f}, {eye[1]:.1f}, {eye[2]:.1f}]  Dist: {cam_dist:.1f}  FPS: {self.fps:.1f}  [{backend_str}]",
+            cam_line,
             color=(200, 220, 255, 255),
             size=13,
             parent=self.drawlist_tag
         )
 
-        mode_str = "Flying Camera (WASD+QE)" if self.fly_mode else "Turntable Orbit (Mouse Drag)"
-        drawings_info = f" | ✏️ Drawings: {drawings_cnt}" if drawings_cnt > 0 else ""
-        tool_status = ""
-        if getattr(self, "tool_mode", "") == "pivot":
-            tool_status = " | 🎯 Pick Orbit Pivot"
-        elif hasattr(self, "measure_tool") and self.measure_tool.active:
-            tool_status = " | 📐 Caliper (2 Pts)"
-        elif hasattr(self, "gizmo") and self.gizmo.enabled and self.gizmo.mode != GizmoMode.NONE:
-            mode_name = "Move" if self.gizmo.mode == GizmoMode.TRANSLATE else self.gizmo.mode.value.capitalize()
-            snap_str = " [Snap]" if self.gizmo.snap_enabled else ""
-            tool_status = f" | 🕹️ Gizmo: {mode_name}{snap_str}"
-        if getattr(self, "custom_orbit_pivot", None) is not None and getattr(self, "tool_mode", "") != "pivot":
-            pv = self.custom_orbit_pivot
-            tool_status += f" | 🎯 Pivot:[{pv[0]:.1f},{pv[1]:.1f},{pv[2]:.1f}]"
-
         dpg.draw_text(
             (origin_x + 22, origin_y + 36),
-            f"Mode: {mode_str}{drawings_info}{tool_status}",
+            mode_line,
             color=(100, 240, 180, 255),
             size=13,
             parent=self.drawlist_tag
@@ -2721,7 +2765,7 @@ class PreviewRenderer:
 
         dpg.draw_text(
             (origin_x + 22, origin_y + 54),
-            "Left-Drag: Orbit | Right-Drag: Look | Mid-Drag: Pan | Mid/Alt-Click: Pivot",
+            nav_line1,
             color=(165, 180, 200, 255),
             size=11,
             parent=self.drawlist_tag
@@ -2729,17 +2773,16 @@ class PreviewRenderer:
 
         dpg.draw_text(
             (origin_x + 22, origin_y + 70),
-            "Click: Select | W/E/R: Gizmo | M: Measure | P: Pivot | Ctrl+LMouse: Draw",
+            nav_line2,
             color=(165, 180, 200, 255),
             size=11,
             parent=self.drawlist_tag
         )
 
-        if self.selected_object is not None:
-            sel_pos = self.selected_object.position
+        if sel_line is not None:
             dpg.draw_text(
                 (origin_x + 22, origin_y + 88),
-                f"Selected: {self.selected_object_name}  Pos: [{sel_pos[0]:.1f}, {sel_pos[1]:.1f}, {sel_pos[2]:.1f}]",
+                sel_line,
                 color=(0, 240, 255, 255),
                 size=12,
                 parent=self.drawlist_tag
@@ -2747,9 +2790,11 @@ class PreviewRenderer:
 
         # Highlight pick-pivot mode banner when active
         if getattr(self, "tool_mode", "") == "pivot":
+            pivot_banner = "🎯 PICK PIVOT MODE: Click any point/bone to set rotation pivot (Esc cancel)"
+            pivot_w = min(max_avail_w, int(math.ceil(self._estimate_hud_text_width(pivot_banner, 12))) + 24)
             dpg.draw_rectangle(
                 (origin_x + 12, origin_y + hud_h + 18),
-                (origin_x + 390, origin_y + hud_h + 44),
+                (origin_x + 12 + pivot_w, origin_y + hud_h + 44),
                 color=(255, 110, 220, 240),
                 fill=(75, 25, 65, 220),
                 rounding=4,
@@ -2757,7 +2802,7 @@ class PreviewRenderer:
             )
             dpg.draw_text(
                 (origin_x + 22, origin_y + hud_h + 23),
-                "🎯 PICK PIVOT MODE: Click any point/bone to set rotation pivot (Esc cancel)",
+                pivot_banner,
                 color=(255, 175, 240, 255),
                 size=12,
                 parent=self.drawlist_tag
