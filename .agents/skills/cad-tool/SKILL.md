@@ -432,6 +432,25 @@ When writing scenes that inherit from `BaseScene`, adhere to the 3 distinct engi
   - Use unique tags (e.g. prefixing with scene or part name) to avoid collisions when switching scenes.
   - In widget callbacks, re-assign `self.model = self.construct_model()` and invoke `on_change_callback()` to signal the renderer to rebuild the GPU mesh buffers.
   - **DPG callback signature is always `(sender, app_data, user_data)`** — always declare all three parameters. Pass the attribute name as `user_data=` when adding widgets and use `setattr(self, user_data, app_data)` to dispatch. This is the only pattern that works both interactively and through `cad check --param`.
+- **Left-Panel Readability & Layout Best Practices** (default sidebar width is `380 px`, resizable via splitter with horizontal scrollbar):
+  - **Set explicit `width=170..190` on sliders, inputs, and combos**: Dear PyGui renders `label` to the **right** of the widget, so omitting `width` or using long labels clips text off the right edge. Keep labels short (1–3 words, e.g. `"Crack Depth"`) and put detailed hints in `with dpg.tooltip(tag): dpg.add_text(..., wrap=260)`.
+  - **Always wrap text**: Pass `wrap=340` (or `wrap=0` for container-width wrap) on descriptive `dpg.add_text(...)` items.
+  - **Group > 6 controls with `dpg.collapsing_header`**: Keep primary controls in an open header (`default_open=True`) and advanced/fine-tuning controls in collapsed headers (`default_open=False`).
+  - **Keep horizontal rows narrow**: Use at most 2 buttons (`width=165` each) or 2 short checkboxes per `dpg.group(horizontal=True)` row.
+  - **Guard heavy rebuilds**: For expensive booleans or high-poly tessellation, provide a `"Boolean Fuse"` toggle (off by default) or an explicit `"Rebuild"` button so slider drags stay snappy.
+
+### Scene Loading Progress Bar (`report_progress`)
+When switching or reloading scenes in the viewer, `SceneViewerApp` loads the scene asynchronously on a background thread and displays a left-panel loading spinner + progress bar so the window never freezes:
+- **Indeterminate by default**: If a scene does not report progress, the bar pulses smoothly with elapsed time and no fake percentages.
+- **Real progress & custom stages**: Call `self.report_progress(progress, stage)` (or `self.set_progress(...)`, `self.set_loading_stage(stage)`, or standalone `report_scene_progress(...)`) inside `__init__()` or `construct_model()`:
+  ```python
+  self.report_progress(0.20, "Generating terrain heightfield...")
+  # ...
+  self.report_progress(0.65, "Sculpting cleaved rocks...")
+  # ...
+  self.report_progress(0.90, "Running CSG union & cleanup...")
+  ```
+  Pass `progress=None` with `stage="..."` to update only the stage text while staying indeterminate. Safe no-op in headless `cad check` / `cad save` runs.
 
 ### Phase 3: Model Evaluation (`construct_model` & `get_model`)
 - **Responsibility**: Pure function of the scene parameters that returns a watertight 3D entity (`MeshObject`, `ObjectGroup`, or `CSGNode`).
