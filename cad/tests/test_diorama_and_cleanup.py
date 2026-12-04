@@ -502,3 +502,102 @@ def test_end_to_end_diorama_base_watertight_stl(tmp_path: Path):
     assert reloaded.is_watertight
     assert len(reloaded.split(only_watertight=False)) == 1
     assert reloaded.volume > 50000.0
+
+
+def test_async_scene_load_progress_and_generation_cancellation():
+    import threading
+    import time
+    from cad.scene.base import BaseScene
+    from cad.scene.loader import SceneEntry
+    from cad.view import SceneViewerApp
+
+    gate = threading.Event()
+    reported_event = threading.Event()
+
+    class SlowScene(BaseScene):
+        name = "SlowScene"
+        def __init__(self):
+            super().__init__()
+            self.report_progress(0.45, "Carving Voronoi cracks...")
+            reported_event.set()
+            gate.wait(timeout=2.0)
+            self.model = BoxModel(10.0, 10.0, 10.0)
+        def construct_model(self):
+            return self.model
+
+    class FastScene(BaseScene):
+        name = "FastScene"
+        def __init__(self):
+            super().__init__()
+            self.model = BoxModel(20.0, 20.0, 20.0)
+        def construct_model(self):
+            return self.model
+
+    app = SceneViewerApp.__new__(SceneViewerApp)
+    app._gui_running = True
+    app._scene_load_lock = threading.Lock()
+    app._scene_load_generation = 0
+    app._scene_loading = False
+    app._scene_load_target_name = ""
+    app._scene_load_start_time = 0.0
+    app._scene_load_stage = ""
+    app._scene_load_progress = None
+    app._scene_load_result = None
+    app._scene_load_thread = None
+    app.active_scene = None
+    app.active_scene_name = "FastScene"
+    app.scene_names = ["SlowScene", "FastScene"]
+    app.bridge = None
+    app.window_width = 1280
+    app.window_height = 720
+    app.status_message = ""
+    app.renderer = SimpleNamespace(
+        render_mode="Shaded",
+        mark_dirty=lambda reload_geometry=False: None,
+        clear_custom_orbit_pivot=lambda: None,
+        camera=SimpleNamespace(reset_view=lambda *a, **kw: None),
+    )
+    app.check_scene_hierarchy_changes = lambda model=None, force=False: None
+    app.update_stats_ui = lambda force=False: None
+
+    ui_events = []
+    app._set_loading_ui = lambda visible, scene_name="", progress=None, stage="", elapsed_s=0.0: ui_events.append(
+        (visible, scene_name, progress, stage)
+    )
+
+    slow_entry = SceneEntry(key="slow", display_name="SlowScene", stem="slow", module_name="slow", file_path=None, factory=SlowScene)
+    fast_entry = SceneEntry(key="fast", display_name="FastScene", stem="fast", module_name="fast", file_path=None, factory=FastScene)
+
+    # 1. Start slow load: initial state is indeterminate (progress=None, no fake percentage)
+    assert app._start_async_scene_load("SlowScene", slow_entry, force_file_reload=False, reset_camera=False)
+    assert app._scene_loading is True
+    assert ui_events[0][0] is True
+    assert ui_events[0][2] is None  # indeterminate before scene reports explicit progress
+
+    # Wait until SlowScene pushes its real progress (0.45, "Carving Voronoi cracks...")
+    assert reported_event.wait(timeout=2.0)
+    app._poll_async_scene_load()
+    assert ui_events[-1][0] is True
+    assert ui_events[-1][1] == "SlowScene"
+    assert ui_events[-1][2] == pytest.approx(0.45)
+    assert ui_events[-1][3] == "Carving Voronoi cracks..."
+
+    # 2. Switch to FastScene while SlowScene is still blocked -> SlowScene generation becomes stale
+    assert app._start_async_scene_load("FastScene", fast_entry, force_file_reload=False, reset_camera=False)
+    for _ in range(100):
+        app._poll_async_scene_load()
+        if not app._scene_loading:
+            break
+        time.sleep(0.01)
+
+    assert app._scene_loading is False
+    assert isinstance(app.active_scene, FastScene)
+    assert app.active_scene_name == "FastScene"
+    assert ui_events[-1][0] is False  # progress UI hidden on completion
+
+    # Unblock SlowScene thread and ensure stale result does NOT overwrite FastScene
+    gate.set()
+    time.sleep(0.05)
+    app._poll_async_scene_load()
+    assert isinstance(app.active_scene, FastScene)
+

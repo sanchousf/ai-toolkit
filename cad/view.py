@@ -9,6 +9,7 @@ import os
 import sys
 import time
 import math
+import threading
 import argparse
 import inspect
 import importlib
@@ -326,6 +327,18 @@ class SceneViewerApp:
         self.auto_reload_enabled: bool = True
         self._last_file_check_time: float = 0.0
 
+        # Async scene loading & progress bar state
+        self._gui_running: bool = False
+        self._scene_load_lock = threading.Lock()
+        self._scene_load_generation: int = 0
+        self._scene_loading: bool = False
+        self._scene_load_target_name: str = ""
+        self._scene_load_start_time: float = 0.0
+        self._scene_load_stage: str = ""
+        self._scene_load_progress: Optional[float] = None
+        self._scene_load_result: Optional[Dict[str, Any]] = None
+        self._scene_load_thread: Optional[threading.Thread] = None
+
         # Scene Hierarchy Tree State & Caching
         self._scene_tree_items: Dict[int, Any] = {}
         self._scene_tree_nodes: Dict[int, Any] = {}
@@ -558,22 +571,57 @@ class SceneViewerApp:
                 with dpg.collapsing_header(label="Show Traceback", parent=parent_tag, default_open=False):
                     dpg.add_text(tb, color=(200, 200, 200, 255), wrap=340)
 
-    def reload_active_scene(self, force_file_reload: bool = True, reset_camera: bool = False) -> bool:
+    def _set_loading_ui(
+        self,
+        visible: bool,
+        scene_name: str = "",
+        progress: Optional[float] = None,
+        stage: str = "Building geometry...",
+        elapsed_s: float = 0.0,
+    ) -> None:
         """
-        Reload the active scene's python module and refresh its 3D geometry in the viewport.
+        Show, update, or hide the left-panel scene loading progress bar.
 
-        Args:
-            force_file_reload: Whether to re-import/reload the .py file from disk.
-            reset_camera: Whether to reset camera framing to fit the new model bounds.
+        When `progress` is None (indeterminate), shows a live pulsing activity bar and spinner
+        with no fake percentages. When `progress` is a float in [0.0, 1.0] (reported by the scene
+        via `self.report_progress(...)`), displays the exact percentage and custom stage text.
         """
-        entry = self.scene_entries.get(self.active_scene_name)
-        if entry is None:
-            return False
+        try:
+            if visible:
+                elapsed_txt = f"{elapsed_s:.1f}s"
+                if progress is None:
+                    # Indeterminate activity pulse — no fake percentage
+                    bar_val = 0.15 + 0.70 * 0.5 * (1.0 - math.cos(elapsed_s * 3.0))
+                    sidebar_overlay = f"{stage} ({elapsed_txt})"
+                    status_txt = f"Loading '{scene_name}': {stage} ({elapsed_txt})"
+                else:
+                    bar_val = float(max(0.0, min(1.0, progress)))
+                    pct = int(round(bar_val * 100))
+                    sidebar_overlay = f"{pct}%  {stage}"
+                    status_txt = f"Loading '{scene_name}': {pct}% - {stage} ({elapsed_txt})"
 
-        self.deselect_object()
-        if hasattr(self, "undo_manager") and self.undo_manager is not None:
-            self.undo_manager.clear()
+                if dpg.does_item_exist("group_scene_loading"):
+                    dpg.configure_item("group_scene_loading", show=True)
+                if dpg.does_item_exist("text_scene_loading"):
+                    dpg.set_value("text_scene_loading", f"Loading: {scene_name}")
+                if dpg.does_item_exist("progress_scene_loading"):
+                    dpg.set_value("progress_scene_loading", bar_val)
+                    dpg.configure_item("progress_scene_loading", overlay=sidebar_overlay)
+                if dpg.does_item_exist("text_status"):
+                    dpg.set_value("text_status", status_txt)
+                    dpg.configure_item("text_status", color=(255, 210, 100, 255))
+            else:
+                if dpg.does_item_exist("group_scene_loading"):
+                    dpg.configure_item("group_scene_loading", show=False)
+        except Exception:
+            pass
 
+    def _build_scene_entry(
+        self,
+        entry: SceneEntry,
+        force_file_reload: bool = True,
+    ) -> Tuple[BaseScene, Optional[MeshObject]]:
+        """Headlessly instantiate/reload a SceneEntry and evaluate its initial model."""
         try:
             should_reload = force_file_reload or (
                 hasattr(entry, "has_file_changed") and entry.has_file_changed()
@@ -593,6 +641,19 @@ class SceneViewerApp:
                 file_path=entry.file_path,
             )
 
+        model = self.get_model_safe(new_scene)
+        return new_scene, model
+
+    def _finalize_loaded_scene(
+        self,
+        scene_name: str,
+        entry: SceneEntry,
+        new_scene: BaseScene,
+        model: Optional[MeshObject],
+        reset_camera: bool = False,
+        elapsed_s: float = 0.0,
+    ) -> bool:
+        """Apply a loaded scene and model onto the main UI/OpenGL thread and hide loading UI."""
         # Cleanup old scene UI
         if hasattr(self.active_scene, "cleanup_ui"):
             try:
@@ -600,6 +661,7 @@ class SceneViewerApp:
             except Exception:
                 pass
 
+        self.active_scene_name = scene_name
         self.active_scene = new_scene
 
         # Synchronize default scene render mode if specified
@@ -614,7 +676,6 @@ class SceneViewerApp:
             self._safe_setup_ui(self.active_scene, "group_scene_controls")
 
         # Reset camera if requested
-        model = self.get_model_safe(self.active_scene)
         if model is not None and reset_camera:
             try:
                 _, _, size = model.bounding_box
@@ -626,13 +687,16 @@ class SceneViewerApp:
 
         # Invalidate renderer geometry cache so OpenGL and CPU re-upload geometry
         self.renderer.mark_dirty(reload_geometry=True)
+        self._set_loading_ui(visible=False)
+
         if isinstance(new_scene, ErrorScene):
             self.status_message = f"⚠️ Script Error: {new_scene.error_message}"
             if dpg.does_item_exist("text_status"):
                 dpg.set_value("text_status", self.status_message)
                 dpg.configure_item("text_status", color=(255, 90, 90, 255))
         else:
-            self.status_message = f"Active Scene: {self.active_scene_name}"
+            timing_suffix = f" ({elapsed_s:.2f}s)" if elapsed_s >= 0.2 else ""
+            self.status_message = f"Active Scene: {self.active_scene_name}{timing_suffix}"
             if dpg.does_item_exist("text_status"):
                 dpg.set_value("text_status", self.status_message)
                 dpg.configure_item("text_status", color=(180, 220, 255, 255))
@@ -656,6 +720,188 @@ class SceneViewerApp:
         self.update_stats_ui(force=True)
         return True
 
+    def _start_async_scene_load(
+        self,
+        scene_name: str,
+        entry: SceneEntry,
+        force_file_reload: bool = True,
+        reset_camera: bool = False,
+    ) -> bool:
+        """Launch scene instantiation & geometry evaluation on a background thread with live progress UI."""
+        with self._scene_load_lock:
+            self._scene_load_generation += 1
+            gen = self._scene_load_generation
+            self._scene_loading = True
+            self._scene_load_target_name = scene_name
+            self._scene_load_start_time = time.perf_counter()
+            self._scene_load_stage = "Reloading script & building geometry..." if force_file_reload else "Building geometry..."
+            self._scene_load_progress = None
+            self._scene_load_result = None
+
+        self._set_loading_ui(
+            visible=True,
+            scene_name=scene_name,
+            progress=None,
+            stage=self._scene_load_stage,
+            elapsed_s=0.0,
+        )
+
+        def _on_scene_progress(progress: Optional[float], stage: Optional[str]) -> None:
+            with self._scene_load_lock:
+                if gen != self._scene_load_generation:
+                    return
+                if progress is not None:
+                    self._scene_load_progress = float(max(0.0, min(1.0, progress)))
+                if stage is not None and str(stage).strip():
+                    self._scene_load_stage = str(stage).strip()
+
+        def _worker() -> None:
+            from cad.scene.base import bind_scene_progress_callback
+            t0 = time.perf_counter()
+            with bind_scene_progress_callback(_on_scene_progress):
+                new_scene, model = self._build_scene_entry(entry, force_file_reload=force_file_reload)
+            elapsed = time.perf_counter() - t0
+            with self._scene_load_lock:
+                if gen == self._scene_load_generation:
+                    self._scene_load_result = {
+                        "generation": gen,
+                        "scene_name": scene_name,
+                        "entry": entry,
+                        "scene": new_scene,
+                        "model": model,
+                        "reset_camera": reset_camera,
+                        "elapsed_s": elapsed,
+                    }
+
+        worker = threading.Thread(
+            target=_worker,
+            name=f"SceneLoader-{gen}",
+            daemon=True,
+        )
+        self._scene_load_thread = worker
+        worker.start()
+        return True
+
+    def _poll_async_scene_load(self) -> None:
+        """Advance loading progress animation and finalize completed background scene loads on main thread."""
+        if not getattr(self, "_scene_loading", False):
+            return
+
+        ready: Optional[Dict[str, Any]] = None
+        cur_progress: Optional[float] = None
+        cur_stage: str = "Building geometry..."
+        with self._scene_load_lock:
+            if self._scene_load_result is not None:
+                ready = self._scene_load_result
+                self._scene_load_result = None
+                self._scene_loading = False
+                self._scene_load_progress = None
+            else:
+                cur_progress = self._scene_load_progress
+                cur_stage = self._scene_load_stage or "Building geometry..."
+
+        if ready is not None:
+            self._finalize_loaded_scene(
+                scene_name=ready["scene_name"],
+                entry=ready["entry"],
+                new_scene=ready["scene"],
+                model=ready["model"],
+                reset_camera=ready["reset_camera"],
+                elapsed_s=ready["elapsed_s"],
+            )
+            return
+
+        elapsed = max(0.0, time.perf_counter() - self._scene_load_start_time)
+        self._set_loading_ui(
+            visible=True,
+            scene_name=self._scene_load_target_name,
+            progress=cur_progress,
+            stage=cur_stage,
+            elapsed_s=elapsed,
+        )
+
+    def reload_active_scene(
+        self,
+        force_file_reload: bool = True,
+        reset_camera: bool = False,
+        async_load: bool = False,
+    ) -> bool:
+        """
+        Reload the active scene's python module and refresh its 3D geometry in the viewport.
+
+        Args:
+            force_file_reload: Whether to re-import/reload the .py file from disk.
+            reset_camera: Whether to reset camera framing to fit the new model bounds.
+            async_load: If True (and GUI is running), loads on a background thread while
+                animating the progress bar at 60 FPS so the window never freezes.
+        """
+        entry = self.scene_entries.get(self.active_scene_name)
+        if entry is None:
+            return False
+
+        self.deselect_object()
+        if hasattr(self, "undo_manager") and self.undo_manager is not None:
+            self.undo_manager.clear()
+
+        gui_running = bool(getattr(self, "_gui_running", False))
+
+        if async_load and gui_running:
+            return self._start_async_scene_load(
+                scene_name=self.active_scene_name,
+                entry=entry,
+                force_file_reload=force_file_reload,
+                reset_camera=reset_camera,
+            )
+
+        # Cancel any in-flight async load if a synchronous reload is requested
+        with self._scene_load_lock:
+            self._scene_load_generation += 1
+            self._scene_loading = False
+            self._scene_load_progress = None
+            self._scene_load_result = None
+
+        t0 = time.perf_counter()
+        if gui_running:
+            self._set_loading_ui(
+                visible=True,
+                scene_name=self.active_scene_name,
+                progress=None,
+                stage="Building geometry...",
+                elapsed_s=0.0,
+            )
+            try:
+                dpg.render_dearpygui_frame()
+            except Exception:
+                pass
+
+        def _sync_progress(progress: Optional[float], stage: Optional[str]) -> None:
+            if not gui_running:
+                return
+            self._set_loading_ui(
+                visible=True,
+                scene_name=self.active_scene_name,
+                progress=progress,
+                stage=stage or "Building geometry...",
+                elapsed_s=max(0.0, time.perf_counter() - t0),
+            )
+            try:
+                dpg.render_dearpygui_frame()
+            except Exception:
+                pass
+
+        from cad.scene.base import bind_scene_progress_callback
+        with bind_scene_progress_callback(_sync_progress):
+            new_scene, model = self._build_scene_entry(entry, force_file_reload=force_file_reload)
+        elapsed = time.perf_counter() - t0
+        return self._finalize_loaded_scene(
+            scene_name=self.active_scene_name,
+            entry=entry,
+            new_scene=new_scene,
+            model=model,
+            reset_camera=reset_camera,
+            elapsed_s=elapsed,
+        )
+
     def on_scene_changed(
         self,
         sender: Optional[str] = None,
@@ -675,7 +921,11 @@ class SceneViewerApp:
 
         self.active_scene_name = app_data
         try:
-            self.reload_active_scene(force_file_reload=False, reset_camera=reset_camera)
+            self.reload_active_scene(
+                force_file_reload=False,
+                reset_camera=reset_camera,
+                async_load=(sender is not None),
+            )
         except Exception as e:
             import traceback
             tb = traceback.format_exc()
@@ -4301,7 +4551,7 @@ class InMemScene(CadScene):
                 label="Reload (F5)",
                 tag="btn_reload_scene",
                 width=100,
-                callback=lambda: self.reload_active_scene(force_file_reload=True, reset_camera=False)
+                callback=lambda: self.reload_active_scene(force_file_reload=True, reset_camera=False, async_load=True)
             )
         with dpg.group(horizontal=True):
             dpg.add_button(
@@ -4315,6 +4565,24 @@ class InMemScene(CadScene):
                 tag="chk_auto_reload",
                 default_value=True,
                 callback=self._on_auto_reload_toggled
+            )
+        with dpg.group(tag="group_scene_loading", show=False):
+            dpg.add_spacer(height=4)
+            with dpg.group(horizontal=True):
+                dpg.add_loading_indicator(
+                    tag="spinner_scene_loading",
+                    circle_count=7,
+                    radius=1.5,
+                    speed=1.6,
+                    color=(255, 210, 100, 255),
+                    secondary_color=(120, 95, 45, 160),
+                )
+                dpg.add_text("Loading scene...", tag="text_scene_loading", color=(255, 210, 100, 255))
+            dpg.add_progress_bar(
+                tag="progress_scene_loading",
+                default_value=0.0,
+                overlay="Building geometry...",
+                width=348,
             )
         dpg.add_spacer(height=6)
         dpg.add_separator()
@@ -5235,7 +5503,7 @@ class InMemScene(CadScene):
         """Register global mouse wheel, keyboard shortcuts, and viewport resize handlers."""
         with dpg.handler_registry():
             dpg.add_mouse_wheel_handler(callback=lambda s, a: self.renderer.on_mouse_wheel(a))
-            dpg.add_key_press_handler(key=dpg.mvKey_F5, callback=lambda: self.reload_active_scene(force_file_reload=True, reset_camera=False))
+            dpg.add_key_press_handler(key=dpg.mvKey_F5, callback=lambda: self.reload_active_scene(force_file_reload=True, reset_camera=False, async_load=True))
             dpg.add_key_press_handler(key=dpg.mvKey_Z, callback=self._on_key_z_pressed)
             dpg.add_key_press_handler(key=dpg.mvKey_Y, callback=self._on_key_y_pressed)
             dpg.add_key_press_handler(key=dpg.mvKey_Escape, callback=self._on_key_escape_pressed)
@@ -5524,6 +5792,7 @@ class InMemScene(CadScene):
     def run(self) -> None:
         """Main application render and event loop with 60 FPS frame pacing."""
         self.setup_ui()
+        self._gui_running = True
         target_frame_time = 1.0 / 60.0
         while dpg.is_dearpygui_running():
             try:
@@ -5533,7 +5802,9 @@ class InMemScene(CadScene):
                         self.bridge.process_pending_actions()
                     except Exception as be:
                         print(f"[CollabBridge] Error processing actions: {be}")
-                self.check_active_scene_file_changes()
+                self._poll_async_scene_load()
+                if not getattr(self, "_scene_loading", False):
+                    self.check_active_scene_file_changes()
                 model = self.get_model_safe()
                 if model is not None:
                     if getattr(self.active_scene, "is_animated", False) or getattr(model, "is_animated", False):
@@ -5565,6 +5836,7 @@ class InMemScene(CadScene):
                     dpg.render_dearpygui_frame()
                 except Exception:
                     pass
+        self._gui_running = False
         if getattr(self, "bridge", None) is not None:
             self.bridge.stop()
         self.renderer.cleanup()

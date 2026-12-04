@@ -4,10 +4,52 @@ Defines the standard BaseScene interface for modular 3D scenes.
 """
 
 from __future__ import annotations
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, Optional, Tuple, Any, Union
+import threading
+from typing import Callable, Dict, Iterator, Optional, Tuple, Any, Union
 import numpy as np
 from cad.core.geometry.object import MeshObject
+
+
+SceneProgressCallback = Callable[[Optional[float], Optional[str]], None]
+_PROGRESS_TLS = threading.local()
+
+
+@contextmanager
+def bind_scene_progress_callback(callback: Optional[SceneProgressCallback]) -> Iterator[None]:
+    """Bind a thread-local progress callback while a scene is being instantiated or rebuilt."""
+    prev = getattr(_PROGRESS_TLS, "callback", None)
+    _PROGRESS_TLS.callback = callback
+    try:
+        yield
+    finally:
+        _PROGRESS_TLS.callback = prev
+
+
+def report_scene_progress(
+    progress: Optional[float] = None,
+    stage: Optional[str] = None,
+) -> None:
+    """
+    Push a real loading progress update (0.0..1.0) and/or custom stage text
+    from anywhere inside scene construction code.
+
+    Args:
+        progress: Optional completion fraction in [0.0, 1.0]. Pass None to update
+            only the stage text while keeping the bar in indeterminate activity mode.
+        stage: Optional human-readable status/stage label (e.g. "Carving Voronoi cracks...").
+    """
+    cb: Optional[SceneProgressCallback] = getattr(_PROGRESS_TLS, "callback", None)
+    if cb is None:
+        return
+    p_val: Optional[float] = None
+    if progress is not None:
+        p_val = float(max(0.0, min(1.0, progress)))
+    try:
+        cb(p_val, str(stage) if stage is not None else None)
+    except Exception:
+        pass
 
 
 
@@ -22,6 +64,45 @@ class BaseScene:
     def __init__(self):
         self.status_message: str = "Ready"
         self._ui_controls: Dict[str, Any] = {}
+        self._progress_callback: Optional[SceneProgressCallback] = None
+
+    def report_progress(
+        self,
+        progress: Optional[float] = None,
+        stage: Optional[str] = None,
+    ) -> None:
+        """
+        Report real scene-loading progress to the viewer progress bar & overlay.
+
+        Safe to call inside `__init__()` or `construct_model()` (even before the viewer
+        receives the scene instance) as well as during headless execution (no-op when no
+        viewer is attached).
+
+        Args:
+            progress: Completion fraction in [0.0, 1.0], or None for indeterminate stage-only update.
+            stage: Optional custom stage/status text shown on the progress bar.
+        """
+        if stage is not None:
+            self.status_message = str(stage)
+        p_val: Optional[float] = None
+        if progress is not None:
+            p_val = float(max(0.0, min(1.0, progress)))
+        cb = getattr(self, "_progress_callback", None)
+        if cb is not None:
+            try:
+                cb(p_val, str(stage) if stage is not None else None)
+                return
+            except Exception:
+                pass
+        report_scene_progress(p_val, stage)
+
+    def set_progress(self, progress: Optional[float] = None, stage: Optional[str] = None) -> None:
+        """Alias for `report_progress(progress, stage)`."""
+        self.report_progress(progress=progress, stage=stage)
+
+    def set_loading_stage(self, stage: str) -> None:
+        """Update only the custom loading stage/status text without changing percentage mode."""
+        self.report_progress(progress=None, stage=stage)
 
     def setup_ui(self, parent_tag: str, on_change_callback: Callable[[], None]) -> None:
         """

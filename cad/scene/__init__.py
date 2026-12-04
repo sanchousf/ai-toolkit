@@ -4,7 +4,15 @@ Provides the BaseScene authoring interface, universal SceneLoader for loading sc
 from anywhere on disk, and public CAD modeling primitives for scene authors.
 """
 
-from .base import BaseScene, CadScene, EmptyScene, ErrorScene, ModelWrapperScene
+from .base import (
+    BaseScene,
+    CadScene,
+    EmptyScene,
+    ErrorScene,
+    ModelWrapperScene,
+    bind_scene_progress_callback,
+    report_scene_progress,
+)
 from .mock_ui import MockDearPyGui, UIControlRecord, headless_ui
 from .cache import GeometryCache, memoize_geometry
 from .loader import (
@@ -140,6 +148,8 @@ __all__ = [
     "EmptyScene",
     "ErrorScene",
     "ModelWrapperScene",
+    "bind_scene_progress_callback",
+    "report_scene_progress",
     "MockDearPyGui",
     "UIControlRecord",
     "headless_ui",

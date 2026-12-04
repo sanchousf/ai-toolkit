@@ -124,6 +124,7 @@ class TerrainDioramaDemoScene(BaseScene):
 
     def construct_model(self) -> Any:
         rng = np.random.default_rng(self.seed)
+        self.report_progress(0.10, "Generating fractured terrain deck...")
         terrain_noise = self._build_terrain_noise()
 
         # 1. High-detail fractured stone terrain deck
@@ -144,6 +145,7 @@ class TerrainDioramaDemoScene(BaseScene):
         )
 
         # 2. Outer ring of dramatic flared planar-cleavage rock shards with 3D stone surface detail
+        self.report_progress(0.35, "Sculpting cleaved rock shards...")
         rock_detail_noise = CompositeNoise(
             generators=[
                 FBMNoise(
@@ -221,6 +223,7 @@ class TerrainDioramaDemoScene(BaseScene):
         )
 
         # 3. Inner rubble chunks & accent boulders scattered around the crater rim
+        self.report_progress(0.75, "Placing crater rubble boulders...")
         n_rubble = max(0, int(self.rubble_count))
         rubble_objs: List[RockModel] = []
         for j in range(n_rubble):
@@ -261,10 +264,14 @@ class TerrainDioramaDemoScene(BaseScene):
             rubble_objs.append(placed_boulder)
 
         if self.boolean_fuse:
+            self.report_progress(0.88, "Running manifold boolean union & cleanup...")
             all_parts = [deck, *outer_ring.children, *rubble_objs]
             fused = SDFGroup("Terrain_Diorama_Fused", all_parts, op=UnionOp())
-            return fused.cleanup_for_export(min_volume=2.0, unpinch_offset=2e-3)
+            res = fused.cleanup_for_export(min_volume=2.0, unpinch_offset=2e-3)
+            self.report_progress(1.0, "Done")
+            return res
 
+        self.report_progress(1.0, "Done")
         groups = [deck, outer_ring]
         if rubble_objs:
             groups.append(ObjectGroup("Crater_Rubble", rubble_objs))
