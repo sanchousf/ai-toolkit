@@ -1018,6 +1018,32 @@ class MeshObject(ABC):
             min_ratio = min_volume_ratio
         return remove_floating_slivers(self, min_volume=min_volume, min_ratio=min_ratio)
 
+    def unpinch_vertices(self, offset: float = 2e-3, tol: float = 1e-5) -> MeshObject:
+        """Separate pinched duplicate-coordinate vertices so binary STL export remains 2-manifold."""
+        from ..modeling.features import unpinch_mesh
+        return unpinch_mesh(self, offset=offset, tol=tol)
+
+    def cleanup_for_export(
+        self,
+        unpinch: bool = True,
+        prune_slivers: bool = True,
+        min_volume: float = 1.0,
+        min_ratio: float = 0.001,
+        unpinch_offset: float = 2e-3,
+        unpinch_tol: float = 1e-5,
+    ) -> MeshObject:
+        """Run post-boolean cleanup (sliver pruning + vertex unpinching) for clean STL slicing."""
+        from ..modeling.features import cleanup_mesh
+        return cleanup_mesh(
+            self,
+            unpinch=unpinch,
+            prune_slivers=prune_slivers,
+            min_volume=min_volume,
+            min_ratio=min_ratio,
+            unpinch_offset=unpinch_offset,
+            unpinch_tol=unpinch_tol,
+        )
+
     def inspect_topology(self, min_debris_volume: float = 1.0) -> TopologyReport:
         """Analyze watertightness, 2-manifold integrity, Euler number, genus, shells, and debris."""
         from ..analysis.topology import analyze_topology

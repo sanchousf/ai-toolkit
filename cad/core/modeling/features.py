@@ -276,6 +276,158 @@ def remove_floating_slivers(
     )
 
 
+def unpinch_duplicate_vertices(
+    vertices: np.ndarray,
+    faces: np.ndarray,
+    tol: float = 1e-5,
+    offset: float = 2e-3,
+) -> Tuple[np.ndarray, int]:
+    """
+    Separate pinched duplicate-coordinate vertices so binary STL export does not weld
+    distinct manifold vertices into non-manifold edges or vertices.
+
+    manifold3d guarantees 2-manifold topology by splitting pinched vertices into multiple
+    indices sharing identical (x, y, z) coordinates. Binary STL discards vertex indices,
+    causing slicers to re-weld those coincident coordinates into non-manifold edges.
+    This helper nudges each duplicate vertex slightly toward the centroid of its own
+    incident faces (clamped to <= 10% of its shortest incident edge), preserving
+    2-manifold topology across STL round-trips without visible geometry distortion.
+
+    Args:
+        vertices: (N, 3) float vertex coordinate array.
+        faces: (M, 3) int triangle index array.
+        tol: Coordinate quantization tolerance (mm) for detecting coincident vertices.
+        offset: Maximum inward displacement (mm) applied to each pinched vertex.
+
+    Returns:
+        Tuple of (unpinched_vertices float32 array, number_of_unpinched_vertices).
+    """
+    verts = np.asarray(vertices, dtype=np.float64)
+    tris = np.asarray(faces, dtype=np.int32)
+    if len(verts) == 0 or len(tris) == 0 or tol <= 0.0 or offset <= 0.0:
+        return verts.astype(np.float32), 0
+
+    quant = np.round(verts / float(tol)).astype(np.int64)
+    _, inverse, counts = np.unique(quant, axis=0, return_inverse=True, return_counts=True)
+    dup_mask = counts[inverse] > 1
+    if not np.any(dup_mask):
+        return verts.astype(np.float32), 0
+
+    out = verts.copy()
+    # Filter only faces touching at least one pinched vertex
+    face_has_dup = np.any(dup_mask[tris], axis=1)
+    dup_tris = tris[face_has_dup]
+    if len(dup_tris) == 0:
+        return out.astype(np.float32), 0
+
+    # Build neighbor lookup only for pinched vertex indices
+    neighbors: Dict[int, List[int]] = {}
+    for f in dup_tris:
+        a, b, c = int(f[0]), int(f[1]), int(f[2])
+        if dup_mask[a]:
+            neighbors.setdefault(a, []).extend((b, c))
+        if dup_mask[b]:
+            neighbors.setdefault(b, []).extend((a, c))
+        if dup_mask[c]:
+            neighbors.setdefault(c, []).extend((a, b))
+
+    unpinched = 0
+    for vi, nbr_list in neighbors.items():
+        nbr_arr = np.asarray(nbr_list, dtype=np.int32)
+        diffs = verts[nbr_arr] - verts[vi]
+        lens = np.linalg.norm(diffs, axis=-1)
+        valid = lens > 1e-9
+        if not np.any(valid):
+            continue
+        dir_vec = diffs[valid].mean(axis=0)
+        d_norm = float(np.linalg.norm(dir_vec))
+        if d_norm <= 1e-12:
+            continue
+        min_edge = float(np.min(lens[valid]))
+        step = min(float(offset), 0.1 * min_edge)
+        if step > 0.0:
+            out[vi] += (dir_vec / d_norm) * step
+            unpinched += 1
+
+    return out.astype(np.float32), unpinched
+
+
+def unpinch_mesh(
+    model: MeshObject,
+    offset: float = 2e-3,
+    tol: float = 1e-5,
+    name: Optional[str] = None,
+) -> CADPart:
+    """
+    Return a copy of the model with pinched duplicate-coordinate vertices separated
+    for clean binary STL export.
+    """
+    verts = np.asarray(model.get_vertices(), dtype=np.float32)
+    faces = np.asarray(model.get_faces(), dtype=np.int32)
+    clean_verts, _ = unpinch_duplicate_vertices(verts, faces, tol=tol, offset=offset)
+    return CADPart(
+        name=name or f"{getattr(model, 'name', 'Model')}_Unpinched",
+        vertices=clean_verts,
+        faces=faces.copy(),
+        color=getattr(model, "color", (64, 150, 240, 255)),
+        material=getattr(model, "material", "Generic"),
+    )
+
+
+def cleanup_mesh(
+    model: MeshObject,
+    unpinch: bool = True,
+    prune_slivers: bool = True,
+    min_volume: float = 1.0,
+    min_ratio: float = 0.001,
+    unpinch_offset: float = 2e-3,
+    unpinch_tol: float = 1e-5,
+    name: Optional[str] = None,
+) -> CADPart:
+    """
+    Post-boolean STL cleanup pipeline combining disconnected sliver pruning
+    (via manifold3d.Manifold.decompose() & min_volume) and pinched duplicate-vertex
+    separation so exported STL files slice cleanly with zero non-manifold edges.
+
+    Args:
+        model: Input MeshObject / CADPart / ObjectGroup.
+        unpinch: If True, separate duplicate-coordinate vertices before export.
+        prune_slivers: If True, decompose connected shells and drop slivers below min_volume / min_ratio.
+        min_volume: Minimum shell volume (mm³) to keep when prune_slivers=True.
+        min_ratio: Minimum relative volume ratio vs largest shell when prune_slivers=True.
+        unpinch_offset: Maximum inward displacement (mm) for pinched vertices.
+        unpinch_tol: Coordinate tolerance (mm) for duplicate-vertex detection.
+        name: Optional name for the cleaned CADPart.
+
+    Returns:
+        Cleaned watertight CADPart ready for STL export and slicing.
+    """
+    current: MeshObject = model
+    if prune_slivers:
+        current = remove_floating_slivers(
+            current,
+            min_volume=min_volume,
+            min_ratio=min_ratio,
+            name=name or f"{getattr(model, 'name', 'Model')}_Cleaned",
+        )
+    if unpinch:
+        current = unpinch_mesh(
+            current,
+            offset=unpinch_offset,
+            tol=unpinch_tol,
+            name=name or f"{getattr(model, 'name', 'Model')}_Cleaned",
+        )
+    if isinstance(current, CADPart):
+        return current
+    return CADPart(
+        name=name or f"{getattr(model, 'name', 'Model')}_Cleaned",
+        vertices=np.asarray(current.get_vertices(), dtype=np.float32),
+        faces=np.asarray(current.get_faces(), dtype=np.int32),
+        color=getattr(model, "color", (64, 150, 240, 255)),
+        material=getattr(model, "material", "Generic"),
+    )
+
+
 def fuzzy_union(
     a: MeshObject,
     b: MeshObject,
@@ -810,6 +962,13 @@ __all__ = [
     "to_manifold",
     "exact_mesh_merge",
     "mesh_boolean",
+    "remove_floating_slivers",
+    "unpinch_duplicate_vertices",
+    "unpinch_mesh",
+    "cleanup_mesh",
+    "fuzzy_union",
+    "extract_cavity",
+    "fill_cavity",
     "Feature",
     "BaseBodyFeature",
     "ExtrudeFeature",

@@ -267,6 +267,40 @@ def build_parser(
         help="Optional millimeter ruler spacing for --rulers screenshots",
     )
     parser.add_argument(
+        "--live",
+        dest="live",
+        action="store_true",
+        help="Grab the live viewport framebuffer directly from the running viewer (instant snapshot)",
+    )
+    parser.add_argument(
+        "--resolution",
+        dest="resolution",
+        type=str,
+        default=None,
+        help="Image resolution WxH for snapshot/screenshot (e.g. '1280x720')",
+    )
+    parser.add_argument(
+        "--width",
+        dest="width",
+        type=int,
+        default=None,
+        help="Image width in pixels for snapshot/screenshot",
+    )
+    parser.add_argument(
+        "--height",
+        dest="height",
+        type=int,
+        default=None,
+        help="Image height in pixels for snapshot/screenshot",
+    )
+    parser.add_argument(
+        "--render-mode",
+        dest="render_mode",
+        type=str,
+        default=None,
+        help="Render mode for snapshot/screenshot (e.g. 'Shaded', 'Wireframe', 'Shaded + Wireframe')",
+    )
+    parser.add_argument(
         "--origin",
         dest="origin",
         type=str,

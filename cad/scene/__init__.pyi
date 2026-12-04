@@ -26,6 +26,13 @@ from ..core.primitives.primitives import (
     PolylineModel,
     TextModel,
 )
+from ..core.primitives.heightfield import (
+    HeightfieldModel as HeightfieldModel,
+)
+from ..core.presets import (
+    VoronoiSlabModel as VoronoiSlabModel,
+    RockModel as RockModel,
+)
 from ..core.modeling.sketch import Sketch2D, ExtrusionModel, RevolveModel, SweepModel, LoftModel
 from ..core.io.exporter import CADExporter
 from ..core.geometry.file_model import (

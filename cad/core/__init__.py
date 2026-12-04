@@ -58,8 +58,13 @@ from .primitives import (
     PolylineObject,
     TextModel,
     TextObject,
+    HeightfieldModel,
     get_available_fonts,
     resolve_font_path,
+)
+from .presets import (
+    VoronoiSlabModel,
+    RockModel,
 )
 from .sdf import (
     SDFMesher,
@@ -255,8 +260,12 @@ __all__ = [
     "PolylineObject",
     "TextModel",
     "TextObject",
+    "HeightfieldModel",
     "get_available_fonts",
     "resolve_font_path",
+    # Presets
+    "VoronoiSlabModel",
+    "RockModel",
     # SDF
     "SDFMesher",
     "TriangleMeshSDF",

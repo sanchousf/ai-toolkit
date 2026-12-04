@@ -59,12 +59,13 @@ pip install -U sanchousf-ai-toolkit-cad
 
 | Capability | Primary Class / Function | Module |
 | :--- | :--- | :--- |
-| **Standard 3D Primitives** | `BoxModel`, `RoundedBoxModel`, `CylinderModel`, `SphereModel`, `ConeModel`, `TorusModel`, `WedgeModel`, `RegularPrismModel`, `TextModel`, `PolylineModel` | `cad.scene` or `cad.core.primitives` |
+| **Standard 3D Primitives** | `BoxModel`, `RoundedBoxModel`, `CylinderModel`, `SphereModel`, `ConeModel`, `TorusModel`, `WedgeModel`, `RegularPrismModel`, `HeightfieldModel`, `TextModel`, `PolylineModel` | `cad.scene` or `cad.core.primitives` |
+| **Procedural Stone Presets** | `VoronoiSlabModel`, `RockModel` (planar-cleavage) | `cad.scene` or `cad.core.presets` |
 | **2D Sketching** | `Sketch2D` (`rectangle`, `circle`, `polygon`, `fillet`, `chamfer`, `offset`, booleans) | `cad.scene` or `cad.core.modeling.sketch` |
 | **3D Modeling Operations** | `ExtrusionModel`, `RevolveModel`, `SweepModel`, `LoftModel` | `cad.scene` or `cad.core.modeling.operations` |
-| **Solid Modifiers & Patterns** | `linear_pattern`, `circular_pattern`, `mirror_object`, `align_objects` | `cad.scene` or `cad.core.modeling.modifiers` |
+| **Solid Modifiers & Patterns** | `linear_pattern`, `circular_pattern`, `radial_tilt`, `radial_pattern`, `radial_frame_matrix`, `mirror_object`, `align_objects` | `cad.scene` or `cad.core.modeling.modifiers` |
 | **Exact Manifold Booleans** | `obj.union(other)`, `obj.difference(other)`, `obj.intersection(other)` | `MeshObject` (via `manifold3d`) |
-| **Fuzzy / Penetrating Union** | `obj.fuse(other, overlap=0.5)`, `fuzzy_union()`, `obj.remove_slivers()` | `MeshObject` / `cad.core.modeling` |
+| **Fuzzy Union & STL Cleanup** | `obj.fuse(other, overlap=0.5)`, `obj.remove_slivers()`, `obj.unpinch_vertices()`, `obj.cleanup_for_export()`, `CADExporter.export(..., cleanup=True)` | `MeshObject` / `cad.core.modeling` / `cad.core.io` |
 | **Cavity Detection & Plugs** | `detect_hollow_spaces()`, `CavityAlgorithm` (`manifold`, `linear_slice`, `step_slice`), `CavityInfo`, `cad-check --cavities` | `cad.core.analysis.topology` |
 | **Cavity Fill & Solidification** | `SolidifyOp`, `CavitiesOp`, `PlugOp`, `fill_cavity()`, `cad-save --solidify`, `cad-bridge solidify` | `cad.scene` / `cad.core.modeling` |
 | **Composite SDF Operators** | `UnionOp() + SolidifyOp()`, `UnionOp() + PlugOp()`, chained declarative pipelines | `cad.scene` or `cad.core.sdf` |
@@ -353,11 +354,13 @@ cad-bridge solidify --algorithm linear_slice --step 0.4         # Solidify using
 cad-bridge plug "Housing" --plug-only                           # Extract cavity plug only without merging
 cad-bridge plug "Base" --plug-only --no-auto-cap --max-z 16.8   # Plug with targeted boundaries and preserved sockets
 
-# Deep topology, cross-section centering, anatomy scanning, rig QA, and X-ray screenshots
+# Deep topology, cross-section centering, anatomy scanning, rig QA, and instant viewport snapshots
 cad-bridge topology --json
 cad-bridge slice-center 15.0,-2.0,110.0 Z --json
 cad-bridge scan-sections Z 24 --json
 cad-bridge rig-check --json
+cad-bridge snapshot preview.png                                 # Instant live viewport framebuffer grab (no scene rebuild)
+cad-bridge snapshot preview.png --live --resolution 1280x720    # Resized live viewport snapshot
 cad-bridge screenshot rig_xray.png front,side,iso --xray-bones --bone-labels
 cad-bridge screenshot hand_check.png front,side --xray-bones --focus Hand_L
 ```
@@ -903,6 +906,87 @@ plug_model = SDFGroup(
     objects=[base_mesh, bottom_seal, feet_seal],
     op=composite_plug,
 )
+```
+
+---
+
+### Recipe 7: Diorama / Fractured Stone Base (Voronoi Cracks, Cleaved Rocks & Export Cleanup)
+Build 3D-printable fractured stone stands, impact craters, and organic diorama bases cleanly without raw numpy/scipy ring-indexing boilerplate:
+```python
+from cad.scene import (
+    BaseScene,
+    VoronoiSlabModel,
+    RockModel,
+    SDFGroup,
+    UnionOp,
+    CADExporter,
+    radial_pattern,
+)
+
+class ImpactDioramaBaseScene(BaseScene):
+    name = "Impact Diorama Base"
+
+    def __init__(self):
+        super().__init__()
+        # Always cache initial build in __init__ to keep viewport at 60 FPS
+        self.model = self.construct_model()
+
+    def construct_model(self):
+        # 1. Watertight polar Voronoi-cracked stone deck with subtle impact crater
+        deck = VoronoiSlabModel(
+            mode="polar",
+            radius=65.0,
+            height=14.0,
+            num_cells=28,
+            crack_width=2.4,
+            crack_depth=2.8,
+            cell_height_jitter=1.2,
+            roughness=0.35,
+            crater_depth=3.0,
+            crater_radius=26.0,
+            seed=42,
+            name="Cracked_Deck",
+        )
+
+        # 2. Faceted planar-cleavage rock shards (guaranteed convex & watertight)
+        shards = [
+            RockModel(
+                size=(18.0 + (i % 3) * 4.0, 14.0, 22.0 + (i % 2) * 8.0),
+                num_planes=16,
+                angularity=0.65,
+                flat_bottom=True,
+                taper_top=0.35,
+                seed=100 + i,
+                name=f"Shard_{i}",
+            )
+            for i in range(8)
+        ]
+
+        # 3. Flare shards outward around the crater rim in local (radial, tangent, up) frames
+        ring = radial_pattern(
+            shards,
+            radius=50.0,
+            z=6.0,                 # Embed bottom cleanly into deck to avoid coplanar seams
+            tilt_out_deg=28.0,     # Flare tops outward away from impact center
+            roll_deg=[-8.0, 6.0],  # Alternate subtle sideways lean
+            name="Impact_Ring",
+        )
+
+        # 4. Exact manifold boolean union + post-boolean cleanup
+        fused = SDFGroup("Diorama_Raw", [deck, *ring.children], op=UnionOp())
+        # Prune tiny disconnected boolean sliver shells (decompose() + min_volume)
+        # and unpinch duplicate-coordinate vertices so binary STL stays 2-manifold in slicers
+        return fused.cleanup_for_export(min_volume=2.0, unpinch_offset=2e-3)
+
+# Or enable cleanup directly during export:
+# CADExporter.export(scene.model, "diorama_base.stl", cleanup=True, min_volume=2.0)
+```
+
+**Fast Visual Iteration Loop**:
+Instead of running `cad save -i preview.png` (which spawns a fresh Python process and rebuilds the scene from scratch every time), push code to the running viewer and grab an instant live framebuffer snapshot:
+```bash
+cat diorama_base.py | cad-bridge push-code - diorama_base
+cad-bridge snapshot preview.png
 ```
 
 ---

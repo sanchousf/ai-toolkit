@@ -1,0 +1,463 @@
+"""
+Tests for terrain/stone primitives (HeightfieldModel, VoronoiSlabModel, RockModel),
+post-boolean STL cleanup (unpinch_vertices, cleanup_for_export, CADExporter cleanup),
+radial/impact placement helpers (radial_frame_matrix, radial_tilt, radial_pattern),
+and instant live-framebuffer viewport snapshots via cad-bridge.
+"""
+
+from __future__ import annotations
+
+import argparse
+import math
+from http import HTTPStatus
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import trimesh
+
+from cad.core.bridge.cli_parser import build_parser
+from cad.core.bridge.commands.base import CommandContext
+from cad.core.bridge.commands.screenshot import ScreenshotCommand
+from cad.core.bridge.requests.base import RequestContext
+from cad.core.bridge.requests.post_screenshot import PostScreenshotRequest
+from cad.core.introspection import get_primitives_schema
+from cad.scene import (
+    BoxModel,
+    CADExporter,
+    CADPart,
+    HeightfieldModel,
+    OriginMode,
+    RockModel,
+    VoronoiSlabModel,
+    cleanup_mesh,
+    radial_frame_matrix,
+    radial_pattern,
+    radial_tilt,
+    unpinch_duplicate_vertices,
+)
+
+
+def _as_trimesh(obj) -> trimesh.Trimesh:
+    return trimesh.Trimesh(
+        vertices=np.asarray(obj.get_vertices(), dtype=np.float64),
+        faces=np.asarray(obj.get_faces(), dtype=np.int32),
+        process=False,
+    )
+
+
+# ==============================================================================
+# 1. HeightfieldModel, VoronoiSlabModel, RockModel
+# ==============================================================================
+
+
+class TestTerrainAndRockPrimitives:
+    def test_heightfield_cartesian_watertight_and_modes(self):
+        hf = HeightfieldModel(
+            height_fn=lambda x, y: 12.0 + 3.0 * np.sin(0.1 * x) * np.cos(0.1 * y),
+            mode="cartesian",
+            length=60.0,
+            width=40.0,
+            nx=16,
+            ny=12,
+            origin_mode=OriginMode.GROUND,
+        )
+        tm = _as_trimesh(hf)
+        assert tm.is_watertight
+        assert tm.volume > 10000.0
+        v_min, v_max, _ = hf.bounding_box
+        assert pytest.approx(v_min[2], abs=1e-4) == 0.0
+        assert v_max[2] > 11.0
+
+        # Interior vs exterior SDF
+        assert hf.signed_distance_local(np.array([0.0, 0.0, 5.0])) < 0.0
+        assert hf.signed_distance_local(np.array([0.0, 0.0, 50.0])) > 0.0
+
+        # Switch to CENTER mode and custom bottom_fn
+        hf.update_parameters(
+            origin_mode=OriginMode.CENTER,
+            bottom_fn=lambda x, y: 1.0 + 0.02 * x,
+            min_thickness=2.0,
+        )
+        tm2 = _as_trimesh(hf)
+        assert tm2.is_watertight
+        c_min, c_max, _ = hf.bounding_box
+        assert pytest.approx(0.5 * (c_min[2] + c_max[2]), abs=1e-4) == 0.0
+
+    def test_heightfield_polar_disc_and_annulus(self):
+        disc = HeightfieldModel(
+            height_fn=lambda x, y: 10.0 + 2.0 * np.cos(0.08 * np.hypot(x, y)),
+            mode="polar",
+            radius=40.0,
+            radial_segments=12,
+            angular_segments=32,
+        )
+        tm_disc = _as_trimesh(disc)
+        assert tm_disc.is_watertight
+        assert tm_disc.volume > 30000.0
+        assert not disc.to_manifold().is_empty()
+
+        ring = HeightfieldModel(
+            height_fn=lambda x, y: 12.0 + 1.5 * np.sin(np.arctan2(y, x) * 4.0),
+            mode="polar",
+            radius=45.0,
+            inner_radius=20.0,
+            radial_segments=10,
+            angular_segments=36,
+        )
+        tm_ring = _as_trimesh(ring)
+        assert tm_ring.is_watertight
+        assert tm_ring.volume > 20000.0
+        # Center of annulus hole must be outside solid
+        assert ring.signed_distance_local(np.array([0.0, 0.0, 6.0])) > 10.0
+
+    def test_heightfield_scalar_callable_fallback(self):
+        def scalar_fn(x: float, y: float) -> float:
+            # Deliberately uses math.sin which raises TypeError on numpy arrays
+            return 8.0 + 2.0 * math.sin(0.1 * x)
+
+        hf = HeightfieldModel(height_fn=scalar_fn, mode="cartesian", length=20.0, width=20.0, nx=6, ny=6)
+        tm = _as_trimesh(hf)
+        assert tm.is_watertight
+        assert tm.volume > 2000.0
+
+    def test_voronoi_slab_polar_and_cartesian(self):
+        slab_polar = VoronoiSlabModel(
+            mode="polar",
+            radius=50.0,
+            height=12.0,
+            num_cells=16,
+            crack_width=2.5,
+            crack_depth=3.0,
+            cell_height_jitter=1.0,
+            roughness=0.25,
+            crater_depth=2.5,
+            crater_radius=20.0,
+            radial_segments=20,
+            angular_segments=48,
+            seed=7,
+        )
+        tm_p = _as_trimesh(slab_polar)
+        assert tm_p.is_watertight
+        assert tm_p.volume > 40000.0
+        assert not slab_polar.to_manifold().is_empty()
+
+        # Determinism check
+        slab_polar_2 = VoronoiSlabModel(
+            mode="polar",
+            radius=50.0,
+            height=12.0,
+            num_cells=16,
+            crack_width=2.5,
+            crack_depth=3.0,
+            cell_height_jitter=1.0,
+            roughness=0.25,
+            crater_depth=2.5,
+            crater_radius=20.0,
+            radial_segments=20,
+            angular_segments=48,
+            seed=7,
+        )
+        np.testing.assert_allclose(slab_polar.vertices, slab_polar_2.vertices, atol=1e-6)
+
+        slab_cart = VoronoiSlabModel(
+            mode="cartesian",
+            length=60.0,
+            width=40.0,
+            height=10.0,
+            num_cells=12,
+            nx=24,
+            ny=18,
+            extra_height_fn=lambda x, y: 0.05 * np.abs(x),
+            seed=99,
+        )
+        tm_c = _as_trimesh(slab_cart)
+        assert tm_c.is_watertight
+        assert tm_c.volume > 15000.0
+
+    def test_rock_model_faceted_watertight_and_sdf(self):
+        rock = RockModel(
+            size=(30.0, 22.0, 24.0),
+            num_planes=18,
+            angularity=0.6,
+            flat_bottom=True,
+            taper_top=0.3,
+            seed=42,
+            origin_mode=OriginMode.GROUND,
+        )
+        tm = _as_trimesh(rock)
+        assert tm.is_watertight
+        assert tm.volume > 2000.0
+        v_min, v_max, size = rock.bounding_box
+        assert pytest.approx(v_min[2], abs=1e-4) == 0.0
+        np.testing.assert_allclose(size, [30.0, 22.0, 24.0], atol=0.5)
+
+        # Flat bottom should have at least 3 vertices at z == 0
+        bottom_verts = rock.vertices[rock.vertices[:, 2] <= 1e-3]
+        assert len(bottom_verts) >= 3
+
+        # SDF inside vs outside
+        centroid = rock.vertices.mean(axis=0)
+        assert rock.signed_distance_local(centroid) < 0.0
+        assert rock.signed_distance_local(np.array([100.0, 0.0, 0.0])) > 50.0
+
+        # Update parameters
+        rock.update_parameters(size=20.0, origin_mode=OriginMode.CENTER, seed=123)
+        c_min, c_max, c_size = rock.bounding_box
+        assert pytest.approx(0.5 * (c_min[2] + c_max[2]), abs=1e-4) == 0.0
+        np.testing.assert_allclose(c_size, [20.0, 20.0, 20.0], atol=0.5)
+
+    def test_primitives_in_introspection_schema(self):
+        import cad.core.presets as presets_mod
+        import cad.core.primitives as prims_mod
+        from cad.core.primitives.heightfield import HeightfieldModel as HfDirect
+
+        assert prims_mod.HeightfieldModel is HfDirect
+        assert not hasattr(prims_mod, "VoronoiSlabModel")
+        assert not hasattr(prims_mod, "RockModel")
+        assert presets_mod.VoronoiSlabModel is VoronoiSlabModel
+        assert presets_mod.RockModel is RockModel
+
+        schema = get_primitives_schema()
+        assert "HeightfieldModel" in schema
+        assert schema["HeightfieldModel"]["category"] == "3D Primitive"
+        assert "VoronoiSlabModel" in schema
+        assert schema["VoronoiSlabModel"]["category"] == "3D Preset"
+        assert "RockModel" in schema
+        assert schema["RockModel"]["category"] == "3D Preset"
+
+
+# ==============================================================================
+# 2. Post-Boolean STL Cleanup (Unpinch & Sliver Pruning)
+# ==============================================================================
+
+
+class TestPostBooleanSTLCleanup:
+    def test_unpinch_duplicate_vertices_separates_pinched_corners(self):
+        # Two cubes touching at a single pinched corner (10, 10, 10) with distinct vertex indices
+        b1 = BoxModel(10.0, 10.0, 10.0, origin_mode=OriginMode.GROUND).translate(5.0, 5.0, 0.0)
+        b2 = BoxModel(10.0, 10.0, 10.0, origin_mode=OriginMode.GROUND).translate(15.0, 15.0, 10.0)
+
+        v1 = b1.get_vertices()
+        f1 = b1.get_faces()
+        v2 = b2.get_vertices()
+        f2 = b2.get_faces() + len(v1)
+        verts = np.vstack([v1, v2])
+        faces = np.vstack([f1, f2])
+
+        # Verify there is a duplicate coordinate at (10, 10, 10) before unpinching
+        q_before = np.round(verts / 1e-5).astype(np.int64)
+        _, counts_before = np.unique(q_before, axis=0, return_counts=True)
+        assert np.any(counts_before > 1)
+
+        clean_verts, num_unpinched = unpinch_duplicate_vertices(verts, faces, tol=1e-5, offset=2e-3)
+        assert num_unpinched >= 2
+
+        # After unpinching, no two vertices share the same coordinate within tol
+        q_after = np.round(clean_verts / 1e-5).astype(np.int64)
+        _, counts_after = np.unique(q_after, axis=0, return_counts=True)
+        assert np.all(counts_after == 1)
+
+        # Displacement is microscopic (<= offset)
+        max_shift = float(np.max(np.linalg.norm(clean_verts - verts, axis=-1)))
+        assert 0.0 < max_shift <= 2.1e-3
+
+    def test_cleanup_for_export_and_cad_exporter_prunes_slivers(self, tmp_path: Path):
+        main_box = BoxModel(30.0, 30.0, 10.0, origin_mode=OriginMode.GROUND)
+        tiny_sliver = BoxModel(0.5, 0.5, 0.5, origin_mode=OriginMode.GROUND).translate(50.0, 0.0, 0.0)
+
+        # Combine into a single raw CADPart containing both shells
+        v1 = main_box.get_vertices()
+        f1 = main_box.get_faces()
+        v2 = tiny_sliver.get_vertices()
+        f2 = tiny_sliver.get_faces() + len(v1)
+        dirty = CADPart(name="Dirty", vertices=np.vstack([v1, v2]), faces=np.vstack([f1, f2]))
+
+        cleaned = dirty.cleanup_for_export(min_volume=1.0, unpinch=True, prune_slivers=True)
+        tm_clean = _as_trimesh(cleaned)
+        assert tm_clean.is_watertight
+        assert len(tm_clean.split(only_watertight=False)) == 1
+        assert pytest.approx(tm_clean.volume, rel=1e-2) == 9000.0
+
+        # Also test via CADExporter.export(..., cleanup=True)
+        stl_path = tmp_path / "cleaned.stl"
+        CADExporter.export(dirty, stl_path, cleanup=True, min_volume=1.0)
+        assert stl_path.exists()
+        reloaded = trimesh.load(str(stl_path))
+        assert reloaded.is_watertight
+        assert len(reloaded.split(only_watertight=False)) == 1
+        assert pytest.approx(reloaded.volume, rel=1e-2) == 9000.0
+
+        # And export_to_bytes with cleanup=True
+        raw_bytes = CADExporter.export_to_bytes(dirty, "stl", cleanup=True, min_volume=1.0)
+        assert len(raw_bytes) > 84
+
+
+# ==============================================================================
+# 3. Radial / Impact-Oriented Placement Helpers
+# ==============================================================================
+
+
+class TestRadialPlacementModifiers:
+    def test_radial_frame_matrix_orthonormal_and_outward_tilt(self):
+        R = radial_frame_matrix(angle_deg=90.0, tilt_out_deg=30.0, roll_deg=10.0, yaw_offset_deg=25.0)
+        assert R.shape == (3, 3)
+        np.testing.assert_allclose(R.T @ R, np.eye(3), atol=1e-5)
+        assert pytest.approx(float(np.linalg.det(R)), abs=1e-5) == 1.0
+
+        # With roll=0, yaw=0 at angle=0 (+X radial), local +Z should tilt toward +X by sin(30°)
+        R0 = radial_frame_matrix(angle_deg=0.0, tilt_out_deg=30.0)
+        z_world = R0 @ np.array([0.0, 0.0, 1.0], dtype=np.float32)
+        np.testing.assert_allclose(z_world, [0.5, 0.0, math.cos(math.radians(30.0))], atol=1e-5)
+
+        # At angle=90° (+Y radial), local +Z should tilt toward +Y by sin(30°)
+        R90 = radial_frame_matrix(angle_deg=90.0, tilt_out_deg=30.0)
+        z_world_90 = R90 @ np.array([0.0, 0.0, 1.0], dtype=np.float32)
+        np.testing.assert_allclose(z_world_90, [0.0, 0.5, math.cos(math.radians(30.0))], atol=1e-5)
+
+    def test_radial_tilt_and_radial_pattern(self):
+        proto = RockModel(size=(12.0, 10.0, 20.0), seed=5, name="Shard")
+        placed = radial_tilt(
+            proto,
+            angle_deg=180.0,
+            radius=40.0,
+            z=5.0,
+            tilt_out_deg=25.0,
+            center=(10.0, 0.0, 0.0),
+        )
+        np.testing.assert_allclose(placed.position, [-30.0, 0.0, 5.0], atol=1e-4)
+        # Top of shard should flare outward toward -X (further negative than base x=-30)
+        verts = placed.get_vertices()
+        top_v = verts[np.argmax(verts[:, 2])]
+        assert top_v[0] < -32.0
+
+        # radial_pattern with multiple distinct rocks & per-item tilts
+        rocks = [RockModel(size=(10.0, 8.0, 16.0), seed=10 + i, name=f"R{i}") for i in range(4)]
+        ring = radial_pattern(
+            rocks,
+            radius=[35.0, 40.0],
+            z=4.0,
+            tilt_out_deg=[20.0, 30.0],
+            roll_deg=[-5.0, 5.0],
+            name="ImpactRing",
+        )
+        assert len(ring.children) == 4
+        # Child 0 at 0° with r=35, Child 1 at 90° with r=40
+        np.testing.assert_allclose(ring.children[0].position, [35.0, 0.0, 4.0], atol=1e-4)
+        np.testing.assert_allclose(ring.children[1].position, [0.0, 40.0, 4.0], atol=1e-4)
+
+
+# ==============================================================================
+# 4. Instant Viewport Snapshot via cad-bridge
+# ==============================================================================
+
+
+class TestBridgeInstantSnapshot:
+    def test_post_screenshot_grabs_live_framebuffer_directly(self, tmp_path: Path):
+        fake_frame = np.zeros((120, 160, 4), dtype=np.uint8)
+        fake_frame[:, :, 0] = 40
+        fake_frame[:, :, 1] = 120
+        fake_frame[:, :, 2] = 200
+        fake_frame[:, :, 3] = 255
+
+        mock_renderer = SimpleNamespace(
+            get_last_frame_rgba=lambda: fake_frame.copy(),
+            camera=None,
+        )
+        mock_bridge = SimpleNamespace(
+            get_active_model=lambda: BoxModel(10.0, 10.0, 10.0),
+            app=SimpleNamespace(renderer=mock_renderer),
+            _find_object_by_name=lambda m, n: None,
+        )
+
+        out_png = tmp_path / "live_snap.png"
+        ctx = RequestContext(
+            bridge=mock_bridge,
+            method="POST",
+            path="/snapshot",
+            raw_path="/snapshot",
+            data={"filepath": str(out_png)},
+        )
+        status, body = PostScreenshotRequest().handle(ctx)
+
+        assert status == HTTPStatus.OK
+        assert body["source"] == "live_framebuffer"
+        assert body["views"] == ["live"]
+        assert body["width"] == 160
+        assert body["height"] == 120
+        assert out_png.exists()
+
+        # Verify resize when width/height are explicitly requested
+        out_resized = tmp_path / "live_resized.png"
+        ctx2 = RequestContext(
+            bridge=mock_bridge,
+            method="POST",
+            path="/snapshot",
+            raw_path="/snapshot",
+            data={"filepath": str(out_resized), "live": True, "width": 320, "height": 240},
+        )
+        status2, body2 = PostScreenshotRequest().handle(ctx2)
+        assert status2 == HTTPStatus.OK
+        assert body2["source"] == "live_framebuffer"
+        assert body2["width"] == 320
+        assert body2["height"] == 240
+        assert out_resized.exists()
+
+    def test_snapshot_cli_parser_and_command(self):
+        parser = build_parser()
+        args = parser.parse_args(["snapshot", "preview.png", "--live", "--resolution", "640x480", "--json"])
+        assert args.command == "snapshot"
+        assert args.target == "preview.png"
+        assert args.live is True
+        assert args.resolution == "640x480"
+
+        captured = {}
+
+        class DummyCtx:
+            def send_command(self, endpoint, payload):
+                captured["endpoint"] = endpoint
+                captured["payload"] = payload
+                return {"status": "ok", "filepath": payload["filepath"], "width": 640, "height": 480, "source": "live_framebuffer", "views": ["live"]}
+
+        res = ScreenshotCommand().execute(args, DummyCtx())
+        assert captured["endpoint"] == "screenshot"
+        assert captured["payload"]["live"] is True
+        assert captured["payload"]["width"] == 640
+        assert captured["payload"]["height"] == 480
+        assert res["source"] == "live_framebuffer"
+
+
+# ==============================================================================
+# 5. End-to-End Diorama Pipeline Smoke Test
+# ==============================================================================
+
+
+def test_end_to_end_diorama_base_watertight_stl(tmp_path: Path):
+    deck = VoronoiSlabModel(
+        mode="polar",
+        radius=50.0,
+        height=12.0,
+        num_cells=14,
+        crack_width=2.0,
+        crack_depth=2.5,
+        radial_segments=16,
+        angular_segments=48,
+        seed=42,
+    )
+    shards = [
+        RockModel(size=(16.0, 12.0, 20.0), num_planes=14, angularity=0.6, flat_bottom=True, taper_top=0.3, seed=50 + i)
+        for i in range(4)
+    ]
+    ring = radial_pattern(shards, radius=38.0, z=5.0, tilt_out_deg=25.0)
+
+    combined = deck
+    for shard in ring.children:
+        combined = combined.union(shard)
+
+    stl_out = tmp_path / "diorama.stl"
+    CADExporter.export(combined, stl_out, cleanup=True, min_volume=2.0)
+    reloaded = trimesh.load(str(stl_out))
+    assert reloaded.is_watertight
+    assert len(reloaded.split(only_watertight=False)) == 1
+    assert reloaded.volume > 50000.0

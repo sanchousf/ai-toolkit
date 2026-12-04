@@ -191,6 +191,7 @@ class PreviewRenderer:
         self.texture_registry_tag: str = "viewport_texture_registry"
         self._tex_version: int = 0
         self._current_tex_tag: str = f"viewport_raw_texture_{self._tex_version}"
+        self._last_frame_rgba: Optional[np.ndarray] = None
 
         # Object Selection & Inspection State
         self.selected_object: Optional[MeshObject] = None
@@ -2936,6 +2937,15 @@ class PreviewRenderer:
             )
             expected_size = self.width * self.height * 4
             if pixels is not None and len(pixels) == expected_size:
+                # Cache latest rendered RGBA frame for instant bridge snapshot grabs
+                try:
+                    self._last_frame_rgba = np.clip(
+                        np.asarray(pixels, dtype=np.float32).reshape(self.height, self.width, 4) * 255.0,
+                        0.0,
+                        255.0,
+                    ).astype(np.uint8)
+                except Exception:
+                    pass
                 # 2. Push pixels to DearPyGui raw texture
                 if not dpg.does_item_exist(self._current_tex_tag):
                     self._ensure_texture()
@@ -3544,6 +3554,13 @@ class PreviewRenderer:
             dpg.add_drawlist(tag=self.drawlist_tag, width=self.width, height=self.height, parent=parent)
         else:
             dpg.configure_item(self.drawlist_tag, width=self.width, height=self.height)
+
+    def get_last_frame_rgba(self) -> Optional[np.ndarray]:
+        """Return a copy of the most recently rendered viewport RGBA uint8 frame (H, W, 4), if available."""
+        frame = self._last_frame_rgba
+        if frame is None:
+            return None
+        return frame.copy()
 
     def cleanup(self) -> None:
         """Clean up OpenGL and GLFW resources."""

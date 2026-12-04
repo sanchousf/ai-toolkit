@@ -12,6 +12,7 @@ import numpy as np
 from ..geometry.object import MeshObject
 from ..geometry.part import CADPart, CADAssembly
 from ..geometry.enums import OriginMode
+from ..geometry.transform import matrix_to_quat, quat_multiply
 
 
 def linear_pattern(
@@ -250,9 +251,192 @@ def align_objects(
     return delta
 
 
+def radial_frame_matrix(
+    angle_deg: float,
+    tilt_out_deg: float = 0.0,
+    roll_deg: float = 0.0,
+    yaw_offset_deg: float = 0.0,
+) -> np.ndarray:
+    """
+    Build a right-handed 3x3 rotation matrix for a local (radial, tangent, up) frame
+    at azimuth `angle_deg` around +Z.
+
+    Frame convention at tilt_out_deg=0, roll_deg=0, yaw_offset_deg=0:
+        - Local +X -> radial outward:  (cos(a), sin(a), 0)
+        - Local +Y -> CCW tangent:     (-sin(a), cos(a), 0)
+        - Local +Z -> world up:        (0, 0, 1)
+
+    Args:
+        angle_deg: Azimuth angle around +Z in degrees (0 = +X, 90 = +Y).
+        tilt_out_deg: Outward flare angle in degrees (positive tilts local +Z outward along +radial).
+        roll_deg: Sideways lean around local +radial axis in degrees.
+        yaw_offset_deg: Local spin around the object's own +Z axis before tilting, in degrees.
+
+    Returns:
+        (3, 3) float32 orthonormal rotation matrix (R = Rz(angle) @ Ry(tilt_out) @ Rx(roll) @ Rz(yaw_offset)).
+    """
+    a = math.radians(float(angle_deg))
+    t = math.radians(float(tilt_out_deg))
+    r = math.radians(float(roll_deg))
+    y = math.radians(float(yaw_offset_deg))
+
+    ca, sa = math.cos(a), math.sin(a)
+    ct, st = math.cos(t), math.sin(t)
+    cr, sr = math.cos(r), math.sin(r)
+    cy, sy = math.cos(y), math.sin(y)
+
+    Rz_a = np.array([[ca, -sa, 0.0], [sa, ca, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+    Ry_t = np.array([[ct, 0.0, st], [0.0, 1.0, 0.0], [-st, 0.0, ct]], dtype=np.float64)
+    Rx_r = np.array([[1.0, 0.0, 0.0], [0.0, cr, -sr], [0.0, sr, cr]], dtype=np.float64)
+    Rz_y = np.array([[cy, -sy, 0.0], [sy, cy, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+
+    R = Rz_a @ Ry_t @ Rx_r @ Rz_y
+    return R.astype(np.float32)
+
+
+def radial_tilt(
+    source: MeshObject,
+    angle_deg: float,
+    radius: float = 0.0,
+    z: float = 0.0,
+    tilt_out_deg: float = 0.0,
+    roll_deg: float = 0.0,
+    yaw_offset_deg: float = 0.0,
+    center: Sequence[float] = (0.0, 0.0, 0.0),
+    copy_object: bool = True,
+    name: Optional[str] = None,
+) -> MeshObject:
+    """
+    Place and orient an object in a radial/impact local (radial, tangent, up) frame around `center`.
+
+    Eliminates manual Rz @ Ry @ Rx rotation matrices when flaring rocks, ribs, fins,
+    or impact shards outward around a circular base or crater.
+
+    Args:
+        source: MeshObject to place and orient.
+        angle_deg: Azimuth angle around +Z in degrees.
+        radius: Radial distance from `center` in XY (mm).
+        z: Z elevation offset from `center[2]` (mm).
+        tilt_out_deg: Outward flare tilt in degrees (positive leans top away from center).
+        roll_deg: Sideways lean around radial axis in degrees.
+        yaw_offset_deg: Local spin around the object's own +Z axis before tilting.
+        center: 3D center point (cx, cy, cz).
+        copy_object: If True (default), returns a deep copy; if False, mutates `source` in-place.
+        name: Optional name for the placed object.
+
+    Returns:
+        Positioned and oriented MeshObject.
+    """
+    target = copy.deepcopy(source) if copy_object else source
+    if name is not None:
+        target.name = name
+
+    c = np.asarray(center, dtype=np.float32).reshape(3)
+    a_rad = math.radians(float(angle_deg))
+    R = radial_frame_matrix(
+        angle_deg=angle_deg,
+        tilt_out_deg=tilt_out_deg,
+        roll_deg=roll_deg,
+        yaw_offset_deg=yaw_offset_deg,
+    )
+    q_frame = matrix_to_quat(R)
+    target.quaternion = quat_multiply(q_frame, target.quaternion)
+    target.position = np.array(
+        [
+            float(c[0]) + float(radius) * math.cos(a_rad),
+            float(c[1]) + float(radius) * math.sin(a_rad),
+            float(c[2]) + float(z),
+        ],
+        dtype=np.float32,
+    )
+    return target
+
+
+def radial_pattern(
+    sources: Union[MeshObject, Sequence[MeshObject]],
+    count: Optional[int] = None,
+    radius: Union[float, Sequence[float]] = 40.0,
+    z: Union[float, Sequence[float]] = 0.0,
+    tilt_out_deg: Union[float, Sequence[float]] = 0.0,
+    roll_deg: Union[float, Sequence[float]] = 0.0,
+    yaw_offset_deg: Union[float, Sequence[float]] = 0.0,
+    center: Sequence[float] = (0.0, 0.0, 0.0),
+    total_angle: float = 360.0,
+    start_angle_deg: float = 0.0,
+    angles_deg: Optional[Sequence[float]] = None,
+    name: Optional[str] = None,
+) -> CADAssembly:
+    """
+    Distribute one or more objects radially around `center` using local (radial, tangent, up)
+    frames with per-item or uniform outward flare (`tilt_out_deg`), `roll_deg`, `radius`, and `z`.
+
+    Args:
+        sources: Single MeshObject (replicated `count` times) or sequence of distinct MeshObjects.
+        count: Number of instances (inferred from `angles_deg` or `len(sources)` if omitted).
+        radius: Uniform radial distance or per-instance sequence (mm).
+        z: Uniform Z elevation or per-instance sequence (mm).
+        tilt_out_deg: Uniform outward flare tilt or per-instance sequence (degrees).
+        roll_deg: Uniform sideways roll or per-instance sequence (degrees).
+        yaw_offset_deg: Uniform local Z spin or per-instance sequence (degrees).
+        center: 3D origin of the radial pattern.
+        total_angle: Total angular span in degrees (default: 360.0) when `angles_deg` is None.
+        start_angle_deg: Starting azimuth in degrees when `angles_deg` is None.
+        angles_deg: Optional explicit azimuth angles in degrees for each instance.
+        name: Optional name for the returned CADAssembly.
+
+    Returns:
+        CADAssembly containing all radially placed and tilted instances.
+    """
+    is_single = isinstance(sources, MeshObject)
+    src_list = [sources] if is_single else list(sources)
+    if len(src_list) == 0:
+        raise ValueError("radial_pattern requires at least one source MeshObject.")
+
+    if angles_deg is not None:
+        angle_list = [float(a) for a in angles_deg]
+        n = len(angle_list)
+    else:
+        n = int(count) if count is not None else (len(src_list) if not is_single else 6)
+        n = max(1, n)
+        if n == 1:
+            angle_list = [float(start_angle_deg)]
+        else:
+            step = total_angle / n if abs(total_angle - 360.0) < 1e-3 else total_angle / (n - 1)
+            angle_list = [float(start_angle_deg) + i * step for i in range(n)]
+
+    def _pick(val: Union[float, Sequence[float]], idx: int) -> float:
+        if isinstance(val, (int, float, np.number)):
+            return float(val)
+        seq = list(val)
+        return float(seq[idx % len(seq)])
+
+    children: List[MeshObject] = []
+    for i in range(n):
+        proto = src_list[i % len(src_list)]
+        inst = radial_tilt(
+            source=proto,
+            angle_deg=angle_list[i],
+            radius=_pick(radius, i),
+            z=_pick(z, i),
+            tilt_out_deg=_pick(tilt_out_deg, i),
+            roll_deg=_pick(roll_deg, i),
+            yaw_offset_deg=_pick(yaw_offset_deg, i),
+            center=center,
+            copy_object=True,
+            name=f"{proto.name}_radial_{i}",
+        )
+        children.append(inst)
+
+    base_name = src_list[0].name if is_single else "Objects"
+    return CADAssembly(name=name or f"RadialPattern_{base_name}_{n}", objects=children)
+
+
 __all__ = [
     "linear_pattern",
     "circular_pattern",
     "mirror_object",
     "align_objects",
+    "radial_frame_matrix",
+    "radial_tilt",
+    "radial_pattern",
 ]

@@ -13,14 +13,14 @@ class ScreenshotCommand(BridgeCommand):
     name = "screenshot"
     aliases = ("snapshot",)
     category = "Analysis & Operations"
-    usage = "screenshot <out.png> [view|views]"
-    help = "Render PNG preview with optional --xray-bones, --views front,side,iso, and --focus <name>"
+    usage = "snapshot|screenshot <out.png> [live|front|side|iso|views]"
+    help = "Grab an instant viewport snapshot (live framebuffer or named views) from the running viewer"
 
     def execute(self, args: argparse.Namespace, ctx: CommandContext) -> Any:
         if not args.target:
             raise ValueError(
-                "Usage: cad-bridge screenshot <output.png> [front|side|iso|front,side,iso] "
-                "[--xray-bones] [--focus <name>] [--json]"
+                "Usage: cad-bridge snapshot <output.png> [live|front|side|iso|front,side,iso] "
+                "[--live] [--resolution WxH] [--xray-bones] [--focus <name>] [--json]"
             )
 
         payload: Dict[str, Any] = {"filepath": args.target}
@@ -32,6 +32,20 @@ class ScreenshotCommand(BridgeCommand):
                 payload["views"] = str(args.value)
             else:
                 payload["view"] = str(args.value)
+
+        if getattr(args, "live", False):
+            payload["live"] = True
+        resolution = getattr(args, "resolution", None)
+        if resolution and "x" in str(resolution).lower():
+            parts = str(resolution).lower().split("x", 1)
+            payload["width"] = int(parts[0].strip())
+            payload["height"] = int(parts[1].strip())
+        if getattr(args, "width", None) is not None:
+            payload["width"] = int(args.width)
+        if getattr(args, "height", None) is not None:
+            payload["height"] = int(args.height)
+        if getattr(args, "render_mode", None):
+            payload["render_mode"] = str(args.render_mode)
 
         if getattr(args, "show_bones", False):
             payload["show_bones"] = True
@@ -55,9 +69,10 @@ class ScreenshotCommand(BridgeCommand):
             if "error" in res:
                 print(f"Error: {res['error']}")
             else:
+                src = res.get("source", "render")
                 print(
-                    f"[SUCCESS] Saved screenshot: {res.get('filepath')} "
-                    f"({res.get('width')}x{res.get('height')}, views={res.get('views')}, "
+                    f"[SUCCESS] Saved snapshot: {res.get('filepath')} "
+                    f"({res.get('width')}x{res.get('height')}, source={src}, views={res.get('views')}, "
                     f"bones={res.get('bone_count', 0)}, xray={res.get('xray_bones', False)})"
                 )
         return res

@@ -35,6 +35,13 @@ from .primitives.primitives import (
     PolylineModel,
     TextModel,
 )
+from .primitives.heightfield import (
+    HeightfieldModel as HeightfieldModel,
+)
+from .presets import (
+    VoronoiSlabModel as VoronoiSlabModel,
+    RockModel as RockModel,
+)
 from .modeling.sketch import (
     Sketch2D,
     ExtrusionModel,
