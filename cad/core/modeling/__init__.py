@@ -34,6 +34,9 @@ from .modifiers import (
     radial_frame_matrix,
     radial_tilt,
     radial_pattern,
+    subdivide_mesh,
+    tessellate_mesh,
+    displace_mesh,
 )
 from .features import (
     mesh_boolean,
@@ -99,6 +102,9 @@ __all__ = [
     "radial_frame_matrix",
     "radial_tilt",
     "radial_pattern",
+    "subdivide_mesh",
+    "tessellate_mesh",
+    "displace_mesh",
     # Feature Tree & Booleans
     "mesh_boolean",
     "to_manifold",

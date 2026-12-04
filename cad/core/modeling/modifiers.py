@@ -431,6 +431,10 @@ def radial_pattern(
     return CADAssembly(name=name or f"RadialPattern_{base_name}_{n}", objects=children)
 
 
+from .displacement import displace_mesh
+from .subdivide import subdivide_mesh, tessellate_mesh
+
+
 __all__ = [
     "linear_pattern",
     "circular_pattern",
@@ -439,4 +443,7 @@ __all__ = [
     "radial_frame_matrix",
     "radial_tilt",
     "radial_pattern",
+    "subdivide_mesh",
+    "tessellate_mesh",
+    "displace_mesh",
 ]

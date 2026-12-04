@@ -1044,6 +1044,72 @@ class MeshObject(ABC):
             unpinch_tol=unpinch_tol,
         )
 
+    def tessellate(
+        self,
+        iterations: int = 1,
+        max_edge_length: Optional[float] = None,
+        method: str = "midpoint",
+        max_iterations: int = 8,
+        copy_object: bool = True,
+        name: Optional[str] = None,
+    ) -> MeshObject:
+        """Tessellate / subdivide mesh to increase polygon count while preserving watertightness."""
+        from ..modeling.subdivide import subdivide_mesh
+        return subdivide_mesh(
+            self,
+            iterations=iterations,
+            max_edge_length=max_edge_length,
+            method=method,
+            max_iterations=max_iterations,
+            copy_object=copy_object,
+            name=name,
+        )
+
+    subdivide_mesh = tessellate
+
+    def displace(
+        self,
+        displacement: Any,
+        amplitude: float = 1.0,
+        midlevel: float = 0.0,
+        mapping: str = "auto",
+        uv_scale: Union[float, Tuple[float, float]] = 1.0,
+        uv_offset: Tuple[float, float] = (0.0, 0.0),
+        tile: bool = True,
+        triplanar_sharpness: float = 4.0,
+        direction: Optional[Sequence[float]] = None,
+        mask_fn: Optional[Callable[[np.ndarray, np.ndarray, np.ndarray], Any]] = None,
+        keep_flat_bottom: bool = False,
+        flat_bottom_fade: float = 1.5,
+        subdivide_iterations: int = 0,
+        max_edge_length: Optional[float] = None,
+        subdivide_method: str = "midpoint",
+        copy_object: bool = True,
+        name: Optional[str] = None,
+    ) -> MeshObject:
+        """Deform mesh surface using a 2D/3D NoiseGenerator, 2D float texture array, or callable."""
+        from ..modeling.displacement import displace_mesh
+        return displace_mesh(
+            self,
+            displacement=displacement,
+            amplitude=amplitude,
+            midlevel=midlevel,
+            mapping=mapping,
+            uv_scale=uv_scale,
+            uv_offset=uv_offset,
+            tile=tile,
+            triplanar_sharpness=triplanar_sharpness,
+            direction=direction,
+            mask_fn=mask_fn,
+            keep_flat_bottom=keep_flat_bottom,
+            flat_bottom_fade=flat_bottom_fade,
+            subdivide_iterations=subdivide_iterations,
+            max_edge_length=max_edge_length,
+            subdivide_method=subdivide_method,
+            copy_object=copy_object,
+            name=name,
+        )
+
     def inspect_topology(self, min_debris_volume: float = 1.0) -> TopologyReport:
         """Analyze watertightness, 2-manifold integrity, Euler number, genus, shells, and debris."""
         from ..analysis.topology import analyze_topology

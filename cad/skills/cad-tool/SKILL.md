@@ -64,7 +64,7 @@ pip install -U sanchousf-ai-toolkit-cad
 | **Noise Generators (2D/3D)** | `NoiseGenerator`, `PerlinNoise`, `SimplexNoise`, `ValueNoise`, `VoronoiNoise`, `FBMNoise`, `WhiteNoise`, `CompositeNoise` | `cad.scene` or `cad.core.noise_generator` |
 | **2D Sketching** | `Sketch2D` (`rectangle`, `circle`, `polygon`, `fillet`, `chamfer`, `offset`, booleans) | `cad.scene` or `cad.core.modeling.sketch` |
 | **3D Modeling Operations** | `ExtrusionModel`, `RevolveModel`, `SweepModel`, `LoftModel` | `cad.scene` or `cad.core.modeling.operations` |
-| **Solid Modifiers & Patterns** | `linear_pattern`, `circular_pattern`, `radial_tilt`, `radial_pattern`, `radial_frame_matrix`, `mirror_object`, `align_objects` | `cad.scene` or `cad.core.modeling.modifiers` |
+| **Solid Modifiers & Patterns** | `linear_pattern`, `circular_pattern`, `radial_tilt`, `radial_pattern`, `radial_frame_matrix`, `subdivide_mesh` / `obj.tessellate()`, `displace_mesh` / `obj.displace()`, `mirror_object`, `align_objects` | `cad.scene` or `cad.core.modeling.modifiers` |
 | **Exact Manifold Booleans** | `obj.union(other)`, `obj.difference(other)`, `obj.intersection(other)` | `MeshObject` (via `manifold3d`) |
 | **Fuzzy Union & STL Cleanup** | `obj.fuse(other, overlap=0.5)`, `obj.remove_slivers()`, `obj.unpinch_vertices()`, `obj.cleanup_for_export()`, `CADExporter.export(..., cleanup=True)` | `MeshObject` / `cad.core.modeling` / `cad.core.io` |
 | **Cavity Detection & Plugs** | `detect_hollow_spaces()`, `CavityAlgorithm` (`manifold`, `linear_slice`, `step_slice`), `CavityInfo`, `cad-check --cavities` | `cad.core.analysis.topology` |

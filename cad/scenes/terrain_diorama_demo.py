@@ -73,6 +73,8 @@ class TerrainDioramaDemoScene(BaseScene):
         self.shard_count: int = 10
         self.shard_flare_deg: float = 28.0
         self.rubble_count: int = 8
+        self.rock_detail_amplitude: float = 0.85
+        self.rock_detail_max_edge: float = 2.6
         self.seed: int = 42
         self.boolean_fuse: bool = False
 
@@ -141,9 +143,30 @@ class TerrainDioramaDemoScene(BaseScene):
             name="Fractured_Terrain_Deck",
         )
 
-        # 2. Outer ring of dramatic flared planar-cleavage rock shards
+        # 2. Outer ring of dramatic flared planar-cleavage rock shards with 3D stone surface detail
+        rock_detail_noise = CompositeNoise(
+            generators=[
+                FBMNoise(
+                    base_noise=SimplexNoise(seed=self.seed + 77),
+                    octaves=3,
+                    variant="ridged",
+                    frequency=0.14,
+                    amplitude=0.75,
+                    offset=-0.35,
+                ),
+                VoronoiNoise(
+                    seed=self.seed + 89,
+                    frequency=0.18,
+                    mode="crack",
+                    crack_width=0.12,
+                    amplitude=0.45,
+                ),
+            ],
+            combiner=lambda strata, micro_crack: strata - micro_crack,
+        )
+
         n_shards = max(3, int(self.shard_count))
-        shards: List[RockModel] = []
+        shards: List[Any] = []
         shard_radii: List[float] = []
         shard_tilts: List[float] = []
         shard_rolls: List[float] = []
@@ -158,19 +181,28 @@ class TerrainDioramaDemoScene(BaseScene):
             sy = float(rng.uniform(13.0, 19.0))
             sz = float(rng.uniform(26.0, 38.0) if is_tall else rng.uniform(16.0, 24.0))
             shade = int(rng.integers(106, 132))
-            shards.append(
-                RockModel(
-                    size=(sx, sy, sz),
-                    num_planes=20,
-                    angularity=0.68,
-                    flat_bottom=True,
-                    taper_top=0.38 if is_tall else 0.22,
-                    seed=self.seed * 31 + 100 + i,
-                    origin_mode=OriginMode.GROUND,
-                    color=(shade, shade - 4, shade - 9, 255),
+            rock: Any = RockModel(
+                size=(sx, sy, sz),
+                num_planes=20,
+                angularity=0.68,
+                flat_bottom=True,
+                taper_top=0.38 if is_tall else 0.22,
+                seed=self.seed * 31 + 100 + i,
+                origin_mode=OriginMode.GROUND,
+                color=(shade, shade - 4, shade - 9, 255),
+                name=f"Outer_Shard_{i + 1}",
+            )
+            if self.rock_detail_amplitude > 1e-4:
+                rock = rock.displace(
+                    rock_detail_noise,
+                    amplitude=self.rock_detail_amplitude,
+                    mapping="local",
+                    max_edge_length=self.rock_detail_max_edge,
+                    keep_flat_bottom=True,
+                    flat_bottom_fade=2.0,
                     name=f"Outer_Shard_{i + 1}",
                 )
-            )
+            shards.append(rock)
             shard_angles.append(i * base_angle_step + float(rng.uniform(-9.0, 9.0)))
             shard_radii.append(self.deck_radius * float(rng.uniform(0.68, 0.80)))
             shard_tilts.append(self.shard_flare_deg + float(rng.uniform(-8.0, 10.0)))
@@ -339,6 +371,16 @@ class TerrainDioramaDemoScene(BaseScene):
             max_value=16,
             callback=_on_int,
             user_data="rubble_count",
+            parent=parent_tag,
+        )
+        dpg.add_slider_float(
+            label="Rock Surface Detail",
+            tag="td_rock_detail_amp",
+            default_value=self.rock_detail_amplitude,
+            min_value=0.0,
+            max_value=2.5,
+            callback=_on_float,
+            user_data="rock_detail_amplitude",
             parent=parent_tag,
         )
         dpg.add_slider_int(

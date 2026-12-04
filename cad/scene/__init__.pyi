@@ -44,6 +44,13 @@ from ..core.noise_generator import (
     CompositeNoise as CompositeNoise,
 )
 from ..core.modeling.sketch import Sketch2D, ExtrusionModel, RevolveModel, SweepModel, LoftModel
+from ..core.modeling.displacement import (
+    displace_mesh as displace_mesh,
+)
+from ..core.modeling.subdivide import (
+    subdivide_mesh as subdivide_mesh,
+    tessellate_mesh as tessellate_mesh,
+)
 from ..core.io.exporter import CADExporter
 from ..core.geometry.file_model import (
     FileModel as FileModel,
