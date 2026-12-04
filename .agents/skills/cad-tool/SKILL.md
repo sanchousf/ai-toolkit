@@ -264,6 +264,7 @@ cad save -s my_scene -e output/model.stl --debug
 > - **In-Memory Scene**: `--code "<code>"` or `--code -` (stdin).
 > - **In-Memory & Stdout Export**: `--memory` / `--bytes` / `--to-bytes` (serializes geometry to memory without disk write; returns raw bytes programmatically or base64 in `--json`); `-o -` / `--stdout` (pipes raw bytes to stdout).
 > - **ASCII STL Output**: `--ascii` / `--ascii-stl` (or format `stl_ascii` / `stla`) exports STL as human-readable ASCII text (`solid ... facet normal ... vertex ... endfacet ... endsolid`) instead of default binary.
+> - **Post-Boolean STL Cleanup**: `--cleanup` (or individual `--prune-slivers` / `--unpinch`), `--min-volume <mm³>` (default `1.0`), and `--unpinch-offset <mm>` (default `0.002`) prune small disconnected boolean slivers and separate pinched duplicate-coordinate vertices before export.
 > - **Unified Export Target**: `-e`, `-o`, `--export`, `--output` (auto-detects format from `.stl`, `.obj`, `.glb`, `.3mf`, `.fbx`, `.ply`, `.dxf`, `.svg`).
 > - **Solidify / Cavity Plugging**:
 >   - `--solidify` (aliases: `--fill-cavity`, `--plug-cavity`): Scans for enclosed cavities and plugs them with boolean union before export.

@@ -304,6 +304,32 @@ class TestPostBooleanSTLCleanup:
         raw_bytes = CADExporter.export_to_bytes(dirty, "stl", cleanup=True, min_volume=1.0)
         assert len(raw_bytes) > 84
 
+    def test_cad_save_cli_cleanup_flag(self, tmp_path: Path):
+        from cad import save as cad_save
+
+        parser = cad_save.build_arg_parser()
+        args = parser.parse_args(["-o", "out.stl", "--cleanup", "--min-volume", "2.5", "--unpinch-offset", "0.003"])
+        assert args.cleanup is True
+        assert args.min_volume == pytest.approx(2.5)
+        assert args.unpinch_offset == pytest.approx(0.003)
+
+        code = (
+            "import numpy as np\n"
+            "from cad.scene import BoxModel, CADPart, OriginMode\n"
+            "b1 = BoxModel(20, 20, 10, origin_mode=OriginMode.GROUND)\n"
+            "b2 = BoxModel(0.5, 0.5, 0.5, origin_mode=OriginMode.GROUND).translate(40, 0, 0)\n"
+            "v1, f1 = b1.get_vertices(), b1.get_faces()\n"
+            "v2, f2 = b2.get_vertices(), b2.get_faces() + len(v1)\n"
+            "model = CADPart('DirtyCLI', vertices=np.vstack([v1, v2]), faces=np.vstack([f1, f2]))\n"
+        )
+        out_stl = tmp_path / "cli_cleaned.stl"
+        cad_save.main(["--code", code, "-o", str(out_stl), "--cleanup", "--min-volume", "1.0"])
+        assert out_stl.exists()
+        reloaded = trimesh.load(str(out_stl))
+        assert reloaded.is_watertight
+        assert len(reloaded.split(only_watertight=False)) == 1
+        assert pytest.approx(reloaded.volume, rel=1e-2) == 4000.0
+
 
 # ==============================================================================
 # 3. Radial / Impact-Oriented Placement Helpers

@@ -172,8 +172,8 @@ class CADExporter:
             unpinch_tol (float): Quantization tolerance in mm for duplicate coordinates (default: 1e-5).
         """
         do_cleanup = bool(kwargs.get("cleanup", False))
-        do_prune = bool(kwargs.get("prune_slivers", do_cleanup))
-        do_unpinch = bool(kwargs.get("unpinch", do_cleanup))
+        do_prune = bool(do_cleanup or kwargs.get("prune_slivers", False))
+        do_unpinch = bool(do_cleanup or kwargs.get("unpinch", False))
 
         if (not do_prune and not do_unpinch) or len(tm.vertices) == 0 or len(tm.faces) == 0:
             return tm
