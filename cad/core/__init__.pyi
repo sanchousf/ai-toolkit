@@ -48,6 +48,7 @@ from .noise_generator import (
     SimplexNoise as SimplexNoise,
     ValueNoise as ValueNoise,
     VoronoiNoise as VoronoiNoise,
+    RadialVoronoiNoise as RadialVoronoiNoise,
     FBMNoise as FBMNoise,
     WhiteNoise as WhiteNoise,
     CompositeNoise as CompositeNoise,

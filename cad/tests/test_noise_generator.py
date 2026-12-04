@@ -15,12 +15,13 @@ from cad.core.noise_generator import (
     FBMNoise,
     NoiseGenerator,
     PerlinNoise,
+    RadialVoronoiNoise,
     SimplexNoise,
     ValueNoise,
     VoronoiNoise,
     WhiteNoise,
 )
-from cad.scene import HeightfieldModel
+from cad.scene import HeightfieldModel, TerrainModel
 
 
 ALL_GENERATORS = [
@@ -111,6 +112,109 @@ class TestVoronoiNoise:
             VoronoiNoise(mode="unknown")
         with pytest.raises(ValueError):
             VoronoiNoise(metric="minkowski")
+
+    def test_voronoi_physical_units_scales_distances_to_mm(self):
+        v_norm = VoronoiNoise(seed=7, scale=20.0, mode="f2_minus_f1", physical_units=False)
+        v_phys = VoronoiNoise(seed=7, scale=20.0, mode="f2_minus_f1", physical_units=True)
+        X, Y = np.meshgrid(np.linspace(-30, 30, 12), np.linspace(-30, 30, 12))
+        np.testing.assert_allclose(v_phys(X, Y), v_norm(X, Y) * 20.0, atol=1e-10)
+
+
+class TestRadialVoronoiNoise:
+    @pytest.mark.parametrize("mode", ["f1", "f2", "f2_minus_f1", "edge_dist", "cell_id", "crack"])
+    def test_modes_and_no_center_singularity(self, mode):
+        rv = RadialVoronoiNoise(
+            max_radius=70.0,
+            ring_spacing=15.0,
+            include_hub=True,
+            mode=mode,
+            crack_width=2.0,
+            physical_units=True,
+            seed=42,
+        )
+        assert isinstance(rv, NoiseGenerator)
+        assert len(rv.sites) > 20
+
+        # Center hub must NOT pinch at r = 0
+        c_val = rv.generate2d(0.0, 0.0)
+        assert isinstance(c_val, float) and np.isfinite(c_val)
+        if mode == "crack":
+            assert c_val == pytest.approx(0.0, abs=1e-6)
+        elif mode == "edge_dist":
+            assert c_val > 4.0  # well inside the 15mm hub cell
+
+        xs = np.linspace(-65.0, 65.0, 32)
+        ys = np.linspace(-65.0, 65.0, 32)
+        X, Y = np.meshgrid(xs, ys)
+        out2 = rv.generate2d(X, Y)
+        out3 = rv.generate3d(X, Y, np.zeros_like(X))
+        assert out2.shape == X.shape
+        assert out3.shape == X.shape
+        assert np.all(np.isfinite(out2))
+        if mode in ("cell_id", "crack"):
+            assert np.all((out2 >= 0.0) & (out2 <= 1.0))
+
+    def test_physical_mm_crack_width_is_uniform_from_center_to_rim(self):
+        # Deterministic zero-jitter rings at r = 20, 40, 60 mm so bisectors are exact circles at r=10, 30, 50 mm
+        rv = RadialVoronoiNoise(
+            ring_radii=[20.0, 40.0, 60.0],
+            ring_counts=[12, 24, 36],
+            include_hub=True,
+            radial_jitter=0.0,
+            angular_jitter=0.0,
+            mode="crack",
+            crack_width=2.0,
+            physical_units=True,
+            seed=1,
+        )
+        # Sample along a ray through a seed on the 20mm ring (so crack bisector is at r=10mm)
+        s_ring1 = rv.sites[1]  # first seed on ring 1 (r=20)
+        ang = np.arctan2(s_ring1[1], s_ring1[0])
+        rs = np.linspace(0.0, 20.0, 401)  # 0.05 mm step
+        vals_inner = rv.generate2d(rs * np.cos(ang), rs * np.sin(ang))
+        # Physical width of crack where mask > 0 should be ~2.0 mm (within step tolerance)
+        inner_width_mm = float(np.sum(vals_inner > 0.0)) * 0.05
+        assert inner_width_mm == pytest.approx(2.0, abs=0.15)
+
+        # Now sample across an outer-ring bisector near r = 50 mm (between 40 and 60 mm rings)
+        rs_outer = np.linspace(45.0, 55.0, 201)  # 0.05 mm step
+        # Find a ray angle passing through a ring-2 seed (r=40) and measure crack width across bisector
+        r_dists = np.linalg.norm(rv.sites, axis=-1)
+        s_ring3 = rv.sites[np.argmin(np.abs(r_dists - 60.0))]
+        ang3 = np.arctan2(s_ring3[1], s_ring3[0])
+        vals_outer = rv.generate2d(rs_outer * np.cos(ang3), rs_outer * np.sin(ang3))
+        outer_width_mm = float(np.sum(vals_outer > 0.0)) * 0.05
+        # Outer crack width must stay ~2.0 mm (not stretched 3x wider like polar coordinates!)
+        assert outer_width_mm <= 2.4
+        assert outer_width_mm >= 1.6
+
+    def test_3d_layered_mode_and_terrain_integration(self):
+        rv3 = RadialVoronoiNoise(
+            max_radius=50.0,
+            ring_spacing=14.0,
+            z_spacing=12.0,
+            z_bounds=(0.0, 30.0),
+            mode="crack",
+            crack_width=2.0,
+            seed=11,
+        )
+        X, Y = np.meshgrid(np.linspace(-20, 20, 10), np.linspace(-20, 20, 10))
+        z0 = rv3.generate3d(X, Y, np.full_like(X, 2.0))
+        z1 = rv3.generate3d(X, Y, np.full_like(X, 18.0))
+        # Different Z layers have distinct 3D cells
+        assert not np.allclose(z0, z1)
+
+        deck = TerrainModel(
+            noise=RadialVoronoiNoise(max_radius=50.0, ring_spacing=14.0, mode="crack", crack_width=2.2, amplitude=-2.5),
+            mode="polar",
+            radius=50.0,
+            height=12.0,
+            radial_segments=20,
+            angular_segments=48,
+        )
+        tm = trimesh.Trimesh(vertices=deck.get_vertices(), faces=deck.get_faces(), process=False)
+        assert tm.is_watertight
+        assert tm.volume > 40000.0
 
 
 class TestFBMNoise:

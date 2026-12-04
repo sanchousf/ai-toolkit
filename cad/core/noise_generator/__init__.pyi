@@ -9,6 +9,7 @@ from .base import (
 from .composite import CompositeNoise as CompositeNoise
 from .fbm import FBMNoise as FBMNoise
 from .perlin import PerlinNoise as PerlinNoise
+from .radial_voronoi import RadialVoronoiNoise as RadialVoronoiNoise
 from .simplex import SimplexNoise as SimplexNoise
 from .value import ValueNoise as ValueNoise
 from .voronoi import VoronoiNoise as VoronoiNoise

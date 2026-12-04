@@ -9,6 +9,7 @@ class VoronoiNoise(NoiseGenerator):
     metric: str
     jitter: float
     crack_width: float
+    physical_units: bool
     def __init__(
         self,
         seed: int = ...,
@@ -20,6 +21,7 @@ class VoronoiNoise(NoiseGenerator):
         metric: str = ...,
         jitter: float = ...,
         crack_width: float = ...,
+        physical_units: bool = ...,
     ) -> None: ...
     def generate2d(self, x: NumericInput, y: NumericInput) -> NoiseOutput: ...
     def generate3d(self, x: NumericInput, y: NumericInput, z: NumericInput) -> NoiseOutput: ...

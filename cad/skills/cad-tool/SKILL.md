@@ -61,7 +61,7 @@ pip install -U sanchousf-ai-toolkit-cad
 | :--- | :--- | :--- |
 | **Standard 3D Primitives** | `BoxModel`, `RoundedBoxModel`, `CylinderModel`, `SphereModel`, `ConeModel`, `TorusModel`, `WedgeModel`, `RegularPrismModel`, `HeightfieldModel`, `TextModel`, `PolylineModel` | `cad.scene` or `cad.core.primitives` |
 | **Procedural Terrain & Presets** | `TerrainModel` (any `NoiseGenerator`), `RockModel` (planar-cleavage) | `cad.scene` or `cad.core.presets` |
-| **Noise Generators (2D/3D)** | `NoiseGenerator`, `PerlinNoise`, `SimplexNoise`, `ValueNoise`, `VoronoiNoise`, `FBMNoise`, `WhiteNoise`, `CompositeNoise` | `cad.scene` or `cad.core.noise_generator` |
+| **Noise Generators (2D/3D)** | `NoiseGenerator`, `PerlinNoise`, `SimplexNoise`, `ValueNoise`, `VoronoiNoise`, `RadialVoronoiNoise`, `FBMNoise`, `WhiteNoise`, `CompositeNoise` | `cad.scene` or `cad.core.noise_generator` |
 | **2D Sketching** | `Sketch2D` (`rectangle`, `circle`, `polygon`, `fillet`, `chamfer`, `offset`, booleans) | `cad.scene` or `cad.core.modeling.sketch` |
 | **3D Modeling Operations** | `ExtrusionModel`, `RevolveModel`, `SweepModel`, `LoftModel` | `cad.scene` or `cad.core.modeling.operations` |
 | **Solid Modifiers & Patterns** | `linear_pattern`, `circular_pattern`, `radial_tilt`, `radial_pattern`, `radial_frame_matrix`, `subdivide_mesh` / `obj.tessellate()`, `displace_mesh` / `obj.displace()`, `mirror_object`, `align_objects` | `cad.scene` or `cad.core.modeling.modifiers` |
@@ -993,6 +993,14 @@ class ImpactDioramaBaseScene(BaseScene):
 # Or enable cleanup directly during export:
 # CADExporter.export(scene.model, "diorama_base.stl", cleanup=True, min_volume=2.0)
 ```
+
+**Noise Shaping & Masking with `CompositeNoise`**:
+Besides blending multiple noises, `CompositeNoise`'s `combiner` function (or `noise.map(fn)`) can apply arbitrary mathematical effects or spatial/noise masks:
+- **Sharpen peaks / valleys**: `CompositeNoise(fbm, lambda n: np.sign(n) * (np.abs(n) ** 2))` or `lambda n: np.maximum(0.0, n) ** 2` for crisp mountain peaks and ridges.
+- **Terracing / stepped strata**: `CompositeNoise(fbm, lambda n: np.floor(n * 4.0) / 4.0)`.
+- **Noise-driven masking** (one noise masks another): `CompositeNoise([detail, mask], lambda d, m: d * np.clip(m, 0.0, 1.0))` (e.g., apply fine roughness only outside cracks or on high ridges).
+- **Spatial coordinate masks (`pass_coords=True`)**: `CompositeNoise([noise], lambda n, x, y: n * np.clip((np.hypot(x, y) - 18.0) / 8.0, 0.0, 1.0), pass_coords=True)` to flatten a center mounting pad or fade detail near edges.
+- **Uniform physical-mm radial cracks**: prefer `RadialVoronoiNoise(max_radius=65.0, ring_spacing=15.0, mode="crack", crack_width=2.0, physical_units=True)` over polar-mapped `VoronoiNoise` so crack widths stay uniform in mm from `r = 0` to the outer rim with zero center pinching.
 
 **Fast Visual Iteration Loop**:
 Instead of running `cad save -i preview.png` (which spawns a fresh Python process and rebuilds the scene from scratch every time), push code to the running viewer and grab an instant live framebuffer snapshot:

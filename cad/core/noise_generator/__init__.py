@@ -15,6 +15,7 @@ from .base import NoiseGenerator, NoiseOutput, NumericInput
 from .composite import CompositeNoise
 from .fbm import FBMNoise
 from .perlin import PerlinNoise
+from .radial_voronoi import RadialVoronoiNoise
 from .simplex import SimplexNoise
 from .value import ValueNoise
 from .voronoi import VoronoiNoise
@@ -28,6 +29,7 @@ __all__ = [
     "SimplexNoise",
     "ValueNoise",
     "VoronoiNoise",
+    "RadialVoronoiNoise",
     "FBMNoise",
     "WhiteNoise",
     "CompositeNoise",

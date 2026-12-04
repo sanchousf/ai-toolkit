@@ -70,6 +70,7 @@ class VoronoiNoise(NoiseGenerator):
         metric: str = "euclidean",
         jitter: float = 1.0,
         crack_width: float = 0.12,
+        physical_units: bool = False,
     ):
         super().__init__(
             seed=seed,
@@ -88,6 +89,7 @@ class VoronoiNoise(NoiseGenerator):
         self.metric: str = mt
         self.jitter: float = float(np.clip(jitter, 0.0, 1.0))
         self.crack_width: float = float(max(1e-6, crack_width))
+        self.physical_units: bool = bool(physical_units)
 
     def _distance_2d(self, dx: np.ndarray, dy: np.ndarray) -> np.ndarray:
         if self.metric == "manhattan":
@@ -104,17 +106,19 @@ class VoronoiNoise(NoiseGenerator):
         return np.sqrt(dx * dx + dy * dy + dz * dz)
 
     def _select_output(self, f1: np.ndarray, f2: np.ndarray, best_id: np.ndarray) -> np.ndarray:
+        unit_scale = (1.0 / abs(self.frequency)) if (self.physical_units and abs(self.frequency) > 1e-12) else 1.0
         if self.mode == "f1":
-            return f1
+            return f1 * unit_scale
         if self.mode == "f2":
-            return f2
+            return f2 * unit_scale
         if self.mode == "f2_minus_f1":
-            return f2 - f1
+            return (f2 - f1) * unit_scale
         if self.mode == "cell_id":
             return best_id
         # "crack": smoothstep mask in [0, 1], 1.0 on fracture bisectors
-        edge_dist = 0.5 * (f2 - f1)
-        t = np.clip(1.0 - edge_dist / self.crack_width, 0.0, 1.0)
+        edge_dist = 0.5 * (f2 - f1) * unit_scale
+        half_w = 0.5 * self.crack_width if self.physical_units else self.crack_width
+        t = np.clip(1.0 - edge_dist / max(1e-6, half_w), 0.0, 1.0)
         return t * t * (3.0 - 2.0 * t)
 
     def generate2d(self, x: NumericInput, y: NumericInput) -> NoiseOutput:
