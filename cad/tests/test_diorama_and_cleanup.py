@@ -601,3 +601,26 @@ def test_async_scene_load_progress_and_generation_cancellation():
     app._poll_async_scene_load()
     assert isinstance(app.active_scene, FastScene)
 
+
+def test_left_panel_resizable_width_clamping():
+    from cad.view import SceneViewerApp
+
+    dirty_calls = []
+    app = SceneViewerApp.__new__(SceneViewerApp)
+    app._gui_running = False
+    app.window_width = 1200
+    app.left_panel_width = 380
+    app._left_panel_min_width = 220
+    app.renderer = SimpleNamespace(mark_dirty=lambda reload_geometry=False: dirty_calls.append(reload_geometry))
+
+    # Clamp below minimum
+    assert app.set_left_panel_width(100) == 220
+    assert app.left_panel_width == 220
+    # Valid mid-range width
+    assert app.set_left_panel_width(500) == 500
+    assert app.left_panel_width == 500
+    # Clamp above 65% of viewport width (780)
+    assert app.set_left_panel_width(1100) == 780
+    assert app.left_panel_width == 780
+    assert dirty_calls == [False, False, False]
+

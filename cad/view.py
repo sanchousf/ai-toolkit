@@ -323,6 +323,11 @@ class SceneViewerApp:
         else:
             self.status_message = f"Loaded scene: {self.active_scene_name}"
 
+        # Resizable left control panel state
+        self.left_panel_width: int = 380
+        self._left_panel_min_width: int = 220
+        self._is_resizing_left_panel: bool = False
+
         # Live hot-reloading tracking
         self.auto_reload_enabled: bool = True
         self._last_file_check_time: float = 0.0
@@ -4443,6 +4448,7 @@ class InMemScene(CadScene):
         with dpg.window(tag="main_window", label="CAD Workspace", no_title_bar=True):
             with dpg.group(horizontal=True):
                 self._setup_left_control_panel()
+                self._setup_left_panel_splitter()
                 self._setup_viewport_panel()
 
         self._setup_viewport_theme()
@@ -4505,8 +4511,14 @@ class InMemScene(CadScene):
         return icon_file
 
     def _setup_left_control_panel(self) -> None:
-        """Build the scrollable left-hand CAD control sidebar."""
-        with dpg.child_window(width=380, height=-1, border=True):
+        """Build the resizable, vertically & horizontally scrollable left-hand CAD control sidebar."""
+        with dpg.child_window(
+            tag="left_control_panel",
+            width=self.left_panel_width,
+            height=-1,
+            border=True,
+            horizontal_scrollbar=True,
+        ):
             self._setup_ui_header_and_scene_selector()
             self._setup_ui_file_manager()
             self._setup_ui_scene_objects()
@@ -5479,6 +5491,68 @@ class InMemScene(CadScene):
         dpg.add_text("Status:", color=(150, 160, 180, 255))
         dpg.add_text(self.status_message, tag="text_status", wrap=360, color=(120, 230, 150, 255))
 
+    def _setup_left_panel_splitter(self) -> None:
+        """Create a draggable vertical splitter handle between the left control panel and 3D viewport."""
+        dpg.add_button(
+            label="",
+            tag="left_panel_splitter",
+            width=6,
+            height=-1,
+        )
+        with dpg.tooltip("left_panel_splitter"):
+            dpg.add_text("Drag to resize left panel")
+        with dpg.theme() as splitter_theme:
+            with dpg.theme_component(dpg.mvButton):
+                dpg.add_theme_color(dpg.mvThemeCol_Button, (52, 56, 66, 200))
+                dpg.add_theme_color(dpg.mvThemeCol_ButtonHovered, (90, 165, 245, 240))
+                dpg.add_theme_color(dpg.mvThemeCol_ButtonActive, (115, 190, 255, 255))
+                dpg.add_theme_style(dpg.mvStyleVar_FrameRounding, 2)
+                dpg.add_theme_style(dpg.mvStyleVar_FramePadding, 0, 0)
+        dpg.bind_item_theme("left_panel_splitter", splitter_theme)
+
+    def set_left_panel_width(self, width: int) -> int:
+        """Clamp and apply a new width (in pixels) to the resizable left control panel."""
+        try:
+            vw = int(dpg.get_viewport_client_width() or self.window_width) if getattr(self, "_gui_running", False) else int(self.window_width)
+        except Exception:
+            vw = int(getattr(self, "window_width", 1280))
+        min_w = int(getattr(self, "_left_panel_min_width", 220))
+        max_w = max(min_w + 100, int(vw * 0.65))
+        clamped = int(max(min_w, min(max_w, int(width))))
+        self.left_panel_width = clamped
+        if getattr(self, "_gui_running", False):
+            try:
+                if dpg.does_item_exist("left_control_panel"):
+                    dpg.configure_item("left_control_panel", width=clamped)
+            except Exception:
+                pass
+        if getattr(self, "renderer", None) is not None:
+            self.renderer.mark_dirty(reload_geometry=False)
+        return clamped
+
+    def _on_splitter_mouse_down(self, sender: Any = None, app_data: Any = None) -> None:
+        try:
+            if dpg.does_item_exist("left_panel_splitter") and dpg.is_item_hovered("left_panel_splitter"):
+                self._is_resizing_left_panel = True
+        except Exception:
+            pass
+
+    def _on_splitter_mouse_move(self, sender: Any = None, app_data: Any = None) -> None:
+        if not getattr(self, "_is_resizing_left_panel", False):
+            return
+        try:
+            if not dpg.is_mouse_button_down(dpg.mvMouseButton_Left):
+                self._is_resizing_left_panel = False
+                return
+            mx = float(dpg.get_mouse_pos(local=False)[0])
+            # Account for main window left padding (~8px) so panel edge tracks cursor accurately
+            self.set_left_panel_width(int(round(mx - 8.0)))
+        except Exception:
+            self._is_resizing_left_panel = False
+
+    def _on_splitter_mouse_up(self, sender: Any = None, app_data: Any = None) -> None:
+        self._is_resizing_left_panel = False
+
     def _setup_viewport_panel(self) -> None:
         """Build the right-hand 3D viewport container and drawlist."""
         with dpg.child_window(
@@ -5502,6 +5576,9 @@ class InMemScene(CadScene):
     def _setup_input_handlers(self) -> None:
         """Register global mouse wheel, keyboard shortcuts, and viewport resize handlers."""
         with dpg.handler_registry():
+            dpg.add_mouse_click_handler(button=dpg.mvMouseButton_Left, callback=self._on_splitter_mouse_down)
+            dpg.add_mouse_move_handler(callback=self._on_splitter_mouse_move)
+            dpg.add_mouse_release_handler(button=dpg.mvMouseButton_Left, callback=self._on_splitter_mouse_up)
             dpg.add_mouse_wheel_handler(callback=lambda s, a: self.renderer.on_mouse_wheel(a))
             dpg.add_key_press_handler(key=dpg.mvKey_F5, callback=lambda: self.reload_active_scene(force_file_reload=True, reset_camera=False, async_load=True))
             dpg.add_key_press_handler(key=dpg.mvKey_Z, callback=self._on_key_z_pressed)
