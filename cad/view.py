@@ -426,10 +426,110 @@ class SceneViewerApp:
                 return fallback
             return getattr(self, "_fallback_empty_model", None)
 
+    @staticmethod
+    def _snapshot_scene_params(scene: Any) -> Dict[str, Any]:
+        """Capture a baseline copy of scalar/serializable scene parameters."""
+        if scene is None or not hasattr(scene, "get_params"):
+            return {}
+        try:
+            params = scene.get_params()
+            return dict(params) if isinstance(params, dict) else {}
+        except Exception:
+            return {}
+
+    def _record_modified_scene_params(self) -> None:
+        """Record any scene parameters that differ from their post-setup baseline."""
+        bridge = getattr(self, "bridge", None)
+        scene = getattr(self, "active_scene", None)
+        if bridge is None or scene is None:
+            return
+        baseline = getattr(self, "_scene_initial_params", {})
+        current = self._snapshot_scene_params(scene)
+        scene_key = str(getattr(scene, "name", None) or getattr(self, "active_scene_name", None) or "scene")
+        for k, v in current.items():
+            if k not in baseline or baseline[k] != v:
+                try:
+                    bridge.record_tweak(scene_key, str(k), v)
+                except Exception:
+                    pass
+
+    def _instrument_scene_ui_tweaks(self, scene: Any, parent_tag: str) -> None:
+        """Wrap DearPyGui value-widget callbacks under parent_tag so custom UI tweaks are recorded."""
+        if getattr(self, "bridge", None) is None or not dpg.does_item_exist(parent_tag):
+            return
+        scene_key = str(getattr(scene, "name", None) or getattr(self, "active_scene_name", None) or "scene")
+        queue = [parent_tag]
+        visited = set()
+        while queue:
+            node = queue.pop(0)
+            if node in visited:
+                continue
+            visited.add(node)
+            try:
+                children = dpg.get_item_children(node, 1)
+            except Exception:
+                continue
+            if not isinstance(children, (list, tuple)):
+                continue
+            for item in children:
+                queue.append(item)
+                try:
+                    info = dpg.get_item_info(item)
+                    if isinstance(info, dict) and "mvButton" in str(info.get("type", "")):
+                        continue
+                    val = dpg.get_value(item)
+                    if val is None:
+                        continue
+                    cfg = dpg.get_item_configuration(item)
+                    if not isinstance(cfg, dict):
+                        continue
+                except Exception:
+                    continue
+
+                ud = cfg.get("user_data")
+                lbl = cfg.get("label")
+                if isinstance(ud, str) and ud.strip():
+                    param_name = ud.strip()
+                elif isinstance(lbl, str) and lbl.strip():
+                    param_name = lbl.strip()
+                else:
+                    param_name = str(item)
+
+                orig_cb = cfg.get("callback")
+
+                def _make_tweak_cb(cb, p_name):
+                    def _wrapped(sender, app_data, user_data=None):
+                        if cb is not None:
+                            try:
+                                cb(sender, app_data, user_data)
+                            except TypeError:
+                                try:
+                                    cb(sender, app_data)
+                                except TypeError:
+                                    cb()
+                        b = getattr(self, "bridge", None)
+                        if b is not None:
+                            rec_val = app_data
+                            if rec_val is None:
+                                try:
+                                    rec_val = dpg.get_value(sender)
+                                except Exception:
+                                    rec_val = None
+                            if rec_val is not None:
+                                b.record_tweak(scene_key, p_name, rec_val)
+                    return _wrapped
+
+                try:
+                    dpg.set_item_callback(item, _make_tweak_cb(orig_cb, param_name))
+                except Exception:
+                    pass
+
     def _safe_setup_ui(self, scene: BaseScene, parent_tag: str) -> None:
         """Safely execute scene setup_ui without crashing CAD if the scene script raises."""
         try:
             scene.setup_ui(parent_tag, self.on_model_modified)
+            self._scene_initial_params = self._snapshot_scene_params(scene)
+            self._instrument_scene_ui_tweaks(scene, parent_tag)
         except Exception as e:
             from cad.core.common.errors import CADUIError, extract_location_from_exc
             loc = extract_location_from_exc(e)
@@ -780,6 +880,7 @@ class InMemScene(CadScene):
         try:
             self.renderer.mark_dirty(reload_geometry=True)
             self.check_scene_hierarchy_changes(force=True)
+            self._record_modified_scene_params()
             self.update_stats_ui()
         except Exception as e:
             import traceback

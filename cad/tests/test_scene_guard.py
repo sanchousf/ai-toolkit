@@ -210,3 +210,64 @@ def test_cad_skills_installer(tmp_path):
     from cad.view import main as view_main
     with patch("sys.argv", ["view.py", "--install-skill", "print"]):
         view_main()
+
+
+def test_custom_scene_ui_records_tweaks():
+    """Verify _safe_setup_ui and on_model_modified automatically record custom scene UI tweaks."""
+    class CustomParamScene(BaseScene):
+        name = "custom_param_scene"
+
+        def __init__(self):
+            super().__init__()
+            self.ridge_freq = 0.042
+            self.ridge_amp = 0.55
+
+        def setup_ui(self, parent_tag, on_change_callback):
+            pass
+
+        def get_model(self):
+            return BoxModel(10.0, 10.0, 10.0)
+
+    captured_callbacks = {}
+
+    def fake_set_item_callback(item, cb):
+        captured_callbacks[item] = cb
+
+    def fake_get_children(node, slot=1):
+        return ["slider_freq"] if node == "group_scene_controls" else []
+
+    def fake_get_cfg(item):
+        return {
+            "label": "Ridge Frequency",
+            "user_data": "ridge_freq",
+            "callback": lambda s, v, u: setattr(scene, u, float(v)),
+        }
+
+    with patch("dearpygui.dearpygui.does_item_exist", return_value=True), \
+         patch("dearpygui.dearpygui.get_item_children", side_effect=fake_get_children), \
+         patch("dearpygui.dearpygui.get_item_info", return_value={"type": "mvAppItemType::mvSliderFloat"}), \
+         patch("dearpygui.dearpygui.get_value", return_value=0.042), \
+         patch("dearpygui.dearpygui.get_item_configuration", side_effect=fake_get_cfg), \
+         patch("dearpygui.dearpygui.set_item_callback", side_effect=fake_set_item_callback):
+
+        app = SceneViewerApp()
+        try:
+            scene = CustomParamScene()
+            app.active_scene = scene
+            app.active_scene_name = scene.name
+            app._safe_setup_ui(scene, "group_scene_controls")
+
+            assert "slider_freq" in captured_callbacks
+            captured_callbacks["slider_freq"]("slider_freq", 0.07, "ridge_freq")
+            assert scene.ridge_freq == 0.07
+            tweaks = app.bridge.get_snapshot()["ui_tweaks"]
+            assert tweaks["custom_param_scene"]["ridge_freq"] == 0.07
+
+            # Also verify on_model_modified catches direct scene parameter updates
+            scene.ridge_amp = 0.35
+            app._record_modified_scene_params()
+            tweaks = app.bridge.get_snapshot()["ui_tweaks"]
+            assert tweaks["custom_param_scene"]["ridge_amp"] == 0.35
+        finally:
+            if hasattr(app, "bridge"):
+                app.bridge.stop()
