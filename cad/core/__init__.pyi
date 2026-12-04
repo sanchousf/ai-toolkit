@@ -42,6 +42,16 @@ from .presets import (
     VoronoiSlabModel as VoronoiSlabModel,
     RockModel as RockModel,
 )
+from .noise_generator import (
+    NoiseGenerator as NoiseGenerator,
+    PerlinNoise as PerlinNoise,
+    SimplexNoise as SimplexNoise,
+    ValueNoise as ValueNoise,
+    VoronoiNoise as VoronoiNoise,
+    FBMNoise as FBMNoise,
+    WhiteNoise as WhiteNoise,
+    CompositeNoise as CompositeNoise,
+)
 from .modeling.sketch import (
     Sketch2D,
     ExtrusionModel,

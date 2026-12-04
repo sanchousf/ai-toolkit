@@ -65,6 +65,16 @@ from cad.core.presets import (
     VoronoiSlabModel,
     RockModel,
 )
+from cad.core.noise_generator import (
+    NoiseGenerator,
+    PerlinNoise,
+    SimplexNoise,
+    ValueNoise,
+    VoronoiNoise,
+    FBMNoise,
+    WhiteNoise,
+    CompositeNoise,
+)
 from cad.core.modeling import (
     WorkPlane,
     Sketch2D,
@@ -168,6 +178,14 @@ __all__ = [
     "HeightfieldModel",
     "VoronoiSlabModel",
     "RockModel",
+    "NoiseGenerator",
+    "PerlinNoise",
+    "SimplexNoise",
+    "ValueNoise",
+    "VoronoiNoise",
+    "FBMNoise",
+    "WhiteNoise",
+    "CompositeNoise",
     "MIN_DIMENSION",
     "MIN_PRIMITIVE_DIMENSION",
     "PolylineModel",

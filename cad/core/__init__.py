@@ -66,6 +66,16 @@ from .presets import (
     VoronoiSlabModel,
     RockModel,
 )
+from .noise_generator import (
+    NoiseGenerator,
+    PerlinNoise,
+    SimplexNoise,
+    ValueNoise,
+    VoronoiNoise,
+    FBMNoise,
+    WhiteNoise,
+    CompositeNoise,
+)
 from .sdf import (
     SDFMesher,
     SDFModel,
@@ -266,6 +276,15 @@ __all__ = [
     # Presets
     "VoronoiSlabModel",
     "RockModel",
+    # Noise Generators
+    "NoiseGenerator",
+    "PerlinNoise",
+    "SimplexNoise",
+    "ValueNoise",
+    "VoronoiNoise",
+    "FBMNoise",
+    "WhiteNoise",
+    "CompositeNoise",
     # SDF
     "SDFMesher",
     "TriangleMeshSDF",

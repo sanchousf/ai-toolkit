@@ -33,6 +33,16 @@ from ..core.presets import (
     VoronoiSlabModel as VoronoiSlabModel,
     RockModel as RockModel,
 )
+from ..core.noise_generator import (
+    NoiseGenerator as NoiseGenerator,
+    PerlinNoise as PerlinNoise,
+    SimplexNoise as SimplexNoise,
+    ValueNoise as ValueNoise,
+    VoronoiNoise as VoronoiNoise,
+    FBMNoise as FBMNoise,
+    WhiteNoise as WhiteNoise,
+    CompositeNoise as CompositeNoise,
+)
 from ..core.modeling.sketch import Sketch2D, ExtrusionModel, RevolveModel, SweepModel, LoftModel
 from ..core.io.exporter import CADExporter
 from ..core.geometry.file_model import (
