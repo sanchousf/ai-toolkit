@@ -4601,7 +4601,7 @@ class InMemScene(CadScene):
                 tag="progress_scene_loading",
                 default_value=0.0,
                 overlay="Building geometry...",
-                width=348,
+                width=-1,
             )
         dpg.add_spacer(height=6)
         dpg.add_separator()
@@ -5591,6 +5591,7 @@ class InMemScene(CadScene):
             no_collapse=True,
             no_scrollbar=True,
             autosize=True,
+            min_size=(380, 96),
             show=False,
         ):
             with dpg.group(horizontal=True):
@@ -5608,7 +5609,7 @@ class InMemScene(CadScene):
                 tag="progress_bridge_loading",
                 default_value=0.0,
                 overlay="Building geometry...",
-                width=340,
+                width=-1,
             )
             dpg.add_spacer(height=2)
             dpg.add_text("Elapsed: 0.0s", tag="text_bridge_loading_elapsed", color=(180, 195, 215, 255))
@@ -5645,8 +5646,10 @@ class InMemScene(CadScene):
                     vw = int(dpg.get_viewport_client_width() or self.window_width)
                     vh = int(dpg.get_viewport_client_height() or self.window_height)
                     left_w = int(getattr(self, "left_panel_width", 380)) + 12
-                    box_w = 370
-                    box_h = 112
+                    cur_w = int(dpg.get_item_width("win_bridge_loading_popup") or 0)
+                    cur_h = int(dpg.get_item_height("win_bridge_loading_popup") or 0)
+                    box_w = cur_w if cur_w >= 200 else 380
+                    box_h = cur_h if cur_h >= 60 else 112
                     px = max(left_w + 16, left_w + (vw - left_w - box_w) // 2)
                     py = max(24, (vh - box_h) // 2)
                     dpg.configure_item("win_bridge_loading_popup", pos=(px, py), show=True)
