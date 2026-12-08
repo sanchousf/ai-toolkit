@@ -5546,7 +5546,7 @@ class InMemScene(CadScene):
             height=-1,
         )
         with dpg.tooltip("left_panel_splitter"):
-            dpg.add_text("Drag to resize left panel")
+            dpg.add_text("Drag to resize")
         with dpg.theme() as splitter_theme:
             with dpg.theme_component(dpg.mvButton):
                 dpg.add_theme_color(dpg.mvThemeCol_Button, (52, 56, 66, 200))
