@@ -174,3 +174,39 @@ class TestDisplaceMesh:
         lower = sph_disp.vertices[sph_disp.vertices[:, 2] < -1.0]
         radii_lower = np.linalg.norm(lower, axis=-1)
         np.testing.assert_allclose(radii_lower, 15.0, atol=0.3)
+
+
+class TestSmoothEdges:
+    def test_smooth_edges_preserves_watertightness_and_flat_bottom(self):
+        rock = RockModel(size=(28.0, 22.0, 26.0), num_planes=16, flat_bottom=True, seed=7).tessellate(
+            max_edge_length=2.5
+        )
+        smoothed = rock.smooth_edges(passes=3, angle_deg=14.0, keep_flat_bottom=True)
+
+        assert _as_trimesh(smoothed).is_watertight
+        assert not np.allclose(smoothed.vertices, rock.vertices)
+
+        v_min, _, _ = smoothed.bounding_box
+        assert pytest.approx(v_min[2], abs=1e-4) == 0.0
+
+    def test_smooth_edges_cos_ramp_width_controls_transition_strength(self):
+        rock = RockModel(size=(28.0, 22.0, 26.0), num_planes=20, flat_bottom=True, seed=11).tessellate(
+            max_edge_length=2.5
+        )
+        narrow = rock.smooth_edges(passes=3, angle_deg=14.0, cos_ramp_width=0.05)
+        wide = rock.smooth_edges(passes=3, angle_deg=14.0, cos_ramp_width=0.50)
+
+        assert _as_trimesh(narrow).is_watertight
+        assert _as_trimesh(wide).is_watertight
+        assert not np.allclose(narrow.vertices, wide.vertices)
+
+        disp_narrow = float(np.linalg.norm(narrow.vertices - rock.vertices, axis=-1).mean())
+        disp_wide = float(np.linalg.norm(wide.vertices - rock.vertices, axis=-1).mean())
+        assert disp_narrow > disp_wide
+
+    def test_smooth_edges_cos_ramp_width_clamps_non_positive_values(self):
+        rock = RockModel(size=(20.0, 20.0, 20.0), num_planes=12, seed=3).tessellate(max_edge_length=3.0)
+        for bad_width in (0.0, -0.25):
+            out = rock.smooth_edges(passes=2, angle_deg=14.0, cos_ramp_width=bad_width)
+            assert np.all(np.isfinite(out.vertices))
+            assert _as_trimesh(out).is_watertight

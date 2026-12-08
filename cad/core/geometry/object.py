@@ -1084,9 +1084,12 @@ class MeshObject(ABC):
         self,
         passes: int = 3,
         angle_deg: float = 14.0,
+        cos_ramp_width: float = 0.15,
         band_rings: int = 1,
         strength: float = 0.45,
+        ring_decay: float = 0.75,
         keep_flat_bottom: bool = False,
+        flat_bottom_margin: float = 0.3,
         flat_bottom_fade: float = 1.0,
         copy_object: bool = True,
         name: Optional[str] = None,
@@ -1097,44 +1100,57 @@ class MeshObject(ABC):
         Args:
             passes: Number of edge-weighted Laplacian smoothing passes.
             angle_deg: Dihedral deviation threshold in degrees above which edges are rounded.
+            cos_ramp_width: Transition width in cosine space from `angle_deg` (`w=0`) to full edge weight (`w=1`).
             band_rings: Number of 1-ring diffusion steps to widen the beveled edge band.
             strength: Per-pass smoothing weight in (0, 1].
+            ring_decay: Weight multiplier per 1-ring diffusion step in [0, 1].
             keep_flat_bottom: Preserve vertices near the minimum local Z plane.
-            flat_bottom_fade: Vertical fade distance (mm) above min_z when `keep_flat_bottom=True`.
+            flat_bottom_margin: Anchored height (mm) above `min_z` when `keep_flat_bottom=True`.
+            flat_bottom_fade: Vertical fade distance (mm) above margin when `keep_flat_bottom=True`.
             copy_object: If True (default), return a new CADPart preserving transforms.
             name: Optional name for the returned object.
         """
+        MIN_ANGLE_DEG = 1.0
+        NORM_EPS = 1e-12
+        FADE_EPS = 1e-3
+
         _ = self.get_faces()
         v = np.asarray(self._vertices, dtype=np.float64).copy()
         f = np.asarray(self._faces, dtype=np.int32)
         if len(v) > 0 and len(f) > 0 and passes > 0:
             fn = np.cross(v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]])
-            fn /= np.maximum(1e-12, np.linalg.norm(fn, axis=1, keepdims=True))
+            fn /= np.maximum(NORM_EPS, np.linalg.norm(fn, axis=1, keepdims=True))
             vn = np.zeros_like(v)
             for k in range(3):
                 np.add.at(vn, f[:, k], fn)
-            vn /= np.maximum(1e-12, np.linalg.norm(vn, axis=1, keepdims=True))
+            vn /= np.maximum(NORM_EPS, np.linalg.norm(vn, axis=1, keepdims=True))
 
             min_dot = np.ones(len(v), dtype=np.float64)
             for k in range(3):
                 dots = np.sum(fn * vn[f[:, k]], axis=1)
                 np.minimum.at(min_dot, f[:, k], dots)
 
-            cos_thresh = float(np.cos(np.deg2rad(max(1.0, angle_deg))))
-            w = np.clip((cos_thresh - min_dot) / 0.15, 0.0, 1.0)
+            cos_thresh = float(np.cos(np.deg2rad(max(MIN_ANGLE_DEG, angle_deg))))
+            ramp_w = max(FADE_EPS, float(cos_ramp_width))
+            w = np.clip((cos_thresh - min_dot) / ramp_w, 0.0, 1.0)
             e0 = np.concatenate([f[:, 0], f[:, 1], f[:, 2]])
             e1 = np.concatenate([f[:, 1], f[:, 2], f[:, 0]])
             deg = np.bincount(e0, minlength=len(v)).astype(np.float64)
             deg[deg == 0] = 1.0
 
+            decay = float(np.clip(ring_decay, 0.0, 1.0))
             for _ in range(max(0, int(band_rings))):
                 acc_w = np.zeros(len(v), dtype=np.float64)
                 np.add.at(acc_w, e0, w[e1])
-                w = np.maximum(w, 0.75 * (acc_w / deg))
+                w = np.maximum(w, decay * (acc_w / deg))
 
             if keep_flat_bottom:
                 z_min = float(v[:, 2].min())
-                z_fade = np.clip((v[:, 2] - (z_min + 0.3)) / max(1e-3, float(flat_bottom_fade)), 0.0, 1.0)
+                z_fade = np.clip(
+                    (v[:, 2] - (z_min + float(flat_bottom_margin))) / max(FADE_EPS, float(flat_bottom_fade)),
+                    0.0,
+                    1.0,
+                )
             else:
                 z_fade = 1.0
 

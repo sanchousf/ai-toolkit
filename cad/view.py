@@ -1095,8 +1095,9 @@ class InMemScene(CadScene):
 
     def _check_project_folder_changes(self, now: float) -> None:
         """Auto-discover newly created cad.config.json or scene files in scenes_dir."""
+        PROJECT_CHECK_INTERVAL_S = 1.0
         last_proj_check = getattr(self, "_last_project_check_time", 0.0)
-        if (now - last_proj_check) < 1.0:
+        if (now - last_proj_check) < PROJECT_CHECK_INTERVAL_S:
             return
         self._last_project_check_time = now
 

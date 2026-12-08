@@ -8,7 +8,7 @@ F2 - F1 (fracture edges), cell_id (flat per-cell value), and smooth crack masks.
 
 from __future__ import annotations
 
-from typing import Optional, Union
+from typing import Optional, Tuple, Union
 
 import numpy as np
 
@@ -59,6 +59,12 @@ class VoronoiNoise(NoiseGenerator):
     VALID_MODES = ("f1", "f2", "f2_minus_f1", "cell_id", "crack", "gaussian")
     VALID_METRICS = ("euclidean", "manhattan", "chebyshev")
 
+    DEFAULT_SHARPNESS_RANGE: Tuple[float, float] = (0.10, 1.80)
+    DEFAULT_SHARPNESS_POWER: float = 1.6
+    DEFAULT_MASK_OFFSET: float = 0.35
+    DEFAULT_MASK_SCALE: float = 1.15
+    DEFAULT_MASK_POWER: float = 1.2
+
     def __init__(
         self,
         seed: int = 42,
@@ -75,6 +81,11 @@ class VoronoiNoise(NoiseGenerator):
         mask: Optional[NoiseGenerator] = None,
         sharpness_mod: Optional[NoiseGenerator] = None,
         variation: float = 1.0,
+        sharpness_range: Tuple[float, float] = DEFAULT_SHARPNESS_RANGE,
+        sharpness_power: float = DEFAULT_SHARPNESS_POWER,
+        mask_offset: float = DEFAULT_MASK_OFFSET,
+        mask_scale: float = DEFAULT_MASK_SCALE,
+        mask_power: float = DEFAULT_MASK_POWER,
     ):
         super().__init__(
             seed=seed,
@@ -98,6 +109,11 @@ class VoronoiNoise(NoiseGenerator):
         self.mask: Optional[NoiseGenerator] = mask
         self.sharpness_mod: Optional[NoiseGenerator] = sharpness_mod
         self.variation: float = float(np.clip(variation, 0.0, 1.0))
+        self.sharpness_range: Tuple[float, float] = (float(sharpness_range[0]), float(sharpness_range[1]))
+        self.sharpness_power: float = float(max(1e-3, sharpness_power))
+        self.mask_offset: float = float(mask_offset)
+        self.mask_scale: float = float(max(1e-6, mask_scale))
+        self.mask_power: float = float(max(1e-3, mask_power))
 
     def _distance_2d(self, dx: np.ndarray, dy: np.ndarray) -> np.ndarray:
         if self.metric == "manhattan":
@@ -151,14 +167,17 @@ class VoronoiNoise(NoiseGenerator):
             gen = self.sharpness_mod.generate2d if len(coords) == 2 else self.sharpness_mod.generate3d
             mod_k = np.asarray(gen(*coords), dtype=np.float64)
             s = np.clip(0.5 * mod_k + 0.5, 0.0, 1.0)
-            k_scale = (1.0 - self.variation) + self.variation * (0.10 + 1.70 * np.power(s, 1.6))
+            k_min, k_max = self.sharpness_range
+            k_scale = (1.0 - self.variation) + self.variation * (
+                k_min + (k_max - k_min) * np.power(s, self.sharpness_power)
+            )
 
         raw = self._select_output(f1, f2, best_id, k_scale=k_scale)
         if self.mask is not None:
             gen_m = self.mask.generate2d if len(coords) == 2 else self.mask.generate3d
             m_raw = np.asarray(gen_m(*coords), dtype=np.float64)
-            m = np.clip((m_raw + 0.35) / 1.15, 0.0, 1.0)
-            raw = raw * ((1.0 - self.variation) + self.variation * np.power(m, 1.2))
+            m = np.clip((m_raw + self.mask_offset) / self.mask_scale, 0.0, 1.0)
+            raw = raw * ((1.0 - self.variation) + self.variation * np.power(m, self.mask_power))
         return self._finalize(raw, is_scalar)
 
     def generate2d(self, x: NumericInput, y: NumericInput) -> NoiseOutput:

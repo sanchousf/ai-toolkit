@@ -447,12 +447,17 @@ def _commit_proxy_positions(objects: Sequence[MeshObject], work: Sequence[MeshOb
             obj.position = np.asarray(p.position, dtype=np.float32).copy()
 
 
+_MIN_VECTOR_NORM = 1e-4
+_DEFAULT_RELAX_DAMPING = 0.35
+
+
 def relax_sdf_tangential(
     objects: Sequence[MeshObject],
     center: Sequence[float] = (0.0, 0.0, 0.0),
     target_overlap: float = -0.5,
     iterations: int = 4,
     max_step: float = 2.0,
+    damping: float = _DEFAULT_RELAX_DAMPING,
     bbox_pad: float = 32.0,
     proxies: Optional[Sequence[MeshObject]] = None,
 ) -> None:
@@ -463,6 +468,7 @@ def relax_sdf_tangential(
     cx, cy = float(center[0]), float(center[1])
     work = _sync_proxy_transforms(objects, proxies)
     n = len(work)
+    damp = float(np.clip(damping, 0.0, 1.0))
     for _ in range(max(1, int(iterations))):
         for i in range(n):
             for j in range(i + 1, n):
@@ -481,16 +487,16 @@ def relax_sdf_tangential(
                 vb = np.array([pb[0] - cx, pb[1] - cy], dtype=np.float64)
                 ra = float(np.hypot(va[0], va[1]))
                 rb = float(np.hypot(vb[0], vb[1]))
-                if ra < 1e-4 or rb < 1e-4:
+                if ra < _MIN_VECTOR_NORM or rb < _MIN_VECTOR_NORM:
                     continue
                 ta = np.array([-va[1] / ra, va[0] / ra], dtype=np.float64)
                 tb = np.array([-vb[1] / rb, vb[0] / rb], dtype=np.float64)
                 sign = 1.0 if float(np.dot(pb[:2] - pa[:2], ta)) >= 0.0 else -1.0
-                shift = min(float(max_step), (-min_d - target_overlap) * 0.35)
+                shift = min(float(max_step), (-min_d - target_overlap) * damp)
                 va_new = va - ta * (sign * shift)
                 vb_new = vb + tb * (sign * shift)
-                va_new = va_new * (ra / max(1e-4, float(np.hypot(va_new[0], va_new[1]))))
-                vb_new = vb_new * (rb / max(1e-4, float(np.hypot(vb_new[0], vb_new[1]))))
+                va_new = va_new * (ra / max(_MIN_VECTOR_NORM, float(np.hypot(va_new[0], va_new[1]))))
+                vb_new = vb_new * (rb / max(_MIN_VECTOR_NORM, float(np.hypot(vb_new[0], vb_new[1]))))
                 a.position = np.array([cx + va_new[0], cy + va_new[1], pa[2]], dtype=np.float32)
                 b.position = np.array([cx + vb_new[0], cy + vb_new[1], pb[2]], dtype=np.float32)
     _commit_proxy_positions(objects, work, proxies)
@@ -524,13 +530,13 @@ def snuggle_radial_layer(
             pf = np.asarray(fh.position, dtype=np.float64)
             rad_vec = np.array([pf[0] - cx, pf[1] - cy], dtype=np.float64)
             r_len = float(np.hypot(rad_vec[0], rad_vec[1]))
-            if r_len < 1e-4:
+            if r_len < _MIN_VECTOR_NORM:
                 break
             rad_dir = rad_vec / r_len
             pts_fh = np.asarray(fh.get_vertices(), dtype=np.float64)
             if len(pts_fh) == 0:
                 break
-            min_outer = 999.0
+            min_outer = float(np.inf)
             for o in work_out:
                 po = o.position
                 if abs(po[0] - pf[0]) > bbox_pad or abs(po[1] - pf[1]) > bbox_pad:
