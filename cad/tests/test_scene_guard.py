@@ -271,3 +271,64 @@ def test_custom_scene_ui_records_tweaks():
         finally:
             if hasattr(app, "bridge"):
                 app.bridge.stop()
+
+
+def test_push_code_and_new_file_preserve_active_scene(tmp_path):
+    """Verify push-code on an on-disk scene and adding a new file do not switch away to assembly_demo."""
+    import time
+    from cad.scene.loader import discover_scenes, load_scene_from_code
+
+    scenes_dir = tmp_path / "scenes"
+    scenes_dir.mkdir()
+    stand_file = scenes_dir / "my_stand.py"
+    stand_file.write_text(
+        "from cad.scene import CadScene, BoxModel\n"
+        "class MyStand(CadScene):\n"
+        "    name = 'my_stand'\n"
+        "    def construct_model(self): return BoxModel(10, 10, 10)\n",
+        encoding="utf-8",
+    )
+
+    with patch("dearpygui.dearpygui.does_item_exist", return_value=False):
+        app = SceneViewerApp()
+        try:
+            app.scenes_dir = scenes_dir
+            app._config_dir = None
+            discovered = discover_scenes(directories=[scenes_dir])
+            app.scene_entries.update(discovered)
+            for k, e in discovered.items():
+                if k not in app.scene_names:
+                    app.scene_names.append(k)
+                app.scene_factories[k] = e.factory
+            target_key = next(iter(discovered.keys()))
+            app.active_scene_name = target_key
+
+            # 1. Overwrite on-disk scene with in-memory push-code (file_path=None)
+            in_mem = load_scene_from_code(
+                "from cad.scene import CadScene, BoxModel\n"
+                "class MyStand(CadScene):\n"
+                "    name = 'my_stand'\n"
+                "    def construct_model(self): return BoxModel(12, 12, 12)\n",
+                name="my_stand",
+            )
+            with patch.object(app, "load_project", wraps=app.load_project) as spy_load:
+                app.register_in_memory_scene(in_mem)
+                app._check_project_folder_changes(time.perf_counter() + 5.0)
+                assert not spy_load.called
+                assert app.active_scene_name == target_key
+
+            # 2. Add a brand new .py file in scenes_dir: should discover it without switching active_scene_name
+            (scenes_dir / "extra_part.py").write_text(
+                "from cad.scene import CadScene, BoxModel\n"
+                "class ExtraPart(CadScene):\n"
+                "    name = 'extra_part'\n"
+                "    def construct_model(self): return BoxModel(5, 5, 5)\n",
+                encoding="utf-8",
+            )
+            app._check_project_folder_changes(time.perf_counter() + 10.0)
+            assert any("extra_part" in k for k in app.scene_entries)
+            assert app.active_scene_name == target_key
+            assert app.scene_entries[target_key].file_path is None
+        finally:
+            if hasattr(app, "bridge"):
+                app.bridge.stop()

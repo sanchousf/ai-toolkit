@@ -949,6 +949,17 @@ class SceneViewerApp:
 
     def register_in_memory_scene(self, entry: SceneEntry, reset_camera: bool = False) -> None:
         """Register a dynamically loaded in-memory scene and update UI controls without jumping the camera."""
+        prev_entry = self.scene_entries.get(entry.key)
+        prev_path = getattr(prev_entry, "file_path", None) if prev_entry is not None else None
+        if prev_path is not None:
+            known_paths = getattr(self, "_known_disk_scene_paths", None)
+            if known_paths is None:
+                known_paths = set()
+                self._known_disk_scene_paths = known_paths
+            try:
+                known_paths.add(str(Path(prev_path).resolve()))
+            except Exception:
+                pass
         self.scene_entries[entry.key] = entry
         if entry.key not in self.scene_names:
             self.scene_names.insert(0, entry.key)
@@ -968,6 +979,7 @@ class SceneViewerApp:
         default_scene: Optional[str] = None,
         replace: bool = False,
         reset_camera: bool = False,
+        preserve_active: bool = False,
     ) -> List[str]:
         """Load an entire CAD project (on-disk directory or in-memory scene list) into the running viewer."""
         new_entries: Dict[str, SceneEntry] = {}
@@ -1014,10 +1026,32 @@ class SceneViewerApp:
             self.scene_factories.pop("Empty Scene (empty)", None)
 
         for key, entry in new_entries.items():
+            # Do not overwrite an active in-memory override of a disk scene when refreshing folder
+            if preserve_active and key == getattr(self, "active_scene_name", None) and key in self.scene_entries:
+                prev_e = self.scene_entries[key]
+                if getattr(prev_e, "file_path", None) is None and getattr(entry, "file_path", None) is not None:
+                    known_paths = getattr(self, "_known_disk_scene_paths", None)
+                    if known_paths is None:
+                        known_paths = set()
+                        self._known_disk_scene_paths = known_paths
+                    try:
+                        known_paths.add(str(Path(entry.file_path).resolve()))
+                    except Exception:
+                        pass
+                    if key not in self.scene_names:
+                        self.scene_names.append(key)
+                    continue
             self.scene_entries[key] = entry
             self.scene_factories[key] = entry.factory
             if key not in self.scene_names:
                 self.scene_names.append(key)
+
+        cur_active = getattr(self, "active_scene_name", None)
+        if preserve_active and cur_active and cur_active != "Empty Scene (empty)" and cur_active in self.scene_entries:
+            for tag in ("combo_scene_select", "combo_scenes"):
+                if dpg.does_item_exist(tag):
+                    dpg.configure_item(tag, items=self.scene_names, default_value=cur_active)
+            return list(new_entries.keys())
 
         try:
             active_key, _ = resolve_scene(new_entries, str(default_scene) if default_scene else None)
@@ -1084,13 +1118,17 @@ class InMemScene(CadScene):
                     for e in self.scene_entries.values()
                     if getattr(e, "file_path", None) is not None
                 }
+                known.update(getattr(self, "_known_disk_scene_paths", set()))
                 disk_files = {
                     str(p.resolve())
                     for p in Path(scenes_dir).glob("*.py")
                     if not p.name.startswith("_")
                 }
                 if disk_files - known:
-                    self.load_project(project_dir=str(watch_root))
+                    if not getattr(self, "_config_dir", None):
+                        sd_path = Path(scenes_dir).expanduser().resolve()
+                        watch_root = sd_path.parent if sd_path.name == "scenes" else sd_path
+                    self.load_project(project_dir=str(watch_root), preserve_active=True)
         except Exception:
             pass
 
