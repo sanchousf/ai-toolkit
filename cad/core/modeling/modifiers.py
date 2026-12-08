@@ -431,6 +431,124 @@ def radial_pattern(
     return CADAssembly(name=name or f"RadialPattern_{base_name}_{n}", objects=children)
 
 
+def _sync_proxy_transforms(objects: Sequence[MeshObject], proxies: Optional[Sequence[MeshObject]]) -> List[MeshObject]:
+    if proxies is None:
+        return list(objects)
+    synced = list(proxies)
+    for p, obj in zip(synced, objects):
+        p.position = np.asarray(obj.position, dtype=np.float32).copy()
+        p.quaternion = np.asarray(obj.quaternion, dtype=np.float32).copy()
+    return synced
+
+
+def _commit_proxy_positions(objects: Sequence[MeshObject], work: Sequence[MeshObject], proxies: Optional[Sequence[MeshObject]]) -> None:
+    if proxies is not None:
+        for obj, p in zip(objects, work):
+            obj.position = np.asarray(p.position, dtype=np.float32).copy()
+
+
+def relax_sdf_tangential(
+    objects: Sequence[MeshObject],
+    center: Sequence[float] = (0.0, 0.0, 0.0),
+    target_overlap: float = -0.5,
+    iterations: int = 4,
+    max_step: float = 2.0,
+    bbox_pad: float = 32.0,
+    proxies: Optional[Sequence[MeshObject]] = None,
+) -> None:
+    """
+    Relax objects tangentially around `center` using pairwise SDF contact checks,
+    preserving radial distance and Z elevation. Negative `target_overlap` enforces clearance.
+    """
+    cx, cy = float(center[0]), float(center[1])
+    work = _sync_proxy_transforms(objects, proxies)
+    n = len(work)
+    for _ in range(max(1, int(iterations))):
+        for i in range(n):
+            for j in range(i + 1, n):
+                a, b = work[i], work[j]
+                pa = np.asarray(a.position, dtype=np.float64)
+                pb = np.asarray(b.position, dtype=np.float64)
+                if abs(pa[0] - pb[0]) > bbox_pad or abs(pa[1] - pb[1]) > bbox_pad:
+                    continue
+                pts_b = np.asarray(b.get_vertices(), dtype=np.float64)
+                if len(pts_b) == 0:
+                    continue
+                min_d = float(np.min(a.signed_distance(pts_b)))
+                if min_d >= -target_overlap:
+                    continue
+                va = np.array([pa[0] - cx, pa[1] - cy], dtype=np.float64)
+                vb = np.array([pb[0] - cx, pb[1] - cy], dtype=np.float64)
+                ra = float(np.hypot(va[0], va[1]))
+                rb = float(np.hypot(vb[0], vb[1]))
+                if ra < 1e-4 or rb < 1e-4:
+                    continue
+                ta = np.array([-va[1] / ra, va[0] / ra], dtype=np.float64)
+                tb = np.array([-vb[1] / rb, vb[0] / rb], dtype=np.float64)
+                sign = 1.0 if float(np.dot(pb[:2] - pa[:2], ta)) >= 0.0 else -1.0
+                shift = min(float(max_step), (-min_d - target_overlap) * 0.35)
+                va_new = va - ta * (sign * shift)
+                vb_new = vb + tb * (sign * shift)
+                va_new = va_new * (ra / max(1e-4, float(np.hypot(va_new[0], va_new[1]))))
+                vb_new = vb_new * (rb / max(1e-4, float(np.hypot(vb_new[0], vb_new[1]))))
+                a.position = np.array([cx + va_new[0], cy + va_new[1], pa[2]], dtype=np.float32)
+                b.position = np.array([cx + vb_new[0], cy + vb_new[1], pb[2]], dtype=np.float32)
+    _commit_proxy_positions(objects, work, proxies)
+
+
+def snuggle_radial_layer(
+    inner_objects: Sequence[MeshObject],
+    outer_objects: Sequence[MeshObject],
+    center: Sequence[float] = (0.0, 0.0, 0.0),
+    min_radius: float = 60.0,
+    max_radius: float = 80.0,
+    min_overlap: float = 0.3,
+    max_overlap: float = 1.1,
+    iterations: int = 5,
+    max_step: float = 2.0,
+    bbox_pad: float = 32.0,
+    proxies_inner: Optional[Sequence[MeshObject]] = None,
+    proxies_outer: Optional[Sequence[MeshObject]] = None,
+) -> None:
+    """
+    Slide `inner_objects` radially toward `outer_objects` within `[min_radius, max_radius]`
+    until each inner object achieves `[min_overlap, max_overlap]` mm SDF contact.
+    """
+    cx, cy = float(center[0]), float(center[1])
+    work_in = _sync_proxy_transforms(inner_objects, proxies_inner)
+    work_out = _sync_proxy_transforms(outer_objects, proxies_outer)
+    mid_overlap = 0.5 * (min_overlap + max_overlap)
+
+    for fh in work_in:
+        for _ in range(max(1, int(iterations))):
+            pf = np.asarray(fh.position, dtype=np.float64)
+            rad_vec = np.array([pf[0] - cx, pf[1] - cy], dtype=np.float64)
+            r_len = float(np.hypot(rad_vec[0], rad_vec[1]))
+            if r_len < 1e-4:
+                break
+            rad_dir = rad_vec / r_len
+            pts_fh = np.asarray(fh.get_vertices(), dtype=np.float64)
+            if len(pts_fh) == 0:
+                break
+            min_outer = 999.0
+            for o in work_out:
+                po = o.position
+                if abs(po[0] - pf[0]) > bbox_pad or abs(po[1] - pf[1]) > bbox_pad:
+                    continue
+                d_o = float(np.min(o.signed_distance(pts_fh)))
+                if d_o < min_outer:
+                    min_outer = d_o
+            if min_outer > -min_overlap and r_len < max_radius:
+                step = min(float(max_step), min_outer + mid_overlap, max_radius - r_len)
+                fh.position = np.array([pf[0] + rad_dir[0] * step, pf[1] + rad_dir[1] * step, pf[2]], dtype=np.float32)
+            elif min_outer < -max_overlap and r_len > min_radius:
+                step = min(float(max_step), -min_outer - mid_overlap, r_len - min_radius)
+                fh.position = np.array([pf[0] - rad_dir[0] * step, pf[1] - rad_dir[1] * step, pf[2]], dtype=np.float32)
+            else:
+                break
+    _commit_proxy_positions(inner_objects, work_in, proxies_inner)
+
+
 from .displacement import displace_mesh
 from .subdivide import subdivide_mesh, tessellate_mesh
 
@@ -443,6 +561,8 @@ __all__ = [
     "radial_frame_matrix",
     "radial_tilt",
     "radial_pattern",
+    "relax_sdf_tangential",
+    "snuggle_radial_layer",
     "subdivide_mesh",
     "tessellate_mesh",
     "displace_mesh",

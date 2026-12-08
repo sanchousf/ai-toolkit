@@ -641,6 +641,19 @@ class MeshObject(ABC):
         self._mesh_sdf = None
 
     @property
+    def local_vertices(self) -> np.ndarray:
+        """Raw untransformed 3D vertices in local object coordinates."""
+        if self._vertices is None or (not self._mesh_cached and len(self._vertices) == 0):
+            self.construct_mesh()
+        return self._vertices if self._vertices is not None else np.empty((0, 3), dtype=np.float32)
+
+    @local_vertices.setter
+    def local_vertices(self, val: np.ndarray) -> None:
+        self._vertices = np.asarray(val, dtype=np.float32) if val is not None else np.empty((0, 3), dtype=np.float32)
+        self._mesh_cached = True
+        self._mesh_sdf = None
+
+    @property
     def face_colors(self) -> np.ndarray:
         """Array of (N_faces, 4) colors corresponding to each face."""
         # If weight visualization is active on a skinned mesh
@@ -1066,6 +1079,90 @@ class MeshObject(ABC):
         )
 
     subdivide_mesh = tessellate
+
+    def smooth_edges(
+        self,
+        passes: int = 3,
+        angle_deg: float = 14.0,
+        band_rings: int = 1,
+        strength: float = 0.45,
+        keep_flat_bottom: bool = False,
+        flat_bottom_fade: float = 1.0,
+        copy_object: bool = True,
+        name: Optional[str] = None,
+    ) -> MeshObject:
+        """
+        Smooth only sharp dihedral edges while keeping flat faces crisp and angular.
+
+        Args:
+            passes: Number of edge-weighted Laplacian smoothing passes.
+            angle_deg: Dihedral deviation threshold in degrees above which edges are rounded.
+            band_rings: Number of 1-ring diffusion steps to widen the beveled edge band.
+            strength: Per-pass smoothing weight in (0, 1].
+            keep_flat_bottom: Preserve vertices near the minimum local Z plane.
+            flat_bottom_fade: Vertical fade distance (mm) above min_z when `keep_flat_bottom=True`.
+            copy_object: If True (default), return a new CADPart preserving transforms.
+            name: Optional name for the returned object.
+        """
+        _ = self.get_faces()
+        v = np.asarray(self._vertices, dtype=np.float64).copy()
+        f = np.asarray(self._faces, dtype=np.int32)
+        if len(v) > 0 and len(f) > 0 and passes > 0:
+            fn = np.cross(v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]])
+            fn /= np.maximum(1e-12, np.linalg.norm(fn, axis=1, keepdims=True))
+            vn = np.zeros_like(v)
+            for k in range(3):
+                np.add.at(vn, f[:, k], fn)
+            vn /= np.maximum(1e-12, np.linalg.norm(vn, axis=1, keepdims=True))
+
+            min_dot = np.ones(len(v), dtype=np.float64)
+            for k in range(3):
+                dots = np.sum(fn * vn[f[:, k]], axis=1)
+                np.minimum.at(min_dot, f[:, k], dots)
+
+            cos_thresh = float(np.cos(np.deg2rad(max(1.0, angle_deg))))
+            w = np.clip((cos_thresh - min_dot) / 0.15, 0.0, 1.0)
+            e0 = np.concatenate([f[:, 0], f[:, 1], f[:, 2]])
+            e1 = np.concatenate([f[:, 1], f[:, 2], f[:, 0]])
+            deg = np.bincount(e0, minlength=len(v)).astype(np.float64)
+            deg[deg == 0] = 1.0
+
+            for _ in range(max(0, int(band_rings))):
+                acc_w = np.zeros(len(v), dtype=np.float64)
+                np.add.at(acc_w, e0, w[e1])
+                w = np.maximum(w, 0.75 * (acc_w / deg))
+
+            if keep_flat_bottom:
+                z_min = float(v[:, 2].min())
+                z_fade = np.clip((v[:, 2] - (z_min + 0.3)) / max(1e-3, float(flat_bottom_fade)), 0.0, 1.0)
+            else:
+                z_fade = 1.0
+
+            alpha = (w * z_fade * float(np.clip(strength, 0.0, 1.0)))[:, None]
+            for _ in range(int(passes)):
+                acc_v = np.zeros_like(v)
+                np.add.at(acc_v, e0, v[e1])
+                v = v + alpha * (acc_v / deg[:, None] - v)
+
+        if not copy_object:
+            self.local_vertices = v.astype(np.float32)
+            self.recompute_normals()
+            if name is not None:
+                self.name = name
+            return self
+
+        from .part import CADPart
+        part = CADPart(
+            name=name or f"{getattr(self, 'name', 'Mesh')}_EdgeSmoothed",
+            vertices=v.astype(np.float32),
+            faces=f.copy(),
+            color=getattr(self, "color", (128, 122, 115, 255)),
+            material=getattr(self, "material", "Generic"),
+        )
+        part.position = np.asarray(self.position, dtype=np.float32).copy()
+        part.quaternion = np.asarray(self.quaternion, dtype=np.float32).copy()
+        part.scale = np.asarray(self.scale, dtype=np.float32).copy()
+        return part
 
     def displace(
         self,

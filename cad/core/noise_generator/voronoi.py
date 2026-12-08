@@ -8,7 +8,7 @@ F2 - F1 (fracture edges), cell_id (flat per-cell value), and smooth crack masks.
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Optional, Union
 
 import numpy as np
 
@@ -56,7 +56,7 @@ class VoronoiNoise(NoiseGenerator):
     Supported `metric` values: "euclidean", "manhattan", "chebyshev".
     """
 
-    VALID_MODES = ("f1", "f2", "f2_minus_f1", "cell_id", "crack")
+    VALID_MODES = ("f1", "f2", "f2_minus_f1", "cell_id", "crack", "gaussian")
     VALID_METRICS = ("euclidean", "manhattan", "chebyshev")
 
     def __init__(
@@ -71,6 +71,10 @@ class VoronoiNoise(NoiseGenerator):
         jitter: float = 1.0,
         crack_width: float = 0.12,
         physical_units: bool = False,
+        sharpness: float = 120.0,
+        mask: Optional[NoiseGenerator] = None,
+        sharpness_mod: Optional[NoiseGenerator] = None,
+        variation: float = 1.0,
     ):
         super().__init__(
             seed=seed,
@@ -90,6 +94,10 @@ class VoronoiNoise(NoiseGenerator):
         self.jitter: float = float(np.clip(jitter, 0.0, 1.0))
         self.crack_width: float = float(max(1e-6, crack_width))
         self.physical_units: bool = bool(physical_units)
+        self.sharpness: float = float(max(1e-3, sharpness))
+        self.mask: Optional[NoiseGenerator] = mask
+        self.sharpness_mod: Optional[NoiseGenerator] = sharpness_mod
+        self.variation: float = float(np.clip(variation, 0.0, 1.0))
 
     def _distance_2d(self, dx: np.ndarray, dy: np.ndarray) -> np.ndarray:
         if self.metric == "manhattan":
@@ -105,7 +113,13 @@ class VoronoiNoise(NoiseGenerator):
             return np.maximum(np.maximum(np.abs(dx), np.abs(dy)), np.abs(dz))
         return np.sqrt(dx * dx + dy * dy + dz * dz)
 
-    def _select_output(self, f1: np.ndarray, f2: np.ndarray, best_id: np.ndarray) -> np.ndarray:
+    def _select_output(
+        self,
+        f1: np.ndarray,
+        f2: np.ndarray,
+        best_id: np.ndarray,
+        k_scale: Union[float, np.ndarray] = 1.0,
+    ) -> np.ndarray:
         unit_scale = (1.0 / abs(self.frequency)) if (self.physical_units and abs(self.frequency) > 1e-12) else 1.0
         if self.mode == "f1":
             return f1 * unit_scale
@@ -115,11 +129,37 @@ class VoronoiNoise(NoiseGenerator):
             return (f2 - f1) * unit_scale
         if self.mode == "cell_id":
             return best_id
+        if self.mode == "gaussian":
+            d = (f2 - f1) * unit_scale
+            return np.exp(-(self.sharpness * k_scale) * d * d)
         # "crack": smoothstep mask in [0, 1], 1.0 on fracture bisectors
         edge_dist = 0.5 * (f2 - f1) * unit_scale
         half_w = 0.5 * self.crack_width if self.physical_units else self.crack_width
         t = np.clip(1.0 - edge_dist / max(1e-6, half_w), 0.0, 1.0)
         return t * t * (3.0 - 2.0 * t)
+
+    def _finalize_modulated(
+        self,
+        f1: np.ndarray,
+        f2: np.ndarray,
+        best_id: np.ndarray,
+        coords: tuple,
+        is_scalar: bool,
+    ) -> NoiseOutput:
+        k_scale: Union[float, np.ndarray] = 1.0
+        if self.sharpness_mod is not None and self.mode == "gaussian":
+            gen = self.sharpness_mod.generate2d if len(coords) == 2 else self.sharpness_mod.generate3d
+            mod_k = np.asarray(gen(*coords), dtype=np.float64)
+            s = np.clip(0.5 * mod_k + 0.5, 0.0, 1.0)
+            k_scale = (1.0 - self.variation) + self.variation * (0.10 + 1.70 * np.power(s, 1.6))
+
+        raw = self._select_output(f1, f2, best_id, k_scale=k_scale)
+        if self.mask is not None:
+            gen_m = self.mask.generate2d if len(coords) == 2 else self.mask.generate3d
+            m_raw = np.asarray(gen_m(*coords), dtype=np.float64)
+            m = np.clip((m_raw + 0.35) / 1.15, 0.0, 1.0)
+            raw = raw * ((1.0 - self.variation) + self.variation * np.power(m, 1.2))
+        return self._finalize(raw, is_scalar)
 
     def generate2d(self, x: NumericInput, y: NumericInput) -> NoiseOutput:
         x_arr, y_arr, is_scalar = self._prepare_2d(x, y)
@@ -152,8 +192,7 @@ class VoronoiNoise(NoiseGenerator):
                     best_id = np.where(closer_f1, cid, best_id)
                 f1 = np.where(closer_f1, d, f1)
 
-        raw = self._select_output(f1, f2, best_id)
-        return self._finalize(raw, is_scalar)
+        return self._finalize_modulated(f1, f2, best_id, (x_arr, y_arr), is_scalar)
 
     def generate3d(self, x: NumericInput, y: NumericInput, z: NumericInput) -> NoiseOutput:
         x_arr, y_arr, z_arr, is_scalar = self._prepare_3d(x, y, z)
@@ -191,8 +230,7 @@ class VoronoiNoise(NoiseGenerator):
                         best_id = np.where(closer_f1, cid, best_id)
                     f1 = np.where(closer_f1, d, f1)
 
-        raw = self._select_output(f1, f2, best_id)
-        return self._finalize(raw, is_scalar)
+        return self._finalize_modulated(f1, f2, best_id, (x_arr, y_arr, z_arr), is_scalar)
 
 
 __all__ = ["VoronoiNoise"]
