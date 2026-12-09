@@ -302,16 +302,21 @@ def unpinch_duplicate_vertices(
     Returns:
         Tuple of (unpinched_vertices float32 array, number_of_unpinched_vertices).
     """
+    from scipy.spatial import cKDTree
+
     verts = np.asarray(vertices, dtype=np.float64)
     tris = np.asarray(faces, dtype=np.int32)
     if len(verts) == 0 or len(tris) == 0 or tol <= 0.0 or offset <= 0.0:
         return verts.astype(np.float32), 0
 
-    quant = np.round(verts / float(tol)).astype(np.int64)
-    _, inverse, counts = np.unique(quant, axis=0, return_inverse=True, return_counts=True)
-    dup_mask = counts[inverse] > 1
-    if not np.any(dup_mask):
+    pairs = cKDTree(verts).query_pairs(r=float(tol))
+    if not pairs:
         return verts.astype(np.float32), 0
+
+    dup_mask = np.zeros(len(verts), dtype=bool)
+    for i, j in pairs:
+        dup_mask[i] = True
+        dup_mask[j] = True
 
     out = verts.copy()
     # Filter only faces touching at least one pinched vertex
@@ -331,6 +336,10 @@ def unpinch_duplicate_vertices(
         if dup_mask[c]:
             neighbors.setdefault(c, []).extend((a, b))
 
+    def _float32_min_step(pt: np.ndarray) -> float:
+        ulp = float(np.max(np.spacing(np.maximum(1.0, np.abs(pt)).astype(np.float32))))
+        return max(2.0 * float(tol), 4.0 * ulp)
+
     unpinched = 0
     for vi, nbr_list in neighbors.items():
         nbr_arr = np.asarray(nbr_list, dtype=np.int32)
@@ -342,14 +351,44 @@ def unpinch_duplicate_vertices(
         dir_vec = diffs[valid].mean(axis=0)
         d_norm = float(np.linalg.norm(dir_vec))
         if d_norm <= 1e-12:
-            continue
+            dir_vec = diffs[valid][0]
+            d_norm = float(np.linalg.norm(dir_vec))
         min_edge = float(np.min(lens[valid]))
-        step = min(float(offset), 0.1 * min_edge)
+        min_step = _float32_min_step(verts[vi])
+        step = min(float(offset), max(0.1 * min_edge, min_step))
         if step > 0.0:
             out[vi] += (dir_vec / d_norm) * step
             unpinched += 1
 
-    return out.astype(np.float32), unpinched
+    # Verify in float32 that no coincident pair remains (e.g. co-directional shifts or zero-neighbor vertices)
+    out_f32 = out.astype(np.float32)
+    dup_indices = np.flatnonzero(dup_mask)
+    remaining = cKDTree(out_f32[dup_indices]).query_pairs(r=float(tol))
+    for li, lj in remaining:
+        vi = int(dup_indices[li])
+        vj = int(dup_indices[lj])
+        if np.linalg.norm(out_f32[vi].astype(np.float64) - out_f32[vj].astype(np.float64)) > float(tol):
+            continue
+        min_step = _float32_min_step(out[vj])
+        step = min(float(offset), max(min_step, 1e-4))
+        nudge = None
+        if vj in neighbors:
+            nbr_arr = np.asarray(neighbors[vj], dtype=np.int32)
+            diffs = verts[nbr_arr] - verts[vj]
+            lens = np.linalg.norm(diffs, axis=-1)
+            valid = lens > 1e-9
+            if np.any(valid):
+                nudge = -diffs[valid].mean(axis=0)
+                if np.linalg.norm(nudge) <= 1e-12:
+                    nudge = diffs[valid][0]
+        if nudge is None or np.linalg.norm(nudge) <= 1e-12:
+            nudge = np.array([1.0, 1.0, 1.0], dtype=np.float64)
+        nudge = nudge / float(np.linalg.norm(nudge))
+        out[vj] += nudge * step
+        out_f32[vj] = out[vj].astype(np.float32)
+        unpinched += 1
+
+    return out_f32, unpinched
 
 
 def unpinch_mesh(

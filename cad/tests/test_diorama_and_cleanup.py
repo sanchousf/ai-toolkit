@@ -274,6 +274,55 @@ class TestPostBooleanSTLCleanup:
         max_shift = float(np.max(np.linalg.norm(clean_verts - verts, axis=-1)))
         assert 0.0 < max_shift <= 2.1e-3
 
+    def test_unpinch_handles_quantization_boundary_and_tiny_edges_in_float32(self):
+        from scipy.spatial import cKDTree
+
+        # Two tetrahedra kissing at a single pinched vertex straddling a 1e-5 quantization boundary
+        # at large coordinates (~100 mm) and with a tiny 5e-5 mm edge.
+        p_a = np.array([100.0000049, 100.0, 10.0], dtype=np.float64)
+        p_b = np.array([100.0000051, 100.0, 10.0], dtype=np.float64)
+        verts = np.array(
+            [
+                p_a,
+                [100.0000549, 100.0, 10.0],
+                [100.0, 102.0, 10.0],
+                [100.0, 100.0, 12.0],
+                p_b,
+                [99.9999551, 100.0, 10.0],
+                [100.0, 98.0, 10.0],
+                [100.0, 100.0, 8.0],
+            ],
+            dtype=np.float64,
+        )
+        faces = np.array(
+            [
+                [0, 1, 2], [0, 2, 3], [0, 3, 1], [1, 3, 2],
+                [4, 5, 6], [4, 6, 7], [4, 7, 5], [5, 7, 6],
+            ],
+            dtype=np.int32,
+        )
+
+        clean_verts, num_unpinched = unpinch_duplicate_vertices(verts, faces, tol=1e-5, offset=2e-3)
+        assert clean_verts.dtype == np.float32
+        assert num_unpinched >= 2
+
+        # No coincident pairs within tol survive float32 conversion
+        remaining = cKDTree(clean_verts).query_pairs(r=1e-5)
+        assert len(remaining) == 0
+
+    def test_coplanar_union_cleanup_for_export_is_watertight_when_processed(self):
+        from cad.scene import CylinderModel
+
+        # Two cylinders sharing exact coplanar Z=0.0 bottom (classic coplanar CSG pinch case)
+        outer = CylinderModel(radius=40.0, height=5.0, segments=48, origin_mode=OriginMode.GROUND)
+        inner = CylinderModel(radius=30.0, height=8.0, segments=48, origin_mode=OriginMode.GROUND)
+        fused = outer.union(inner)
+        cleaned = fused.cleanup_for_export(min_volume=1.0, unpinch_offset=2e-3)
+
+        tm_proc = trimesh.Trimesh(vertices=cleaned.get_vertices(), faces=cleaned.get_faces(), process=True)
+        assert tm_proc.is_watertight
+        assert len(tm_proc.split(only_watertight=False)) == 1
+
     def test_cleanup_for_export_and_cad_exporter_prunes_slivers(self, tmp_path: Path):
         main_box = BoxModel(30.0, 30.0, 10.0, origin_mode=OriginMode.GROUND)
         tiny_sliver = BoxModel(0.5, 0.5, 0.5, origin_mode=OriginMode.GROUND).translate(50.0, 0.0, 0.0)
