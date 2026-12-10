@@ -415,6 +415,82 @@ class TestPostBooleanSTLCleanup:
         assert "Non-Manifold Edges: 2" in out
         assert "(0.500, 0.500, 0.500)" in out
 
+    def test_base_scene_add_async_button_percent_and_elapsed(self):
+        import sys
+        import time
+        from types import SimpleNamespace
+        from cad.scene import BaseScene, BoxModel
+
+        events = []
+        frame_callbacks = []
+
+        class FakeDPG:
+            def __init__(self):
+                self.items = {}
+                self.frame = 0
+
+            def add_button(self, label, tag, callback, parent=None):
+                self.items[tag] = {"label": label, "enabled": True, "callback": callback}
+
+            def does_item_exist(self, tag):
+                return tag in self.items
+
+            def configure_item(self, tag, **kwargs):
+                self.items[tag].update(kwargs)
+                events.append((tag, dict(self.items[tag])))
+
+            def get_frame_count(self):
+                return self.frame
+
+            def set_frame_callback(self, frame, cb):
+                frame_callbacks.append(cb)
+
+        fake_dpg = FakeDPG()
+        fake_mod = SimpleNamespace(dearpygui=fake_dpg)
+        old_dpg = sys.modules.get("dearpygui")
+        old_sub = sys.modules.get("dearpygui.dearpygui")
+        sys.modules["dearpygui"] = fake_mod
+        sys.modules["dearpygui.dearpygui"] = fake_dpg
+        try:
+            class AsyncTestScene(BaseScene):
+                def construct_model(self):
+                    self.report_progress(0.5, "Halfway")
+                    return BoxModel(10.0, 10.0, 10.0)
+
+            sc = AsyncTestScene()
+            changed = []
+            tag = sc.add_async_button(
+                "panel",
+                lambda: changed.append(True),
+                label="Apply",
+                busy_label="Working {percent}% ({elapsed:.1f}s) - {stage}",
+                tag="test_async_btn",
+            )
+            assert tag == "test_async_btn"
+            fake_dpg.items[tag]["callback"]()
+
+            # Wait up to 2s for background worker to schedule frame callback
+            deadline = time.time() + 2.0
+            while not frame_callbacks and time.time() < deadline:
+                time.sleep(0.02)
+            assert len(frame_callbacks) == 1
+            frame_callbacks[0]()
+
+            assert changed == [True]
+            assert fake_dpg.items[tag]["label"] == "Apply"
+            assert fake_dpg.items[tag]["enabled"] is True
+            busy_labels = [e[1]["label"] for e in events if not e[1]["enabled"]]
+            assert any("Working 50%" in lbl and "Halfway" in lbl for lbl in busy_labels)
+        finally:
+            if old_dpg is not None:
+                sys.modules["dearpygui"] = old_dpg
+            else:
+                sys.modules.pop("dearpygui", None)
+            if old_sub is not None:
+                sys.modules["dearpygui.dearpygui"] = old_sub
+            else:
+                sys.modules.pop("dearpygui.dearpygui", None)
+
     def test_cleanup_for_export_and_cad_exporter_prunes_slivers(self, tmp_path: Path):
         main_box = BoxModel(30.0, 30.0, 10.0, origin_mode=OriginMode.GROUND)
         tiny_sliver = BoxModel(0.5, 0.5, 0.5, origin_mode=OriginMode.GROUND).translate(50.0, 0.0, 0.0)
@@ -764,4 +840,68 @@ def test_left_panel_resizable_width_clamping():
     assert app.set_left_panel_width(1100) == 780
     assert app.left_panel_width == 780
     assert dirty_calls == [False, False, False]
+
+
+def test_async_print_check_running_indicator():
+    import threading
+    import time
+    from unittest.mock import patch
+    from cad.view import SceneViewerApp
+
+    gate = threading.Event()
+    started = threading.Event()
+
+    def slow_analyze(model, bed_spec="bambu"):
+        started.set()
+        gate.wait(timeout=2.0)
+        return SimpleNamespace(
+            is_watertight=True,
+            is_manifold=True,
+            floating_objects_count=0,
+            component_count=1,
+            fits_bed=True,
+            overhang_area_mm2=0.0,
+            overhang_percentage=0.0,
+            estimated_support_volume_mm3=0.0,
+            bed_contact_area_mm2=100.0,
+            summary_text=lambda: "OK",
+        )
+
+    app = SceneViewerApp.__new__(SceneViewerApp)
+    app._gui_running = True
+    app._print_check_lock = threading.Lock()
+    app._print_check_running = False
+    app._print_check_start_time = 0.0
+    app._print_check_result = None
+    app.status_message = ""
+    app.get_model_safe = lambda: BoxModel(10.0, 10.0, 10.0)
+
+    ui_states = []
+    applied_reports = []
+    app._set_print_check_ui_running = lambda running, elapsed_s=0.0: ui_states.append(running)
+    app._apply_printability_report = lambda rep: applied_reports.append(rep)
+
+    with patch("cad.view.analyze_printability", side_effect=slow_analyze), patch(
+        "cad.view.dpg.does_item_exist", return_value=False
+    ):
+        app.run_printability_check()
+        assert started.wait(timeout=2.0)
+        assert app._print_check_running is True
+        assert ui_states[-1] is True
+
+        # Polling while still running keeps running indicator active
+        app._poll_async_print_check()
+        assert ui_states[-1] is True
+
+        # Finish analysis and poll -> applies report & resets running indicator
+        gate.set()
+        for _ in range(100):
+            app._poll_async_print_check()
+            if not app._print_check_running:
+                break
+            time.sleep(0.01)
+
+    assert app._print_check_running is False
+    assert ui_states[-1] is False
+    assert len(applied_reports) == 1
 

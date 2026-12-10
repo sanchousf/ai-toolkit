@@ -343,6 +343,7 @@ cad-bridge solidify
 cad-bridge plug "Housing" --plug-only --no-auto-cap --max-z 16.8
 cad-bridge topology --json
 cad-bridge print-check
+cad-bridge print-check --details --json   # Exact defect edge coordinates, bounds & shell breakdown
 
 # Query and convert 3D scratchpad annotations
 cad-bridge drawings --json
@@ -375,6 +376,7 @@ cat my_scene.py | cad check --code - --strict
 # Override scene parameters, inspect cavities, and enforce strict printer bed checks
 cad check scenes/parametric_demo.py --param length=120 --param width=80
 cad check scenes/assembly_demo.py --cavities --strict --bed k1_max
+cad check scenes/assembly_demo.py --details --strict --json   # Exact defect edge coordinates, shells & per-child topology
 ```
 
 ---

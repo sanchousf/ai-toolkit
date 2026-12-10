@@ -80,6 +80,7 @@ pip install -U sanchousf-ai-toolkit-cad
 | **Skeletal Rigging & Auto-Rigging** | `Bone`, `compute_bone_weights` (`voxel`, `heat`, `geodesic`, `distance`), `RigGuideSet` / `auto_rig_humanoid`, `solve_two_bone_ik` / `solve_fabrik_ik`, `cad-bridge rig-guides` / `auto-rig` (`cad-rigging` skill) | `cad.core.rigging` / `cad.core.geometry` |
 | **Visual X-Ray, Rulers & Multi-View QA** | `render_multiview_to_file()`, `cad save -i ... --xray-bones --rulers --views --focus --param`, `cad-bridge screenshot` | `cad.core.rendering` / `cad.save` / `cad-bridge` |
 | **In-Memory Scene Evaluation** | `load_scene_from_code(code, name)` | `cad.scene` or `cad.scene.loader` |
+| **Non-Blocking UI Rebuild Button** | `self.add_async_button(parent_tag, on_change, label=..., busy_label="Applying... {percent}% ({elapsed:.1f}s)")` | `cad.scene.BaseScene` |
 | **Live 60 FPS Animation** | `is_animated = True`, dynamic VBO invalidation | `cad.scene.BaseScene` |
 | **Multi-Scene Management** | `register_in_memory_scene`, `switch_scene` | `cad.view` / `CollabBridge` |
 | **File Export** | `CADExporter.export(model, path, format="stl"\|"obj"\|"glb"\|"3mf"\|"fbx"\|"blend"...)` | `cad.core.io.exporter` / `cad.core.io.fbx` |

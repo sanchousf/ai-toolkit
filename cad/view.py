@@ -323,6 +323,12 @@ class SceneViewerApp:
         else:
             self.status_message = f"Loaded scene: {self.active_scene_name}"
 
+        # Async printability check state
+        self._print_check_lock = threading.Lock()
+        self._print_check_running: bool = False
+        self._print_check_start_time: float = 0.0
+        self._print_check_result: Optional[Dict[str, Any]] = None
+
         # Resizable left control panel state
         self.left_panel_width: int = 380
         self._left_panel_min_width: int = 220
@@ -3603,13 +3609,27 @@ class InMemScene(CadScene):
         self.renderer.mark_dirty(reload_geometry=True)
         self.update_stats_ui()
 
-    def run_printability_check(self, sender: Optional[str] = None, app_data: Optional[Any] = None) -> None:
-        """Analyze active model for 3D printability and update diagnostics UI."""
-        model = self.get_model_safe()
-        if model is None:
-            return
-        bed_choice = dpg.get_value("combo_printer_bed") if dpg.does_item_exist("combo_printer_bed") else "bambu"
-        report = analyze_printability(model, bed_spec=bed_choice)
+    def _set_print_check_ui_running(self, running: bool, elapsed_s: float = 0.0) -> None:
+        """Update Print Check button label/enabled state and spinner row while analysis runs."""
+        try:
+            if running:
+                elapsed_txt = f"{elapsed_s:.1f}s"
+                if dpg.does_item_exist("btn_print_check"):
+                    dpg.configure_item("btn_print_check", label=f"Checking... ({elapsed_txt})", enabled=False)
+                if dpg.does_item_exist("group_print_check_loading"):
+                    dpg.configure_item("group_print_check_loading", show=True)
+                if dpg.does_item_exist("text_print_check_status"):
+                    dpg.set_value("text_print_check_status", f"Analyzing printability... ({elapsed_txt})")
+            else:
+                if dpg.does_item_exist("btn_print_check"):
+                    dpg.configure_item("btn_print_check", label="Print Check", enabled=True)
+                if dpg.does_item_exist("group_print_check_loading"):
+                    dpg.configure_item("group_print_check_loading", show=False)
+        except Exception:
+            pass
+
+    def _apply_printability_report(self, report: Any) -> None:
+        """Apply a completed PrintabilityReport to the diagnostics panel widgets."""
         if dpg.does_item_exist("text_print_watertight"):
             dpg.set_value("text_print_watertight", f"{'PASS (Watertight)' if report.is_watertight else 'FAIL (Open Edges)'}")
             dpg.configure_item("text_print_watertight", color=(120, 230, 150, 255) if report.is_watertight else (255, 90, 90, 255))
@@ -3641,6 +3661,70 @@ class InMemScene(CadScene):
         if dpg.does_item_exist("text_print_contact"):
             dpg.set_value("text_print_contact", f"{report.bed_contact_area_mm2:.1f} mm²")
         print("\n" + report.summary_text() + "\n")
+
+    def _poll_async_print_check(self) -> None:
+        """Advance running indicator and apply completed background printability check on main thread."""
+        if not getattr(self, "_print_check_running", False):
+            return
+        ready: Optional[Dict[str, Any]] = None
+        with self._print_check_lock:
+            if self._print_check_result is not None:
+                ready = self._print_check_result
+                self._print_check_result = None
+                self._print_check_running = False
+
+        if ready is not None:
+            self._set_print_check_ui_running(False)
+            if ready.get("error") is not None:
+                err_msg = f"Print Check failed: {ready['error']}"
+                self.status_message = err_msg
+                if dpg.does_item_exist("text_status"):
+                    dpg.set_value("text_status", err_msg)
+                    dpg.configure_item("text_status", color=(255, 90, 90, 255))
+            elif ready.get("report") is not None:
+                self._apply_printability_report(ready["report"])
+                elapsed_s = float(ready.get("elapsed_s", 0.0))
+                self.status_message = f"Print Check complete ({elapsed_s:.2f}s)"
+                if dpg.does_item_exist("text_status"):
+                    dpg.set_value("text_status", self.status_message)
+                    dpg.configure_item("text_status", color=(120, 230, 150, 255))
+            return
+
+        elapsed = max(0.0, time.perf_counter() - getattr(self, "_print_check_start_time", time.perf_counter()))
+        self._set_print_check_ui_running(True, elapsed_s=elapsed)
+
+    def run_printability_check(self, sender: Optional[str] = None, app_data: Optional[Any] = None) -> None:
+        """Analyze active model for 3D printability and update diagnostics UI (non-blocking in GUI)."""
+        model = self.get_model_safe()
+        if model is None:
+            return
+        bed_choice = dpg.get_value("combo_printer_bed") if dpg.does_item_exist("combo_printer_bed") else "bambu"
+
+        if not getattr(self, "_gui_running", False):
+            report = analyze_printability(model, bed_spec=bed_choice)
+            self._apply_printability_report(report)
+            return
+
+        with self._print_check_lock:
+            if self._print_check_running:
+                return
+            self._print_check_running = True
+            self._print_check_start_time = time.perf_counter()
+            self._print_check_result = None
+
+        self._set_print_check_ui_running(True, elapsed_s=0.0)
+
+        def _worker() -> None:
+            t0 = time.perf_counter()
+            try:
+                report = analyze_printability(model, bed_spec=bed_choice)
+                res: Dict[str, Any] = {"report": report, "error": None, "elapsed_s": time.perf_counter() - t0}
+            except Exception as exc:
+                res = {"report": None, "error": exc, "elapsed_s": time.perf_counter() - t0}
+            with self._print_check_lock:
+                self._print_check_result = res
+
+        threading.Thread(target=_worker, name="PrintCheckWorker", daemon=True).start()
 
     def run_auto_orient(self, sender: Optional[str] = None, app_data: Optional[Any] = None) -> None:
         """Find optimal print orientation and apply to model."""
@@ -5430,8 +5514,18 @@ class InMemScene(CadScene):
                     callback=lambda s, v: self._save_editor_setting("printer_bed", str(v)),
                 )
             with dpg.group(horizontal=True):
-                dpg.add_button(label="Print Check", width=175, callback=self.run_printability_check)
-                dpg.add_button(label="Auto-Orient", width=175, callback=self.run_auto_orient)
+                dpg.add_button(label="Print Check", tag="btn_print_check", width=175, callback=self.run_printability_check)
+                dpg.add_button(label="Auto-Orient", tag="btn_auto_orient", width=175, callback=self.run_auto_orient)
+            with dpg.group(tag="group_print_check_loading", horizontal=True, show=False):
+                dpg.add_loading_indicator(
+                    tag="spinner_print_check",
+                    circle_count=7,
+                    radius=1.3,
+                    speed=1.6,
+                    color=(255, 210, 100, 255),
+                    secondary_color=(120, 95, 45, 160),
+                )
+                dpg.add_text("Analyzing printability...", tag="text_print_check_status", color=(255, 210, 100, 255))
             with dpg.group(horizontal=True):
                 dpg.add_text("Watertight: ")
                 dpg.add_text("-", tag="text_print_watertight", color=(180, 180, 180, 255))
@@ -6042,6 +6136,7 @@ class InMemScene(CadScene):
                     except Exception as be:
                         print(f"[CollabBridge] Error processing actions: {be}")
                 self._poll_async_scene_load()
+                self._poll_async_print_check()
                 if not getattr(self, "_scene_loading", False):
                     self.check_active_scene_file_changes()
                 model = self.get_model_safe()
