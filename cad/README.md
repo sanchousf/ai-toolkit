@@ -36,17 +36,17 @@ Every subsystem in `cad/` is therefore built as a **shared human + agent surface
   - Adaptive camera speed, pickable 3D orbit/zoom pivot (`P` / `Alt+Click` / Middle-Click) or selected-object pivot, first-person fly mode (WASD + Q/E), 3D translate/rotate/scale manipulator gizmos (including a center origin handle for parallel camera-plane movement) for meshes, skeleton bones, and auto-rig Guide Pins, configurable selection highlight styles (`AABB Box`, `Silhouette`, `Corner Brackets`, `Origin Halo`, `None`), layered **Workspace + Global Editor Settings** persistence (`cad config set/get/reset`), global **Undo/Redo** (`Ctrl+Z` / `Ctrl+Y`), RGB coordinate axes, and build-plate grid.
   - **Live Cross-Section Slicing**: Interactive Z/X/Y clipping planes with hollow-aware capped cuts, relative bounding-box centering, and `--slice` startup support.
   - **3D Scratchpad & Measurements**: Freehand 3D surface polyline annotations (`Ctrl+Left Drag`) with an 8-color palette, individual stroke **Eraser** (`Ctrl+Right Drag` or Eraser Mode toggle with adjustable brush radius), sweep-to-solid / stroke-to-polyline conversion, and interactive point-to-point distance, angle, and surface area calipers.
-  - **In-Memory Multi-Scene Workspace**: Edit and preview scenes with zero disk footprint (`--code`), switch seamlessly between on-disk and `[Memory]` tabs, and load/export all supported CAD formats from the sidebar.
+  - **In-Memory Multi-Scene Workspace & Responsive UI**: Edit and preview scenes with zero disk footprint (`--code`), switch seamlessly between on-disk and `[Memory]` tabs, resize the left properties panel via a draggable splitter with horizontal scrolling, track long scene builds & bridge updates with non-blocking progress bars (`BaseScene.report_progress()`), run non-blocking Print Checks with live elapsed time, and load/export all supported CAD formats from the sidebar.
 
 - **AI Agent CollabBridge (HTTP API & Modular `cad-bridge` CLI)**:
   - Built-in HTTP JSON API (`port 8765`) and modular CLI (`cad-bridge`) built for autonomous AI agents and live pair-programming.
-  - Supports `--then` command chaining, live in-memory scene injection (`push-code`, `new-scene`, `push-project`), scene/tree/schema inspection, object transforms, camera control, cross-section slicing, cavity solidification (`solidify`, `plug`), `slice-center`, `scan-sections`, `rig-guides`, `auto-rig`, `rig-check`, X-ray `screenshot`, `drawings --json` (full polyline vertices + endpoints), topology diagnostics, and file/in-memory export.
+  - Supports `--then` command chaining, live in-memory scene injection (`push-code`, `new-scene`, `push-project`), scene/tree/schema inspection, object transforms, camera control, cross-section slicing, cavity solidification (`solidify`, `plug`), `slice-center`, `scan-sections`, `rig-guides`, `auto-rig`, `rig-check`, instant live-framebuffer `snapshot`, X-ray `screenshot`, `drawings --json` (full polyline vertices + endpoints), topology diagnostics, and file/in-memory export.
 
 - **Procedural & Parametric Modeling**:
-  - **Primitives**: `BoxModel`, `RoundedBoxModel`, `SphereModel`, `CylinderModel`, `ConeModel`, `TorusModel`, `WedgeModel`, `RegularPrismModel`, `TextModel`, and `PolylineModel`.
-  - **2D Sketches & 3D Operations**: `Sketch2D` (rectangles, circles, polygons, fillets, chamfers, offsets, 2D booleans) with `ExtrusionModel`, `RevolveModel`, `SweepModel`, `LoftModel`, linear/circular/radial patterns (`radial_pattern`, `relax_sdf_tangential`, `snuggle_radial_layer`), and mirroring.
-  - **Procedural Displacement & Edge Smoothing**: `tessellate()` / `subdivide_mesh()`, `displace()` / `displace_mesh()` with `NoiseGenerator` (`PerlinNoise`, `SimplexNoise`, `FBMNoise`, `VoronoiNoise` with `gaussian`/`crack` modes & variation masking, `RadialVoronoiNoise`, `CompositeNoise`), and selective `smooth_edges()` (`angle_deg`, `cos_ramp_width`, `keep_flat_bottom`).
-  - **Exact & Fuzzy CSG Booleans**: Exact 2-manifold Boolean Union, Difference, and Intersection via [Manifold3D](https://github.com/elalish/manifold), plus penetrating `fuse()` / `fuzzy_union()` and sliver cleanup.
+  - **Primitives & Presets**: `BoxModel`, `RoundedBoxModel`, `SphereModel`, `CylinderModel`, `ConeModel`, `TorusModel`, `WedgeModel`, `RegularPrismModel`, `HeightfieldModel`, `TextModel`, `PolylineModel`, plus procedural presets (`TerrainModel`, `RockModel`).
+  - **2D Sketches & 3D Operations**: `Sketch2D` (rectangles, circles, polygons, fillets, chamfers, offsets, 2D booleans) with `ExtrusionModel`, `RevolveModel`, `SweepModel`, `LoftModel`, linear/circular/radial patterns (`radial_frame_matrix`, `radial_tilt`, `radial_pattern`, `relax_sdf_tangential`, `snuggle_radial_layer`), and mirroring.
+  - **Procedural Displacement & Edge Smoothing**: `tessellate()` / `subdivide_mesh()`, `displace()` / `displace_mesh()` (2D UV/XY or 3D local space) with modular `cad.core.noise_generator` (`PerlinNoise`, `SimplexNoise`, `ValueNoise`, `WhiteNoise`, `FBMNoise`, `VoronoiNoise` with `physical_units`/`gaussian`/`crack` modes, `RadialVoronoiNoise`, `CompositeNoise`), and selective `smooth_edges()` (`angle_deg`, `cos_ramp_width`, `keep_flat_bottom`).
+  - **Exact & Fuzzy CSG Booleans + STL Cleanup**: Exact 2-manifold Boolean Union, Difference, and Intersection via [Manifold3D](https://github.com/elalish/manifold), penetrating `fuse()` / `fuzzy_union()`, and built-in post-boolean cleanup (`unpinch_vertices()`, `cleanup_for_export()`, `cad save --cleanup --min-volume`).
   - **Universal File Asset Loading (`FileModel`)**: Polymorphic importing (`MeshFileModel`, `FileGroupModel`, `SceneFileModel`) supporting **3MF, FBX, STL, OBJ, PLY, GLB, GLTF, BLEND**, and external Python scene scripts (`.py`) with multi-part hierarchy preservation, FBX per-material face groups (`material_groups`, `get_material_vertex_mask()`, `split_by_material=True`), disconnected island decomposition (`split_islands()`, `get_islands_info()`), and exact triangle mesh SDF evaluation.
   - **Assemblies & Geometry Caching**: Hierarchical `ObjectGroup` / `CADAssembly` with mate constraints, interactive exploded views, and `@memoize_geometry()` caching.
 
@@ -86,7 +86,14 @@ Every subsystem in `cad/` is therefore built as a **shared human + agent surface
 ```text
 cad/
 ├── pyproject.toml           # `sanchousf-ai-toolkit-cad` package metadata & console scripts
-├── view.py                  # Interactive 3D CAD viewer & unified CLI (`cad`, `cad-view`)
+├── view.py                  # High-level viewer & unified CLI entrypoint (`cad`, `cad-view`)
+├── viewer/                  # Modular interactive 3D CAD viewer package
+│   ├── app.py               # `SceneViewerApp` composition & main frame loop
+│   ├── cli.py               # Viewer CLI parser, subcommand dispatcher & launch resolution
+│   ├── icons.py             # Scene Explorer object icons
+│   ├── window/              # Main window layout, viewport, fonts, splitter, bridge popup, input & Win32 helpers
+│   ├── panels/              # Left properties panel (one module per section: file manager, tree, inspector, rigging, slicing, etc.)
+│   └── scene/               # Scene loading, async progress, hot-reload watcher & parameter tweaks
 ├── save.py                  # Headless exporter & snapshot generator (`cad-save`)
 ├── check.py                 # Headless scene validator & printability analyzer (`cad-check`)
 ├── remesh.py                # Standalone mesh decimation & remeshing tool
@@ -108,8 +115,10 @@ cad/
 │   ├── introspection.py     # Schema introspection & scene template generator (`cad info` / `cad schema`)
 │   ├── geometry/            # MeshObject, CADPart, FileModel, Bone, Skinning, transforms & vectors
 │   ├── io/                  # Exporters & loaders (3MF, FBX, BLEND, STL, OBJ, PLY, GLB, DXF, SVG)
-│   ├── modeling/            # CSG booleans, sketches, extrude/revolve/sweep/loft, assemblies & remesh
-│   ├── primitives/          # Parametric shapes, extruded text & 3D polyline sweeps
+│   ├── modeling/            # CSG booleans, sketches, extrude/revolve/sweep/loft, subdivide/displace, assemblies & remesh
+│   ├── noise_generator/     # Modular 2D/3D procedural noise generators (Perlin, Simplex, Value, Voronoi, RadialVoronoi, FBM, Composite)
+│   ├── presets/             # High-level procedural presets (`TerrainModel`, `RockModel`)
+│   ├── primitives/          # Parametric shapes, `HeightfieldModel`, extruded text & 3D polyline sweeps
 │   ├── rendering/           # OpenGL FBO renderer, DPG viewport, camera, gizmo, grid, measure & snapshots
 │   ├── rigging/             # Collaborative Guide-Pin auto-rigger, 5-finger/jaw/mouth detection & 2-bone/FABRIK IK
 │   ├── scratchpad/          # Interactive 3D polyline annotation canvas
@@ -127,6 +136,7 @@ cad/
 │   ├── parametric_demo.py   # Live slider-driven parametric model
 │   ├── polyline.py          # Complex 3D swept path demonstrations
 │   ├── skinning_demo.py     # Articulated skeletal rigging & DQS/LBS skinning demo
+│   ├── terrain_diorama_demo.py # Procedural noise-driven terrain & faceted rocks diorama demo
 │   └── test.py              # 3D primitives, text, and SDF CSG / Gyroid models
 │
 ├── skills/                  # Bundled AI agent skills & installer (`cad --install-skill`)
@@ -204,7 +214,7 @@ cad init path/to/project --bed voron350 --json
 ```
 
 **Generated Project Artifacts:**
-- `cad.config.json` & `.cadrc`: Workspace configuration defining `scenes_dir`, `export_dir`, `default_scene`, and `printer_bed` (also supports `[tool.cad]` in `pyproject.toml`).
+- `cad.config.json` & `.cadrc`: Workspace configuration defining `scenes_dir` (single path or list of paths, or plural `scenes_dirs`), `export_dir`, `default_scene`, and `printer_bed` (also supports `[tool.cad]` in `pyproject.toml`).
 - `scenes/`: Dedicated scene folder with an auto-generated starter template (if empty).
 - `output/`: Default target for headless exports.
 - Convenience Launchers: `view`, `check`, `export`, `new_scene`, and `bridge` wrapper scripts.
@@ -275,8 +285,8 @@ cad --cpu
 ### 4. Headless Scene Exporting & Snapshot Generation (`cad-save` / `cad save`)
 
 ```bash
-# Exact 2-manifold CSG boolean merge to STL (no voxelization, instant via Manifold3D)
-cad save -s scenes/assembly_demo.py -o output/assembly.stl --merge
+# Exact 2-manifold CSG boolean merge to STL with post-boolean sliver/pinch cleanup
+cad save -s scenes/assembly_demo.py -o output/assembly.stl --merge --cleanup
 
 # Export to 3MF, FBX, GLB, OBJ, PLY, BLEND, DXF, or SVG (auto-detected from extension)
 cad save -s scenes/parametric_demo.py -e output/model.glb
@@ -337,6 +347,7 @@ cad-bridge section clear
 cad-bridge slice-center 15.0,-2.0,110.0 Z --json
 cad-bridge scan-sections Z 24 --json
 cad-bridge rig-check --json
+cad-bridge snapshot preview.png --live --resolution 1280x720   # Instant live viewport grab (no scene rebuild)
 cad-bridge screenshot rig_xray.png front,side,iso --xray-bones --bone-labels
 cad-bridge screenshot hand_zoom.png front,side --xray-bones --focus Hand_L
 cad-bridge solidify

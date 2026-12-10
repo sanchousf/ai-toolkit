@@ -169,7 +169,7 @@ class MyCustomScene(BaseScene):
        return ...
    ```
 
-6. **Design Readable Custom UIs That Fit the Left Panel**:
+6. **Design Readable Custom UIs That Fit the Properties Panel**:
    The left sidebar defaults to **380 px wide** (resizable via its right-edge splitter down to 220 px, with a horizontal scrollbar at the bottom if content overflows). Follow these layout guidelines so your scene UI looks clean at default width without horizontal scrolling:
    - **Set explicit widget widths (`width=170..190`)** on `add_slider_float`, `add_slider_int`, `add_input_float`, and `add_combo` because Dear PyGui draws `label` to the **right** of the control.
    - **Use concise labels (1–3 words)** like `"Crack Depth"` or `"Rock Count"`; move longer explanations into `with dpg.tooltip(tag): dpg.add_text("...", wrap=260)`.
