@@ -359,8 +359,9 @@ cad-bridge solidify --algorithm linear_slice --step 0.4         # Solidify using
 cad-bridge plug "Housing" --plug-only                           # Extract cavity plug only without merging
 cad-bridge plug "Base" --plug-only --no-auto-cap --max-z 16.8   # Plug with targeted boundaries and preserved sockets
 
-# Deep topology, cross-section centering, anatomy scanning, rig QA, and instant viewport snapshots
+# Deep topology, printability, cross-section centering, anatomy scanning, rig QA, and instant viewport snapshots
 cad-bridge topology --json
+cad-bridge print-check --details --json                         # Live printability & exact defect edge coordinates/shell breakdown
 cad-bridge slice-center 15.0,-2.0,110.0 Z --json
 cad-bridge scan-sections Z 24 --json
 cad-bridge rig-check --json

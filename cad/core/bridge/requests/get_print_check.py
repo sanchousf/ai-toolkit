@@ -17,7 +17,8 @@ class GetPrintCheckRequest(BridgeRequest):
         from ...analysis import analyze_printability
 
         bed = ctx.query.get("bed", ["bambu"])[0]
+        details = ctx.query.get("details", ["false"])[0].lower() in ("1", "true", "yes")
         if model is not None:
-            report = analyze_printability(model, bed_spec=bed)
+            report = analyze_printability(model, bed_spec=bed, detailed=details)
             return HTTPStatus.OK, report.to_dict()
         return HTTPStatus.NOT_FOUND, {"error": "No model active"}

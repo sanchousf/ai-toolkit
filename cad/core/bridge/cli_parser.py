@@ -130,6 +130,12 @@ def build_parser(
     )
     parser.add_argument("--json", action="store_true", help="Output raw JSON response")
     parser.add_argument(
+        "--details", "--detailed",
+        dest="details",
+        action="store_true",
+        help="Include exact defect edge coordinates/bounds and shell breakdown (for print-check)",
+    )
+    parser.add_argument(
         "--ascii",
         "--ascii-stl",
         dest="ascii_stl",

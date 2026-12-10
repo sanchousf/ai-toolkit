@@ -363,6 +363,58 @@ class TestPostBooleanSTLCleanup:
         assert len(geom["component_topology"]) == 1
         assert geom["component_topology"][0]["is_watertight"] is False
 
+    def test_bridge_print_check_details_flag(self, capsys):
+        from cad.core.bridge.cli_parser import parse_bridge_args
+        from cad.core.bridge.commands.print_check import PrintCheckCommand
+        from cad.core.bridge.commands.base import CommandContext
+
+        args = parse_bridge_args(["print-check", "--details"])[0]
+        assert args.details is True
+
+        captured_urls = []
+
+        def fake_get_json(path, timeout=10.0):
+            captured_urls.append(path)
+            return {
+                "part_name": "Demo",
+                "is_watertight": False,
+                "is_manifold": False,
+                "euler_number": 0,
+                "dimensions_mm": [10.0, 10.0, 10.0],
+                "bed_spec": {"name": "Bambu", "dimensions": [256.0, 256.0, 256.0]},
+                "fits_bed": True,
+                "total_surface_area_mm2": 600.0,
+                "overhang_angle_threshold_deg": 45.0,
+                "overhang_area_mm2": 0.0,
+                "overhang_percentage": 0.0,
+                "overhang_faces_count": 0,
+                "estimated_support_volume_mm3": 0.0,
+                "bed_contact_area_mm2": 100.0,
+                "min_wall_thickness_mm": 10.0,
+                "has_thin_walls": False,
+                "non_manifold_edges_count": 2,
+                "component_count": 1,
+                "warnings": ["Mesh has 2 non-manifold edge(s)."],
+                "defect_details": {
+                    "open_boundary_edges": {"count": 0, "bounds": None, "centroid": None, "sample_midpoints": []},
+                    "non_manifold_edges": {
+                        "count": 2,
+                        "bounds": {"min": [0.0, 0.0, 0.0], "max": [1.0, 1.0, 1.0]},
+                        "centroid": [0.5, 0.5, 0.5],
+                        "sample_midpoints": [[0.5, 0.5, 0.5]],
+                    },
+                    "shells": [],
+                },
+            }
+
+        ctx = CommandContext(port=9999, query_status_fn=lambda p: {}, send_command_fn=lambda *a, **k: {}, query_object_fn=lambda *a, **k: {})
+        ctx.get_json = fake_get_json
+        PrintCheckCommand().execute(args, ctx)
+        assert captured_urls == ["analysis/print_check?bed=bambu&details=true"]
+        out = capsys.readouterr().out
+        assert "Non-Manifold Edges: 2" in out
+        assert "(0.500, 0.500, 0.500)" in out
+
     def test_cleanup_for_export_and_cad_exporter_prunes_slivers(self, tmp_path: Path):
         main_box = BoxModel(30.0, 30.0, 10.0, origin_mode=OriginMode.GROUND)
         tiny_sliver = BoxModel(0.5, 0.5, 0.5, origin_mode=OriginMode.GROUND).translate(50.0, 0.0, 0.0)
