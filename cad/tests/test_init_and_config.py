@@ -517,6 +517,134 @@ def test_layered_editor_settings_workspace_and_global_persistence(tmp_path, monk
     assert load_editor_settings(config_dir=ws_a)["selection_highlight_mode"] == DEFAULT_EDITOR_SETTINGS["selection_highlight_mode"]
 
 
+def test_multiple_scenes_dirs_in_project_config(tmp_path):
+    """Verify multiple scene folders via scenes_dir (list) and scenes_dirs across config, check, viewer, and CLI validate."""
+    from unittest.mock import patch
+    from cad.core.config import (
+        load_workspace_config,
+        resolve_scenes_dirs,
+        resolve_scenes_dir,
+        resolve_scene_and_dirs,
+        resolve_scene_and_dir,
+        get_default_scene,
+        WORKSPACE_CONFIG_SCHEMA,
+    )
+    from cad.core.init import run_config_cli
+    from cad.check import validate_all_scenes
+    from cad.view import SceneViewerApp
+
+    proj = tmp_path / "multi_proj"
+    dir_a = proj / "scenes_a"
+    dir_b = proj / "scenes_b"
+    dir_c = tmp_path / "shared_scenes"
+    for d in (dir_a, dir_b, dir_c):
+        d.mkdir(parents=True)
+
+    (dir_a / "box_a.py").write_text(
+        "from cad.scene import CadScene, BoxModel\n"
+        "class BoxAScene(CadScene):\n"
+        "    name = 'Box A'\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.model = self.construct_model()\n"
+        "    def construct_model(self):\n"
+        "        return BoxModel(10, 10, 10)\n",
+        encoding="utf-8",
+    )
+    (dir_b / "cyl_b.py").write_text(
+        "from cad.scene import CadScene, CylinderModel\n"
+        "class CylBScene(CadScene):\n"
+        "    name = 'Cyl B'\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.model = self.construct_model()\n"
+        "    def construct_model(self):\n"
+        "        return CylinderModel(5, 12)\n",
+        encoding="utf-8",
+    )
+    (dir_c / "sphere_c.py").write_text(
+        "from cad.scene import CadScene, SphereModel\n"
+        "class SphereCScene(CadScene):\n"
+        "    name = 'Sphere C'\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.model = self.construct_model()\n"
+        "    def construct_model(self):\n"
+        "        return SphereModel(6)\n",
+        encoding="utf-8",
+    )
+
+    # 1. Schema advertises list support on scenes_dir and plural scenes_dirs
+    assert "oneOf" in WORKSPACE_CONFIG_SCHEMA["properties"]["scenes_dir"]
+    assert "scenes_dirs" in WORKSPACE_CONFIG_SCHEMA["properties"]
+
+    # 2. scenes_dir as a list of relative paths + deduplication
+    cfg_file = proj / "cad.config.json"
+    cfg_file.write_text(
+        json.dumps(
+            {
+                "scenes_dir": ["scenes_a", "scenes_b", "scenes_a"],
+                "scenes_dirs": ["../shared_scenes"],
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    cfg = load_workspace_config(config_file=cfg_file)
+    assert cfg["scenes_dir"] == [str(dir_a.resolve()), str(dir_b.resolve())]
+    assert cfg["scenes_dirs"] == [str(dir_c.resolve())]
+
+    resolved = resolve_scenes_dirs(config_file=cfg_file)
+    assert resolved == [dir_a.resolve(), dir_b.resolve(), dir_c.resolve()]
+    # Backwards-compatible single-dir wrapper returns primary (first) dir
+    assert resolve_scenes_dir(config_file=cfg_file) == dir_a.resolve()
+
+    dirs, def_sc = resolve_scene_and_dirs(config_file=cfg_file)
+    assert dirs == [dir_a.resolve(), dir_b.resolve(), dir_c.resolve()]
+    assert def_sc is None
+    first_dir, _ = resolve_scene_and_dir(config_file=cfg_file)
+    assert first_dir == dir_a.resolve()
+
+    # 3. get_default_scene scans across folders when first folder is empty
+    empty_dir = proj / "empty_scenes"
+    empty_dir.mkdir()
+    cfg_empty_first = proj / "empty_first.json"
+    cfg_empty_first.write_text(
+        json.dumps({"scenes_dirs": ["empty_scenes", "scenes_b"]}),
+        encoding="utf-8",
+    )
+    assert get_default_scene(config_file=cfg_empty_first) == "cyl_b"
+
+    # 4. cad config validate succeeds when all dirs exist and fails if one is missing
+    with patch("cad.core.init.find_workspace_config_file", return_value=cfg_file):
+        assert run_config_cli(["validate"]) == 0
+
+    bad_multi_cfg = proj / "bad_multi.json"
+    bad_multi_cfg.write_text(
+        json.dumps({"scenes_dir": ["scenes_a", "missing_folder_xyz"]}),
+        encoding="utf-8",
+    )
+    with patch("cad.core.init.find_workspace_config_file", return_value=bad_multi_cfg):
+        assert run_config_cli(["validate"]) == 1
+
+    # 5. cad check validate_all_scenes discovers scenes from all configured directories
+    val_results = validate_all_scenes(config_file=cfg_file)
+    found_stems = {Path(r.file_path).stem for r in val_results if r.file_path}
+    assert {"box_a", "cyl_b", "sphere_c"}.issubset(found_stems)
+
+    # 6. SceneViewerApp discovers scenes from all configured directories
+    app = SceneViewerApp(config_file=str(cfg_file), start_bridge=False, use_opengl=False)
+    try:
+        assert app.scenes_dirs == [dir_a.resolve(), dir_b.resolve(), dir_c.resolve()]
+        assert app.scenes_dir == dir_a.resolve()
+        app_stems = {e.stem for e in app.scene_entries.values()}
+        assert {"box_a", "cyl_b", "sphere_c"}.issubset(app_stems)
+    finally:
+        if getattr(app, "bridge", None) is not None:
+            app.bridge.stop()
+
+
 # ==============================================================================
 # 7. core.rendering.preview
 # ==============================================================================

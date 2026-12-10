@@ -506,12 +506,15 @@ def run_config_cli(argv: Optional[Sequence[str]] = None) -> int:
         cfg = load_workspace_config(config_file=p)
         print(f"=== Validating Configuration: {p} ===")
         issues: List[str] = []
-        # Check scenes_dir
-        s_dir = cfg.get("scenes_dir")
-        if not s_dir:
-            issues.append("Missing 'scenes_dir' key in configuration.")
-        elif not Path(s_dir).is_dir():
-            issues.append(f"Configured scenes directory does not exist: {s_dir}")
+        # Check scenes_dir / scenes_dirs
+        from .config import _extract_scenes_dirs_from_config
+        s_dirs = _extract_scenes_dirs_from_config(cfg)
+        if not s_dirs:
+            issues.append("Missing 'scenes_dir' (or 'scenes_dirs') key in configuration.")
+        else:
+            for sd in s_dirs:
+                if not Path(sd).is_dir():
+                    issues.append(f"Configured scenes directory does not exist: {sd}")
         
         # Check printer bed
         bed = cfg.get("printer_bed")

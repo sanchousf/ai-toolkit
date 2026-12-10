@@ -16,7 +16,7 @@ import importlib
 import importlib.util
 from enum import Enum
 from pathlib import Path
-from typing import Dict, Any, Optional, Type, Callable, List, Tuple, Union
+from typing import Dict, Any, Optional, Sequence, Type, Callable, List, Tuple, Union
 import numpy as np
 
 WORKSPACE_ROOT = Path(__file__).resolve().parent
@@ -168,7 +168,7 @@ class SceneViewerApp:
         window_width: int = 1200,
         window_height: int = 750,
         initial_scene: Optional[str] = None,
-        scenes_dir: Optional[Union[str, Path]] = None,
+        scenes_dir: Optional[Union[str, Path, Sequence[Union[str, Path]]]] = None,
         scene_file: Optional[Union[str, Path]] = None,
         use_opengl: Optional[bool] = None,
         start_bridge: bool = True,
@@ -199,17 +199,19 @@ class SceneViewerApp:
         if self.debug:
             print("[DEBUG] Initializing SceneViewerApp...")
 
+        from cad.core.config import resolve_scene_and_dirs, _normalize_dir_entries
         if scenes_dir and initial_scene:
-            self.scenes_dir = Path(scenes_dir).expanduser().resolve()
+            self.scenes_dirs: List[Path] = _normalize_dir_entries(scenes_dir) or [WORKSPACE_ROOT]
+            self.scenes_dir: Path = self.scenes_dirs[0]
         else:
-            from cad.core.config import resolve_scene_and_dir
-            self.scenes_dir, def_sc = resolve_scene_and_dir(
+            self.scenes_dirs, def_sc = resolve_scene_and_dirs(
                 scenes_dir=scenes_dir,
                 scene=initial_scene,
                 config_dir=config_dir,
                 config_file=config_file,
                 default_dir=WORKSPACE_ROOT,
             )
+            self.scenes_dir = self.scenes_dirs[0]
             if not initial_scene:
                 initial_scene = def_sc
 
@@ -219,7 +221,7 @@ class SceneViewerApp:
 
         # Discovered scenes mapping
         self.scene_entries: Dict[str, SceneEntry] = discover_scenes(
-            directories=[self.scenes_dir] if self.scenes_dir.is_dir() else [],
+            directories=[d for d in self.scenes_dirs if d.is_dir()],
             explicit_files=explicit_files,
         )
 
@@ -993,19 +995,20 @@ class SceneViewerApp:
         if project_dir:
             proj_path = Path(project_dir).expanduser().resolve()
             if proj_path.is_dir():
-                from cad.core.config import resolve_scene_and_dir
-                resolved_dir, cfg_default = resolve_scene_and_dir(
+                from cad.core.config import resolve_scene_and_dirs
+                resolved_dirs, cfg_default = resolve_scene_and_dirs(
                     config_dir=proj_path,
                     default_dir=proj_path,
                 )
-                if resolved_dir == proj_path and (proj_path / "scenes").is_dir():
-                    resolved_dir = proj_path / "scenes"
+                if len(resolved_dirs) == 1 and resolved_dirs[0] == proj_path and (proj_path / "scenes").is_dir():
+                    resolved_dirs = [proj_path / "scenes"]
                 if not default_scene:
                     default_scene = cfg_default
-                search_dirs = [resolved_dir] if resolved_dir.is_dir() else [proj_path]
+                search_dirs = [d for d in resolved_dirs if d.is_dir()] or [proj_path]
                 discovered = discover_scenes(directories=search_dirs)
                 new_entries.update(discovered)
-                self.scenes_dir = resolved_dir
+                self.scenes_dirs = resolved_dirs
+                self.scenes_dir = resolved_dirs[0]
                 self._config_dir = str(proj_path)
                 self.load_and_apply_editor_settings(sync_ui=True)
 
@@ -1117,9 +1120,20 @@ class InMemScene(CadScene):
                     self.load_project(project_dir=str(watch_root))
                     return
 
-            # 2. Check for newly added .py files in scenes_dir
+            # 2. Check for newly added .py files across all configured scenes directories
+            watched_dirs: List[Path] = []
+            raw_dirs = getattr(self, "scenes_dirs", None)
+            if raw_dirs:
+                for d in raw_dirs:
+                    if d and Path(d).is_dir():
+                        watched_dirs.append(Path(d))
             scenes_dir = getattr(self, "scenes_dir", None)
             if scenes_dir and Path(scenes_dir).is_dir():
+                sd_resolved = Path(scenes_dir).expanduser().resolve()
+                if all(w.expanduser().resolve() != sd_resolved for w in watched_dirs):
+                    watched_dirs.append(Path(scenes_dir))
+
+            if watched_dirs:
                 known = {
                     str(e.file_path.resolve())
                     for e in self.scene_entries.values()
@@ -1128,12 +1142,13 @@ class InMemScene(CadScene):
                 known.update(getattr(self, "_known_disk_scene_paths", set()))
                 disk_files = {
                     str(p.resolve())
-                    for p in Path(scenes_dir).glob("*.py")
+                    for d in watched_dirs
+                    for p in d.glob("*.py")
                     if not p.name.startswith("_")
                 }
                 if disk_files - known:
                     if not getattr(self, "_config_dir", None):
-                        sd_path = Path(scenes_dir).expanduser().resolve()
+                        sd_path = watched_dirs[0].expanduser().resolve()
                         watch_root = sd_path.parent if sd_path.name == "scenes" else sd_path
                     self.load_project(project_dir=str(watch_root), preserve_active=True)
         except Exception:
@@ -6467,20 +6482,27 @@ examples:
             if not args.scene:
                 args.scene = target_str
     elif not args.scenes_dir and not args.scene_file and not args.scene:
-        from cad.core.config import resolve_scene_and_dir
-        resolved_dir, resolved_scene = resolve_scene_and_dir(
+        from cad.core.config import resolve_scene_and_dirs
+        resolved_dirs, resolved_scene = resolve_scene_and_dirs(
             scenes_dir=args.scenes_dir,
             scene=args.scene,
             config_dir=args.config_dir,
             config_file=args.config,
             default_dir=Path.cwd().resolve(),
         )
-        args.scenes_dir = str(resolved_dir)
+        args.scenes_dir = (
+            [str(d) for d in resolved_dirs]
+            if len(resolved_dirs) > 1
+            else str(resolved_dirs[0])
+        )
         if not args.scene:
             args.scene = resolved_scene
 
     if args.scenes_dir:
-        args.scenes_dir = str(Path(args.scenes_dir).expanduser().resolve())
+        if isinstance(args.scenes_dir, (list, tuple)):
+            args.scenes_dir = [str(Path(d).expanduser().resolve()) for d in args.scenes_dir]
+        else:
+            args.scenes_dir = str(Path(args.scenes_dir).expanduser().resolve())
     if args.scene_file:
         args.scene_file = str(Path(args.scene_file).expanduser().resolve())
 

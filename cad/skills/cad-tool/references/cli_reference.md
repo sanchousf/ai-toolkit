@@ -495,7 +495,7 @@ origin = "center"
 ### Example `.cadrc` (JSON)
 ```json
 {
-  "scenes_dir": "scenes",
+  "scenes_dir": ["scenes", "shared_scenes"],
   "default_scene": "electronics_enclosure",
   "units": "mm",
   "export_dir": "exports",
@@ -503,6 +503,8 @@ origin = "center"
   "bridge_port": 8765
 }
 ```
+
+> **Multiple Scene Folders**: `scenes_dir` accepts either a single path string (`"scenes"`) or a list of paths (`["scenes", "../shared_scenes"]`). You can also use the plural `scenes_dirs` array key (if both are specified, they are combined in order and deduplicated). Relative paths are resolved against the config file's directory.
 
 ---
 

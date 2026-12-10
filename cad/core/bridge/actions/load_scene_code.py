@@ -27,12 +27,14 @@ class LoadSceneCodeAction(BridgeAction):
             ctx = scope_fn(f"Pushing code '{scene_name}'...", "Compiling & building scene...") if callable(scope_fn) else nullcontext()
             with ctx:
                 watch_dirs = []
-                for attr in ("scenes_dir", "_config_dir"):
+                for attr in ("scenes_dirs", "scenes_dir", "_config_dir"):
                     raw_dir = getattr(app, attr, None)
-                    if raw_dir and isinstance(raw_dir, (str, Path)):
-                        p_dir = Path(raw_dir).expanduser().resolve()
-                        if p_dir.is_dir() and p_dir not in watch_dirs:
-                            watch_dirs.append(p_dir)
+                    candidates = raw_dir if isinstance(raw_dir, (list, tuple)) else [raw_dir]
+                    for item in candidates:
+                        if item and isinstance(item, (str, Path)):
+                            p_dir = Path(item).expanduser().resolve()
+                            if p_dir.is_dir() and p_dir not in watch_dirs:
+                                watch_dirs.append(p_dir)
                 if watch_dirs:
                     reload_changed_local_modules(watch_dirs)
 

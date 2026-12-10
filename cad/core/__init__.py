@@ -174,9 +174,11 @@ from .common import (
 from .config import (
     load_workspace_config,
     resolve_scenes_dir,
+    resolve_scenes_dirs,
     get_default_scene,
     get_printer_bed,
     resolve_scene_and_dir,
+    resolve_scene_and_dirs,
     get_bridge_port,
     find_workspace_config_file,
     WORKSPACE_CONFIG_SCHEMA,
@@ -376,9 +378,11 @@ __all__ = [
     # Config & Workspace
     "load_workspace_config",
     "resolve_scenes_dir",
+    "resolve_scenes_dirs",
     "get_default_scene",
     "get_printer_bed",
     "resolve_scene_and_dir",
+    "resolve_scene_and_dirs",
     "get_bridge_port",
     "find_workspace_config_file",
     "WORKSPACE_CONFIG_SCHEMA",

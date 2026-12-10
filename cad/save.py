@@ -1003,7 +1003,7 @@ def main(argv: Optional[List[str]] = None):
     args = parser.parse_args(argv)
 
     # Discover scenes using config fallback
-    from cad.core.config import resolve_scene_and_dir, get_printer_bed, load_workspace_config
+    from cad.core.config import resolve_scene_and_dirs, get_printer_bed, load_workspace_config
 
     cfg = load_workspace_config(config_dir=args.config_dir, config_file=args.config)
 
@@ -1011,13 +1011,14 @@ def main(argv: Optional[List[str]] = None):
     if is_debug:
         print(f"[DEBUG] CLI started: scene={args.scene}, file={args.scene_file}, scenes_dir={args.scenes_dir}")
 
-    scenes_dir, default_sc = resolve_scene_and_dir(
+    scenes_dirs, default_sc = resolve_scene_and_dirs(
         scenes_dir=args.scenes_dir,
         scene=args.scene,
         config_dir=args.config_dir,
         config_file=args.config,
         default_dir=WORKSPACE_ROOT,
     )
+    scenes_dir = scenes_dirs[0]
 
     scene_val = getattr(args, "scene", None)
     explicit_files = []
@@ -1041,11 +1042,12 @@ def main(argv: Optional[List[str]] = None):
         sys.stdout = sys.stderr
 
     scene_entries = discover_scenes(
-        directories=[scenes_dir] if scenes_dir.is_dir() else [],
+        directories=[d for d in scenes_dirs if d.is_dir()],
         explicit_files=explicit_files,
     )
     if is_debug:
-        print(f"[DEBUG] Discovered {len(scene_entries)} scene(s) in {scenes_dir}.")
+        dirs_display = ", ".join(str(d) for d in scenes_dirs)
+        print(f"[DEBUG] Discovered {len(scene_entries)} scene(s) in {dirs_display}.")
 
     # Handle --list-scenes
     if args.list_scenes:
@@ -1061,7 +1063,8 @@ def main(argv: Optional[List[str]] = None):
             ]
             print(json.dumps(scene_list, indent=2))
         else:
-            print(f"\nAvailable Scenes in {scenes_dir}:")
+            dirs_display = ", ".join(str(d) for d in scenes_dirs)
+            print(f"\nAvailable Scenes in {dirs_display}:")
             for name in scene_entries:
                 print(f"  * {name}")
             print()

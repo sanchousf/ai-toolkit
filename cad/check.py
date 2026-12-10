@@ -35,7 +35,14 @@ from cad.scene import (
     headless_ui,
     MockDearPyGui,
 )
-from cad.core.config import resolve_scenes_dir, get_printer_bed, load_workspace_config, resolve_scene_and_dir
+from cad.core.config import (
+    resolve_scenes_dir,
+    resolve_scenes_dirs,
+    get_printer_bed,
+    load_workspace_config,
+    resolve_scene_and_dir,
+    resolve_scene_and_dirs,
+)
 from cad.core.analysis import analyze_printability, PrinterBedSpec
 from cad.core.geometry import MeshObject, ObjectGroup
 from cad.core.common import (
@@ -182,8 +189,8 @@ def validate_scene(
                     errors.append(cad_err.format_diagnostic(show_traceback=debug))
             else:
                 # Resolve by scene key from discovered scenes
-                scenes_dir, _ = resolve_scene_and_dir(config_dir=config_dir, config_file=config_file)
-                discovered = discover_scenes(directories=[scenes_dir] if scenes_dir and scenes_dir.is_dir() else [])
+                scenes_dirs, _ = resolve_scene_and_dirs(config_dir=config_dir, config_file=config_file)
+                discovered = discover_scenes(directories=[d for d in scenes_dirs if d and d.is_dir()])
                 matched_entry = None
                 query = str(scene_source).lower()
                 for k, entry in discovered.items():
@@ -418,16 +425,17 @@ def validate_all_scenes(
     cavity_step: float = 0.5,
     details: bool = False,
 ) -> List[SceneValidationResult]:
-    """Discover and validate all scenes in the target scenes directory."""
-    target_dir = resolve_scenes_dir(
+    """Discover and validate all scenes in the target scenes director(y|ies)."""
+    target_dirs = resolve_scenes_dirs(
         cli_scenes_dir=scenes_dir,
         config_dir=config_dir,
         config_file=config_file,
     )
-    if not target_dir or not target_dir.is_dir():
+    existing_dirs = [d for d in target_dirs if d and d.is_dir()]
+    if not existing_dirs:
         return []
 
-    discovered = discover_scenes(directories=[target_dir])
+    discovered = discover_scenes(directories=existing_dirs)
     results: List[SceneValidationResult] = []
     for entry in discovered.values():
         results.append(validate_scene(

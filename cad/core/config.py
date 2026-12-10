@@ -9,7 +9,7 @@ import os
 import sys
 import json
 from pathlib import Path
-from typing import Dict, Any, Optional, Union, Tuple
+from typing import Dict, Any, List, Optional, Sequence, Union, Tuple
 
 # Python 3.11+ tomllib with fallbacks
 try:
@@ -57,6 +57,55 @@ def _parse_file(file_path: Path) -> Dict[str, Any]:
             pass
 
     return {}
+
+
+def _normalize_dir_entries(
+    raw_value: Any,
+    base_dir: Optional[Path] = None,
+) -> List[Path]:
+    """Normalize a single path or sequence of paths into deduplicated resolved Paths."""
+    if raw_value is None:
+        return []
+    if isinstance(raw_value, (str, Path)):
+        items: Sequence[Any] = [raw_value]
+    elif isinstance(raw_value, (list, tuple)):
+        items = raw_value
+    else:
+        return []
+
+    resolved: List[Path] = []
+    seen: set[str] = set()
+    for item in items:
+        if not isinstance(item, (str, Path)):
+            continue
+        text = str(item).strip()
+        if not text:
+            continue
+        p = Path(text).expanduser()
+        if base_dir is not None and not p.is_absolute():
+            p = (base_dir / p).resolve()
+        else:
+            p = p.resolve()
+        key = str(p)
+        if key not in seen:
+            seen.add(key)
+            resolved.append(p)
+    return resolved
+
+
+def _extract_scenes_dirs_from_config(cfg: Dict[str, Any]) -> List[Path]:
+    """Extract deduplicated resolved scene directories from config (``scenes_dir`` and/or ``scenes_dirs``)."""
+    base_dir_raw = cfg.get("_config_dir")
+    base_dir = Path(base_dir_raw) if base_dir_raw else None
+    combined: List[Path] = []
+    seen: set[str] = set()
+    for key in ("scenes_dir", "scenes_dirs"):
+        for p in _normalize_dir_entries(cfg.get(key), base_dir=base_dir):
+            s = str(p)
+            if s not in seen:
+                seen.add(s)
+                combined.append(p)
+    return combined
 
 
 def load_workspace_config(
@@ -132,12 +181,64 @@ def load_workspace_config(
     if actual_config_dir is not None:
         result["_config_dir"] = str(actual_config_dir)
         for path_key in ("scenes_dir", "export_dir"):
-            if path_key in result and isinstance(result[path_key], str):
-                p = Path(result[path_key])
+            if path_key not in result:
+                continue
+            val = result[path_key]
+            if isinstance(val, str):
+                p = Path(val)
                 if not p.is_absolute():
                     result[path_key] = str((actual_config_dir / p).resolve())
+            elif path_key == "scenes_dir" and isinstance(val, (list, tuple)):
+                result[path_key] = [
+                    str(p) for p in _normalize_dir_entries(val, base_dir=actual_config_dir)
+                ]
+        if "scenes_dirs" in result:
+            result["scenes_dirs"] = [
+                str(p) for p in _normalize_dir_entries(result["scenes_dirs"], base_dir=actual_config_dir)
+            ]
 
     return result
+
+
+def resolve_scene_and_dirs(
+    scenes_dir: Optional[Union[str, Path, Sequence[Union[str, Path]]]] = None,
+    scene: Optional[str] = None,
+    config_dir: Optional[Union[str, Path]] = None,
+    config_file: Optional[Union[str, Path]] = None,
+    default_dir: Optional[Union[str, Path]] = None,
+) -> Tuple[List[Path], Optional[str]]:
+    """
+    Resolve effective scene directories (one or more) and default scene by checking:
+    1. Explicit arguments (``scenes_dir`` as single path or sequence, ``scene``).
+    2. Workspace configuration (``scenes_dir`` / ``scenes_dirs`` in ``.cadrc``, ``cad.config.json``, ``pyproject.toml``).
+    3. Fallback to ``[default_dir]`` (or ``[Path.cwd().resolve()]``).
+
+    Returns:
+        Tuple of ``(effective_scenes_dirs: List[Path], effective_scene: Optional[str])``
+    """
+    cfg = load_workspace_config(config_dir=config_dir, config_file=config_file)
+
+    # 1. Resolve scenes_dirs: explicit arg -> config -> default_dir -> cwd
+    explicit_dirs = _normalize_dir_entries(scenes_dir)
+    if explicit_dirs:
+        resolved_dirs = explicit_dirs
+    else:
+        cfg_dirs = _extract_scenes_dirs_from_config(cfg)
+        if cfg_dirs:
+            resolved_dirs = cfg_dirs
+        elif default_dir is not None:
+            resolved_dirs = [Path(default_dir).expanduser().resolve()]
+        else:
+            resolved_dirs = [Path.cwd().resolve()]
+
+    # 2. Resolve scene name: explicit arg -> config default_scene
+    resolved_scene: Optional[str] = None
+    if scene:
+        resolved_scene = scene
+    elif cfg.get("default_scene"):
+        resolved_scene = cfg["default_scene"]
+
+    return resolved_dirs, resolved_scene
 
 
 def resolve_scene_and_dir(
@@ -148,34 +249,17 @@ def resolve_scene_and_dir(
     default_dir: Optional[Union[str, Path]] = None,
 ) -> Tuple[Path, Optional[str]]:
     """
-    Resolve effective scenes_dir and scene by checking:
-    1. Explicit arguments (scenes_dir, scene).
-    2. Workspace configuration (.cadrc, cad.config.json, pyproject.toml).
-    3. Fallback to default_dir (or Path.cwd().resolve()).
-
-    Returns:
-        Tuple of (effective_scenes_dir: Path, effective_scene: Optional[str])
+    Resolve primary effective scenes_dir and scene (backwards-compatible single-dir wrapper
+    around :func:`resolve_scene_and_dirs`).
     """
-    cfg = load_workspace_config(config_dir=config_dir, config_file=config_file)
-
-    # 1. Resolve scenes_dir: explicit arg -> config -> default_dir -> cwd
-    if scenes_dir:
-        resolved_dir = Path(scenes_dir).expanduser().resolve()
-    elif cfg.get("scenes_dir"):
-        resolved_dir = Path(cfg["scenes_dir"]).expanduser().resolve()
-    elif default_dir is not None:
-        resolved_dir = Path(default_dir).expanduser().resolve()
-    else:
-        resolved_dir = Path.cwd().resolve()
-
-    # 2. Resolve scene name: explicit arg -> config default_scene
-    resolved_scene: Optional[str] = None
-    if scene:
-        resolved_scene = scene
-    elif cfg.get("default_scene"):
-        resolved_scene = cfg["default_scene"]
-
-    return resolved_dir, resolved_scene
+    resolved_dirs, resolved_scene = resolve_scene_and_dirs(
+        scenes_dir=scenes_dir,
+        scene=scene,
+        config_dir=config_dir,
+        config_file=config_file,
+        default_dir=default_dir,
+    )
+    return resolved_dirs[0], resolved_scene
 
 
 def get_bridge_port(
@@ -210,46 +294,62 @@ def get_bridge_port(
     return default
 
 
-def resolve_scenes_dir(
-    cli_scenes_dir: Optional[Union[str, Path]] = None,
+def resolve_scenes_dirs(
+    cli_scenes_dir: Optional[Union[str, Path, Sequence[Union[str, Path]]]] = None,
     config_dir: Optional[Union[str, Path]] = None,
     config_file: Optional[Union[str, Path]] = None,
-) -> Optional[Path]:
-    """Resolve target scenes directory checking CLI override, config file, then common defaults."""
-    if cli_scenes_dir:
-        return Path(cli_scenes_dir).expanduser().resolve()
+) -> List[Path]:
+    """Resolve all target scene directories checking CLI override, config file (``scenes_dir`` / ``scenes_dirs``), then common defaults."""
+    explicit = _normalize_dir_entries(cli_scenes_dir)
+    if explicit:
+        return explicit
 
     cfg = load_workspace_config(config_dir=config_dir, config_file=config_file)
-    if cfg.get("scenes_dir"):
-        return Path(cfg["scenes_dir"]).expanduser().resolve()
+    cfg_dirs = _extract_scenes_dirs_from_config(cfg)
+    if cfg_dirs:
+        return cfg_dirs
 
     # If explicit config_file was specified, check scenes folder relative to it without leaking to cwd
     if config_file:
         cf = Path(config_file).expanduser().resolve()
         parent_dir = cf.parent if cf.is_file() or cf.suffix else cf
         if (parent_dir / "scenes").is_dir():
-            return parent_dir / "scenes"
-        return None
+            return [parent_dir / "scenes"]
+        return []
 
     # If explicit config_dir was specified, check scenes folder inside it without leaking to cwd
     if config_dir:
         cd = Path(config_dir).expanduser().resolve()
         if cd.is_dir() and (cd / "scenes").is_dir():
-            return cd / "scenes"
-        return None
+            return [cd / "scenes"]
+        return []
 
     # Heuristics: cwd / scenes, cwd / cad / scenes, package root / scenes
     cwd = Path.cwd().resolve()
     if (cwd / "scenes").is_dir():
-        return cwd / "scenes"
+        return [cwd / "scenes"]
     if (cwd / "cad" / "scenes").is_dir():
-        return cwd / "cad" / "scenes"
+        return [cwd / "cad" / "scenes"]
 
     pkg_scenes = Path(__file__).resolve().parent.parent / "scenes"
     if pkg_scenes.is_dir():
-        return pkg_scenes
+        return [pkg_scenes]
 
-    return None
+    return []
+
+
+def resolve_scenes_dir(
+    cli_scenes_dir: Optional[Union[str, Path]] = None,
+    config_dir: Optional[Union[str, Path]] = None,
+    config_file: Optional[Union[str, Path]] = None,
+) -> Optional[Path]:
+    """Resolve primary target scenes directory (backwards-compatible single-dir wrapper around :func:`resolve_scenes_dirs`)."""
+    dirs = resolve_scenes_dirs(
+        cli_scenes_dir=cli_scenes_dir,
+        config_dir=config_dir,
+        config_file=config_file,
+    )
+    return dirs[0] if dirs else None
 
 
 WORKSPACE_CONFIG_SCHEMA: Dict[str, Any] = {
@@ -272,9 +372,18 @@ WORKSPACE_CONFIG_SCHEMA: Dict[str, Any] = {
             "description": "Short description of this CAD project."
         },
         "scenes_dir": {
-            "type": "string",
+            "oneOf": [
+                {"type": "string"},
+                {"type": "array", "items": {"type": "string"}, "minItems": 1}
+            ],
             "default": "scenes",
-            "description": "Directory containing .py CAD scene scripts (relative to project root)."
+            "description": "Directory or list of directories containing .py CAD scene scripts (relative to project root)."
+        },
+        "scenes_dirs": {
+            "type": "array",
+            "items": {"type": "string"},
+            "minItems": 1,
+            "description": "List of directories containing .py CAD scene scripts (relative to project root)."
         },
         "default_scene": {
             "type": "string",
@@ -386,19 +495,22 @@ def get_default_scene(
     if scene:
         return scene
 
-    # Zero-config heuristic: inspect discovered scenes directory
-    s_dir = resolve_scenes_dir(config_dir=config_dir, config_file=config_file)
-    if s_dir and s_dir.is_dir():
+    # Zero-config heuristic: inspect discovered scenes directories
+    s_dirs = resolve_scenes_dirs(config_dir=config_dir, config_file=config_file)
+    ignored_substrings = ("backup", "test", "err", "__", "check", "save", "view", "bridge", "remesh")
+    fallback_non_dunder: Optional[str] = None
+    for s_dir in s_dirs:
+        if not s_dir.is_dir():
+            continue
         py_files = sorted(s_dir.glob("*.py"))
-        ignored_substrings = ("backup", "test", "err", "__", "check", "save", "view", "bridge", "remesh")
         candidates = [f for f in py_files if not any(sub in f.stem.lower() for sub in ignored_substrings)]
         if candidates:
             return candidates[0].stem
-        non_dunder = [f for f in py_files if not f.stem.startswith("__")]
-        if non_dunder:
-            return non_dunder[0].stem
-
-    return None
+        if fallback_non_dunder is None:
+            non_dunder = [f for f in py_files if not f.stem.startswith("__")]
+            if non_dunder:
+                fallback_non_dunder = non_dunder[0].stem
+    return fallback_non_dunder
 
 
 def get_printer_bed(
