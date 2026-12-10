@@ -40,7 +40,24 @@ class WindowLayoutMixin:
             pass
 
         self._apply_win32_window_icon_and_focus(icon_file)
-        self._apply_initial_scene_state()
+
+        pending = getattr(self, "_pending_initial_scene_entry", None)
+        if pending is not None:
+            self._pending_initial_scene_entry = None
+            self._apply_init_overrides_on_next_finalize = True
+            pending_name, pending_entry = pending
+            self._start_async_scene_load(
+                pending_name,
+                pending_entry,
+                force_file_reload=False,
+                reset_camera=True,
+            )
+            try:
+                dpg.render_dearpygui_frame()
+            except Exception:
+                pass
+        else:
+            self._apply_initial_scene_state()
 
     def _setup_viewport(self) -> Path:
         """Initialize Win32 desktop/AppUserModelID, DPG context, fonts, and viewport."""

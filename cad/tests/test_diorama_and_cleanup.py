@@ -905,3 +905,61 @@ def test_async_print_check_running_indicator():
     assert ui_states[-1] is False
     assert len(applied_reports) == 1
 
+
+def test_deferred_initial_scene_load_on_viewer_startup(tmp_path):
+    """Verify defer_initial_load=True opens viewer with EmptyScene first, then loads target scene asynchronously."""
+    import time
+    from cad.view import SceneViewerApp, EmptyScene
+    from cad.viewer.cli import build_arg_parser, resolve_cli_launch_options
+
+    scenes_dir = tmp_path / "scenes"
+    scenes_dir.mkdir()
+    marker = tmp_path / "built.txt"
+    (scenes_dir / "heavy_scene.py").write_text(
+        "from pathlib import Path\n"
+        "from cad.scene import CadScene, BoxModel\n"
+        "class HeavyScene(CadScene):\n"
+        "    name = 'Heavy Scene'\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        f"        Path({str(marker)!r}).write_text('built', encoding='utf-8')\n"
+        "        self.report_progress(0.5, 'Building heavy mesh...')\n"
+        "        self.model = self.construct_model()\n"
+        "    def construct_model(self):\n"
+        "        return BoxModel(25, 25, 25)\n",
+        encoding="utf-8",
+    )
+
+    # 1. CLI launch options enable defer_initial_load=True by default
+    args = build_arg_parser().parse_args(["-d", str(scenes_dir)])
+    launch_opts = resolve_cli_launch_options(args)
+    assert launch_opts["defer_initial_load"] is True
+
+    # 2. Instantiating with defer_initial_load=True does NOT build the heavy scene yet
+    app = SceneViewerApp(
+        scenes_dir=str(scenes_dir),
+        start_bridge=False,
+        use_opengl=False,
+        defer_initial_load=True,
+    )
+    assert isinstance(app.active_scene, EmptyScene)
+    assert not marker.exists()
+    assert app._pending_initial_scene_entry is not None
+
+    # 3. Triggering the deferred async load builds the scene in background and finalizes it
+    pending_name, pending_entry = app._pending_initial_scene_entry
+    app._pending_initial_scene_entry = None
+    app._apply_init_overrides_on_next_finalize = True
+    app._start_async_scene_load(pending_name, pending_entry, force_file_reload=False, reset_camera=True)
+
+    deadline = time.perf_counter() + 5.0
+    while app._scene_loading and time.perf_counter() < deadline:
+        app._poll_async_scene_load()
+        time.sleep(0.02)
+
+    assert not app._scene_loading
+    assert marker.exists()
+    assert app.active_scene.__class__.__name__ == "HeavyScene"
+    assert app._apply_init_overrides_on_next_finalize is False
+    assert app.get_model_safe() is not None
+

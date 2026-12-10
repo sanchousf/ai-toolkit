@@ -57,6 +57,7 @@ class SceneViewerApp(
         slice_offset: float = 0.0,
         slice_flip: bool = False,
         solidify: bool = False,
+        defer_initial_load: bool = False,
     ):
         self.window_width: int = window_width
         self.window_height: int = window_height
@@ -152,18 +153,27 @@ class SceneViewerApp(
             k: e.factory for k, e in self.scene_entries.items()
         }
 
-        try:
-            self.active_scene: BaseScene = entry.factory()
-        except Exception as e:
-            import traceback
-            tb = traceback.format_exc()
-            print(f"[ERROR] Scene '{entry.display_name}' crashed during instantiation: {e}\n{tb}")
-            self.active_scene = ErrorScene(
-                scene_name=entry.display_name,
-                error=e,
-                traceback_str=tb,
-                file_path=entry.file_path,
-            )
+        self._pending_initial_scene_entry: Optional[Tuple[str, SceneEntry]] = None
+        self._apply_init_overrides_on_next_finalize: bool = False
+
+        if defer_initial_load and entry.scene_cls is not EmptyScene:
+            # Open the viewer window immediately with an empty viewport, then load the
+            # target scene asynchronously once the UI is visible so the progress bar shows.
+            self.active_scene: BaseScene = EmptyScene()
+            self._pending_initial_scene_entry = (self.active_scene_name, entry)
+        else:
+            try:
+                self.active_scene = entry.factory()
+            except Exception as e:
+                import traceback
+                tb = traceback.format_exc()
+                print(f"[ERROR] Scene '{entry.display_name}' crashed during instantiation: {e}\n{tb}")
+                self.active_scene = ErrorScene(
+                    scene_name=entry.display_name,
+                    error=e,
+                    traceback_str=tb,
+                    file_path=entry.file_path,
+                )
 
         # Resolve OpenGL vs CPU rendering mode
         resolved_opengl = use_opengl

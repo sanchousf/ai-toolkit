@@ -368,6 +368,7 @@ def resolve_cli_launch_options(args: argparse.Namespace) -> Dict[str, Any]:
         "slice_offset": args.slice_offset,
         "slice_flip": args.slice_flip,
         "solidify": args.solidify,
+        "defer_initial_load": True,
     }
 
 

@@ -174,6 +174,9 @@ class SceneLoaderMixin:
             except Exception:
                 pass
         self.update_stats_ui(force=True)
+        if getattr(self, "_apply_init_overrides_on_next_finalize", False):
+            self._apply_init_overrides_on_next_finalize = False
+            self._apply_initial_scene_state()
         return True
 
     def _start_async_scene_load(
@@ -534,7 +537,7 @@ class InMemScene(CadScene):
     def construct_model(self):
         return self.box
 '''
-        from .scene.loader import load_scene_from_code
+        from cad.scene.loader import load_scene_from_code
         entry = load_scene_from_code(code, name=f"memory_{idx}")
         self.register_in_memory_scene(entry)
 
