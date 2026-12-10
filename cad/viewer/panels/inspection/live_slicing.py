@@ -10,10 +10,16 @@ from cad.core.geometry.enums import CSGOperation
 from cad.core.sdf import SDFGroup
 from cad.core.modeling import fill_cavity
 from cad.viewer._compat import dpg
+from ..base import PanelSection
 
 
-class LiveSlicingPanelMixin:
+class LiveSlicingPanelMixin(PanelSection):
     """Live Slicing & Cavity Solidify Inspector section and slicing/plug callbacks."""
+    section_order = 20
+    section_headers = {"header_live_slicing_ui": True}
+
+    def build_section_ui(self) -> None:
+        self._setup_ui_live_slicing()
 
     def _setup_ui_live_slicing(self) -> None:
         """Build Live Slicing & Cavity Inspector panel."""

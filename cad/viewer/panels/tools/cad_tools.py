@@ -4,10 +4,20 @@ from __future__ import annotations
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Type, Union
 from cad.core.rendering import GizmoMode, GizmoSpace, GridPlane
 from cad.viewer._compat import dpg
+from ..base import PanelSection
 
 
-class CadToolsPanelMixin:
+class CadToolsPanelMixin(PanelSection):
     """Interactive CAD Tools section (gizmo, pivot, measurements, exploded view, undo/redo)."""
+    section_order = 10
+    section_headers = {
+        "header_cad_tools": True,
+        "header_grid_snapping": False,
+        "header_measurements": False,
+    }
+
+    def build_section_ui(self) -> None:
+        self._setup_ui_cad_tools()
 
     def _setup_ui_cad_tools(self) -> None:
         """Build CAD Tools, 3D Transform Gizmo, Grid & Snapping, and Caliper sections."""

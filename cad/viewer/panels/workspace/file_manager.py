@@ -9,10 +9,16 @@ from cad.core.io import CADExporter, CADLoader
 from cad.core.common import get_available_formats, is_blender_installed
 from cad.scene import ModelWrapperScene, SceneEntry
 from cad.viewer._compat import dpg, load_scene_from_file
+from ..base import PanelSection
 
 
-class FileManagerPanelMixin:
+class FileManagerPanelMixin(PanelSection):
     """CAD File Management section (import/export dialog, format selector, save/load callbacks)."""
+    section_order = 20
+    section_headers = {"header_file_manager": True}
+
+    def build_section_ui(self) -> None:
+        self._setup_ui_file_manager()
 
     def _setup_ui_file_manager(self) -> None:
         """Build the Universal CAD File Manager (Save / Load Any Format)."""

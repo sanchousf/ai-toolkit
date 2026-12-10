@@ -645,6 +645,108 @@ def test_multiple_scenes_dirs_in_project_config(tmp_path):
             app.bridge.stop()
 
 
+def test_panel_section_folded_state_persistence(tmp_path, monkeypatch):
+    """Verify properties panel collapsing header states persist in layered editor settings across restarts."""
+    from unittest.mock import patch
+    from cad.core.config import load_editor_settings, save_editor_settings
+    from cad.view import SceneViewerApp
+
+    global_dir = tmp_path / "global_cfg"
+    ws = tmp_path / "workspace_panels"
+    (ws / "scenes").mkdir(parents=True)
+
+    monkeypatch.delenv("CAD_DISABLE_SETTINGS_SAVE", raising=False)
+    monkeypatch.setenv("CAD_GLOBAL_CONFIG_DIR", str(global_dir))
+
+    # 1. Global + Workspace layering merges panel_sections dicts
+    save_editor_settings({"panel_sections": {"header_file_manager": False}}, scope="global")
+    save_editor_settings({"panel_sections": {"header_printability_ui": False}}, scope="workspace", config_dir=ws)
+    eff = load_editor_settings(config_dir=ws)
+    assert eff["panel_sections"]["header_file_manager"] is False
+    assert eff["panel_sections"]["header_printability_ui"] is False
+
+    # 2. Simulate DPG header state store across two viewer sessions (both panel & inner section states)
+    dpg_headers = {
+        "panel_workspace": True,
+        "header_scene_selector": True,
+        "header_file_manager": True,
+        "header_printability_ui": True,
+        "header_editor_settings": False,
+    }
+
+    with patch("cad.view.dpg.does_item_exist", side_effect=lambda t: t in dpg_headers), \
+         patch("cad.view.dpg.get_value", side_effect=lambda t: dpg_headers[t]), \
+         patch("cad.view.dpg.set_value", side_effect=lambda t, v: dpg_headers.__setitem__(t, bool(v))):
+        app1 = SceneViewerApp(config_dir=str(ws), start_bridge=False, use_opengl=False)
+        app1._apply_panel_sections_ui()
+        # Saved states from global + workspace were restored into DPG headers
+        assert dpg_headers["header_file_manager"] is False
+        assert dpg_headers["header_printability_ui"] is False
+        assert dpg_headers["header_scene_selector"] is True
+        assert dpg_headers["panel_workspace"] is True
+
+        # User folds the Workspace panel while keeping Scene Selector unfolded inside it,
+        # and opens Editor Settings
+        dpg_headers["panel_workspace"] = False
+        dpg_headers["header_scene_selector"] = True
+        dpg_headers["header_editor_settings"] = True
+        app1._poll_panel_section_states(force=True)
+
+        # Simulate restart: reset DPG widgets to defaults, create fresh app2, apply saved states
+        dpg_headers["panel_workspace"] = True
+        dpg_headers["header_scene_selector"] = False
+        dpg_headers["header_editor_settings"] = False
+        app2 = SceneViewerApp(config_dir=str(ws), start_bridge=False, use_opengl=False)
+        app2._apply_panel_sections_ui()
+        assert dpg_headers["panel_workspace"] is False
+        assert dpg_headers["header_scene_selector"] is True
+        assert dpg_headers["header_editor_settings"] is True
+        assert dpg_headers["header_file_manager"] is False
+
+
+def test_panel_sections_auto_discovery_and_defaults():
+    """Verify PanelGroup folders and inner PanelSection classes are auto-discovered in order with unique tags."""
+    from cad.viewer.panels import (
+        PanelGroup,
+        PanelSection,
+        discover_panel_groups,
+        discover_panel_sections,
+        get_panel_section_defaults,
+    )
+
+    groups = discover_panel_groups(force_refresh=True)
+    assert len(groups) == 5
+    panel_orders = [(p.panel_order, p.__name__) for p, _ in groups]
+    assert panel_orders == sorted(panel_orders)
+
+    seen_tags = set()
+    for panel_cls, sections in groups:
+        assert issubclass(panel_cls, PanelGroup)
+        assert panel_cls.panel_tag
+        assert panel_cls.panel_tag not in seen_tags
+        seen_tags.add(panel_cls.panel_tag)
+        assert len(sections) >= 1
+        sec_orders = [(s.section_order, s.__name__) for s in sections]
+        assert sec_orders == sorted(sec_orders)
+        for cls in sections:
+            assert issubclass(cls, PanelSection)
+            assert callable(getattr(cls, "build_section_ui", None))
+            for tag in cls.section_headers:
+                assert tag not in seen_tags, f"Duplicate panel/section tag: {tag}"
+                seen_tags.add(tag)
+
+    flat_sections = discover_panel_sections(force_refresh=True)
+    assert len(flat_sections) == sum(len(s) for _, s in groups)
+
+    defaults = get_panel_section_defaults(force_refresh=True)
+    assert defaults["panel_workspace"] is True
+    assert defaults["panel_settings"] is True
+    assert defaults["header_scene_selector"] is True
+    assert defaults["header_editor_settings"] is False
+    assert defaults["header_scene_controls"] is True
+    assert set(defaults.keys()) == seen_tags
+
+
 # ==============================================================================
 # 7. core.rendering.preview
 # ==============================================================================

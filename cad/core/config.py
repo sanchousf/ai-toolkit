@@ -563,6 +563,8 @@ DEFAULT_EDITOR_SETTINGS: Dict[str, Any] = {
     "scratchpad_eraser_radius_px": 14.0,
     "measure_snap_to_vertices": True,
     "measure_show_bbox_dims": False,
+    # Properties Panel Folded / Expanded Section States ({header_tag: bool})
+    "panel_sections": {},
 }
 
 
@@ -675,8 +677,19 @@ def load_editor_settings(
       3. Optional ``editor`` section in workspace config (``.cadrc`` / ``cad.config.json`` / ``pyproject.toml``)
       4. Workspace editor settings (``<workspace>/.cad/settings.json``)
     """
+    def _merge_layer(target: Dict[str, Any], layer: Dict[str, Any]) -> None:
+        for k, v in layer.items():
+            if k == "panel_sections" and isinstance(v, dict):
+                merged_sections = dict(target.get("panel_sections") or {})
+                for sec_k, sec_v in v.items():
+                    merged_sections[str(sec_k)] = bool(sec_v)
+                target["panel_sections"] = merged_sections
+            else:
+                target[k] = v
+
     effective = dict(DEFAULT_EDITOR_SETTINGS)
-    effective.update(load_global_editor_settings())
+    effective["panel_sections"] = dict(DEFAULT_EDITOR_SETTINGS.get("panel_sections") or {})
+    _merge_layer(effective, load_global_editor_settings())
 
     ws_cfg = load_workspace_config(
         start_path=start_path,
@@ -685,15 +698,16 @@ def load_editor_settings(
     )
     editor_block = ws_cfg.get("editor")
     if isinstance(editor_block, dict):
-        for k, v in editor_block.items():
-            effective[str(k).lower().replace("-", "_")] = v
+        norm_block = {str(k).lower().replace("-", "_"): v for k, v in editor_block.items()}
+        _merge_layer(effective, norm_block)
 
-    effective.update(
+    _merge_layer(
+        effective,
         load_workspace_editor_settings(
             start_path=start_path,
             config_dir=config_dir,
             config_file=config_file,
-        )
+        ),
     )
     return effective
 

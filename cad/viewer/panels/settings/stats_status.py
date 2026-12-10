@@ -5,10 +5,20 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Type, Union
 from cad.core.common import get_installed_capabilities
 from cad.viewer._compat import dpg
+from ..base import PanelSection
 
 
-class StatsStatusPanelMixin:
+class StatsStatusPanelMixin(PanelSection):
     """Model Statistics, Active Capabilities, and Status footer section."""
+    section_order = 30
+    section_headers = {
+        "header_model_statistics": True,
+        "header_active_capabilities": False,
+        "header_status": True,
+    }
+
+    def build_section_ui(self) -> None:
+        self._setup_ui_stats_and_status()
 
     def _setup_ui_stats_and_status(self) -> None:
         """Build Model Statistics, Active Capabilities, and Status footer."""

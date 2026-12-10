@@ -10,10 +10,16 @@ from cad.core.analysis import (
     PRINTER_PRESETS,
 )
 from cad.viewer._compat import dpg, analyze_printability
+from ..base import PanelSection
 
 
-class PrintabilityPanelMixin:
+class PrintabilityPanelMixin(PanelSection):
     """3D Printability Diagnostics & Auto-Orientation section (including async print check)."""
+    section_order = 10
+    section_headers = {"header_printability_ui": True}
+
+    def build_section_ui(self) -> None:
+        self._setup_ui_printability()
 
     def _setup_ui_printability(self) -> None:
         """Build 3D Printability Diagnostics & Auto-Orientation panel."""

@@ -28,10 +28,16 @@ from cad.core.sdf import (
 from cad.core.primitives import get_system_fonts_map, resolve_font_path, get_available_fonts
 from cad.viewer._compat import dpg
 from cad.viewer.icons import get_object_icon
+from ..base import PanelSection
 
 
-class SelectedPropertiesPanelMixin:
+class SelectedPropertiesPanelMixin(PanelSection):
     """Selected Object Properties inspector, dynamic parameter widgets, and SDF operator pipeline."""
+    section_order = 20
+    section_headers = {"header_object_properties": True}
+
+    def build_section_ui(self) -> None:
+        self._setup_ui_selected_object_properties()
 
     def _setup_ui_selected_object_properties(self) -> None:
         """Build the Selected Object Properties inspector and dynamic operator panel."""

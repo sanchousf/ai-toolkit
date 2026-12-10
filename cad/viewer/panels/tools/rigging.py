@@ -3,10 +3,16 @@
 from __future__ import annotations
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Type, Union
 from cad.viewer._compat import dpg
+from ..base import PanelSection
 
 
-class RiggingPanelMixin:
+class RiggingPanelMixin(PanelSection):
     """Skeletal Rigging & Auto-Rig section and callbacks."""
+    section_order = 40
+    section_headers = {"header_rigging_skeleton": True}
+
+    def build_section_ui(self) -> None:
+        self._setup_ui_rigging_panel()
 
     def _setup_ui_rigging_panel(self) -> None:
         """Build Rigging & Skeleton controls and Auto-Rig Guide Pin pipeline."""

@@ -4,10 +4,16 @@ from __future__ import annotations
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Type, Union
 from cad.core.geometry import ObjectGroup
 from cad.viewer._compat import dpg
+from ..base import PanelSection
 
 
-class ScratchpadPanelMixin:
+class ScratchpadPanelMixin(PanelSection):
     """3D Scratchpad Drawing & Annotations section and stroke conversion callbacks."""
+    section_order = 20
+    section_headers = {"header_scratchpad": True}
+
+    def build_section_ui(self) -> None:
+        self._setup_ui_scratchpad()
 
     def _setup_ui_scratchpad(self) -> None:
         """Build Scratchpad / 3D Polyline Annotations panel."""

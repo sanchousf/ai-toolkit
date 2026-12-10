@@ -363,6 +363,7 @@ class SceneViewerApp(
                             self._sync_scratchpad_ui()
                     except Exception:
                         pass
+                self._poll_panel_section_states()
                 dpg.render_dearpygui_frame()
                 elapsed = time.perf_counter() - t_frame_start
                 sleep_time = target_frame_time - elapsed
@@ -378,6 +379,7 @@ class SceneViewerApp(
                     dpg.render_dearpygui_frame()
                 except Exception:
                     pass
+        self._poll_panel_section_states(force=True)
         self._gui_running = False
         if getattr(self, "bridge", None) is not None:
             self.bridge.stop()

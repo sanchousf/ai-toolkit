@@ -4,10 +4,16 @@ from __future__ import annotations
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Type, Union
 import numpy as np
 from cad.viewer._compat import dpg
+from ..base import PanelSection
 
 
-class CameraDisplayPanelMixin:
+class CameraDisplayPanelMixin(PanelSection):
     """Camera Controls & Display Settings section."""
+    section_order = 10
+    section_headers = {"header_camera_display": True}
+
+    def build_section_ui(self) -> None:
+        self._setup_ui_camera_and_display()
 
     def _setup_ui_camera_and_display(self) -> None:
         """Build Flying Camera & Viewport Display options."""

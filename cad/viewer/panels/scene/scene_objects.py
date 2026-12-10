@@ -6,10 +6,16 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Ty
 from cad.core.geometry import ObjectGroup
 from cad.viewer._compat import dpg
 from cad.viewer.icons import get_object_icon
+from ..base import PanelSection
 
 
-class SceneObjectsPanelMixin:
+class SceneObjectsPanelMixin(PanelSection):
     """Scene Explorer hierarchy tree, search filter, visibility toggles, and selection sync."""
+    section_order = 10
+    section_headers = {"header_scene_objects": True}
+
+    def build_section_ui(self) -> None:
+        self._setup_ui_scene_objects()
 
     def _setup_ui_scene_objects(self) -> None:
         """Build the Scene Objects hierarchy tree and search filter."""

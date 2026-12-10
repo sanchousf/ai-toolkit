@@ -4,10 +4,16 @@ from __future__ import annotations
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Type, Union
 from cad.core.common import is_remesh_installed
 from cad.viewer._compat import dpg
+from ..base import PanelSection
 
 
-class RemeshPanelMixin:
+class RemeshPanelMixin(PanelSection):
     """Mesh Remeshing & Retopology section."""
+    section_order = 30
+    section_headers = {"header_remesh_tool": False}
+
+    def build_section_ui(self) -> None:
+        self._setup_ui_remesh_panel()
 
     def _setup_ui_remesh_panel(self) -> None:
         """Build optional PyVista Mesh Decimation & Remesh panel."""

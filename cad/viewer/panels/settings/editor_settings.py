@@ -2,14 +2,21 @@
 
 from __future__ import annotations
 import os
+import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Type, Union
 from cad.core.rendering import GizmoSpace, GridPlane
 from cad.viewer._compat import dpg
+from ..base import PanelSection
 
 
-class EditorSettingsPanelMixin:
+class EditorSettingsPanelMixin(PanelSection):
     """Layered Editor Settings (Workspace & Global) section and persistence callbacks."""
+    section_order = 20
+    section_headers = {"header_editor_settings": False}
+
+    def build_section_ui(self) -> None:
+        self._setup_ui_editor_settings()
 
     def _setup_ui_editor_settings(self) -> None:
         """Build Editor Settings Persistence (Workspace & Global Defaults) panel."""
@@ -237,7 +244,76 @@ class EditorSettingsPanelMixin:
                 data["printer_bed"] = str(pb)
         elif self._editor_settings.get("printer_bed"):
             data["printer_bed"] = str(self._editor_settings["printer_bed"])
+        data["panel_sections"] = self._collect_panel_section_states()
         return data
+
+    def _get_effective_panel_sections(self) -> Dict[str, bool]:
+        """Merge auto-discovered section defaults with saved ``panel_sections`` editor settings."""
+        from .. import get_panel_section_defaults
+
+        merged = get_panel_section_defaults()
+        saved = self._editor_settings.get("panel_sections") if hasattr(self, "_editor_settings") else None
+        if isinstance(saved, dict):
+            for tag, val in saved.items():
+                merged[str(tag)] = bool(val)
+        return merged
+
+    def _collect_panel_section_states(self) -> Dict[str, bool]:
+        """Read current open/folded states of all properties panel collapsing headers."""
+        from .. import get_panel_section_defaults
+
+        states = self._get_effective_panel_sections()
+        for tag in get_panel_section_defaults():
+            if dpg.does_item_exist(tag):
+                try:
+                    states[tag] = bool(dpg.get_value(tag))
+                except Exception:
+                    pass
+        return states
+
+    def _apply_panel_sections_ui(self) -> None:
+        """Apply saved open/folded states to all existing properties panel collapsing headers."""
+        states = self._get_effective_panel_sections()
+        applied: Dict[str, bool] = {}
+        for tag, is_open in states.items():
+            if dpg.does_item_exist(tag):
+                try:
+                    dpg.set_value(tag, bool(is_open))
+                    applied[tag] = bool(is_open)
+                except Exception:
+                    pass
+        self._last_panel_sections: Dict[str, bool] = dict(states)
+        self._last_panel_sections.update(applied)
+
+    def _poll_panel_section_states(self, *, force: bool = False) -> None:
+        """Detect user-toggled properties panel collapsing headers and auto-save them to editor settings."""
+        from .. import get_panel_section_defaults
+
+        now = time.perf_counter()
+        if not force and (now - getattr(self, "_last_panel_section_poll_time", 0.0)) < 0.35:
+            return
+        self._last_panel_section_poll_time = now
+
+        prev = getattr(self, "_last_panel_sections", None)
+        if not isinstance(prev, dict):
+            prev = self._get_effective_panel_sections()
+            self._last_panel_sections = dict(prev)
+
+        current = dict(prev)
+        changed = False
+        for tag in get_panel_section_defaults():
+            if dpg.does_item_exist(tag):
+                try:
+                    val = bool(dpg.get_value(tag))
+                    if current.get(tag) != val:
+                        current[tag] = val
+                        changed = True
+                except Exception:
+                    pass
+
+        if changed:
+            self._last_panel_sections = current
+            self._save_editor_setting("panel_sections", dict(current))
 
     def _sync_editor_settings_ui(self) -> None:
         """Synchronize sidebar DearPyGui widgets with the loaded editor settings."""
@@ -284,6 +360,7 @@ class EditorSettingsPanelMixin:
                     dpg.set_value(tag, val)
                 except Exception:
                     pass
+        self._apply_panel_sections_ui()
         if dpg.does_item_exist("text_settings_paths"):
             dpg.set_value(
                 "text_settings_paths",
