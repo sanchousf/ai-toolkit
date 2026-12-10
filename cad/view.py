@@ -137,19 +137,19 @@ def get_object_icon(obj: Any) -> str:
     if "Torus" in cls_name:
         return "🍩"
     if "Assembly" in cls_name:
-        return "🗃️"
+        return "🗃"
     if "CADPart" in cls_name or "Part" in cls_name:
-        return "⚙️"
+        return "⚙"
     if "Wedge" in cls_name:
         return "📐"
     if "Prism" in cls_name:
         return "⬡"
     if "Extrude" in cls_name:
-        return "🏛️"
+        return "🏛"
     if "Revolve" in cls_name:
         return "🔄"
     if "Sweep" in cls_name:
-        return "〰️"
+        return "〰"
     if "Loft" in cls_name:
         return "🏺"
     return "🔷"
