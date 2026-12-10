@@ -64,6 +64,8 @@ class GeometryHealth:
     euler_number: Optional[int] = None
     genus: Optional[int] = None
     warnings: List[str] = field(default_factory=list)
+    defect_details: Optional[Dict[str, Any]] = None
+    component_topology: Optional[List[Dict[str, Any]]] = None
 
 
 @dataclass
@@ -103,6 +105,7 @@ def validate_scene(
     cavity_max_coord: Optional[float] = None,
     cavity_min_coord: Optional[float] = None,
     cavity_step: float = 0.5,
+    details: bool = False,
 ) -> SceneValidationResult:
     """
     Run complete headless validation on a single CAD scene.
@@ -252,7 +255,7 @@ def validate_scene(
                 else:
                     model_eval_ok = True
                     # Run printability and geometry health check
-                    report = analyze_printability(model, bed_spec=target_bed)
+                    report = analyze_printability(model, bed_spec=target_bed, detailed=details)
                     bbox_min = [float(x) for x in report.dimensions_mm]
                     
                     # Extract bounding box
@@ -292,6 +295,30 @@ def validate_scene(
                         if w not in warnings:
                             warnings.append(w)
 
+                    comp_topo: Optional[List[Dict[str, Any]]] = None
+                    if details:
+                        comp_topo = []
+                        queue = [model]
+                        while queue and len(comp_topo) < 64:
+                            node = queue.pop(0)
+                            children = getattr(node, "children", None)
+                            if children:
+                                queue.extend(children)
+                            else:
+                                try:
+                                    rep = node.inspect_topology()
+                                    comp_topo.append({
+                                        "name": getattr(node, "name", type(node).__name__),
+                                        "class": type(node).__name__,
+                                        "is_watertight": bool(rep.is_watertight),
+                                        "is_manifold": bool(rep.is_manifold),
+                                        "non_manifold_edges": int(rep.non_manifold_edges_count),
+                                        "open_boundary_edges": int(rep.open_boundary_edges_count),
+                                        "shells": int(rep.shell_count),
+                                    })
+                                except Exception:
+                                    pass
+
                     geom_health = GeometryHealth(
                         vertices=len(verts),
                         triangles=len(getattr(model, "get_faces", lambda: [] )()),
@@ -310,6 +337,8 @@ def validate_scene(
                         euler_number=getattr(report, "euler_number", None),
                         genus=max(0, int((2 - report.euler_number) // 2)) if hasattr(report, "euler_number") else None,
                         warnings=report.warnings,
+                        defect_details=report.defect_details,
+                        component_topology=comp_topo,
                     )
 
                     if check_cavities:
@@ -387,6 +416,7 @@ def validate_all_scenes(
     cavity_max_coord: Optional[float] = None,
     cavity_min_coord: Optional[float] = None,
     cavity_step: float = 0.5,
+    details: bool = False,
 ) -> List[SceneValidationResult]:
     """Discover and validate all scenes in the target scenes directory."""
     target_dir = resolve_scenes_dir(
@@ -414,6 +444,7 @@ def validate_all_scenes(
             cavity_max_coord=cavity_max_coord,
             cavity_min_coord=cavity_min_coord,
             cavity_step=cavity_step,
+            details=details,
         ))
     return results
 
@@ -429,6 +460,36 @@ def format_human_summary(result: SceneValidationResult) -> str:
         lines.append(f"  * Geometry: {g.triangles} triangles, {g.vertices} vertices")
         lines.append(f"  * Dimensions: {g.dimensions_mm[0]} x {g.dimensions_mm[1]} x {g.dimensions_mm[2]} mm (Vol: {g.volume_mm3:.1f} mm³)")
         lines.append(f"  * Health: Watertight: {'YES' if g.is_watertight else 'NO'} | Manifold: {'YES' if g.is_manifold else 'NO'} | Bed Fit ({g.bed_name}): {'YES' if g.fits_bed else 'EXCEEDS'}")
+        if g.defect_details:
+            for key, label in (("open_boundary_edges", "Open Boundary Edges"), ("non_manifold_edges", "Non-Manifold Edges")):
+                info = g.defect_details.get(key)
+                if info and info.get("count", 0) > 0:
+                    b_min, b_max = info["bounds"]["min"], info["bounds"]["max"]
+                    c = info["centroid"]
+                    lines.append(
+                        f"  * {label}: {info['count']} | Centroid: ({c[0]:.2f}, {c[1]:.2f}, {c[2]:.2f}) | "
+                        f"Bounds: [{b_min[0]:.2f}, {b_min[1]:.2f}, {b_min[2]:.2f}] to [{b_max[0]:.2f}, {b_max[1]:.2f}, {b_max[2]:.2f}]"
+                    )
+                    for pt in info.get("sample_midpoints", [])[:5]:
+                        lines.append(f"    - Edge midpoint: ({pt[0]:.3f}, {pt[1]:.3f}, {pt[2]:.3f})")
+            shells = g.defect_details.get("shells") or []
+            if len(shells) > 1:
+                lines.append(f"  * Shell Breakdown ({len(shells)}):")
+                for sh in shells:
+                    b_min, b_max = sh["bounds"]["min"], sh["bounds"]["max"]
+                    lines.append(
+                        f"    - Shell #{sh['index']}: {sh['triangles']} tris | Watertight: {sh['is_watertight']} | "
+                        f"Vol: {sh['volume_mm3']:.2f} mm³ | Bounds: [{b_min[0]:.2f}, {b_min[1]:.2f}, {b_min[2]:.2f}] to [{b_max[0]:.2f}, {b_max[1]:.2f}, {b_max[2]:.2f}]"
+                    )
+        if g.component_topology:
+            bad = [c for c in g.component_topology if not c["is_watertight"] or not c["is_manifold"] or c["shells"] > 1]
+            if bad:
+                lines.append(f"  * Non-Clean Child Meshes ({len(bad)}/{len(g.component_topology)}):")
+                for c in bad:
+                    lines.append(
+                        f"    - {c['name']} ({c['class']}): Watertight={c['is_watertight']}, Manifold={c['is_manifold']}, "
+                        f"NonManifoldEdges={c['non_manifold_edges']}, OpenEdges={c['open_boundary_edges']}, Shells={c['shells']}"
+                    )
 
     if result.cavities is not None:
         if len(result.cavities) == 0:
@@ -545,6 +606,12 @@ examples:
         "--strict",
         action="store_true",
         help="Exit with code 1 if any warnings (watertight/manifold/bed limits) are found."
+    )
+    parser.add_argument(
+        "--details", "--detailed",
+        dest="details",
+        action="store_true",
+        help="Include exact coordinates/bounds of open/non-manifold edges, shell breakdown, and per-child topology."
     )
     parser.add_argument(
         "--bed",
@@ -694,6 +761,7 @@ examples:
                 cavity_max_coord=args.cavity_max_coord,
                 cavity_min_coord=args.cavity_min_coord,
                 cavity_step=args.cavity_step,
+                details=args.details,
             )]
         except Exception as e:
             res = SceneValidationResult(
@@ -722,6 +790,7 @@ examples:
             cavity_max_coord=args.cavity_max_coord,
             cavity_min_coord=args.cavity_min_coord,
             cavity_step=args.cavity_step,
+            details=args.details,
         )
     elif args.target:
         target_path = Path(args.target).expanduser().resolve()
@@ -740,6 +809,7 @@ examples:
                 cavity_max_coord=args.cavity_max_coord,
                 cavity_min_coord=args.cavity_min_coord,
                 cavity_step=args.cavity_step,
+                details=args.details,
             )
         else:
             results = [validate_scene(
@@ -757,6 +827,7 @@ examples:
                 cavity_max_coord=args.cavity_max_coord,
                 cavity_min_coord=args.cavity_min_coord,
                 cavity_step=args.cavity_step,
+                details=args.details,
             )]
     else:
         results = validate_all_scenes(
@@ -773,6 +844,7 @@ examples:
             cavity_max_coord=args.cavity_max_coord,
             cavity_min_coord=args.cavity_min_coord,
             cavity_step=args.cavity_step,
+            details=args.details,
         )
 
     total = len(results)

@@ -143,8 +143,11 @@ cad check scenes/parametric_demo.py --json
 # Validate with verbose step-by-step diagnostic tracing & call stacks
 cad check scenes/parametric_demo.py --debug
 
-# Validate all scenes in workspace with strict watertight/bed check
+# Validate all scenes in workspace with strict watertight/bed check (exits 1 on warnings)
 cad check --all --strict
+
+# Detailed defect report: exact 3D coordinates/bounds of open & non-manifold edges, shell breakdown, and per-child topology
+cad check scenes/parametric_demo.py --details --strict --json
 
 # Validate in-memory Python script string without creating any file on disk
 cad check --code "from cad.scene import BoxModel; model = BoxModel(20, 20, 20)" --json

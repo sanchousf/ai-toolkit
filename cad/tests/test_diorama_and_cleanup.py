@@ -323,6 +323,46 @@ class TestPostBooleanSTLCleanup:
         assert tm_proc.is_watertight
         assert len(tm_proc.split(only_watertight=False)) == 1
 
+    def test_printability_and_cad_check_detailed_defect_report(self, capsys):
+        import json
+        from cad.core.analysis.printability import analyze_printability
+        from cad import check as cad_check
+
+        # Build a mesh with: (1) an open hole (missing top face of box1) and (2) a floating second shell
+        b1 = BoxModel(10.0, 10.0, 10.0, origin_mode=OriginMode.GROUND)
+        b2 = BoxModel(4.0, 4.0, 4.0, origin_mode=OriginMode.GROUND).translate(30.0, 0.0, 0.0)
+        v1, f1 = b1.get_vertices(), b1.get_faces()[:-2]  # drop 2 tris -> open boundary edges
+        v2, f2 = b2.get_vertices(), b2.get_faces() + len(v1)
+        dirty = CADPart(name="OpenAndFloating", vertices=np.vstack([v1, v2]), faces=np.vstack([f1, f2]))
+
+        rep = analyze_printability(dirty, detailed=True)
+        assert not rep.is_watertight
+        assert rep.defect_details is not None
+        open_info = rep.defect_details["open_boundary_edges"]
+        assert open_info["count"] > 0
+        assert len(open_info["sample_midpoints"]) > 0
+        assert len(rep.defect_details["shells"]) == 2
+        assert "Open Boundary Edges:" in rep.summary_text()
+        assert "Shell Breakdown" in rep.summary_text()
+
+        code = (
+            "import numpy as np\n"
+            "from cad.scene import BoxModel, CADPart, OriginMode\n"
+            "b1 = BoxModel(10.0, 10.0, 10.0, origin_mode=OriginMode.GROUND)\n"
+            "b2 = BoxModel(4.0, 4.0, 4.0, origin_mode=OriginMode.GROUND).translate(30.0, 0.0, 0.0)\n"
+            "v1, f1 = b1.get_vertices(), b1.get_faces()[:-2]\n"
+            "v2, f2 = b2.get_vertices(), b2.get_faces() + len(v1)\n"
+            "model = CADPart('OpenAndFloating', vertices=np.vstack([v1, v2]), faces=np.vstack([f1, f2]))\n"
+        )
+        rc = cad_check.main(["--code", code, "--details", "--json"])
+        assert rc == 0
+        captured = json.loads(capsys.readouterr().out)
+        geom = captured["results"][0]["geometry"]
+        assert geom["defect_details"]["open_boundary_edges"]["count"] > 0
+        assert len(geom["defect_details"]["shells"]) == 2
+        assert len(geom["component_topology"]) == 1
+        assert geom["component_topology"][0]["is_watertight"] is False
+
     def test_cleanup_for_export_and_cad_exporter_prunes_slivers(self, tmp_path: Path):
         main_box = BoxModel(30.0, 30.0, 10.0, origin_mode=OriginMode.GROUND)
         tiny_sliver = BoxModel(0.5, 0.5, 0.5, origin_mode=OriginMode.GROUND).translate(50.0, 0.0, 0.0)

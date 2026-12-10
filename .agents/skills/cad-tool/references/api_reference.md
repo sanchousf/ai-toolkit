@@ -58,6 +58,30 @@ from cad.scene import OriginMode
 obj.set_origin(OriginMode.GROUND)
 ```
 
+#### Mesh Refinement & Selective Edge Smoothing
+```python
+# Adaptive or uniform mesh subdivision
+hi = obj.tessellate(max_edge_length=2.0)  # or iterations=2, method="loop"
+
+# Procedural 3D/2D/triplanar surface displacement
+detailed = hi.displace(noise, amplitude=1.0, mapping="local", keep_flat_bottom=True)
+
+# Selective sharp-edge smoothing (preserves flat faces; cos_ramp_width tunes transition ramp)
+smoothed = detailed.smooth_edges(
+    passes=3,
+    angle_deg=14.0,
+    cos_ramp_width=0.15,
+    band_rings=1,
+    strength=0.45,
+    ring_decay=0.75,
+    keep_flat_bottom=False,
+    flat_bottom_margin=0.3,
+    flat_bottom_fade=1.0,
+    copy_object=True,
+    name=None,
+)
+```
+
 ---
 
 ## 2. Standard 3D Primitives
@@ -160,7 +184,16 @@ Lofts across two or more cross-sectional sketches positioned at successive eleva
 ## 5. Solid Modifiers & Patterns
 
 ```python
-from cad.scene import linear_pattern, circular_pattern, mirror_object, align_objects
+from cad.scene import (
+    linear_pattern,
+    circular_pattern,
+    radial_tilt,
+    radial_pattern,
+    relax_sdf_tangential,
+    snuggle_radial_layer,
+    mirror_object,
+    align_objects,
+)
 
 # 1. Linear Pattern
 # Creates count copies spaced along direction vector
@@ -170,11 +203,19 @@ bolts = linear_pattern(base_object=bolt, count=5, spacing=15.0, direction=(1, 0,
 # Creates radial copies arranged around a central axis
 fins = circular_pattern(base_object=fin, count=6, axis=(0, 0, 1), center=(0, 0, 0))
 
-# 3. Mirror
+# 3. Radial Tilt & Radial Pattern (local radial/tangent/up frames)
+tilted = radial_tilt(rock, angle_deg=0.0, radius=72.0, z=4.0, tilt_out_deg=24.0, roll_deg=-6.0)
+ring = radial_pattern(rocks, radius=72.0, z=4.0, tilt_out_deg=24.0, roll_deg=[-8.0, 6.0])
+
+# 4. SDF-Aware Ring Packing (supports lightweight `proxies` meshes)
+relax_sdf_tangential(ring.children, center=(0, 0, 0), target_overlap=-0.5, iterations=4, max_step=2.0, damping=0.35)
+snuggle_radial_layer(inner_ring.children, ring.children, min_radius=50.0, max_radius=70.0, min_overlap=0.3, max_overlap=1.1)
+
+# 5. Mirror
 # Mirrors geometry across plane defined by normal and point
 mirrored_bracket = mirror_object(bracket, plane_normal=(1, 0, 0), plane_point=(0, 0, 0))
 
-# 4. Align
+# 6. Align
 # Aligns target object with respect to reference object along specified axes
 align_objects(source=bolt, target=plate, alignment="center", axes=["x", "y"])
 ```
