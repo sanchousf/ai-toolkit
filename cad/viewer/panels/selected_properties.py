@@ -84,9 +84,6 @@ class SelectedPropertiesPanelMixin:
                 dpg.add_spacer(height=4)
                 dpg.add_button(label="Deselect Object", width=-1, callback=self.deselect_object)
 
-        dpg.add_spacer(height=6)
-        dpg.add_separator()
-
     def on_object_selected(
         self,
         obj: Optional[MeshObject],

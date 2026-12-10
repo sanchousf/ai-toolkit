@@ -63,7 +63,6 @@ class LiveSlicingPanelMixin:
             with dpg.group(horizontal=True):
                 dpg.add_text("Layer Voids: ")
                 dpg.add_text("-", tag="text_slice_details", color=(255, 220, 100, 255))
-        dpg.add_separator()
 
     def _get_slice_target_info(self) -> Tuple[Any, np.ndarray, np.ndarray]:
         """Get the target object for slicing (selected object or full scene model), its center, and extents."""

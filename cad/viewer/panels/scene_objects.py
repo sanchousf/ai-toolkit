@@ -34,9 +34,6 @@ class SceneObjectsPanelMixin:
             with dpg.child_window(tag="container_scene_objects_tree", height=220, border=True):
                 pass
 
-        dpg.add_spacer(height=6)
-        dpg.add_separator()
-
     def compute_scene_hierarchy_fingerprint(self, root: Any) -> Tuple:
         """
         Fast hierarchical fingerprint of the scene graph.

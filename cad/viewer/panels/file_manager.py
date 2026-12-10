@@ -16,42 +16,41 @@ class FileManagerPanelMixin:
 
     def _setup_ui_file_manager(self) -> None:
         """Build the Universal CAD File Manager (Save / Load Any Format)."""
-        dpg.add_text("CAD File Manager:", color=(220, 220, 220, 255))
-        hint_path = "Path (e.g. model.glb, part.stl, scene.blend)" if is_blender_installed() else "Path (e.g. model.glb, part.stl)"
-        with dpg.group(horizontal=True):
-            dpg.add_input_text(
-                tag="input_file_path",
-                default_value=self.default_file_path,
-                hint=hint_path,
-                width=275
-            )
-            dpg.add_button(
-                label="Browse...",
-                width=75,
-                callback=self._show_cad_file_dialog
-            )
-        with dpg.group(horizontal=True):
-            dpg.add_combo(
-                items=get_available_formats(include_auto=True),
-                default_value="AUTO",
-                width=95,
-                tag="combo_file_format",
-                callback=self._on_file_format_changed,
-            )
-            dpg.add_button(
-                label="Save / Export",
-                width=118,
-                height=28,
-                callback=self.save_file_callback
-            )
-            dpg.add_button(
-                label="Load / Import",
-                width=118,
-                height=28,
-                callback=self.load_file_callback
-            )
-        dpg.add_text("", tag="text_file_status", wrap=360, color=(120, 230, 150, 255), show=False)
-        dpg.add_separator()
+        with dpg.collapsing_header(label="CAD File Manager", tag="header_file_manager", default_open=True):
+            hint_path = "Path (e.g. model.glb, part.stl, scene.blend)" if is_blender_installed() else "Path (e.g. model.glb, part.stl)"
+            with dpg.group(horizontal=True):
+                dpg.add_input_text(
+                    tag="input_file_path",
+                    default_value=self.default_file_path,
+                    hint=hint_path,
+                    width=275
+                )
+                dpg.add_button(
+                    label="Browse...",
+                    width=75,
+                    callback=self._show_cad_file_dialog
+                )
+            with dpg.group(horizontal=True):
+                dpg.add_combo(
+                    items=get_available_formats(include_auto=True),
+                    default_value="AUTO",
+                    width=95,
+                    tag="combo_file_format",
+                    callback=self._on_file_format_changed,
+                )
+                dpg.add_button(
+                    label="Save / Export",
+                    width=118,
+                    height=28,
+                    callback=self.save_file_callback
+                )
+                dpg.add_button(
+                    label="Load / Import",
+                    width=118,
+                    height=28,
+                    callback=self.load_file_callback
+                )
+            dpg.add_text("", tag="text_file_status", wrap=360, color=(120, 230, 150, 255), show=False)
 
     def _setup_file_dialog(self) -> None:
         """Register the native multi-format CAD file import/export dialog."""

@@ -147,9 +147,6 @@ class CadToolsPanelMixin:
             with dpg.group(horizontal=True):
                 dpg.add_button(label="Clear Measurements", width=160, callback=self._on_clear_measurements_clicked)
 
-        dpg.add_spacer(height=6)
-        dpg.add_separator()
-
     def _on_undo_clicked(self, sender: Any = None, app_data: Any = None, user_data: Any = None) -> None:
         """Global Undo across all scene edits (transforms, bones, properties, visibility, scratchpad, pivots, etc.)."""
         label = self.renderer.undo()

@@ -92,7 +92,6 @@ class ScratchpadPanelMixin:
                     self.renderer.mark_dirty(False),
                 ),
             )
-        dpg.add_separator()
 
     def _on_clear_scratchpad_clicked(self, sender: Any = None, app_data: Any = None, user_data: Any = None) -> None:
         """Clear all drawn polyline annotations."""

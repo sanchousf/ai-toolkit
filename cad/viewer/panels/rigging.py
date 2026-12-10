@@ -169,8 +169,6 @@ class RiggingPanelMixin:
                 color=(205, 175, 225, 255),
                 wrap=345,
             )
-        dpg.add_spacer(height=4)
-        dpg.add_separator()
 
     def _update_rig_status_label(self, obj: Optional[Any] = None, custom_msg: Optional[str] = None) -> None:
         """Update the Rigging & Skeleton panel status hint for the active bone selection."""

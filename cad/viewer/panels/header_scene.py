@@ -18,34 +18,34 @@ class HeaderScenePanelMixin:
         dpg.add_separator()
 
         # Scene Selection Dropdown & Live Reload Controls
-        dpg.add_text("Select Active Scene:", color=(255, 200, 80, 255))
-        with dpg.group(horizontal=True):
-            dpg.add_combo(
-                tag="combo_scene_select",
-                items=self.scene_names,
-                default_value=self.active_scene_name,
-                callback=self.on_scene_changed,
-                width=240
-            )
-            dpg.add_button(
-                label="Reload (F5)",
-                tag="btn_reload_scene",
-                width=100,
-                callback=lambda: self.reload_active_scene(force_file_reload=True, reset_camera=False, async_load=True)
-            )
-        with dpg.group(horizontal=True):
-            dpg.add_button(
-                label="+ New In-Memory Scene",
-                tag="btn_new_memory_scene",
-                width=180,
-                callback=lambda: self._on_create_new_in_memory_scene()
-            )
-            dpg.add_checkbox(
-                label="Auto-reload",
-                tag="chk_auto_reload",
-                default_value=True,
-                callback=self._on_auto_reload_toggled
-            )
+        with dpg.collapsing_header(label="Scene Selector", tag="header_scene_selector", default_open=True):
+            with dpg.group(horizontal=True):
+                dpg.add_combo(
+                    tag="combo_scene_select",
+                    items=self.scene_names,
+                    default_value=self.active_scene_name,
+                    callback=self.on_scene_changed,
+                    width=240
+                )
+                dpg.add_button(
+                    label="Reload (F5)",
+                    tag="btn_reload_scene",
+                    width=100,
+                    callback=lambda: self.reload_active_scene(force_file_reload=True, reset_camera=False, async_load=True)
+                )
+            with dpg.group(horizontal=True):
+                dpg.add_button(
+                    label="+ New In-Memory Scene",
+                    tag="btn_new_memory_scene",
+                    width=180,
+                    callback=lambda: self._on_create_new_in_memory_scene()
+                )
+                dpg.add_checkbox(
+                    label="Auto-reload",
+                    tag="chk_auto_reload",
+                    default_value=True,
+                    callback=self._on_auto_reload_toggled
+                )
         with dpg.group(tag="group_scene_loading", show=False):
             dpg.add_spacer(height=4)
             with dpg.group(horizontal=True):
@@ -64,8 +64,6 @@ class HeaderScenePanelMixin:
                 overlay="Building geometry...",
                 width=-1,
             )
-        dpg.add_spacer(height=6)
-        dpg.add_separator()
 
 
 __all__ = ["HeaderScenePanelMixin"]

@@ -75,7 +75,6 @@ class PrintabilityPanelMixin:
             with dpg.group(horizontal=True):
                 dpg.add_text("Bed Contact: ")
                 dpg.add_text("-", tag="text_print_contact", color=(120, 230, 150, 255))
-        dpg.add_separator()
 
     def _set_print_check_ui_running(self, running: bool, elapsed_s: float = 0.0) -> None:
         """Update Print Check button label/enabled state and spinner row while analysis runs."""

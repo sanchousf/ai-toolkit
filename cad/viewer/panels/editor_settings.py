@@ -57,7 +57,6 @@ class EditorSettingsPanelMixin:
                 color=(140, 220, 175, 255),
                 wrap=345,
             )
-        dpg.add_separator()
 
     def _resolve_settings_start_path(self) -> Optional[Path]:
         """Determine starting directory for resolving workspace ``.cad/settings.json``."""

@@ -12,23 +12,22 @@ class StatsStatusPanelMixin:
 
     def _setup_ui_stats_and_status(self) -> None:
         """Build Model Statistics, Active Capabilities, and Status footer."""
-        dpg.add_text("Model Statistics:", color=(100, 200, 255, 255))
-        with dpg.group(horizontal=True):
-            dpg.add_text("Dimensions: ")
-            dpg.add_text("", tag="text_dim", color=(255, 220, 100, 255))
-        with dpg.group(horizontal=True):
-            dpg.add_text("Volume: ")
-            dpg.add_text("", tag="text_vol", color=(180, 255, 180, 255))
-        with dpg.group(horizontal=True):
-            dpg.add_text("Surface Area: ")
-            dpg.add_text("", tag="text_area", color=(180, 255, 180, 255))
-        with dpg.group(horizontal=True):
-            dpg.add_text("Triangles: ")
-            dpg.add_text("", tag="text_tris", color=(220, 220, 220, 255))
+        with dpg.collapsing_header(label="Model Statistics", tag="header_model_statistics", default_open=True):
+            with dpg.group(horizontal=True):
+                dpg.add_text("Dimensions: ")
+                dpg.add_text("", tag="text_dim", color=(255, 220, 100, 255))
+            with dpg.group(horizontal=True):
+                dpg.add_text("Volume: ")
+                dpg.add_text("", tag="text_vol", color=(180, 255, 180, 255))
+            with dpg.group(horizontal=True):
+                dpg.add_text("Surface Area: ")
+                dpg.add_text("", tag="text_area", color=(180, 255, 180, 255))
+            with dpg.group(horizontal=True):
+                dpg.add_text("Triangles: ")
+                dpg.add_text("", tag="text_tris", color=(220, 220, 220, 255))
 
         installed_caps = get_installed_capabilities()
         if installed_caps:
-            dpg.add_separator()
             with dpg.collapsing_header(label="🔌  Active Capabilities", tag="header_active_capabilities", default_open=False):
                 for cap_name, cap_info in installed_caps.items():
                     if cap_name == "blender":
@@ -38,9 +37,8 @@ class StatsStatusPanelMixin:
                         ver = f" (v{cap_info['version']})" if cap_info.get("version") else ""
                         dpg.add_text(f"  ✔ Remesher - PyVista{ver}", color=(120, 230, 150, 255))
 
-        dpg.add_separator()
-        dpg.add_text("Status:", color=(150, 160, 180, 255))
-        dpg.add_text(self.status_message, tag="text_status", wrap=360, color=(120, 230, 150, 255))
+        with dpg.collapsing_header(label="Status", tag="header_status", default_open=True):
+            dpg.add_text(self.status_message, tag="text_status", wrap=360, color=(120, 230, 150, 255))
 
     def update_stats_ui(self, force: bool = False) -> None:
         """Update statistics displayed in the ImGui control panel with throttled volume/area calculation."""

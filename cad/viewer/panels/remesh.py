@@ -39,8 +39,6 @@ class RemeshPanelMixin:
                 callback=self._on_decimate_selected_mesh_clicked,
             )
             dpg.add_text("", tag="text_remesh_status", wrap=340, color=(120, 230, 150, 255))
-        dpg.add_spacer(height=6)
-        dpg.add_separator()
 
 
 __all__ = ["RemeshPanelMixin"]
