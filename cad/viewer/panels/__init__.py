@@ -17,7 +17,7 @@ from __future__ import annotations
 import importlib
 import inspect
 import pkgutil
-from typing import Dict, List, Optional, Tuple, Type
+from typing import Any, Dict, List, Optional, Tuple, Type
 
 from cad.viewer._compat import dpg
 from .base import PanelGroup, PanelSection
@@ -113,9 +113,37 @@ class PropertiesPanelMixin(_DiscoveredSectionsBase):  # type: ignore[misc,valid-
         dpg.add_separator()
         dpg.add_spacer(height=4)
 
+    @staticmethod
+    def _create_panel_and_section_themes() -> Tuple[Optional[Any], Optional[Any]]:
+        """Create distinct DearPyGui themes for top-level Panel headers vs. inner Section headers."""
+        try:
+            with dpg.theme() as panel_theme:
+                with dpg.theme_component(dpg.mvCollapsingHeader):
+                    dpg.add_theme_color(dpg.mvThemeCol_Header, (38, 76, 122, 240))
+                    dpg.add_theme_color(dpg.mvThemeCol_HeaderHovered, (54, 102, 158, 255))
+                    dpg.add_theme_color(dpg.mvThemeCol_HeaderActive, (70, 126, 192, 255))
+                    dpg.add_theme_color(dpg.mvThemeCol_Text, (240, 248, 255, 255))
+                    dpg.add_theme_style(dpg.mvStyleVar_FramePadding, 8, 6)
+                    dpg.add_theme_style(dpg.mvStyleVar_FrameRounding, 3)
+
+            with dpg.theme() as section_theme:
+                with dpg.theme_component(dpg.mvCollapsingHeader):
+                    dpg.add_theme_color(dpg.mvThemeCol_Header, (44, 48, 56, 220))
+                    dpg.add_theme_color(dpg.mvThemeCol_HeaderHovered, (58, 64, 76, 240))
+                    dpg.add_theme_color(dpg.mvThemeCol_HeaderActive, (72, 80, 96, 255))
+                    dpg.add_theme_color(dpg.mvThemeCol_Text, (200, 212, 226, 255))
+                    dpg.add_theme_style(dpg.mvStyleVar_FramePadding, 6, 3)
+                    dpg.add_theme_style(dpg.mvStyleVar_FrameRounding, 2)
+
+            return panel_theme, section_theme
+        except Exception:
+            return None, None
+
     def _setup_properties_panel(self) -> None:
         """Build the resizable, vertically & horizontally scrollable CAD properties panel."""
         panel_groups = discover_panel_groups()
+        panel_theme, section_theme = self._create_panel_and_section_themes()
+
         with dpg.child_window(
             tag="properties_panel",
             width=self.properties_panel_width,
@@ -130,7 +158,7 @@ class PropertiesPanelMixin(_DiscoveredSectionsBase):  # type: ignore[misc,valid-
             for idx, (panel_cls, sections) in enumerate(panel_groups):
                 if idx > 0:
                     self._add_panel_divider()
-                panel_label = panel_cls.panel_title or panel_cls.__name__
+                panel_label = (panel_cls.panel_title or panel_cls.__name__).upper()
                 panel_tag = panel_cls.panel_tag or f"panel_{panel_cls.__name__.lower()}"
                 with dpg.collapsing_header(
                     label=panel_label,
@@ -139,6 +167,19 @@ class PropertiesPanelMixin(_DiscoveredSectionsBase):  # type: ignore[misc,valid-
                 ):
                     for section_cls in sections:
                         section_cls.build_section_ui(self)
+                        if section_theme is not None:
+                            for sec_tag in getattr(section_cls, "section_headers", {}):
+                                try:
+                                    if dpg.does_item_exist(sec_tag):
+                                        dpg.bind_item_theme(sec_tag, section_theme)
+                                except Exception:
+                                    pass
+                if panel_theme is not None:
+                    try:
+                        if dpg.does_item_exist(panel_tag):
+                            dpg.bind_item_theme(panel_tag, panel_theme)
+                    except Exception:
+                        pass
 
         # Restore persisted folded/expanded states for all panels and inner sections
         self._apply_panel_sections_ui()
