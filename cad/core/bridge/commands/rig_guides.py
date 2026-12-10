@@ -23,6 +23,10 @@ class RigGuidesCommand(BridgeCommand):
     usage = "rig-guides [auto|clear|<pin_name> <x,y,z>]"
     help = "Inspect, auto-detect, move, or clear collaborative Auto-Rig Guide Pins"
 
+    @classmethod
+    def register_arguments(cls, parser: Any) -> None:
+        parser.add_argument("--clear", action="store_true", help="Clear all Auto-Rig guide pins")
+
     def execute(self, args: argparse.Namespace, ctx: CommandContext) -> Any:
         target = getattr(args, "target", None)
         value = getattr(args, "value", None)

@@ -15,6 +15,11 @@ class SectionCommand(BridgeCommand):
     usage = "section, clip [ax] [off]"
     help = "Interactive clipping / cross-section plane (e.g. 'section Z 12.0', 'section X 0.0 --flip')"
 
+    @classmethod
+    def register_arguments(cls, parser: Any) -> None:
+        parser.add_argument("--flip", action="store_true", help="Invert section clipping plane normal")
+        parser.add_argument("--clear", action="store_true", help="Clear section clipping plane")
+
     def execute(self, args: argparse.Namespace, ctx: CommandContext) -> Any:
         if args.target in ("clear", "reset") or getattr(args, "clear", False):
             res = ctx.send_command("section", {"action": "clear"})

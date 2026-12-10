@@ -15,6 +15,16 @@ class PrintCheckCommand(BridgeCommand):
     usage = "print-check [bed]"
     help = "Run 3D printability analysis on current scene model"
 
+    @classmethod
+    def register_arguments(cls, parser: Any) -> None:
+        parser.add_argument(
+            "--details",
+            "--detailed",
+            dest="details",
+            action="store_true",
+            help="Include exact defect edge coordinates/bounds and shell breakdown",
+        )
+
     def execute(self, args: argparse.Namespace, ctx: CommandContext) -> Any:
         bed = args.target or "bambu"
         details = getattr(args, "details", False)

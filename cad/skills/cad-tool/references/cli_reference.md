@@ -382,6 +382,26 @@ cad-bridge screenshot hand.png front,side --xray-bones --focus Hand_L
 - `GET /analysis/rig_check` (`/rig-check`): returns `passed`, per-bone SDF containment, `outside_bones`, `symmetry_pairs`, `symmetry_warnings`, and `skinning_checks`.
 - `POST /screenshot` (`/snapshot`): `{ "filepath": "...", "views": "front,side,iso", "xray_bones": true, "bone_labels": false, "focus": "Hand_L", "width": 800, "height": 600 }`.
 
+### Checking Bridge Output & Error Reference
+
+Always verify `cad-bridge` output, exit code, and viewer state after every invocation:
+- **Exit codes**: `0` = HTTP request/CLI succeeded; `1` = client/runtime error (`[CollabBridge Client Error]`); `2` = connection refused (viewer not running on target port) or `argparse` CLI syntax error.
+- **JSON error payloads**: Even when the CLI exits `0` or prints JSON, check for `"error"`, `"status": "error"`, or `"valid": false`.
+- **Asynchronous viewer errors**: Commands that mutate scene state (`push-code`, `push-project`, `scene`, `reload`, `solidify`, `export`, `auto-rig`) enqueue an action for the viewer's main UI loop and return immediately. Always follow up with `cad-bridge last-error` (or `cad-bridge last-error --json`) to verify that no Python, geometry, or export exception occurred inside the viewer.
+
+| Output / Error Pattern | Layer / HTTP Code | Meaning | Recommended Fix |
+| :--- | :--- | :--- | :--- |
+| `[CollabBridge Client] CAD Viewer is not currently running on port <P> (Connection Refused).` | Client (exit `2`) | No viewer is listening on `127.0.0.1:<P>` (viewer closed, started with `--no-bridge`, or bound to another port). | Launch `cad`, pass `-p <port>`, or verify `bridge_port` in `cad.config.json`. Note: if port 8765 was busy, the viewer may have auto-bound to the next free port (check viewer startup log `[CollabBridge] Live Collaborative API listening on ...`). |
+| `[CollabBridge Client Error] <message>` | Client (exit `1`) | Local CLI exception: unknown command, unreadable local file (e.g. `push-code` file missing), invalid argument format, or request timeout (`> 2s`). | Inspect `<message>`, correct the local path/arguments, or check if the viewer is busy building a heavy scene. |
+| `[CollabBridge CLI] Skipping conflicting argument ...` / `reserved global flag` / `invalid argument` | CLI Parser (stderr) | Non-fatal flag registration conflict when initializing CLI commands. The CLI keeps running, but the conflicting flag is skipped for that command. | Do not rely on the skipped flag — use an alternative flag alias, positional argument, or call the REST HTTP endpoint directly; upgrade `sanchousf-ai-toolkit-cad` (`pip install -U sanchousf-ai-toolkit-cad`) or report the logged conflict. |
+| `usage: cad-bridge ... error: unrecognized arguments` / `invalid choice` / `Empty command segment around '--then'` | `argparse` (exit `2`) | Invalid subcommand, unsupported flag/choice, or empty segment before/after `--then`. | Check `cad-bridge --help` and ensure every `--then` separates two complete commands. |
+| `{"error": "No active model"}` / `{"error": "No model active"}` | HTTP `404` | Viewer is running, but `active_model` is `None` (no scene loaded or previous scene failed during `construct_model()`). | Run `cad-bridge last-error` to see why the scene failed, or load a scene with `cad-bridge scene <name>` / `push-code`. |
+| `{"error": "Object '<name>' not found"}` / `{"error": "Type '<name>' not found"}` | HTTP `404` | Requested object, bone, or schema type does not exist in the active scene/registry. | Query valid names with `cad-bridge tree --json` or `cad-bridge status --json`. |
+| `{"error": "Unknown POST endpoint '...'"}` / `{"error": "Path '...' not found"}` | HTTP `404` | Endpoint is not supported by the running viewer instance (version mismatch or typo in direct HTTP call). | Upgrade/restart the viewer so CLI and server versions match. |
+| `{"error": "Missing '...' parameter ..."}` / `{"error": "Invalid JSON body: ..."}` / `{"error": "Invalid origin '...'"}` / `{"error": "Unknown weight_method '...'"}` | HTTP `400` | Required query/body field missing or invalid value/format (e.g. `point` must be `[x, y, z]`). | Supply the required parameter with the expected type/enum value. |
+| `{"error": "Bridge reference not available"}` / `{"error": "HTTP 500: ..."}` / `{"status": "error", "error": "..."}` | HTTP `500` | Server-side exception inside the viewer while handling screenshot, export, topology, scan, or rig-check. | Read the `"error"` string and run `cad-bridge last-error` for details. |
+| `cad-bridge last-error` returns `Error loading in-memory scene: ...` / `Error loading project: ...` / `Viewer app does not support load_project` / `[WARN] [CollabBridge] Error executing action ...` | Viewer Main Thread (async) | The queued bridge action raised an exception while executing in the viewer (e.g., syntax error, `ImportError`, `CADGeometryError`, or export path failure). | Fix the reported Python/geometry issue in the scene code or target path, then re-run `push-code` / `reload`. |
+
 ---
 
 ## 4. Dedicated Headless Validator (`cad check` / `cad validate` / `cad-check`)

@@ -66,6 +66,18 @@ class BridgeCommand(ABC):
             return cls.usage
         return ", ".join(cls.all_names())
 
+    @classmethod
+    def register_arguments(cls, parser: Any) -> None:
+        """
+        Register CLI flags specific to this command on the given parser/registrar.
+
+        Override in subclasses to declare command-specific optional flags via
+        ``parser.add_argument(...)``. Shared flags across commands (e.g. ``--axis``,
+        ``--clear``, ``--min-z``) are merged automatically by ``ArgumentRegistrar``
+        as long as their argument definitions are compatible.
+        """
+        return None
+
     @abstractmethod
     def execute(self, args: argparse.Namespace, ctx: CommandContext) -> Any:
         """Execute this command using parsed CLI arguments and execution context."""

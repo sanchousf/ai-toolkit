@@ -16,6 +16,16 @@ class ExportCommand(BridgeCommand):
     usage = "export <path> [fmt]"
     help = "Export current scene model to STL, OBJ, GLB, etc."
 
+    @classmethod
+    def register_arguments(cls, parser: Any) -> None:
+        parser.add_argument(
+            "--ascii",
+            "--ascii-stl",
+            dest="ascii_stl",
+            action="store_true",
+            help="Export STL in ASCII format",
+        )
+
     def execute(self, args: argparse.Namespace, ctx: CommandContext) -> Any:
         if not args.target:
             print("Error: Specify output file path, e.g.: bridge.bat export model.glb (or 'memory' / '-' for in-memory)")

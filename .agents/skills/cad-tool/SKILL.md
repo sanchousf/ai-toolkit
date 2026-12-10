@@ -372,6 +372,23 @@ cad-bridge screenshot rig_xray.png front,side,iso --xray-bones --bone-labels
 cad-bridge screenshot hand_check.png front,side --xray-bones --focus Hand_L
 ```
 
+#### Checking `cad-bridge` Output & Error Reference
+**Always inspect `cad-bridge` output and exit codes after every call** — never assume a command succeeded just because the CLI returned quickly:
+1. **Check exit code & stdout/stderr**: Non-zero exit codes (`1` or `2`), `[CollabBridge Client ...]` lines, or JSON responses containing `"error"`, `"status": "error"`, or `"valid": false` indicate failure.
+2. **Check async viewer errors with `cad-bridge last-error`**: Mutating commands (`push-code`, `push-project`, `scene`, `reload`, `solidify`, `export`, `auto-rig`) queue work on the viewer's main thread and return HTTP 200 (`queued`/`ok`) immediately. Always run `cad-bridge last-error` (or `cad-bridge status --json`) afterward to catch script syntax/runtime errors or geometry exceptions.
+
+| Output / Error Pattern | Meaning | Action |
+| :--- | :--- | :--- |
+| `[CollabBridge Client] CAD Viewer is not currently running on port <P> (Connection Refused).` *(exit 2)* | No viewer is listening on port `<P>`, or viewer was started with `--no-bridge` / a different port. | Start `cad` (or check active port in `cad.config.json` / pass `-p <port>`). |
+| `[CollabBridge Client Error] <msg>` *(exit 1)* | Local CLI/client failure (unknown command, missing local file, bad CLI argument value, or timeout). | Read `<msg>`, fix the argument or file path, and retry. |
+| `[CollabBridge CLI] Skipping conflicting argument ...` / `reserved global flag` *(stderr log)* | A bridge command registered a flag that collides with a global flag or another command's incompatible definition. The CLI still runs, but that flag is disabled for that command. | Do not rely on the skipped flag — use a non-conflicting flag alias, positional argument, or direct HTTP endpoint instead, and upgrade `sanchousf-ai-toolkit-cad` (or report the logged message). |
+| `usage: cad-bridge ... error: unrecognized arguments` / `invalid choice` / `Empty command segment around '--then'` *(exit 2)* | CLI syntax error (typo in subcommand/flag, unsupported option value, or malformed `--then` chain). | Run `cad-bridge --help` or check `references/cli_reference.md` for valid flags. |
+| `{"error": "No active model"}` / `{"error": "No model active"}` *(HTTP 404)* | Viewer is running, but no scene/model is currently loaded (or the active scene failed to build). | Load a scene (`cad-bridge scene <name>` or `push-code`) and check `cad-bridge last-error`. |
+| `{"error": "Object '<name>' not found"}` / `Unknown POST endpoint` / `Path '...' not found` *(HTTP 404)* | Target object/scene name does not exist in the active tree, or the viewer version lacks that endpoint. | Inspect names via `cad-bridge tree --json` / `cad-bridge scenes`, or upgrade `cad`. |
+| `{"error": "Missing '...' parameter ..."}` / `Invalid JSON body` / `Unknown weight_method` *(HTTP 400)* | Required parameter missing or malformed (e.g. coordinates not `[x, y, z]`, invalid enum value). | Fix the command arguments or JSON payload and retry. |
+| `{"error": "HTTP 500: ..."}` / `{"status": "error", "error": "..."}` *(HTTP 500)* | Unhandled server-side exception inside the viewer during snapshot, export, topology, or analysis. | Read the `"error"` message and run `cad-bridge last-error` for full context. |
+| `cad-bridge last-error` returns `Error loading in-memory scene: ...` / `Error loading project: ...` / `Error executing action ...` | Asynchronous failure in pushed scene code, project loader, or queued viewer action. | Fix the reported Python/geometry error in your scene code and re-push via `cad-bridge push-code`. |
+
 ### 6. File Objects & External 3D Asset Loading (`FileModel`)
 Seamlessly import existing 3D assets (3MF, STL, OBJ, PLY, GLB, GLTF, BLEND) and external Python scenes (`.py`) into CAD scenes with full spatial transformations, multi-part grouping, and exact Signed Distance Field (SDF) evaluation:
 ```python
