@@ -137,9 +137,8 @@ class PropertiesPanelMixin(_DiscoveredSectionsBase):  # type: ignore[misc,valid-
                     tag=panel_tag,
                     default_open=bool(panel_cls.default_open),
                 ):
-                    with dpg.group(indent=8):
-                        for section_cls in sections:
-                            section_cls.build_section_ui(self)
+                    for section_cls in sections:
+                        section_cls.build_section_ui(self)
 
         # Restore persisted folded/expanded states for all panels and inner sections
         self._apply_panel_sections_ui()

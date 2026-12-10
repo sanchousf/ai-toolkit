@@ -841,6 +841,19 @@ def test_properties_panel_resizable_width_clamping():
     assert app.properties_panel_width == 780
     assert dirty_calls == [False, False, False]
 
+    # Responsive panel items auto-track visible panel width (ignoring horizontal scroll)
+    from unittest.mock import patch
+    configured = {}
+    app._gui_running = True
+    init_w = app._register_responsive_width("progress_scene_loading", margin=32)
+    assert init_w == 780 - 32
+    with patch("cad.view.dpg.get_viewport_client_width", return_value=1200), \
+         patch("cad.view.dpg.does_item_exist", return_value=True), \
+         patch("cad.view.dpg.configure_item", side_effect=lambda tag, **kw: configured.setdefault(tag, []).append(kw)):
+        assert app.set_properties_panel_width(460) == 460
+    assert configured["properties_panel"][-1]["width"] == 460
+    assert configured["progress_scene_loading"][-1]["width"] == 428
+
 
 def test_async_print_check_running_indicator():
     import threading

@@ -27,6 +27,33 @@ class PanelSplitterMixin:
                 dpg.add_theme_style(dpg.mvStyleVar_FramePadding, 0, 0)
         dpg.bind_item_theme("properties_panel_splitter", splitter_theme)
 
+    def _get_properties_panel_inner_width(self, margin: int = 32, min_width: int = 120) -> int:
+        """Return the visible inner width of the properties panel (independent of horizontal scroll)."""
+        panel_w = int(getattr(self, "properties_panel_width", 380))
+        return max(int(min_width), panel_w - int(margin))
+
+    def _register_responsive_width(self, tag: str, *, margin: int = 32, min_width: int = 120) -> int:
+        """Register a widget tag to track the visible width of the properties panel on resize."""
+        registry = getattr(self, "_responsive_panel_items", None)
+        if not isinstance(registry, dict):
+            registry = {}
+            self._responsive_panel_items = registry
+        registry[str(tag)] = (int(margin), int(min_width))
+        return self._get_properties_panel_inner_width(margin=margin, min_width=min_width)
+
+    def _sync_responsive_panel_widths(self) -> None:
+        """Update all registered responsive widgets to match the current visible properties panel width."""
+        registry = getattr(self, "_responsive_panel_items", None)
+        if not isinstance(registry, dict) or not registry:
+            return
+        for tag, (margin, min_width) in list(registry.items()):
+            target_w = self._get_properties_panel_inner_width(margin=margin, min_width=min_width)
+            try:
+                if dpg.does_item_exist(tag):
+                    dpg.configure_item(tag, width=target_w)
+            except Exception:
+                pass
+
     def set_properties_panel_width(self, width: int) -> int:
         """Clamp and apply a new width (in pixels) to the resizable properties panel."""
         try:
@@ -43,6 +70,7 @@ class PanelSplitterMixin:
                     dpg.configure_item("properties_panel", width=clamped)
             except Exception:
                 pass
+            self._sync_responsive_panel_widths()
         if getattr(self, "renderer", None) is not None:
             self.renderer.mark_dirty(reload_geometry=False)
         return clamped

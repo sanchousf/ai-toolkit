@@ -88,7 +88,13 @@ class SelectedPropertiesPanelMixin(PanelSection):
                         dpg.add_text("(No object selected)", color=(140, 150, 170, 255))
 
                 dpg.add_spacer(height=4)
-                dpg.add_button(label="Deselect Object", width=-1, callback=self.deselect_object)
+                deselect_w = self._register_responsive_width("btn_deselect_object", margin=36)
+                dpg.add_button(
+                    label="Deselect Object",
+                    tag="btn_deselect_object",
+                    width=deselect_w,
+                    callback=self.deselect_object,
+                )
 
     def on_object_selected(
         self,

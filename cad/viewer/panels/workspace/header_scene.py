@@ -33,11 +33,12 @@ class HeaderScenePanelMixin(PanelSection):
                     secondary_color=(120, 95, 45, 160),
                 )
                 dpg.add_text("Loading scene...", tag="text_scene_loading", color=(255, 210, 100, 255))
+            progress_w = self._register_responsive_width("progress_scene_loading", margin=32)
             dpg.add_progress_bar(
                 tag="progress_scene_loading",
                 default_value=0.0,
                 overlay="Building geometry...",
-                width=-1,
+                width=progress_w,
             )
         dpg.add_spacer(height=4)
         dpg.add_separator()
