@@ -87,7 +87,36 @@ nav:
       - Installation: getting-started/installation.md
       - AI Agent Skills: getting-started/skills.md
   - 3D CAD Toolkit:
-      - Overview & Viewer: cad/overview.md
+      - Overview: cad/overview.md
+      - Viewer:
+          - cad/viewer/index.md
+          - 3D Viewport & Controls: cad/viewer/viewport.md
+          - Properties Panel:
+              - cad/viewer/properties-panel/index.md
+              - Workspace & Files:
+                  - cad/viewer/properties-panel/workspace/index.md
+                  - Scene Selector: cad/viewer/properties-panel/workspace/scene-selector.md
+                  - CAD File Manager: cad/viewer/properties-panel/workspace/file-manager.md
+              - Scene & Selection:
+                  - cad/viewer/properties-panel/scene/index.md
+                  - Scene Objects: cad/viewer/properties-panel/scene/scene-objects.md
+                  - Selected Object Properties: cad/viewer/properties-panel/scene/selected-properties.md
+                  - Scene Controls: cad/viewer/properties-panel/scene/scene-controls.md
+              - Modeling & Editing Tools:
+                  - cad/viewer/properties-panel/tools/index.md
+                  - CAD Tools & Gizmo: cad/viewer/properties-panel/tools/cad-tools.md
+                  - Scratchpad / Annotations: cad/viewer/properties-panel/tools/scratchpad.md
+                  - Mesh Decimation & Remesh: cad/viewer/properties-panel/tools/remesh.md
+                  - Rigging & Skeleton: cad/viewer/properties-panel/tools/rigging.md
+              - Printability & Inspection:
+                  - cad/viewer/properties-panel/inspection/index.md
+                  - 3D Printability & Auto-Orient: cad/viewer/properties-panel/inspection/printability.md
+                  - Live Slicing & Cavity Inspector: cad/viewer/properties-panel/inspection/live-slicing.md
+              - Viewport, Settings & Diagnostics:
+                  - cad/viewer/properties-panel/settings/index.md
+                  - Flying Camera & Display: cad/viewer/properties-panel/settings/camera-display.md
+                  - Editor Settings: cad/viewer/properties-panel/settings/editor-settings.md
+                  - Statistics, Capabilities & Status: cad/viewer/properties-panel/settings/stats-status.md
       - CLI & CollabBridge: cad/cli-and-bridge.md
       - Projects & Scenes:
           - cad/projects-and-scenes/index.md
