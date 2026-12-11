@@ -34,19 +34,19 @@ concurrency:
 
 jobs:
   test:
-    name: CAD (${{ matrix.os }} - Py ${{ matrix.python-version }})
-    runs-on: ${{ matrix.os }}
+    name: CAD (${{ matrix.target.label }} - Py ${{ matrix.python-version }})
+    runs-on: ${{ matrix.target.runner }}
 
     strategy:
       fail-fast: false
       matrix:
-        os: >-
+        target: >-
           ${{
             inputs.run_full
-              && fromJSON('["ubuntu-24.04", "windows-latest", "macos-latest"]')
+              && fromJSON('[{"label":"Linux","runner":"ubuntu-24.04"},{"label":"Windows","runner":"windows-latest"},{"label":"macOS","runner":"macos-latest"}]')
             || github.base_ref == 'main'
-              && fromJSON('["ubuntu-24.04", "windows-latest"]')
-            || fromJSON('["ubuntu-24.04"]')
+              && fromJSON('[{"label":"Linux","runner":"ubuntu-24.04"},{"label":"Windows","runner":"windows-latest"}]')
+            || fromJSON('[{"label":"Linux","runner":"ubuntu-24.04"}]')
           }}
         python-version: ['3.12']
 
@@ -68,7 +68,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: coverage-report-cad-${{ matrix.os }}
+          name: coverage-report-cad-${{ matrix.target.label }}
           path: cad/htmlcov/
           retention-days: 14
 
