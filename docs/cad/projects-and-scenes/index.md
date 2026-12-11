@@ -66,7 +66,8 @@ cad config reset --global
 ## In This Section
 
 - **[Scenes & Multi-Module Composition](scenes.md)** — `CadScene` lifecycle, simple single-box example, and parent + child scenes across modules.
-- **[Custom Scene UI & Async Buttons](custom-ui.md)** — Dear PyGui controls in `Scene Controls`, `add_async_button()`, and `report_progress()`.
+- **[Custom Scene UI & Async Buttons](custom-ui.md)** — Dear PyGui controls in `Scene Controls` and `add_async_button()`.
+- **[Loading Progress & Stages](progress.md)** — Scene loading progress bar, default output, `report_progress()`, and custom stages.
 - **[ObjectGroup vs. SDFGroup](groups.md)** — Choosing between hierarchical assemblies and volumetric SDF fusion.
 - **[Scene Caching & Performance](caching.md)** — Automatic `get_model()` / GPU VBO caching, `@memoize_geometry`, and good vs. bad practices.
 - **[Animated Scenes](animation.md)** — Building smooth 60 FPS live animations with `is_animated` and `get_model()`.

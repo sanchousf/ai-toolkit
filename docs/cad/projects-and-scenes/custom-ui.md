@@ -98,7 +98,7 @@ For heavy rebuilds (high-poly terrain, `tessellate()` + `displace()`, dense `SDF
 Instead:
 1. Let sliders/checkboxes only update attributes on `self` (instant, zero lag).
 2. Add a non-blocking button with **`self.add_async_button(...)`** that runs `construct_model()` (or any custom `action=`) on a **background thread** while displaying live progress percentage, stage text, and elapsed time right on the button!
-3. Call **`self.report_progress(progress, stage)`** inside `construct_model()` to stream real percentage updates (`0.0..1.0`) to both the async button and the viewer's scene-loading progress bar.
+3. Call **`self.report_progress(progress, stage)`** inside `construct_model()` (see [Loading Progress & Stages](progress.md)) to stream real percentage updates (`0.0..1.0`) to both the async button and the viewer's scene-loading progress bar.
 
 ### `add_async_button` Parameters
 
