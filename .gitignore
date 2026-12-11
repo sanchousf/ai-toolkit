@@ -71,6 +71,7 @@ instance/
 # Sphinx / MkDocs documentation builds
 docs/_build/
 site/
+.venv-docs/
 
 # PyBuilder
 .pybuilder/
