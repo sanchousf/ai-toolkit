@@ -33,6 +33,7 @@ cracks = VoronoiNoise(
 
 ```python
 from cad.core.noise_generator import RadialVoronoiNoise
+from cad.core.presets import TerrainModel
 
 impact_cracks = RadialVoronoiNoise(
     ring_spacing=14.0,
@@ -40,5 +41,14 @@ impact_cracks = RadialVoronoiNoise(
     radial_jitter=0.25,
     angular_jitter=0.30,
     seed=99,
+)
+
+# Turn the radial Voronoi field into a watertight circular cracked stone stand
+stand = TerrainModel(
+    noise=impact_cracks,
+    radius=60.0,
+    base_thickness=8.0,
+    height_scale=2.5,
+    name="CrackedStoneStand",
 )
 ```

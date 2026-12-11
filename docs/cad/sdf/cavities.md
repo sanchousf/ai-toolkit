@@ -47,11 +47,25 @@ Extracts **only the positive watertight plug** of the detected interior void(s) 
 
 - **Best for**: Casting cores, multi-material inserts, buoyancy/volume checks, or inspecting exactly what `SolidifyOp` will fill.
 
+```python
+from cad.core.sdf import SDFGroup, PlugOp
+from cad.scene import BoxModel
+
+hollow_box = BoxModel(40, 40, 30).difference(BoxModel(28, 28, 20))
+cavity_plug = SDFGroup([hollow_box], operation=PlugOp(algorithm="manifold", min_volume=10.0))
+```
+
 ---
 
 ## `CavitiesOp`
 
 Inspects and isolates detected interior hollow spaces as diagnostic meshes so you can visualize trapped voids directly in the 3D viewport.
+
+```python
+from cad.core.sdf import SDFGroup, CavitiesOp
+
+detected_voids = SDFGroup([hollow_box], operation=CavitiesOp(algorithm="manifold"))
+```
 
 ---
 

@@ -39,6 +39,14 @@ disp = surface.generate3d(vx, vy, vz)
 - **Visual feel**: Softer, slightly blockier/pillowy plateaus compared to gradient noise.
 - **Best for**: Stylized terrain, gentle broad masks, or low-frequency base elevation maps.
 
+```python
+from cad.core.noise_generator import ValueNoise
+from cad.core.presets import TerrainModel
+
+plateaus = ValueNoise(scale=22.0, seed=5)
+mesa = TerrainModel(noise=plateaus, radius=45.0, height_scale=6.0, name="MesaSlab")
+```
+
 ---
 
 ## White Noise (`WhiteNoise`)
@@ -47,6 +55,14 @@ disp = surface.generate3d(vx, vy, vz)
 
 - **Visual feel**: High-frequency grit, sand, or micro-roughness.
 - **Best for**: Adding fine matte stone grain or subtle surface stippling at very small amplitudes (`0.05–0.15 mm`).
+
+```python
+from cad.core.noise_generator import WhiteNoise
+from cad.scene import BoxModel
+
+grit = WhiteNoise(seed=9)
+textured_tile = BoxModel(40, 40, 6).tessellate(max_edge_length=1.0).displace(grit, amplitude=0.12)
+```
 
 ---
 

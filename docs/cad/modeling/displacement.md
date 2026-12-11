@@ -29,3 +29,8 @@ detailed_rock = high_poly_rock.displace(fine_grain, amplitude=0.65, space="local
 ## Selective Edge Smoothing (`smooth_edges()`)
 
 `MeshObject.smooth_edges(angle_deg=..., cos_ramp_width=..., keep_flat_bottom=True)` selectively softens sharp dihedral creases while preserving flat build-plate bottoms and crisp intentional features.
+
+```python
+# Soften sharp creases while keeping the flat bottom flush for 3D printing
+smoothed_rock = detailed_rock.smooth_edges(angle_deg=35.0, keep_flat_bottom=True)
+```

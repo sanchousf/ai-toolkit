@@ -10,6 +10,22 @@
 - **Rig Edit Mode (Freeze Mesh)**: Reposition bone joints to match mesh proportions without deforming the mesh, then rebind cleanly on exit.
 - **Hinge Alignment & Mirroring**: One-click **Mirror Bone / Branch L↔R**, **Live Mirror L↔R**, **Nearby Bones** distance culling, and hinge-axis alignment (`Bone.align_roll_to_axis`, `Bone.orient_chain_hinges`, `Bone.orient_hand_digits`).
 
+## Minimal Bone Hierarchy Example
+
+```python
+from cad.core.geometry import Bone
+from cad.scene import CylinderModel, ObjectGroup
+
+arm_mesh = CylinderModel(6.0, 50.0, position=(0, 0, 25), name="ArmMesh")
+shoulder = Bone(name="Shoulder", position=(0, 0, 0), length=25.0)
+elbow = Bone(name="Elbow", position=(0, 0, 25), length=25.0)
+shoulder.add_child(elbow)
+
+# Bend the elbow joint 35°
+elbow.rotation = (35.0, 0.0, 0.0)
+rig = ObjectGroup([arm_mesh, shoulder], name="SimpleArmRig")
+```
+
 ## In This Section
 
 - **[Guide-Pin Auto-Rigger](auto-rig.md)** — Automatic body, 5-finger, and facial pin detection, `Aim Pin` volume-midpoint placement, and bridge automation.

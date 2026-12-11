@@ -46,6 +46,17 @@ dish = SDFGroup(
 
 Computes the intersection of children while rounding the sharp boundary edges where their surfaces meet by `k` mm (useful for softly chamfering a solid against a bounding sphere or box).
 
+```python
+from cad.core.sdf import SDFGroup, SmoothIntersectionOp
+from cad.scene import BoxModel, SphereModel
+
+soft_die = SDFGroup(
+    [BoxModel(30, 30, 30), SphereModel(21)],
+    operation=SmoothIntersectionOp(k=3.0),
+    voxel_size=0.4,
+)
+```
+
 ---
 
 ## `BlendOp(factor=0.5)`
@@ -57,3 +68,14 @@ $$d_{\text{blend}}(p) = (1 - t)\,d_1(p) + t\,d_2(p)$$
 - **`factor = 0.0`**: Purely child 0.
 - **`factor = 0.5`**: Halfway morph between child 0 and child 1 (e.g., squircle / rounded cube between a `BoxModel` and `SphereModel`).
 - **`factor = 1.0`**: Purely child 1.
+
+```python
+from cad.core.sdf import SDFGroup, BlendOp
+from cad.scene import BoxModel, SphereModel
+
+squircle = SDFGroup(
+    [BoxModel(30, 30, 30), SphereModel(18)],
+    operation=BlendOp(factor=0.5),
+    voxel_size=0.4,
+)
+```
