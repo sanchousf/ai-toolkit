@@ -151,7 +151,7 @@ class EnclosureParentScene(CadScene):
             parent_tag,
             on_change_callback=on_change_callback,
             label="Rebuild Assembly",
-            busy_label="Rebuilding... {percent}% ({elapsed})",
+            busy_label="Rebuilding... {percent}% ({elapsed:.1f}s)",
         )
 ```
 

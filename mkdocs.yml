@@ -92,6 +92,7 @@ nav:
       - Projects & Scenes:
           - cad/projects-and-scenes/index.md
           - Scenes & Multi-Module: cad/projects-and-scenes/scenes.md
+          - Custom Scene UI & Async Buttons: cad/projects-and-scenes/custom-ui.md
           - ObjectGroup vs. SDFGroup: cad/projects-and-scenes/groups.md
           - Caching & Performance: cad/projects-and-scenes/caching.md
           - Animated Scenes: cad/projects-and-scenes/animation.md
