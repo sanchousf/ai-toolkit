@@ -1,0 +1,96 @@
+site_name: AI Toolkit
+site_description: Modular 3D CAD, procedural modeling, skeletal rigging, lossless video manipulation, and AI agent skills built for human–AI collaboration.
+site_url: https://sanchousf.github.io/ai-toolkit/
+repo_url: https://github.com/sanchousf/ai-toolkit
+repo_name: sanchousf/ai-toolkit
+edit_uri: edit/main/docs/
+
+theme:
+  name: material
+  palette:
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      accent: cyan
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      accent: cyan
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.expand
+    - navigation.top
+    - navigation.indexes
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.action.edit
+
+plugins:
+  - search
+  - mkdocstrings:
+      default_handler: python
+      handlers:
+        python:
+          paths: [.]
+          options:
+            docstring_style: google
+            show_source: true
+            show_root_heading: true
+            show_root_full_path: false
+            show_symbol_type_heading: true
+            show_symbol_type_toc: true
+            members_order: source
+            separate_signature: true
+            show_signature_annotations: true
+            signature_crossrefs: true
+            merge_init_into_class: true
+            docstring_section_style: list
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+
+nav:
+  - Home: index.md
+  - Getting Started:
+      - Installation: getting-started/installation.md
+      - AI Agent Skills: getting-started/skills.md
+      - CLI Manager API: api/manager.md
+  - 3D CAD Toolkit:
+      - Overview & Viewer: cad/overview.md
+      - CLI & CollabBridge: cad/cli-and-bridge.md
+      - Scene Authoring & Config: cad/scene-authoring.md
+      - API Reference:
+          - Primitives & Presets: cad/api/primitives-presets.md
+          - Noise & Modeling: cad/api/noise-and-modeling.md
+          - Geometry & SDF: cad/api/geometry-sdf.md
+          - Analysis & I/O: cad/api/analysis-io.md
+          - Rigging & Skinning: cad/api/rigging.md
+          - Scene & Config: cad/api/scene-and-config.md
+          - Viewer & Bridge: cad/api/viewer-and-bridge.md
+  - Video Toolkit:
+      - Overview & CLI: video/overview.md
+      - API Reference: video/api.md
