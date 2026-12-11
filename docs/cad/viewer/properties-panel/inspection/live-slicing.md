@@ -2,6 +2,8 @@
 
 Interactive cross-section clipping plane and cavity solidification tool (`header_live_slicing_ui`).
 
+![Live Cross-Section Slicing in the CAD viewer](../../../../images/cad_viewer_slicing.png)
+
 ## UI Controls
 
 | Control | Description |

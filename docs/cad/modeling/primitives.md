@@ -21,6 +21,8 @@ pipe = PolylineModel([(0, 0, 8), (15, 0, 18), (22, 10, 18)], radius=2.5, name="T
 model = ObjectGroup([base, post, label, pipe], name="PrimitivesDemo")
 ```
 
+![Core 3D primitives: RoundedBoxModel, CylinderModel, TextModel, and PolylineModel](../../images/features/primitives_shapes.png)
+
 ## Procedural Presets (`cad.core.presets`)
 
 - **`TerrainModel(noise=..., ...)`** — Builds a watertight polar or rectangular terrain slab driven by **any** `NoiseGenerator` (Perlin, FBM, Voronoi, RadialVoronoi, or `CompositeNoise`).
@@ -37,6 +39,8 @@ boulder = RockModel(radius=14.0, seed=3, position=(22.0, -10.0, 10.0), name="Bou
 
 model = ObjectGroup([slab, boulder], name="DioramaBase")
 ```
+
+![Procedural TerrainModel deck with RockModel boulders](../../images/features/presets_terrain_rocks.png)
 
 ## Universal Asset Importing (`FileModel`)
 

@@ -13,7 +13,7 @@ Build 2D profiles using rectangles, circles, polygons, fillets, chamfers, offset
 from cad.core.modeling import Sketch2D, ExtrusionModel, RevolveModel
 
 # Create a rounded rectangular plate with a center hole from a 2D sketch
-profile = Sketch2D.rectangle(60.0, 40.0).fillet(5.0).difference(Sketch2D.circle(8.0))
+profile = Sketch2D.rounded_rectangle(60.0, 40.0, 5.0).difference(Sketch2D.circle(8.0))
 plate = ExtrusionModel(profile, height=6.0, name="SketchPlate")
 
 # Revolve a 2D profile 360° around the Z axis
@@ -54,3 +54,5 @@ rocks = radial_pattern(
 )
 ring = ObjectGroup(rocks, name="RockRing")
 ```
+
+![Extruded Sketch2D plate, revolved collar, and outward-flared radial_pattern rock ring](../../images/features/sketches_radial.png)

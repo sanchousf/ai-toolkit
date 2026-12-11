@@ -93,3 +93,5 @@ terrain_noise = FBMNoise(
 - **Higher `octaves`** (4–6): Richer fine detail (requires a dense enough mesh to resolve).
 - **Higher `persistence`** (0.6–0.7): Rougher, craggier cliffs.
 - **Lower `persistence`** (0.3–0.4): Smoother rolling dunes.
+
+![Comparison of single-octave PerlinNoise terrain (left) vs. 5-octave FBMNoise terrain (right)](../../images/features/noise_perlin_fbm.png)

@@ -52,6 +52,8 @@ cad check scenes/simple_box.py --strict
 cad save -f scenes/simple_box.py -o output/simple_box.stl
 ```
 
+![Simple Box scene rendered in CAD](../../images/features/simple_box.png)
+
 ---
 
 ## Example 2 — Parent Scene Composing Two Child Scenes in Separate Modules
@@ -101,7 +103,7 @@ class TopCapScene(CadScene):
 
     def construct_model(self):
         cap = RoundedBoxModel(self.width, self.depth, self.thickness, radius=5.0)
-        peg = CylinderModel(7.6, 8.0, position=(0.0, 0.0, -4.0))
+        peg = CylinderModel(7.6, 8.0).translate(0.0, 0.0, -4.0)
         part = cap.union(peg)
         part.name = "TopCap"
         part.color = (225, 165, 70, 255)
@@ -157,3 +159,5 @@ class EnclosureParentScene(CadScene):
 
 !!! tip "Alternative: Loading Child Scenes via `FileModel`"
     You can also load an external `.py` scene file by path using `FileModel("scenes/base_plate.py", position=(0, 0, 0))` — useful when composing scenes across different directories without modifying `sys.path`.
+
+![Enclosure parent scene composing Base Plate and Top Cap child scenes](../../images/features/parent_child_assembly.png)

@@ -65,3 +65,5 @@ rounded_cube = SDFGroup(
     name="RoundedCube",
 )
 ```
+
+![SDF Boolean operators rendered side by side: UnionOp (left), DifferenceOp (center), and IntersectionOp (right)](../../images/features/sdf_booleans.png)

@@ -2,6 +2,8 @@
 
 Interactive skeletal rigging, posing, and Guide-Pin Auto-Rig controls (`header_rigging_skeleton`).
 
+![Skeletal Rigging & Skinning in the CAD viewer](../../../../images/cad_viewer_rigging.png)
+
 ## Skeleton Editing & Display Controls
 
 | Control | Description |

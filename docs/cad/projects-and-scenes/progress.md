@@ -17,6 +17,8 @@ Whenever the viewer opens a scene, switches scenes, reloads (`F5`), or receives 
     - Progress bar overlay: `55%  Carving Voronoi cracks...`
     - Status footer: `Loading '<scene_name>': 55% - Carving Voronoi cracks... (2.1s)`
 
+![Scene loading progress bar pinned at the top of the Properties Panel showing percentage and custom stage text](../../images/viewer/loading_progress_bar.png)
+
 ---
 
 ## Reporting Progress & Adding Custom Stages

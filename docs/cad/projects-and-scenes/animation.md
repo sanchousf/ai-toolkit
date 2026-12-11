@@ -59,3 +59,5 @@ class AnimatedRobotArmScene(CadScene):
             callback=lambda s, v: setattr(self, "is_animated", bool(v)),
         )
 ```
+
+![Live interactive skeletal animation and rigging in the CAD viewer](../../images/cad_viewer_rigging.png)

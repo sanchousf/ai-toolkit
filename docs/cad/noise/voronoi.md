@@ -52,3 +52,5 @@ stand = TerrainModel(
     name="CrackedStoneStand",
 )
 ```
+
+![Cartesian VoronoiNoise slab (left) vs. concentric-ring RadialVoronoiNoise circular stand (right)](../../images/features/noise_voronoi_radial.png)

@@ -51,9 +51,11 @@ Extracts **only the positive watertight plug** of the detected interior void(s) 
 from cad.core.sdf import SDFGroup, PlugOp
 from cad.scene import BoxModel
 
-hollow_box = BoxModel(40, 40, 30).difference(BoxModel(28, 28, 20))
+hollow_box = BoxModel(40, 40, 30).difference(BoxModel(28, 28, 20).translate(0, 0, 5))
 cavity_plug = SDFGroup([hollow_box], operation=PlugOp(algorithm="manifold", min_volume=10.0))
 ```
+
+![Extracted positive interior cavity plug from PlugOp (left) alongside a cutaway of the hollow shell (right)](../../images/features/sdf_solidify_plug.png)
 
 ---
 

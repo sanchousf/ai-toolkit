@@ -2,6 +2,8 @@
 
 The right-hand **3D Viewport** renders the active scene in real time using hardware-accelerated OpenGL (with per-pixel Z-buffering and polygon-offset shaded wireframe) or automatic CPU software fallback (`--cpu`).
 
+![Interactive 3D Viewport with HUD overlay, selection highlights, and assembly parts](../../images/cad_viewer_assembly.png)
+
 ## HUD Overlay (Top-Left of Viewport)
 
 The translucent status box in the top-left corner dynamically resizes to fit its content and shows:

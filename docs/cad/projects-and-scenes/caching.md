@@ -78,7 +78,7 @@ CAD scenes benefit from **three layers of caching** — two that happen automati
         return (
             RockModel(radius=radius, seed=seed, name=f"Rock_{seed}")
             .tessellate(max_edge_length=max_edge)
-            .displace(grain, amplitude=0.5, space="local_3d")
+            .displace(grain, amplitude=0.5, mapping="local")
         )
 
 
@@ -98,6 +98,8 @@ CAD scenes benefit from **three layers of caching** — two that happen automati
             rock = rock.copy().translate(18.0, -10.0, self.rock_z)
             return ObjectGroup([deck, rock], name="Diorama")
     ```
+
+    ![Procedural terrain deck and displaced rocks cached individually with @memoize_geometry](../../images/features/presets_terrain_rocks.png)
 
 4. **Bump `version=` whenever you change the algorithm** inside a cached function:
 

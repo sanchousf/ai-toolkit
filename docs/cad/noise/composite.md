@@ -22,9 +22,7 @@ from cad.core.noise_generator import (
 cracks = RadialVoronoiNoise(ring_spacing=15.0, max_radius=65.0, seed=10)
 hills = FBMNoise(PerlinNoise(scale=28.0, seed=3), octaves=4)
 
-def diorama_height(vals, coords):
-    crack_d, hill_h = vals
-    x, y = coords[0], coords[1]
+def diorama_height(crack_d, hill_h, x, y):
     r = np.hypot(x, y)
 
     # Smooth radial mask: 0 inside r < 22mm (flat figurine pad), 1 outside r > 36mm
@@ -34,5 +32,7 @@ def diorama_height(vals, coords):
     crack_groove = -2.2 * np.clip(1.0 - crack_d / 1.8, 0.0, 1.0)
     return mask * (3.5 * hill_h + crack_groove)
 
-deck_noise = CompositeNoise([cracks, hills], combiner=diorama_height)
+deck_noise = CompositeNoise([cracks, hills], combiner=diorama_height, pass_coords=True)
 ```
+
+![Circular diorama deck built with CompositeNoise combining RadialVoronoiNoise cracks, FBM hills, and a smooth flat center mask](../../images/features/noise_composite_masked.png)

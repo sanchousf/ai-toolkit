@@ -8,3 +8,5 @@ The **MODELING & EDITING TOOLS** panel (`panel_tools`) groups all interactive vi
 - **[Scratchpad / Annotations](scratchpad.md)** — 3D freehand surface drawing, color palette, stroke eraser, and sweep/polyline conversion.
 - **[Mesh Decimation & Remesh](remesh.md)** — Optional PyVista quadric polygon reduction for selected meshes.
 - **[Rigging & Skeleton](rigging.md)** — Rig Edit Mode, L↔R mirroring, hinge alignment, bone display filters, and Guide-Pin Auto-Rigger.
+
+![MODELING & EDITING TOOLS panel in the CAD viewer](../../../../images/viewer/panel_tools.png)

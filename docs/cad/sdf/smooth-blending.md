@@ -79,3 +79,5 @@ squircle = SDFGroup(
     voxel_size=0.4,
 )
 ```
+
+![Smooth SDF operators: SmoothUnionOp organic joint (left), SmoothDifferenceOp dish (center), and BlendOp squircle (right)](../../images/features/sdf_smooth_blend.png)

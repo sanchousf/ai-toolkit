@@ -36,4 +36,6 @@ blended = SDFGroup(
 )
 ```
 
+![Comparison of ObjectGroup (separate selectable parts on the left) vs. SDFGroup with SmoothUnionOp (fused organic solid on the right)](../../images/features/object_vs_sdf_group.png)
+
 For a deep dive into every SDF operator, see [Signed Distance Fields (SDF)](../sdf/index.md).

@@ -2,6 +2,8 @@
 
 The **Properties Panel** is the resizable left-hand sidebar of the CAD viewer.
 
+![CAD Viewer showing the resizable left Properties Panel with foldable Panels and Sections](../../../images/cad_viewer_parametric.png)
+
 ## Layout & Behavior
 
 - **Two-Level Foldable Hierarchy**: Organized into **5 top-level Panels** (accent steel-blue uppercase headers) containing **14 inner Sections** (compact dark-gray headers).
