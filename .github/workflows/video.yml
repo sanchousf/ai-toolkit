@@ -34,19 +34,19 @@ concurrency:
 
 jobs:
   test:
-    name: Video (${{ matrix.os }} - Py ${{ matrix.python-version }})
-    runs-on: ${{ matrix.os }}
+    name: Video (${{ matrix.target.label }} - Py ${{ matrix.python-version }})
+    runs-on: ${{ matrix.target.runner }}
 
     strategy:
       fail-fast: false
       matrix:
-        os: >-
+        target: >-
           ${{
             inputs.run_full
-              && fromJSON('["ubuntu-latest", "windows-latest", "macos-latest"]')
+              && fromJSON('[{"label":"Linux","runner":"ubuntu-24.04"},{"label":"Windows","runner":"windows-latest"},{"label":"macOS","runner":"macos-latest"}]')
             || github.base_ref == 'main'
-              && fromJSON('["ubuntu-latest", "windows-latest"]')
-            || fromJSON('["ubuntu-latest"]')
+              && fromJSON('[{"label":"Linux","runner":"ubuntu-24.04"},{"label":"Windows","runner":"windows-latest"}]')
+            || fromJSON('[{"label":"Linux","runner":"ubuntu-24.04"}]')
           }}
         python-version: ['3.12']
 
@@ -66,7 +66,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: coverage-report-video-${{ matrix.os }}
+          name: coverage-report-video-${{ matrix.target.label }}
           path: video/htmlcov/
           retention-days: 14
 

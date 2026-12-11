@@ -746,6 +746,57 @@ def _detect_hollow_spaces_sliced(
     return _sort_cavities(plugs)
 
 
+def _extract_negative_shells_from_manifold(
+    m: manifold3d.Manifold,
+    min_volume: float,
+    start_idx: int = 0,
+) -> List[CavityInfo]:
+    """
+    Extract negative-volume internal void shells from a Manifold.
+    Handles both manifold3d <= 3.3 (where decompose() separates negative shells)
+    and manifold3d >= 3.4 (where decompose() keeps internal voids inside their parent solid,
+    requiring topological shell splitting via trimesh on m.to_mesh()).
+    """
+    found: List[CavityInfo] = []
+    decomp = m.decompose()
+    for d in decomp:
+        vol = float(d.volume())
+        if vol < -min_volume:
+            cav = _manifold_to_cavity_info(d, start_idx + len(found), invert_normals=True)
+            if cav is not None:
+                found.append(cav)
+    if found or m.is_empty():
+        return found
+
+    # Fallback for manifold3d >= 3.4: split disconnected surface shells and inspect signed volume
+    try:
+        mesh = m.to_mesh()
+        verts = np.asarray(mesh.vert_properties[:, :3], dtype=np.float32)
+        faces = np.asarray(mesh.tri_verts, dtype=np.int32)
+        if len(verts) > 0 and len(faces) > 0:
+            tm = trimesh.Trimesh(vertices=verts, faces=faces, process=False)
+            shells = tm.split(only_watertight=False)
+            if len(shells) > 1:
+                for sh in shells:
+                    sh_vol = float(sh.volume)
+                    if sh_vol < -min_volume:
+                        inv_faces = np.ascontiguousarray(sh.faces[:, [0, 2, 1]], dtype=np.uint32)
+                        inv_verts = np.ascontiguousarray(sh.vertices, dtype=np.float32)
+                        try:
+                            sh_m = manifold3d.Manifold(
+                                manifold3d.Mesh(vert_properties=inv_verts, tri_verts=inv_faces)
+                            )
+                            if not sh_m.is_empty():
+                                cav = _manifold_to_cavity_info(sh_m, start_idx + len(found), invert_normals=False)
+                                if cav is not None:
+                                    found.append(cav)
+                        except Exception:
+                            pass
+    except Exception:
+        pass
+    return found
+
+
 def detect_hollow_spaces_manifold(
     model: Any,
     axis: Union[Vector3, Sequence[float], np.ndarray, str] = Axis.Z,
@@ -767,13 +818,7 @@ def detect_hollow_spaces_manifold(
     manifold_cavities: List[CavityInfo] = []
     try:
         m = to_manifold(model)
-        decomp = m.decompose()
-        for d in decomp:
-            vol = float(d.volume())
-            if vol < -min_volume:
-                cav = _manifold_to_cavity_info(d, len(manifold_cavities), invert_normals=True)
-                if cav is not None:
-                    manifold_cavities.append(cav)
+        manifold_cavities.extend(_extract_negative_shells_from_manifold(m, min_volume=min_volume, start_idx=0))
 
         if manifold_cavities:
             return _sort_cavities(manifold_cavities)
@@ -811,12 +856,9 @@ def detect_hollow_spaces_manifold(
                 m_capped = m
                 for cap in caps:
                     m_capped = m_capped + cap
-                for d in m_capped.decompose():
-                    vol = float(d.volume())
-                    if vol < -min_volume:
-                        cav = _manifold_to_cavity_info(d, len(manifold_cavities), invert_normals=True)
-                        if cav is not None:
-                            manifold_cavities.append(cav)
+                manifold_cavities.extend(
+                    _extract_negative_shells_from_manifold(m_capped, min_volume=min_volume, start_idx=len(manifold_cavities))
+                )
 
                 if manifold_cavities:
                     return _sort_cavities(manifold_cavities)

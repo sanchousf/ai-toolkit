@@ -9,12 +9,284 @@ single command or a sequence of commands separated by ``--then``.
 from __future__ import annotations
 
 import argparse
+import logging
 import sys
-from typing import Dict, List, Mapping, Optional, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from cad.version import __version__
 
 from .commands import BridgeCommand, get_command_map
+
+logger = logging.getLogger(__name__)
+
+GLOBAL_RESERVED_FLAGS: Tuple[str, ...] = (
+    "-h",
+    "--help",
+    "-v",
+    "-V",
+    "--version",
+    "--json",
+    "-p",
+    "--port",
+    "--config-dir",
+    "--config",
+)
+
+
+class ArgumentConflictError(ValueError):
+    """Raised in strict mode when bridge commands register incompatible CLI definitions for the same flag."""
+
+
+@dataclass(frozen=True)
+class ArgumentConflict:
+    """Structured record describing a skipped CLI argument collision."""
+
+    command: str
+    flags: Tuple[str, ...]
+    existing_owners: Tuple[str, ...]
+    reason: str
+    message: str
+
+
+@dataclass
+class _RegisteredArg:
+    flags: List[str]
+    kwargs: Dict[str, Any]
+    owners: List[str] = field(default_factory=list)
+    helps: List[str] = field(default_factory=list)
+
+
+def _infer_dest(flags: Sequence[str], kwargs: Mapping[str, Any]) -> str:
+    if "dest" in kwargs and kwargs["dest"] is not None:
+        return str(kwargs["dest"])
+    long_flags = [f for f in flags if f.startswith("--")]
+    chosen = long_flags[0] if long_flags else flags[0]
+    return chosen.lstrip("-").replace("-", "_")
+
+
+def _normalized_type(action: str, typ: Any) -> Any:
+    if action == "store" and (typ is None or typ is str):
+        return str
+    return typ
+
+
+class ArgumentRegistrar:
+    """
+    Collects optional CLI arguments from multiple ``BridgeCommand`` classes.
+
+    - Compatible shared flags across commands are merged automatically.
+    - Incompatible collisions are logged and recorded in :attr:`conflicts` while
+      skipping only the conflicting registration so the rest of the CLI stays usable.
+    """
+
+    def __init__(
+        self,
+        reserved_flags: Optional[Sequence[str]] = None,
+        strict: bool = False,
+    ) -> None:
+        self._specs: List[_RegisteredArg] = []
+        self._flag_to_spec: Dict[str, _RegisteredArg] = {}
+        self._reserved_flags: Set[str] = set(reserved_flags or ())
+        self._conflicts: List[ArgumentConflict] = []
+        self._strict: bool = bool(strict)
+        self._current_owner: str = "<unknown>"
+
+    @property
+    def conflicts(self) -> List[ArgumentConflict]:
+        """Return a copy of all argument conflicts recorded during collection."""
+        return list(self._conflicts)
+
+    @property
+    def has_conflicts(self) -> bool:
+        """Return True if any argument conflicts were recorded."""
+        return len(self._conflicts) > 0
+
+    def raise_for_conflicts(self) -> None:
+        """Raise ArgumentConflictError if any conflicts were recorded."""
+        if self._conflicts:
+            joined = "\n  - ".join(c.message for c in self._conflicts)
+            raise ArgumentConflictError(f"Bridge CLI argument conflicts detected:\n  - {joined}")
+
+    def _record_conflict(
+        self,
+        flags: Sequence[str],
+        existing_owners: Sequence[str],
+        reason: str,
+        message: str,
+    ) -> None:
+        conflict = ArgumentConflict(
+            command=self._current_owner,
+            flags=tuple(str(f) for f in flags),
+            existing_owners=tuple(str(o) for o in existing_owners),
+            reason=reason,
+            message=message,
+        )
+        self._conflicts.append(conflict)
+        logger.error("[CollabBridge CLI] %s", message)
+        if self._strict:
+            raise ArgumentConflictError(message)
+
+    def set_owner(self, command_name: str) -> None:
+        self._current_owner = command_name
+
+    def add_argument(self, *flags: str, **kwargs: Any) -> None:
+        if not flags or not all(isinstance(f, str) and f.startswith("-") for f in flags):
+            self._record_conflict(
+                flags=flags,
+                existing_owners=(),
+                reason="invalid_flag",
+                message=(
+                    f"Skipping invalid argument {flags!r} for command '{self._current_owner}': "
+                    "optional flags must start with '-'."
+                ),
+            )
+            return
+
+        for flag in flags:
+            if flag in self._reserved_flags:
+                self._record_conflict(
+                    flags=flags,
+                    existing_owners=("<global>",),
+                    reason="reserved_global_flag",
+                    message=(
+                        f"Skipping argument {flags!r} for command '{self._current_owner}': "
+                        f"collides with reserved global flag '{flag}'."
+                    ),
+                )
+                return
+
+        matched_specs: List[_RegisteredArg] = []
+        for flag in flags:
+            spec = self._flag_to_spec.get(flag)
+            if spec is not None and spec not in matched_specs:
+                matched_specs.append(spec)
+
+        if len(matched_specs) > 1:
+            owners = sorted({o for s in matched_specs for o in s.owners})
+            self._record_conflict(
+                flags=flags,
+                existing_owners=owners,
+                reason="cross_spec_alias_collision",
+                message=(
+                    f"Skipping argument {flags!r} for command '{self._current_owner}': "
+                    f"aliases collide across multiple distinct argument definitions owned by {owners}."
+                ),
+            )
+            return
+
+        if not matched_specs:
+            help_text = kwargs.pop("help", None)
+            spec = _RegisteredArg(
+                flags=list(flags),
+                kwargs=dict(kwargs),
+                owners=[self._current_owner],
+                helps=[str(help_text)] if help_text else [],
+            )
+            self._specs.append(spec)
+            for flag in flags:
+                self._flag_to_spec[flag] = spec
+            return
+
+        # Merge with existing spec after verifying compatibility
+        existing = matched_specs[0]
+        new_kwargs = dict(kwargs)
+        new_help = new_kwargs.pop("help", None)
+
+        ex_action = existing.kwargs.get("action", "store")
+        nw_action = new_kwargs.get("action", "store")
+        ex_dest = _infer_dest(existing.flags, existing.kwargs)
+        nw_dest = _infer_dest(flags, new_kwargs)
+        ex_type = _normalized_type(ex_action, existing.kwargs.get("type"))
+        nw_type = _normalized_type(nw_action, new_kwargs.get("type"))
+        ex_nargs = existing.kwargs.get("nargs")
+        nw_nargs = new_kwargs.get("nargs")
+        ex_default = existing.kwargs.get("default", argparse.SUPPRESS if ex_action in ("store_true", "store_false") else None)
+        nw_default = new_kwargs.get("default", argparse.SUPPRESS if nw_action in ("store_true", "store_false") else None)
+
+        conflicts: List[str] = []
+        if ex_dest != nw_dest:
+            conflicts.append(f"dest ({ex_dest!r} vs {nw_dest!r})")
+        if ex_action != nw_action:
+            conflicts.append(f"action ({ex_action!r} vs {nw_action!r})")
+        if ex_type != nw_type:
+            conflicts.append(f"type ({ex_type!r} vs {nw_type!r})")
+        if ex_nargs != nw_nargs:
+            conflicts.append(f"nargs ({ex_nargs!r} vs {nw_nargs!r})")
+        if ex_default != nw_default:
+            conflicts.append(f"default ({ex_default!r} vs {nw_default!r})")
+
+        if conflicts:
+            reason = ", ".join(conflicts)
+            self._record_conflict(
+                flags=flags,
+                existing_owners=existing.owners,
+                reason=reason,
+                message=(
+                    f"Skipping conflicting argument {flags!r} for command '{self._current_owner}' "
+                    f"(conflicts with {existing.owners}: {reason})."
+                ),
+            )
+            return
+
+        # Merge compatible choices (union if both constrained, unconstrained if either is None)
+        ex_choices = existing.kwargs.get("choices")
+        nw_choices = new_kwargs.get("choices")
+        if ex_choices is not None and nw_choices is not None:
+            merged_choices = list(ex_choices)
+            for c in nw_choices:
+                if c not in merged_choices:
+                    merged_choices.append(c)
+            existing.kwargs["choices"] = merged_choices
+        elif ex_choices is not None and nw_choices is None:
+            existing.kwargs.pop("choices", None)
+
+        # Merge any newly introduced flag aliases
+        for flag in flags:
+            if flag not in existing.flags:
+                existing.flags.append(flag)
+            self._flag_to_spec[flag] = existing
+
+        if self._current_owner not in existing.owners:
+            existing.owners.append(self._current_owner)
+        if new_help and str(new_help) not in existing.helps:
+            existing.helps.append(str(new_help))
+
+    def apply_to(self, parser: argparse.ArgumentParser) -> None:
+        """Apply all collected and merged arguments to the target ArgumentParser."""
+        for spec in self._specs:
+            call_kwargs = dict(spec.kwargs)
+            if spec.helps:
+                if len(spec.helps) == 1:
+                    help_str = spec.helps[0]
+                else:
+                    help_str = " / ".join(spec.helps)
+                if len(spec.owners) > 1:
+                    help_str = f"{help_str} [{', '.join(spec.owners)}]"
+                call_kwargs["help"] = help_str
+            parser.add_argument(*spec.flags, **call_kwargs)
+
+
+def collect_command_arguments(
+    command_map: Mapping[str, BridgeCommand],
+    reserved_flags: Optional[Sequence[str]] = GLOBAL_RESERVED_FLAGS,
+    strict: bool = False,
+) -> ArgumentRegistrar:
+    """Iterate through unique commands in ``command_map`` and collect their CLI arguments."""
+    registrar = ArgumentRegistrar(reserved_flags=reserved_flags, strict=strict)
+    seen_ids: Set[int] = set()
+    # Deterministic ordering by primary command name
+    unique_cmds: List[BridgeCommand] = []
+    for cmd in command_map.values():
+        if id(cmd) not in seen_ids:
+            seen_ids.add(id(cmd))
+            unique_cmds.append(cmd)
+    unique_cmds.sort(key=lambda c: c.name)
+
+    for cmd in unique_cmds:
+        registrar.set_owner(cmd.name)
+        cmd.register_arguments(registrar)
+    return registrar
 
 BATCH_SEPARATOR = "--then"
 DEFAULT_BRIDGE_PORT = 8765
@@ -129,171 +401,12 @@ def build_parser(
         help="Secondary parameter (e.g. delta [x,y,z], factor, or radius)",
     )
     parser.add_argument("--json", action="store_true", help="Output raw JSON response")
-    parser.add_argument(
-        "--ascii",
-        "--ascii-stl",
-        dest="ascii_stl",
-        action="store_true",
-        help="Export STL in ASCII format",
-    )
-    parser.add_argument("--flip", action="store_true", help="Invert section clipping plane normal")
-    parser.add_argument("--clear", action="store_true", help="Clear section clipping plane")
-    parser.add_argument(
-        "--replace",
-        action="store_true",
-        help="Replace existing scenes when pushing a project",
-    )
-    parser.add_argument(
-        "--close-holes",
-        action="store_true",
-        default=True,
-        help="Close internal hub holes when filling cavity",
-    )
-    parser.add_argument(
-        "--plug-only",
-        action="store_true",
-        help="Return cavity plug only rather than solid merge",
-    )
-    parser.add_argument(
-        "--algorithm",
-        "--cavity-algo",
-        dest="algorithm",
-        default=None,
-        choices=["manifold", "linear_slice", "step_slice"],
-        help="Cavity detection algorithm ('manifold', 'linear_slice', 'step_slice')",
-    )
-    parser.add_argument(
-        "--auto-cap",
-        dest="auto_cap",
-        action="store_true",
-        default=False,
-        help="Auto-cap cavity openings at boundary in manifold mode",
-    )
-    parser.add_argument(
-        "--no-auto-cap",
-        dest="auto_cap",
-        action="store_false",
-        help="Disable auto-capping boundary openings",
-    )
-    parser.add_argument(
-        "--axis",
-        dest="axis",
-        type=str,
-        default="Z",
-        choices=["X", "Y", "Z"],
-        help="Cavity slicing axis (default: Z)",
-    )
-    parser.add_argument(
-        "--step",
-        dest="step",
-        type=float,
-        default=0.5,
-        help="Layer slicing step in mm (default: 0.5)",
-    )
-    parser.add_argument(
-        "--min-vol",
-        "--min-volume",
-        dest="min_vol",
-        type=float,
-        default=50.0,
-        help="Minimum cavity volume in mm³ (default: 50.0)",
-    )
-    parser.add_argument(
-        "--min-z",
-        "--min-coord",
-        dest="min_coord",
-        type=float,
-        default=None,
-        help="Lower cutoff coordinate in mm",
-    )
-    parser.add_argument(
-        "--max-z",
-        "--max-coord",
-        dest="max_coord",
-        type=float,
-        default=None,
-        help="Upper cutoff coordinate in mm",
-    )
-    parser.add_argument(
-        "--show-bones",
-        dest="show_bones",
-        action="store_true",
-        help="Render Bone gizmos in screenshot output",
-    )
-    parser.add_argument(
-        "--xray-bones",
-        dest="xray_bones",
-        action="store_true",
-        help="Render translucent mesh with X-ray Bone gizmos in screenshot output",
-    )
-    parser.add_argument(
-        "--bone-labels",
-        dest="bone_labels",
-        action="store_true",
-        help="Draw bone name labels in screenshot output",
-    )
-    parser.add_argument(
-        "--bone-axes",
-        dest="bone_axes",
-        action="store_true",
-        help="Draw local RGB hinge (+X Red), dorsal (+Y Green), and shaft (+Z Blue) axes on each bone",
-    )
-    parser.add_argument(
-        "--views",
-        dest="views",
-        type=str,
-        default=None,
-        help="Comma-separated views for multi-view screenshot contact sheet (e.g. 'front,side,iso')",
-    )
-    parser.add_argument(
-        "--focus",
-        dest="focus",
-        type=str,
-        default=None,
-        help="Object or bone name to frame tightly in screenshot output",
-    )
-    parser.add_argument(
-        "--rulers",
-        "--grid-overlay",
-        dest="show_rulers",
-        action="store_true",
-        help="Draw world-space millimeter coordinate grid and edge rulers in screenshot output",
-    )
-    parser.add_argument(
-        "--ruler-step",
-        dest="ruler_step",
-        type=float,
-        default=None,
-        help="Optional millimeter ruler spacing for --rulers screenshots",
-    )
-    parser.add_argument(
-        "--origin",
-        dest="origin",
-        type=str,
-        default=None,
-        help="Optional 3D origin 'x,y,z' for oblique scan-sections limb isolation",
-    )
-    parser.add_argument(
-        "--radius",
-        dest="radius",
-        type=float,
-        default=None,
-        help="Optional cylindrical filter radius in mm for scan-sections with --origin",
-    )
-    parser.add_argument(
-        "--min-branch-ratio",
-        dest="min_branch_ratio",
-        type=float,
-        default=None,
-        help="Minimum geodesic branch length ratio (0..1) for skeleton-graph extremity detection",
-    )
-    parser.add_argument(
-        "--bend-angle",
-        dest="bend_angle",
-        type=float,
-        default=None,
-        help="Minimum turning angle in degrees for skeleton-graph bend joint detection",
-    )
+
+    # Dynamically collect command-specific arguments (merging compatible shared flags;
+    # incompatible collisions are logged and skipped without breaking the rest of the CLI)
+    registrar = collect_command_arguments(commands, reserved_flags=GLOBAL_RESERVED_FLAGS)
+    registrar.apply_to(parser)
+
     parser.add_argument(
         "-p",
         "--port",
@@ -368,9 +481,14 @@ def parse_bridge_args(
 
 
 __all__ = [
+    "ArgumentConflict",
+    "ArgumentConflictError",
+    "ArgumentRegistrar",
     "BATCH_SEPARATOR",
     "CATEGORY_ORDER",
+    "GLOBAL_RESERVED_FLAGS",
     "build_epilog",
     "build_parser",
+    "collect_command_arguments",
     "parse_bridge_args",
 ]

@@ -35,6 +35,17 @@ class SliceCenterCommand(BridgeCommand):
     usage = "slice-center <x,y,z> [normal]"
     help = "Find interior cross-section centroid for a 3D surface point (e.g. 'slice-center 10,5,80 Z --json')"
 
+    @classmethod
+    def register_arguments(cls, parser: Any) -> None:
+        parser.add_argument(
+            "--axis",
+            dest="axis",
+            type=str,
+            default="Z",
+            choices=["X", "Y", "Z"],
+            help="Fallback slicing axis (default: Z)",
+        )
+
     def execute(self, args: argparse.Namespace, ctx: CommandContext) -> Any:
         if not args.target:
             raise ValueError("Usage: cad-bridge slice-center <x,y,z> [X|Y|Z|nx,ny,nz] [--json]")

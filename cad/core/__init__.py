@@ -58,8 +58,24 @@ from .primitives import (
     PolylineObject,
     TextModel,
     TextObject,
+    HeightfieldModel,
     get_available_fonts,
     resolve_font_path,
+)
+from .presets import (
+    TerrainModel,
+    RockModel,
+)
+from .noise_generator import (
+    NoiseGenerator,
+    PerlinNoise,
+    SimplexNoise,
+    ValueNoise,
+    VoronoiNoise,
+    RadialVoronoiNoise,
+    FBMNoise,
+    WhiteNoise,
+    CompositeNoise,
 )
 from .sdf import (
     SDFMesher,
@@ -158,9 +174,11 @@ from .common import (
 from .config import (
     load_workspace_config,
     resolve_scenes_dir,
+    resolve_scenes_dirs,
     get_default_scene,
     get_printer_bed,
     resolve_scene_and_dir,
+    resolve_scene_and_dirs,
     get_bridge_port,
     find_workspace_config_file,
     WORKSPACE_CONFIG_SCHEMA,
@@ -255,8 +273,22 @@ __all__ = [
     "PolylineObject",
     "TextModel",
     "TextObject",
+    "HeightfieldModel",
     "get_available_fonts",
     "resolve_font_path",
+    # Presets
+    "TerrainModel",
+    "RockModel",
+    # Noise Generators
+    "NoiseGenerator",
+    "PerlinNoise",
+    "SimplexNoise",
+    "ValueNoise",
+    "VoronoiNoise",
+    "RadialVoronoiNoise",
+    "FBMNoise",
+    "WhiteNoise",
+    "CompositeNoise",
     # SDF
     "SDFMesher",
     "TriangleMeshSDF",
@@ -346,9 +378,11 @@ __all__ = [
     # Config & Workspace
     "load_workspace_config",
     "resolve_scenes_dir",
+    "resolve_scenes_dirs",
     "get_default_scene",
     "get_printer_bed",
     "resolve_scene_and_dir",
+    "resolve_scene_and_dirs",
     "get_bridge_port",
     "find_workspace_config_file",
     "WORKSPACE_CONFIG_SCHEMA",

@@ -641,6 +641,19 @@ class MeshObject(ABC):
         self._mesh_sdf = None
 
     @property
+    def local_vertices(self) -> np.ndarray:
+        """Raw untransformed 3D vertices in local object coordinates."""
+        if self._vertices is None or (not self._mesh_cached and len(self._vertices) == 0):
+            self.construct_mesh()
+        return self._vertices if self._vertices is not None else np.empty((0, 3), dtype=np.float32)
+
+    @local_vertices.setter
+    def local_vertices(self, val: np.ndarray) -> None:
+        self._vertices = np.asarray(val, dtype=np.float32) if val is not None else np.empty((0, 3), dtype=np.float32)
+        self._mesh_cached = True
+        self._mesh_sdf = None
+
+    @property
     def face_colors(self) -> np.ndarray:
         """Array of (N_faces, 4) colors corresponding to each face."""
         # If weight visualization is active on a skinned mesh
@@ -1017,6 +1030,198 @@ class MeshObject(ABC):
         if min_volume_ratio is not None:
             min_ratio = min_volume_ratio
         return remove_floating_slivers(self, min_volume=min_volume, min_ratio=min_ratio)
+
+    def unpinch_vertices(self, offset: float = 2e-3, tol: float = 1e-5) -> MeshObject:
+        """Separate pinched duplicate-coordinate vertices so binary STL export remains 2-manifold."""
+        from ..modeling.features import unpinch_mesh
+        return unpinch_mesh(self, offset=offset, tol=tol)
+
+    def cleanup_for_export(
+        self,
+        unpinch: bool = True,
+        prune_slivers: bool = True,
+        min_volume: float = 1.0,
+        min_ratio: float = 0.001,
+        unpinch_offset: float = 2e-3,
+        unpinch_tol: float = 1e-5,
+    ) -> MeshObject:
+        """Run post-boolean cleanup (sliver pruning + vertex unpinching) for clean STL slicing."""
+        from ..modeling.features import cleanup_mesh
+        return cleanup_mesh(
+            self,
+            unpinch=unpinch,
+            prune_slivers=prune_slivers,
+            min_volume=min_volume,
+            min_ratio=min_ratio,
+            unpinch_offset=unpinch_offset,
+            unpinch_tol=unpinch_tol,
+        )
+
+    def tessellate(
+        self,
+        iterations: int = 1,
+        max_edge_length: Optional[float] = None,
+        method: str = "midpoint",
+        max_iterations: int = 8,
+        copy_object: bool = True,
+        name: Optional[str] = None,
+    ) -> MeshObject:
+        """Tessellate / subdivide mesh to increase polygon count while preserving watertightness."""
+        from ..modeling.subdivide import subdivide_mesh
+        return subdivide_mesh(
+            self,
+            iterations=iterations,
+            max_edge_length=max_edge_length,
+            method=method,
+            max_iterations=max_iterations,
+            copy_object=copy_object,
+            name=name,
+        )
+
+    subdivide_mesh = tessellate
+
+    def smooth_edges(
+        self,
+        passes: int = 3,
+        angle_deg: float = 14.0,
+        cos_ramp_width: float = 0.15,
+        band_rings: int = 1,
+        strength: float = 0.45,
+        ring_decay: float = 0.75,
+        keep_flat_bottom: bool = False,
+        flat_bottom_margin: float = 0.3,
+        flat_bottom_fade: float = 1.0,
+        copy_object: bool = True,
+        name: Optional[str] = None,
+    ) -> MeshObject:
+        """
+        Smooth only sharp dihedral edges while keeping flat faces crisp and angular.
+
+        Args:
+            passes: Number of edge-weighted Laplacian smoothing passes.
+            angle_deg: Dihedral deviation threshold in degrees above which edges are rounded.
+            cos_ramp_width: Transition width in cosine space from `angle_deg` (`w=0`) to full edge weight (`w=1`).
+            band_rings: Number of 1-ring diffusion steps to widen the beveled edge band.
+            strength: Per-pass smoothing weight in (0, 1].
+            ring_decay: Weight multiplier per 1-ring diffusion step in [0, 1].
+            keep_flat_bottom: Preserve vertices near the minimum local Z plane.
+            flat_bottom_margin: Anchored height (mm) above `min_z` when `keep_flat_bottom=True`.
+            flat_bottom_fade: Vertical fade distance (mm) above margin when `keep_flat_bottom=True`.
+            copy_object: If True (default), return a new CADPart preserving transforms.
+            name: Optional name for the returned object.
+        """
+        MIN_ANGLE_DEG = 1.0
+        NORM_EPS = 1e-12
+        FADE_EPS = 1e-3
+
+        _ = self.get_faces()
+        v = np.asarray(self._vertices, dtype=np.float64).copy()
+        f = np.asarray(self._faces, dtype=np.int32)
+        if len(v) > 0 and len(f) > 0 and passes > 0:
+            fn = np.cross(v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]])
+            fn /= np.maximum(NORM_EPS, np.linalg.norm(fn, axis=1, keepdims=True))
+            vn = np.zeros_like(v)
+            for k in range(3):
+                np.add.at(vn, f[:, k], fn)
+            vn /= np.maximum(NORM_EPS, np.linalg.norm(vn, axis=1, keepdims=True))
+
+            min_dot = np.ones(len(v), dtype=np.float64)
+            for k in range(3):
+                dots = np.sum(fn * vn[f[:, k]], axis=1)
+                np.minimum.at(min_dot, f[:, k], dots)
+
+            cos_thresh = float(np.cos(np.deg2rad(max(MIN_ANGLE_DEG, angle_deg))))
+            ramp_w = max(FADE_EPS, float(cos_ramp_width))
+            w = np.clip((cos_thresh - min_dot) / ramp_w, 0.0, 1.0)
+            e0 = np.concatenate([f[:, 0], f[:, 1], f[:, 2]])
+            e1 = np.concatenate([f[:, 1], f[:, 2], f[:, 0]])
+            deg = np.bincount(e0, minlength=len(v)).astype(np.float64)
+            deg[deg == 0] = 1.0
+
+            decay = float(np.clip(ring_decay, 0.0, 1.0))
+            for _ in range(max(0, int(band_rings))):
+                acc_w = np.zeros(len(v), dtype=np.float64)
+                np.add.at(acc_w, e0, w[e1])
+                w = np.maximum(w, decay * (acc_w / deg))
+
+            if keep_flat_bottom:
+                z_min = float(v[:, 2].min())
+                z_fade = np.clip(
+                    (v[:, 2] - (z_min + float(flat_bottom_margin))) / max(FADE_EPS, float(flat_bottom_fade)),
+                    0.0,
+                    1.0,
+                )
+            else:
+                z_fade = 1.0
+
+            alpha = (w * z_fade * float(np.clip(strength, 0.0, 1.0)))[:, None]
+            for _ in range(int(passes)):
+                acc_v = np.zeros_like(v)
+                np.add.at(acc_v, e0, v[e1])
+                v = v + alpha * (acc_v / deg[:, None] - v)
+
+        if not copy_object:
+            self.local_vertices = v.astype(np.float32)
+            self.recompute_normals()
+            if name is not None:
+                self.name = name
+            return self
+
+        from .part import CADPart
+        part = CADPart(
+            name=name or f"{getattr(self, 'name', 'Mesh')}_EdgeSmoothed",
+            vertices=v.astype(np.float32),
+            faces=f.copy(),
+            color=getattr(self, "color", (128, 122, 115, 255)),
+            material=getattr(self, "material", "Generic"),
+        )
+        part.position = np.asarray(self.position, dtype=np.float32).copy()
+        part.quaternion = np.asarray(self.quaternion, dtype=np.float32).copy()
+        part.scale = np.asarray(self.scale, dtype=np.float32).copy()
+        return part
+
+    def displace(
+        self,
+        displacement: Any,
+        amplitude: float = 1.0,
+        midlevel: float = 0.0,
+        mapping: str = "auto",
+        uv_scale: Union[float, Tuple[float, float]] = 1.0,
+        uv_offset: Tuple[float, float] = (0.0, 0.0),
+        tile: bool = True,
+        triplanar_sharpness: float = 4.0,
+        direction: Optional[Sequence[float]] = None,
+        mask_fn: Optional[Callable[[np.ndarray, np.ndarray, np.ndarray], Any]] = None,
+        keep_flat_bottom: bool = False,
+        flat_bottom_fade: float = 1.5,
+        subdivide_iterations: int = 0,
+        max_edge_length: Optional[float] = None,
+        subdivide_method: str = "midpoint",
+        copy_object: bool = True,
+        name: Optional[str] = None,
+    ) -> MeshObject:
+        """Deform mesh surface using a 2D/3D NoiseGenerator, 2D float texture array, or callable."""
+        from ..modeling.displacement import displace_mesh
+        return displace_mesh(
+            self,
+            displacement=displacement,
+            amplitude=amplitude,
+            midlevel=midlevel,
+            mapping=mapping,
+            uv_scale=uv_scale,
+            uv_offset=uv_offset,
+            tile=tile,
+            triplanar_sharpness=triplanar_sharpness,
+            direction=direction,
+            mask_fn=mask_fn,
+            keep_flat_bottom=keep_flat_bottom,
+            flat_bottom_fade=flat_bottom_fade,
+            subdivide_iterations=subdivide_iterations,
+            max_edge_length=max_edge_length,
+            subdivide_method=subdivide_method,
+            copy_object=copy_object,
+            name=name,
+        )
 
     def inspect_topology(self, min_debris_volume: float = 1.0) -> TopologyReport:
         """Analyze watertightness, 2-manifold integrity, Euler number, genus, shells, and debris."""

@@ -333,6 +333,37 @@ def test_direct_algorithm_functions():
     assert len(detect_cavities_step_slice(hollow_part, axis="Z", step=1.0, min_volume=50.0)) == 1
 
 
+def test_detect_hollow_spaces_manifold_shell_split_fallback():
+    """Verify cavity detection works on manifold3d >= 3.4 where decompose() keeps internal voids inside parent solid."""
+    from unittest.mock import patch
+    from cad.core.analysis.topology import detect_hollow_spaces_manifold
+    from cad.core.modeling.features import to_manifold
+
+    outer = trimesh.creation.box(extents=(40.0, 40.0, 40.0))
+    inner = trimesh.creation.box(extents=(20.0, 20.0, 20.0))
+    inner.invert()
+    hollow_mesh = outer + inner
+    hollow_part = CADPart("HollowBox", vertices=hollow_mesh.vertices, faces=hollow_mesh.faces)
+
+    real_m = to_manifold(hollow_part)
+
+    class Manifold34CompatWrapper:
+        def decompose(self):
+            # Simulate manifold3d >= 3.4 returning a single positive-volume hollow solid
+            return [real_m]
+
+        def is_empty(self):
+            return real_m.is_empty()
+
+        def to_mesh(self):
+            return real_m.to_mesh()
+
+    with patch("cad.core.modeling.features.to_manifold", return_value=Manifold34CompatWrapper()):
+        cavs = detect_hollow_spaces_manifold(hollow_part, min_volume=50.0)
+        assert len(cavs) == 1
+        assert cavs[0].volume_mm3 == pytest.approx(8000.0, rel=0.05)
+
+
 if __name__ == "__main__":
     import sys
     print("Running cavity detection tests...")

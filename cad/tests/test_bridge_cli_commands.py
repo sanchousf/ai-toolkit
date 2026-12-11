@@ -1005,3 +1005,119 @@ class PoseTestScene(BaseScene):
     assert out_img.is_file()
     with Image.open(out_img) as im:
         assert im.size == (320, 120)
+
+
+def test_builtin_bridge_commands_have_zero_argument_conflicts():
+    """CI guard: ensure no built-in BridgeCommand introduces an incompatible flag collision."""
+    from cad.core.bridge.cli_parser import GLOBAL_RESERVED_FLAGS, collect_command_arguments
+    from cad.core.bridge.commands import get_command_map
+
+    registrar = collect_command_arguments(get_command_map(), reserved_flags=GLOBAL_RESERVED_FLAGS)
+    assert not registrar.has_conflicts, f"Unexpected bridge CLI conflicts: {registrar.conflicts}"
+    assert registrar.conflicts == []
+
+
+def test_dynamic_command_argument_registration_and_shared_merging(caplog):
+    """Verify compatible shared flags merge cleanly and incompatible collisions are logged & skipped gracefully."""
+    import logging
+    from cad.core.bridge.cli_parser import (
+        ArgumentConflictError,
+        build_parser,
+        collect_command_arguments,
+    )
+    from cad.core.bridge.commands.base import BridgeCommand
+
+    # 1. Built-in commands merge shared flags (--axis, --clear, --min-z/--min-coord, --max-z/--max-coord)
+    parser = build_parser()
+    ns_fc = parser.parse_args(["solidify", "--axis", "X", "--min-z", "2.0", "--max-coord", "18.5", "--plug-only"])
+    assert ns_fc.axis == "X"
+    assert ns_fc.min_coord == pytest.approx(2.0)
+    assert ns_fc.max_coord == pytest.approx(18.5)
+    assert ns_fc.plug_only is True
+
+    ns_sec = parser.parse_args(["section", "--clear", "--flip"])
+    assert ns_sec.clear is True
+    assert ns_sec.flip is True
+
+    ns_snap = parser.parse_args(["snapshot", "out.png", "--live", "--resolution", "640x480", "--xray-bones"])
+    assert ns_snap.live is True
+    assert ns_snap.resolution == "640x480"
+    assert ns_snap.xray_bones is True
+
+    # 2. Custom compatible shared flag merges aliases, choices, and owners
+    class CmdA(BridgeCommand):
+        name = "cmd-a"
+
+        @classmethod
+        def register_arguments(cls, p):
+            p.add_argument("--mode", type=str, default="fast", choices=["fast", "accurate"], help="Mode for A")
+
+        def execute(self, args, ctx):
+            return None
+
+    class CmdB(BridgeCommand):
+        name = "cmd-b"
+
+        @classmethod
+        def register_arguments(cls, p):
+            p.add_argument("--mode", "--run-mode", dest="mode", type=str, default="fast", choices=["accurate", "ultra"], help="Mode for B")
+
+        def execute(self, args, ctx):
+            return None
+
+    custom_parser = build_parser(command_map={"cmd-a": CmdA(), "cmd-b": CmdB()})
+    ns_ultra = custom_parser.parse_args(["cmd-b", "--run-mode", "ultra"])
+    assert ns_ultra.mode == "ultra"
+    help_text = custom_parser.format_help()
+    assert "cmd-a, cmd-b" in help_text
+
+    # 3. Incompatible collision does NOT crash build_parser: it skips the colliding arg, records conflict, and logs an error
+    class CmdConflict(BridgeCommand):
+        name = "cmd-conflict"
+
+        @classmethod
+        def register_arguments(cls, p):
+            p.add_argument("--mode", type=int, default=1, help="Integer mode")
+            p.add_argument("--extra-ok", action="store_true", help="Non-colliding flag still registers")
+
+        def execute(self, args, ctx):
+            return None
+
+    with caplog.at_level(logging.ERROR, logger="cad.core.bridge.cli_parser"):
+        reg = collect_command_arguments({"cmd-a": CmdA(), "cmd-conflict": CmdConflict()})
+        assert reg.has_conflicts
+        assert len(reg.conflicts) == 1
+        c = reg.conflicts[0]
+        assert c.command == "cmd-conflict"
+        assert c.flags == ("--mode",)
+        assert "cmd-a" in c.existing_owners
+        assert "type" in c.reason
+
+        # Parser still builds and keeps CmdA's --mode AND CmdConflict's non-colliding --extra-ok
+        resilient_parser = build_parser(command_map={"cmd-a": CmdA(), "cmd-conflict": CmdConflict()})
+        ns_ok = resilient_parser.parse_args(["cmd-conflict", "--extra-ok", "--mode", "fast"])
+        assert ns_ok.extra_ok is True
+        assert ns_ok.mode == "fast"
+    assert any("cmd-conflict" in rec.message and "--mode" in rec.message for rec in caplog.records)
+
+    # Strict opt-in still raises ArgumentConflictError if explicitly requested
+    with pytest.raises(ArgumentConflictError):
+        reg.raise_for_conflicts()
+
+    # 4. Colliding with a reserved global flag is also recorded & skipped gracefully
+    class CmdReserved(BridgeCommand):
+        name = "cmd-reserved"
+
+        @classmethod
+        def register_arguments(cls, p):
+            p.add_argument("--port", type=int, default=9999)
+
+        def execute(self, args, ctx):
+            return None
+
+    reg_res = collect_command_arguments({"cmd-reserved": CmdReserved()})
+    assert reg_res.has_conflicts
+    assert reg_res.conflicts[0].reason == "reserved_global_flag"
+    # build_parser still succeeds with global --port intact
+    p_res = build_parser(command_map={"cmd-reserved": CmdReserved()})
+    assert p_res.parse_args(["cmd-reserved", "--port", "8765"]).port == 8765

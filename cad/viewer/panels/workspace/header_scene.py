@@ -1,0 +1,79 @@
+"""Header banner, Undo/Redo toolbar, scene selector, and loading indicator section."""
+
+from __future__ import annotations
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Type, Union
+from cad.viewer._compat import dpg
+from ..base import PanelSection
+
+
+class HeaderScenePanelMixin(PanelSection):
+    """Header banner, Undo/Redo toolbar, scene selector, and loading indicator section."""
+    section_order = 10
+    section_headers = {"header_scene_selector": True}
+
+    def build_section_ui(self) -> None:
+        self._setup_ui_header_and_scene_selector()
+
+    def _setup_ui_top_toolbar(self) -> None:
+        """Build pinned title header, Undo/Redo buttons, and scene loading progress indicator."""
+        with dpg.group(horizontal=True):
+            dpg.add_text("3D CAD & Scene Viewer", color=(80, 190, 255, 255))
+        with dpg.group(horizontal=True):
+            dpg.add_button(label="Undo (Ctrl+Z)", tag="btn_global_undo", width=170, callback=self._on_undo_clicked)
+            dpg.add_button(label="Redo (Ctrl+Y)", tag="btn_global_redo", width=170, callback=self._on_redo_clicked)
+        with dpg.group(tag="group_scene_loading", show=False):
+            dpg.add_spacer(height=4)
+            with dpg.group(horizontal=True):
+                dpg.add_loading_indicator(
+                    tag="spinner_scene_loading",
+                    circle_count=7,
+                    radius=1.5,
+                    speed=1.6,
+                    color=(255, 210, 100, 255),
+                    secondary_color=(120, 95, 45, 160),
+                )
+                dpg.add_text("Loading scene...", tag="text_scene_loading", color=(255, 210, 100, 255))
+            progress_w = self._register_responsive_width("progress_scene_loading", margin=32)
+            dpg.add_progress_bar(
+                tag="progress_scene_loading",
+                default_value=0.0,
+                overlay="Building geometry...",
+                width=progress_w,
+            )
+        dpg.add_spacer(height=4)
+        dpg.add_separator()
+        dpg.add_spacer(height=4)
+
+    def _setup_ui_header_and_scene_selector(self) -> None:
+        """Build the collapsible Scene Selector & Live Reload section."""
+        with dpg.collapsing_header(label="Scene Selector", tag="header_scene_selector", default_open=True):
+            with dpg.group(horizontal=True):
+                dpg.add_combo(
+                    tag="combo_scene_select",
+                    items=self.scene_names,
+                    default_value=self.active_scene_name,
+                    callback=self.on_scene_changed,
+                    width=240
+                )
+                dpg.add_button(
+                    label="Reload (F5)",
+                    tag="btn_reload_scene",
+                    width=100,
+                    callback=lambda: self.reload_active_scene(force_file_reload=True, reset_camera=False, async_load=True)
+                )
+            with dpg.group(horizontal=True):
+                dpg.add_button(
+                    label="+ New In-Memory Scene",
+                    tag="btn_new_memory_scene",
+                    width=180,
+                    callback=lambda: self._on_create_new_in_memory_scene()
+                )
+                dpg.add_checkbox(
+                    label="Auto-reload",
+                    tag="chk_auto_reload",
+                    default_value=True,
+                    callback=self._on_auto_reload_toggled
+                )
+
+
+__all__ = ["HeaderScenePanelMixin"]

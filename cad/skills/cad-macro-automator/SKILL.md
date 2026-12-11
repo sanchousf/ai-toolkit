@@ -152,7 +152,12 @@ python scripts/bridge_client.py --port 8765 push-code scene_patch.py "PatchedSce
 
 # Trigger headless export directly from running daemon
 python scripts/bridge_client.py --port 8765 export "output/solidified.stl" --format stl
+
+# Always check async viewer errors after mutating bridge commands
+cad-bridge last-error
 ```
+
+> **Always inspect bridge output**: Check exit codes, stdout/stderr (`[CollabBridge Client ...]`, `[CollabBridge CLI]`), and JSON `"error"` / `"status"` fields on every call. Because mutating actions (`push-code`, `push-project`, `scene`, `solidify`, `export`) run asynchronously on the viewer's main thread, always poll `cad-bridge last-error` (or `GET /status`) afterward to confirm no script or geometry error occurred.
 
 ---
 
@@ -221,3 +226,8 @@ When blackbox CAD commands fail, follow this automated recovery matrix:
 | `Coplanar face intersection` | Two cut faces share identical coordinate plane | Apply $+0.02\text{ mm}$ micro-offset or jitter before subtraction |
 | `Inverted normals / degenerate shell` | Clockwise (CW) polygon winding in 2D sketch | Enforce CCW winding: `shapely.geometry.polygon.orient(poly, sign=1.0)` |
 | `Command timed out (> 60s)` | Mesh polygon count too high for exact CSG | Decimate mesh to $\le 100\text{k}$ triangles before cavity decomposition |
+| `[CollabBridge Client] ... (Connection Refused)` *(exit 2)* | Viewer/bridge daemon is not running on the target port or was started with `--no-bridge` | Launch `cad` viewer, check active port in `cad.config.json`, or pass `--port <P>` |
+| `{"error": "No active model"}` / `{"error": "No model active"}` *(HTTP 404)* | No scene is currently loaded, or the previous scene crashed during build | Run `cad-bridge last-error` to diagnose, then reload or push a valid scene |
+| `{"error": "Object '...' not found"}` / `Missing '...' parameter` *(HTTP 404 / 400)* | Target name does not exist in scene tree, or required payload/flag is missing/malformed | Query `cad-bridge tree --json` / `cad-bridge scenes` and fix the argument or JSON body |
+| `[CollabBridge CLI] Skipping conflicting argument ...` *(stderr)* | Incompatible CLI flag registration conflict across bridge commands (non-fatal; flag skipped) | Avoid the skipped flag (use an alternative alias, positional arg, or direct REST endpoint), and upgrade `sanchousf-ai-toolkit-cad` or report the conflict |
+| `cad-bridge last-error` reports `Error loading in-memory scene` / `Error executing action` | Async failure in pushed scene code or queued viewer action | Fix the reported Python/geometry exception and re-push via `push-code` |

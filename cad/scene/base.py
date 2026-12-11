@@ -4,10 +4,52 @@ Defines the standard BaseScene interface for modular 3D scenes.
 """
 
 from __future__ import annotations
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, Optional, Tuple, Any, Union
+import threading
+from typing import Callable, Dict, Iterator, Optional, Tuple, Any, Union
 import numpy as np
 from cad.core.geometry.object import MeshObject
+
+
+SceneProgressCallback = Callable[[Optional[float], Optional[str]], None]
+_PROGRESS_TLS = threading.local()
+
+
+@contextmanager
+def bind_scene_progress_callback(callback: Optional[SceneProgressCallback]) -> Iterator[None]:
+    """Bind a thread-local progress callback while a scene is being instantiated or rebuilt."""
+    prev = getattr(_PROGRESS_TLS, "callback", None)
+    _PROGRESS_TLS.callback = callback
+    try:
+        yield
+    finally:
+        _PROGRESS_TLS.callback = prev
+
+
+def report_scene_progress(
+    progress: Optional[float] = None,
+    stage: Optional[str] = None,
+) -> None:
+    """
+    Push a real loading progress update (0.0..1.0) and/or custom stage text
+    from anywhere inside scene construction code.
+
+    Args:
+        progress: Optional completion fraction in [0.0, 1.0]. Pass None to update
+            only the stage text while keeping the bar in indeterminate activity mode.
+        stage: Optional human-readable status/stage label (e.g. "Carving Voronoi cracks...").
+    """
+    cb: Optional[SceneProgressCallback] = getattr(_PROGRESS_TLS, "callback", None)
+    if cb is None:
+        return
+    p_val: Optional[float] = None
+    if progress is not None:
+        p_val = float(max(0.0, min(1.0, progress)))
+    try:
+        cb(p_val, str(stage) if stage is not None else None)
+    except Exception:
+        pass
 
 
 
@@ -22,6 +64,45 @@ class BaseScene:
     def __init__(self):
         self.status_message: str = "Ready"
         self._ui_controls: Dict[str, Any] = {}
+        self._progress_callback: Optional[SceneProgressCallback] = None
+
+    def report_progress(
+        self,
+        progress: Optional[float] = None,
+        stage: Optional[str] = None,
+    ) -> None:
+        """
+        Report real scene-loading progress to the viewer progress bar & overlay.
+
+        Safe to call inside `__init__()` or `construct_model()` (even before the viewer
+        receives the scene instance) as well as during headless execution (no-op when no
+        viewer is attached).
+
+        Args:
+            progress: Completion fraction in [0.0, 1.0], or None for indeterminate stage-only update.
+            stage: Optional custom stage/status text shown on the progress bar.
+        """
+        if stage is not None:
+            self.status_message = str(stage)
+        p_val: Optional[float] = None
+        if progress is not None:
+            p_val = float(max(0.0, min(1.0, progress)))
+        cb = getattr(self, "_progress_callback", None)
+        if cb is not None:
+            try:
+                cb(p_val, str(stage) if stage is not None else None)
+                return
+            except Exception:
+                pass
+        report_scene_progress(p_val, stage)
+
+    def set_progress(self, progress: Optional[float] = None, stage: Optional[str] = None) -> None:
+        """Alias for `report_progress(progress, stage)`."""
+        self.report_progress(progress=progress, stage=stage)
+
+    def set_loading_stage(self, stage: str) -> None:
+        """Update only the custom loading stage/status text without changing percentage mode."""
+        self.report_progress(progress=None, stage=stage)
 
     def setup_ui(self, parent_tag: str, on_change_callback: Callable[[], None]) -> None:
         """
@@ -32,6 +113,141 @@ class BaseScene:
             on_change_callback: Function to invoke whenever parameters change to trigger viewport redraw.
         """
         pass
+
+    def add_async_button(
+        self,
+        parent_tag: str,
+        on_change_callback: Optional[Callable[[], None]] = None,
+        label: str = "Apply Changes",
+        busy_label: Union[str, Callable[[float, float, str], str]] = "Applying... {percent}%",
+        tag: Optional[str] = None,
+        action: Optional[Callable[[], Any]] = None,
+        tick_interval: float = 0.25,
+    ) -> str:
+        """
+        Add a non-blocking DearPyGui button that runs a heavy rebuild in a background thread
+        while displaying live progress/elapsed time on the button itself.
+
+        Args:
+            parent_tag: DearPyGui container tag to attach the button to.
+            on_change_callback: Viewport refresh callback invoked on the main UI frame when done.
+            label: Idle button label.
+            busy_label: Format string (supports `{percent}`, `{pct}`, `{progress}`, `{elapsed}`,
+                `{time}`, `{stage}`) or callable `(progress, elapsed_s, stage) -> str`.
+            tag: Optional DearPyGui item tag.
+            action: Optional callable to run in background; defaults to `self.model = self.construct_model()`.
+            tick_interval: Background label refresh interval in seconds for elapsed-time updates.
+
+        Returns:
+            The DearPyGui item tag of the created button.
+        """
+        import threading
+        import time
+        import dearpygui.dearpygui as dpg
+
+        btn_tag = tag or f"async_btn_{id(self)}_{len(getattr(self, '_ui_controls', {}))}"
+        busy_attr = f"_async_busy_{btn_tag}"
+
+        def _configure_btn(btn_label: str, enabled: bool) -> None:
+            try:
+                if hasattr(dpg, "does_item_exist") and not dpg.does_item_exist(btn_tag):
+                    return
+                if hasattr(dpg, "configure_item"):
+                    dpg.configure_item(btn_tag, label=btn_label, enabled=enabled)
+            except Exception:
+                pass
+
+        def _format_busy(pct: float, elapsed: float, stage: str) -> str:
+            clamped = float(max(0.0, min(1.0, pct)))
+            percent = int(round(clamped * 100.0))
+            if callable(busy_label):
+                try:
+                    return str(busy_label(clamped, elapsed, stage))
+                except Exception:
+                    return f"Applying... {percent}%"
+            try:
+                return str(busy_label).format(
+                    percent=percent,
+                    pct=percent,
+                    progress=clamped,
+                    elapsed=elapsed,
+                    time=elapsed,
+                    stage=stage,
+                )
+            except Exception:
+                return str(busy_label)
+
+        def _on_click(sender=None, app_data=None, user_data=None) -> None:
+            if getattr(self, busy_attr, False):
+                return
+            setattr(self, busy_attr, True)
+            t0 = time.perf_counter()
+            state: Dict[str, Any] = {"pct": 0.0, "stage": ""}
+            stop_event = threading.Event()
+            _configure_btn(_format_busy(0.0, 0.0, ""), False)
+
+            orig_report = getattr(self, "report_progress", None)
+
+            def _progress_hook(progress: Optional[float] = None, stage: Optional[str] = None) -> None:
+                if progress is not None:
+                    state["pct"] = float(max(0.0, min(1.0, progress)))
+                if stage is not None:
+                    state["stage"] = str(stage)
+                _configure_btn(_format_busy(state["pct"], time.perf_counter() - t0, state["stage"]), False)
+                if callable(orig_report):
+                    orig_report(progress, stage)
+
+            def _ticker() -> None:
+                interval = max(0.05, float(tick_interval))
+                while not stop_event.wait(interval):
+                    _configure_btn(_format_busy(state["pct"], time.perf_counter() - t0, state["stage"]), False)
+
+            def _worker() -> None:
+                result_model = None
+                err: Optional[Exception] = None
+                ticker_thread = threading.Thread(target=_ticker, daemon=True)
+                ticker_thread.start()
+                try:
+                    self.report_progress = _progress_hook
+                    if action is not None:
+                        result_model = action()
+                    else:
+                        result_model = self.construct_model()
+                except Exception as exc:
+                    err = exc
+                finally:
+                    stop_event.set()
+                    if orig_report is not None:
+                        self.report_progress = orig_report
+
+                def _finish(_s=None, _a=None, _u=None) -> None:
+                    try:
+                        if err is None:
+                            if action is None and result_model is not None:
+                                self.model = result_model
+                            if on_change_callback is not None:
+                                on_change_callback()
+                    finally:
+                        setattr(self, busy_attr, False)
+                        _configure_btn(label, True)
+
+                try:
+                    if hasattr(dpg, "set_frame_callback") and hasattr(dpg, "get_frame_count"):
+                        dpg.set_frame_callback(dpg.get_frame_count() + 1, _finish)
+                    else:
+                        _finish()
+                except Exception:
+                    _finish()
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        dpg.add_button(
+            label=label,
+            tag=btn_tag,
+            callback=_on_click,
+            parent=parent_tag,
+        )
+        return btn_tag
 
     def set_param(self, param_name: str, value: Any, trigger_callback: bool = True) -> MeshObject:
         """

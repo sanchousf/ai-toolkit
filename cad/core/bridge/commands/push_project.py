@@ -17,6 +17,14 @@ class PushProjectCommand(BridgeCommand):
     usage = "push-project, load-project"
     help = "Push a project directory (cad.config.json / scenes/) to running viewer"
 
+    @classmethod
+    def register_arguments(cls, parser: Any) -> None:
+        parser.add_argument(
+            "--replace",
+            action="store_true",
+            help="Replace existing scenes when pushing a project",
+        )
+
     def execute(self, args: argparse.Namespace, ctx: CommandContext) -> Any:
         proj_dir = Path(args.target or ".").expanduser().resolve()
         if not proj_dir.is_dir():

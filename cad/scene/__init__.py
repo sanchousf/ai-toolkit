@@ -4,7 +4,15 @@ Provides the BaseScene authoring interface, universal SceneLoader for loading sc
 from anywhere on disk, and public CAD modeling primitives for scene authors.
 """
 
-from .base import BaseScene, CadScene, EmptyScene, ErrorScene, ModelWrapperScene
+from .base import (
+    BaseScene,
+    CadScene,
+    EmptyScene,
+    ErrorScene,
+    ModelWrapperScene,
+    bind_scene_progress_callback,
+    report_scene_progress,
+)
 from .mock_ui import MockDearPyGui, UIControlRecord, headless_ui
 from .cache import GeometryCache, memoize_geometry
 from .loader import (
@@ -55,10 +63,26 @@ from cad.core.primitives import (
     TorusModel,
     WedgeModel,
     RegularPrismModel,
+    HeightfieldModel,
     MIN_DIMENSION,
     MIN_PRIMITIVE_DIMENSION,
     PolylineModel,
     TextModel,
+)
+from cad.core.presets import (
+    TerrainModel,
+    RockModel,
+)
+from cad.core.noise_generator import (
+    NoiseGenerator,
+    PerlinNoise,
+    SimplexNoise,
+    ValueNoise,
+    VoronoiNoise,
+    RadialVoronoiNoise,
+    FBMNoise,
+    WhiteNoise,
+    CompositeNoise,
 )
 from cad.core.modeling import (
     WorkPlane,
@@ -71,8 +95,20 @@ from cad.core.modeling import (
     circular_pattern,
     mirror_object,
     align_objects,
+    radial_frame_matrix,
+    radial_tilt,
+    radial_pattern,
+    relax_sdf_tangential,
+    snuggle_radial_layer,
+    subdivide_mesh,
+    tessellate_mesh,
+    displace_mesh,
     FeatureTree,
     mesh_boolean,
+    remove_floating_slivers,
+    unpinch_duplicate_vertices,
+    unpinch_mesh,
+    cleanup_mesh,
     Assembly,
 )
 from cad.core.sdf import (
@@ -114,6 +150,8 @@ __all__ = [
     "EmptyScene",
     "ErrorScene",
     "ModelWrapperScene",
+    "bind_scene_progress_callback",
+    "report_scene_progress",
     "MockDearPyGui",
     "UIControlRecord",
     "headless_ui",
@@ -153,6 +191,18 @@ __all__ = [
     "TorusModel",
     "WedgeModel",
     "RegularPrismModel",
+    "HeightfieldModel",
+    "TerrainModel",
+    "RockModel",
+    "NoiseGenerator",
+    "PerlinNoise",
+    "SimplexNoise",
+    "ValueNoise",
+    "VoronoiNoise",
+    "RadialVoronoiNoise",
+    "FBMNoise",
+    "WhiteNoise",
+    "CompositeNoise",
     "MIN_DIMENSION",
     "MIN_PRIMITIVE_DIMENSION",
     "PolylineModel",
@@ -167,8 +217,20 @@ __all__ = [
     "circular_pattern",
     "mirror_object",
     "align_objects",
+    "radial_frame_matrix",
+    "radial_tilt",
+    "radial_pattern",
+    "relax_sdf_tangential",
+    "snuggle_radial_layer",
+    "subdivide_mesh",
+    "tessellate_mesh",
+    "displace_mesh",
     "FeatureTree",
     "mesh_boolean",
+    "remove_floating_slivers",
+    "unpinch_duplicate_vertices",
+    "unpinch_mesh",
+    "cleanup_mesh",
     "SDFModel",
     "SDFGroup",
     "SDFOps",

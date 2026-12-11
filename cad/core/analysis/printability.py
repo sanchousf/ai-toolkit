@@ -169,7 +169,14 @@ class PrintabilityReport:
     bed_contact_area_mm2: float
     min_wall_thickness_mm: float
     has_thin_walls: bool
+    non_manifold_edges_count: int = 0
+    component_count: int = 1
     warnings: List[str] = field(default_factory=list)
+    defect_details: Optional[Dict[str, Any]] = None
+
+    @property
+    def floating_objects_count(self) -> int:
+        return max(0, int(self.component_count) - 1)
 
     @property
     def is_printable(self) -> bool:
@@ -179,7 +186,9 @@ class PrintabilityReport:
         status = "PASSED" if self.is_printable else "WARNINGS FOUND"
         lines = [
             f"=== 3D Printability Diagnostics: {self.part_name} [{status}] ===",
-            f"  * Watertight / Manifold: {self.is_watertight} (Euler: {self.euler_number})",
+            f"  * Watertight: {self.is_watertight} (Euler: {self.euler_number})",
+            f"  * Manifold: {self.is_manifold} (Non-manifold edges: {self.non_manifold_edges_count})",
+            f"  * Connected Shells: {self.component_count} (Floating objects: {self.floating_objects_count})",
             f"  * Dimensions (LxWxH): {self.dimensions_mm[0]:.1f} x {self.dimensions_mm[1]:.1f} x {self.dimensions_mm[2]:.1f} mm",
             f"  * Bed Envelope ({self.bed_spec.name}): {'Fits' if self.fits_bed else 'EXCEEDS BED LIMITS'}",
             f"  * Overhang Area (> {self.overhang_angle_threshold_deg:.0f}°): {self.overhang_area_mm2:.1f} mm² ({self.overhang_percentage:.1f}% of surface)",
@@ -191,10 +200,31 @@ class PrintabilityReport:
             lines.append("  Warnings:")
             for w in self.warnings:
                 lines.append(f"    ! {w}")
+        if self.defect_details:
+            for key, label in (("open_boundary_edges", "Open Boundary Edges"), ("non_manifold_edges", "Non-Manifold Edges")):
+                info = self.defect_details.get(key)
+                if info and info.get("count", 0) > 0:
+                    b_min, b_max = info["bounds"]["min"], info["bounds"]["max"]
+                    c = info["centroid"]
+                    lines.append(
+                        f"  {label}: {info['count']} | Centroid: ({c[0]:.2f}, {c[1]:.2f}, {c[2]:.2f}) | "
+                        f"Bounds: [{b_min[0]:.2f}, {b_min[1]:.2f}, {b_min[2]:.2f}] to [{b_max[0]:.2f}, {b_max[1]:.2f}, {b_max[2]:.2f}]"
+                    )
+                    for pt in info.get("sample_midpoints", [])[:5]:
+                        lines.append(f"    - Sample edge midpoint: ({pt[0]:.3f}, {pt[1]:.3f}, {pt[2]:.3f})")
+            shells = self.defect_details.get("shells") or []
+            if len(shells) > 1:
+                lines.append(f"  Shell Breakdown ({len(shells)} shown):")
+                for sh in shells:
+                    b_min, b_max = sh["bounds"]["min"], sh["bounds"]["max"]
+                    lines.append(
+                        f"    - Shell #{sh['index']}: {sh['triangles']} tris | Watertight: {sh['is_watertight']} | "
+                        f"Vol: {sh['volume_mm3']:.2f} mm³ | Bounds: [{b_min[0]:.2f}, {b_min[1]:.2f}, {b_min[2]:.2f}] to [{b_max[0]:.2f}, {b_max[1]:.2f}, {b_max[2]:.2f}]"
+                    )
         return "\n".join(lines)
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        d = {
             "part_name": self.part_name,
             "is_printable": self.is_printable,
             "is_watertight": self.is_watertight,
@@ -215,8 +245,14 @@ class PrintabilityReport:
             "bed_contact_area_mm2": self.bed_contact_area_mm2,
             "min_wall_thickness_mm": self.min_wall_thickness_mm,
             "has_thin_walls": self.has_thin_walls,
+            "non_manifold_edges_count": self.non_manifold_edges_count,
+            "component_count": self.component_count,
+            "floating_objects_count": self.floating_objects_count,
             "warnings": self.warnings,
         }
+        if self.defect_details is not None:
+            d["defect_details"] = self.defect_details
+        return d
 
 
 def _extract_trimesh(mesh_or_part: Union[MeshObject, trimesh.Trimesh]) -> Tuple[trimesh.Trimesh, str]:
@@ -240,6 +276,8 @@ def analyze_printability(
     bed_spec: Optional[Union[str, Sequence[float], PrinterBedSpec]] = None,
     max_overhang_angle_deg: float = 45.0,
     min_wall_thickness: float = 0.8,
+    detailed: bool = False,
+    max_defect_samples: int = 10,
 ) -> PrintabilityReport:
     """
     Analyze 3D printability of a solid CAD body or mesh.
@@ -276,16 +314,92 @@ def analyze_printability(
             bed_contact_area_mm2=0.0,
             min_wall_thickness_mm=0.0,
             has_thin_walls=False,
+            non_manifold_edges_count=0,
+            component_count=0,
             warnings=["Mesh has 0 vertices or faces."],
         )
 
-    # 1. Watertight & Manifold check
-    is_watertight = bool(tm.is_watertight)
-    is_manifold = bool(tm.is_winding_consistent and len(tm.edges_face) > 0)
+    # 1. Watertight, Manifold & Floating Objects check
+    # Weld identical coordinates (matching STL export behavior) to catch pinched non-manifold edges
+    tm_welded = trimesh.Trimesh(vertices=tm.vertices, faces=tm.faces, process=True)
+    if len(tm_welded.edges_sorted) > 0:
+        unique_edges, edge_counts = np.unique(tm_welded.edges_sorted, axis=0, return_counts=True)
+        non_manifold_edges_count = int(np.sum(edge_counts > 2))
+        has_open_edges = bool(np.any(edge_counts < 2))
+    else:
+        unique_edges = np.zeros((0, 2), dtype=np.int64)
+        edge_counts = np.zeros((0,), dtype=np.int64)
+        non_manifold_edges_count = 0
+        has_open_edges = True
+
+    is_watertight = bool(tm.is_watertight and tm_welded.is_watertight and not has_open_edges and non_manifold_edges_count == 0)
+    is_manifold = bool(tm.is_winding_consistent and len(tm.edges_face) > 0 and non_manifold_edges_count == 0)
     euler_num = int(tm.euler_number)
+
+    components: List[trimesh.Trimesh] = []
+    try:
+        components = list(tm_welded.split(only_watertight=False))
+        component_count = len(components) if len(components) > 0 else 1
+    except Exception:
+        component_count = 1
+    floating_count = max(0, component_count - 1)
+
+    defect_details: Optional[Dict[str, Any]] = None
+    if detailed:
+        def _summarize_edge_group(edge_mask: np.ndarray) -> Dict[str, Any]:
+            cnt = int(np.sum(edge_mask))
+            if cnt == 0 or len(unique_edges) == 0:
+                return {"count": 0, "bounds": None, "centroid": None, "sample_midpoints": []}
+            sel = unique_edges[edge_mask]
+            mids = 0.5 * (tm_welded.vertices[sel[:, 0]] + tm_welded.vertices[sel[:, 1]])
+            b_min = np.min(mids, axis=0)
+            b_max = np.max(mids, axis=0)
+            cent = np.mean(mids, axis=0)
+            step = max(1, cnt // max(1, int(max_defect_samples)))
+            samples = mids[::step][:max_defect_samples]
+            return {
+                "count": cnt,
+                "bounds": {
+                    "min": [round(float(v), 3) for v in b_min],
+                    "max": [round(float(v), 3) for v in b_max],
+                },
+                "centroid": [round(float(v), 3) for v in cent],
+                "sample_midpoints": [[round(float(v), 3) for v in pt] for pt in samples],
+            }
+
+        shells_info: List[Dict[str, Any]] = []
+        sorted_comps = sorted(components, key=lambda c: len(c.faces), reverse=True)
+        for idx, comp in enumerate(sorted_comps[:15], start=1):
+            cb = comp.bounds
+            c_vol = float(comp.volume) if comp.is_watertight else 0.0
+            shells_info.append({
+                "index": idx,
+                "vertices": int(len(comp.vertices)),
+                "triangles": int(len(comp.faces)),
+                "is_watertight": bool(comp.is_watertight),
+                "volume_mm3": round(c_vol, 2),
+                "bounds": {
+                    "min": [round(float(v), 2) for v in cb[0]],
+                    "max": [round(float(v), 2) for v in cb[1]],
+                },
+            })
+
+        defect_details = {
+            "open_boundary_edges": _summarize_edge_group(edge_counts == 1),
+            "non_manifold_edges": _summarize_edge_group(edge_counts > 2),
+            "shells": shells_info,
+        }
 
     if not is_watertight:
         warnings.append("Mesh is NOT watertight (contains open boundary edges or holes).")
+    if non_manifold_edges_count > 0:
+        warnings.append(
+            f"Mesh has {non_manifold_edges_count} non-manifold edge(s) (>2 faces sharing an edge)."
+        )
+    if floating_count > 0:
+        warnings.append(
+            f"Mesh has {floating_count} floating/disconnected object(s) ({component_count} separate shells)."
+        )
 
     # 2. Dimensions and Bed Fit
     bounds = tm.bounds
@@ -384,7 +498,10 @@ def analyze_printability(
         bed_contact_area_mm2=bed_contact_area,
         min_wall_thickness_mm=min_thickness,
         has_thin_walls=has_thin,
+        non_manifold_edges_count=non_manifold_edges_count,
+        component_count=component_count,
         warnings=warnings,
+        defect_details=defect_details,
     )
 
 

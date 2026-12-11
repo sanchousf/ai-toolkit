@@ -26,10 +26,14 @@ class SwitchSceneAction(BridgeAction):
                 matched_key = sname
                 break
         if matched_key:
-            if action.get("reset_camera", False):
-                app.on_scene_changed(None, matched_key, None, reset_camera=True)
-            else:
-                app.on_scene_changed(None, matched_key, None)
+            from contextlib import nullcontext
+            scope_fn = getattr(app, "bridge_loading_scope", None)
+            ctx = scope_fn(f"Switching to '{matched_key}'...", "Building scene...") if callable(scope_fn) else nullcontext()
+            with ctx:
+                if action.get("reset_camera", False):
+                    app.on_scene_changed(None, matched_key, None, reset_camera=True)
+                else:
+                    app.on_scene_changed(None, matched_key, None)
             print(f"[CollabBridge] Switched active scene to '{matched_key}'")
         else:
             print(f"[CollabBridge] Scene '{action.get('scene')}' not found among {app.scene_names}")

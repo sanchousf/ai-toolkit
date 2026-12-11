@@ -35,6 +35,24 @@ from .primitives.primitives import (
     PolylineModel,
     TextModel,
 )
+from .primitives.heightfield import (
+    HeightfieldModel as HeightfieldModel,
+)
+from .presets import (
+    TerrainModel as TerrainModel,
+    RockModel as RockModel,
+)
+from .noise_generator import (
+    NoiseGenerator as NoiseGenerator,
+    PerlinNoise as PerlinNoise,
+    SimplexNoise as SimplexNoise,
+    ValueNoise as ValueNoise,
+    VoronoiNoise as VoronoiNoise,
+    RadialVoronoiNoise as RadialVoronoiNoise,
+    FBMNoise as FBMNoise,
+    WhiteNoise as WhiteNoise,
+    CompositeNoise as CompositeNoise,
+)
 from .modeling.sketch import (
     Sketch2D,
     ExtrusionModel,

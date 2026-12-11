@@ -86,6 +86,7 @@ class CADExporter:
 
         # 3. 3D Model Export
         tm = cls._to_trimesh(model)
+        tm = cls._apply_export_cleanup(tm, **kwargs)
         if fmt in ("stl", "stl_ascii", "stla"):
             # Handle STL ascii flag
             is_ascii = kwargs.get("ascii", False) or fmt in ("stl_ascii", "stla")
@@ -138,6 +139,7 @@ class CADExporter:
             return data.encode("utf-8") if isinstance(data, str) else bytes(data)
 
         tm = cls._to_trimesh(model)
+        tm = cls._apply_export_cleanup(tm, **kwargs)
         if fmt in ("stl", "stl_ascii", "stla"):
             is_ascii = kwargs.get("ascii", False) or fmt in ("stl_ascii", "stla")
             res = tm.export(file_type="stl_ascii" if is_ascii else "stl")
@@ -153,6 +155,55 @@ class CADExporter:
         elif hasattr(res, "read"):
             return res.read()
         return bytes(res)
+
+    @classmethod
+    def _apply_export_cleanup(cls, tm: trimesh.Trimesh, **kwargs: Any) -> trimesh.Trimesh:
+        """
+        Optionally prune small disconnected sliver shells and unpinch duplicate-coordinate
+        vertices before writing 3D mesh formats (especially binary STL).
+
+        Supported kwargs:
+            cleanup (bool): Shorthand enabling both prune_slivers=True and unpinch=True.
+            prune_slivers (bool): Decompose via manifold3d and drop shells below min_volume/min_ratio.
+            unpinch (bool): Separate duplicate-coordinate vertices so STL export stays 2-manifold.
+            min_volume (float): Minimum shell volume in mm³ (default: 1.0).
+            min_ratio (float): Minimum relative shell volume ratio (default: 0.001).
+            unpinch_offset (float): Maximum displacement in mm for pinched vertices (default: 2e-3).
+            unpinch_tol (float): Quantization tolerance in mm for duplicate coordinates (default: 1e-5).
+        """
+        do_cleanup = bool(kwargs.get("cleanup", False))
+        do_prune = bool(do_cleanup or kwargs.get("prune_slivers", False))
+        do_unpinch = bool(do_cleanup or kwargs.get("unpinch", False))
+
+        if (not do_prune and not do_unpinch) or len(tm.vertices) == 0 or len(tm.faces) == 0:
+            return tm
+
+        verts = np.asarray(tm.vertices, dtype=np.float32)
+        faces = np.asarray(tm.faces, dtype=np.int32)
+
+        if do_prune:
+            from ..modeling.features import remove_floating_slivers
+            tmp_part = CADPart(name="ExportCleanup", vertices=verts, faces=faces)
+            cleaned_part = remove_floating_slivers(
+                tmp_part,
+                min_volume=float(kwargs.get("min_volume", 1.0)),
+                min_ratio=float(kwargs.get("min_ratio", 0.001)),
+            )
+            if len(cleaned_part.vertices) > 0 and len(cleaned_part.faces) > 0:
+                verts = np.asarray(cleaned_part.vertices, dtype=np.float32)
+                faces = np.asarray(cleaned_part.faces, dtype=np.int32)
+
+        if do_unpinch:
+            from ..modeling.features import unpinch_duplicate_vertices
+            verts, _ = unpinch_duplicate_vertices(
+                verts,
+                faces,
+                tol=float(kwargs.get("unpinch_tol", 1e-5)),
+                offset=float(kwargs.get("unpinch_offset", 2e-3)),
+            )
+
+        out_tm = trimesh.Trimesh(vertices=verts, faces=faces, process=False)
+        return out_tm
 
     @classmethod
     def _to_trimesh(

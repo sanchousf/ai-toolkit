@@ -155,9 +155,29 @@ class MyCustomScene(BaseScene):
 
 4. **Performance on Slider Drags**:
    - For fast, interactive updates, keep triangle counts modest (< 50,000 faces) during interactive editing.
-   - For complex models, construct a lower-resolution preview during dragging, or provide a separate "Recompute" button for heavy operations (like high-resolution Marching Cubes SDFs).
+   - For complex models, construct a lower-resolution preview during dragging, or provide a separate "Recompute" button / "Boolean Fuse" checkbox for heavy operations (like high-resolution Marching Cubes SDFs or large CSG unions).
 
-5. **Watertight Manifold Meshes**:
+5. **Report Real Loading Progress for Heavy Scenes**:
+   The viewer loads scenes asynchronously with a left-panel spinner and progress bar (indeterminate by default, with no fake percentages). For scenes that take > 0.5 s to build, call `self.report_progress(fraction, stage)` (where `fraction` is `0.0..1.0`, or `None` for stage-only indeterminate updates) inside `__init__()` or `construct_model()`, or call `cad.scene.report_scene_progress(fraction, stage)` from helper functions:
+   ```python
+   def construct_model(self):
+       self.report_progress(0.15, "Building terrain deck...")
+       deck = ...
+       self.report_progress(0.55, "Detailing cleaved rocks...")
+       rocks = ...
+       self.report_progress(0.90, "Boolean union & STL cleanup...")
+       return ...
+   ```
+
+6. **Design Readable Custom UIs That Fit the Properties Panel**:
+   The left sidebar defaults to **380 px wide** (resizable via its right-edge splitter down to 220 px, with a horizontal scrollbar at the bottom if content overflows). Follow these layout guidelines so your scene UI looks clean at default width without horizontal scrolling:
+   - **Set explicit widget widths (`width=170..190`)** on `add_slider_float`, `add_slider_int`, `add_input_float`, and `add_combo` because Dear PyGui draws `label` to the **right** of the control.
+   - **Use concise labels (1–3 words)** like `"Crack Depth"` or `"Rock Count"`; move longer explanations into `with dpg.tooltip(tag): dpg.add_text("...", wrap=260)`.
+   - **Wrap descriptive text** using `wrap=340` (or `wrap=0` to wrap to container width) on `dpg.add_text(...)`.
+   - **Organize controls into `dpg.collapsing_header` sections** whenever a scene has more than ~6 parameters (`default_open=True` for primary controls, `default_open=False` for advanced settings).
+   - **Keep `dpg.group(horizontal=True)` rows compact** (at most 2 buttons of `width=165`, or 2 short checkboxes per row).
+
+7. **Watertight Manifold Meshes**:
    Always verify that booleans produce valid solid geometry. The `manifold3d` CSG engine ensures that combining solid primitives yields clean, 3D-printable meshes.
 
 ---
@@ -312,7 +332,7 @@ class AssembledEnclosureScene(CadScene):
 - **Automatic Grouping**: If the file contains multiple objects (e.g. 3MF files with multiple parts), `FileModel` returns a `FileGroupModel` with all child meshes in `.children`.
 - **Exact SDF Support**: External meshes support exact Euclidean signed distance calculation (`.signed_distance()`), watertight sign detection (negative inside), and CSG boolean combinations.
 - **Both `CadScene` and `BaseScene`**: Either name can be imported from `cad.scene`.
-- **Model Caching & `get_model()`**: `BaseScene.get_model()` automatically caches and returns `self.model`. Avoid overriding `get_model()` with `return self.construct_model()`, as that bypasses caching and runs heavy geometry evaluations on every frame. `get_model()` can be overridden if necessary, but in this case caching the model must be done manually.
+- **Model Caching & `get_model()`**: `BaseScene.get_model()` automatically caches and returns `self.model`. Always set `self.model = self.construct_model()` in `__init__` (after `super().__init__()`) and avoid overriding `get_model()` with `return self.construct_model()`. If `self.model` is unset or `get_model()` bypasses it, the viewport falls back to running `construct_model()` on every frame (1–3 FPS for procedural/CSG scenes). `get_model()` can be overridden if necessary, but in this case caching the model must be done manually.
 
 ---
 

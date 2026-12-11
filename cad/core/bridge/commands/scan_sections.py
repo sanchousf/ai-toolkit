@@ -17,6 +17,47 @@ class ScanSectionsCommand(BridgeCommand):
     usage = "scan-sections [axis] [slices]"
     help = "Sweep mesh cross-sections to find limb transitions, pinches, islands, and materials"
 
+    @classmethod
+    def register_arguments(cls, parser: Any) -> None:
+        parser.add_argument(
+            "--axis",
+            dest="axis",
+            type=str,
+            default="Z",
+            choices=["X", "Y", "Z"],
+            help="Cross-section scan axis (default: Z)",
+        )
+        parser.add_argument(
+            "--min-z",
+            "--min-coord",
+            dest="min_coord",
+            type=float,
+            default=None,
+            help="Lower cutoff coordinate in mm",
+        )
+        parser.add_argument(
+            "--max-z",
+            "--max-coord",
+            dest="max_coord",
+            type=float,
+            default=None,
+            help="Upper cutoff coordinate in mm",
+        )
+        parser.add_argument(
+            "--origin",
+            dest="origin",
+            type=str,
+            default=None,
+            help="Optional 3D origin 'x,y,z' for oblique scan-sections limb isolation",
+        )
+        parser.add_argument(
+            "--radius",
+            dest="radius",
+            type=float,
+            default=None,
+            help="Optional cylindrical filter radius in mm for scan-sections with --origin",
+        )
+
     def execute(self, args: argparse.Namespace, ctx: CommandContext) -> Any:
         tgt = args.target
         is_axis_spec = bool(

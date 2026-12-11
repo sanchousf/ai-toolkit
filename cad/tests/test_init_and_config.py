@@ -517,6 +517,236 @@ def test_layered_editor_settings_workspace_and_global_persistence(tmp_path, monk
     assert load_editor_settings(config_dir=ws_a)["selection_highlight_mode"] == DEFAULT_EDITOR_SETTINGS["selection_highlight_mode"]
 
 
+def test_multiple_scenes_dirs_in_project_config(tmp_path):
+    """Verify multiple scene folders via scenes_dir (list) and scenes_dirs across config, check, viewer, and CLI validate."""
+    from unittest.mock import patch
+    from cad.core.config import (
+        load_workspace_config,
+        resolve_scenes_dirs,
+        resolve_scenes_dir,
+        resolve_scene_and_dirs,
+        resolve_scene_and_dir,
+        get_default_scene,
+        WORKSPACE_CONFIG_SCHEMA,
+    )
+    from cad.core.init import run_config_cli
+    from cad.check import validate_all_scenes
+    from cad.view import SceneViewerApp
+
+    proj = tmp_path / "multi_proj"
+    dir_a = proj / "scenes_a"
+    dir_b = proj / "scenes_b"
+    dir_c = tmp_path / "shared_scenes"
+    for d in (dir_a, dir_b, dir_c):
+        d.mkdir(parents=True)
+
+    (dir_a / "box_a.py").write_text(
+        "from cad.scene import CadScene, BoxModel\n"
+        "class BoxAScene(CadScene):\n"
+        "    name = 'Box A'\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.model = self.construct_model()\n"
+        "    def construct_model(self):\n"
+        "        return BoxModel(10, 10, 10)\n",
+        encoding="utf-8",
+    )
+    (dir_b / "cyl_b.py").write_text(
+        "from cad.scene import CadScene, CylinderModel\n"
+        "class CylBScene(CadScene):\n"
+        "    name = 'Cyl B'\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.model = self.construct_model()\n"
+        "    def construct_model(self):\n"
+        "        return CylinderModel(5, 12)\n",
+        encoding="utf-8",
+    )
+    (dir_c / "sphere_c.py").write_text(
+        "from cad.scene import CadScene, SphereModel\n"
+        "class SphereCScene(CadScene):\n"
+        "    name = 'Sphere C'\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.model = self.construct_model()\n"
+        "    def construct_model(self):\n"
+        "        return SphereModel(6)\n",
+        encoding="utf-8",
+    )
+
+    # 1. Schema advertises list support on scenes_dir and plural scenes_dirs
+    assert "oneOf" in WORKSPACE_CONFIG_SCHEMA["properties"]["scenes_dir"]
+    assert "scenes_dirs" in WORKSPACE_CONFIG_SCHEMA["properties"]
+
+    # 2. scenes_dir as a list of relative paths + deduplication
+    cfg_file = proj / "cad.config.json"
+    cfg_file.write_text(
+        json.dumps(
+            {
+                "scenes_dir": ["scenes_a", "scenes_b", "scenes_a"],
+                "scenes_dirs": ["../shared_scenes"],
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    cfg = load_workspace_config(config_file=cfg_file)
+    assert cfg["scenes_dir"] == [str(dir_a.resolve()), str(dir_b.resolve())]
+    assert cfg["scenes_dirs"] == [str(dir_c.resolve())]
+
+    resolved = resolve_scenes_dirs(config_file=cfg_file)
+    assert resolved == [dir_a.resolve(), dir_b.resolve(), dir_c.resolve()]
+    # Backwards-compatible single-dir wrapper returns primary (first) dir
+    assert resolve_scenes_dir(config_file=cfg_file) == dir_a.resolve()
+
+    dirs, def_sc = resolve_scene_and_dirs(config_file=cfg_file)
+    assert dirs == [dir_a.resolve(), dir_b.resolve(), dir_c.resolve()]
+    assert def_sc is None
+    first_dir, _ = resolve_scene_and_dir(config_file=cfg_file)
+    assert first_dir == dir_a.resolve()
+
+    # 3. get_default_scene scans across folders when first folder is empty
+    empty_dir = proj / "empty_scenes"
+    empty_dir.mkdir()
+    cfg_empty_first = proj / "empty_first.json"
+    cfg_empty_first.write_text(
+        json.dumps({"scenes_dirs": ["empty_scenes", "scenes_b"]}),
+        encoding="utf-8",
+    )
+    assert get_default_scene(config_file=cfg_empty_first) == "cyl_b"
+
+    # 4. cad config validate succeeds when all dirs exist and fails if one is missing
+    with patch("cad.core.init.find_workspace_config_file", return_value=cfg_file):
+        assert run_config_cli(["validate"]) == 0
+
+    bad_multi_cfg = proj / "bad_multi.json"
+    bad_multi_cfg.write_text(
+        json.dumps({"scenes_dir": ["scenes_a", "missing_folder_xyz"]}),
+        encoding="utf-8",
+    )
+    with patch("cad.core.init.find_workspace_config_file", return_value=bad_multi_cfg):
+        assert run_config_cli(["validate"]) == 1
+
+    # 5. cad check validate_all_scenes discovers scenes from all configured directories
+    val_results = validate_all_scenes(config_file=cfg_file)
+    found_stems = {Path(r.file_path).stem for r in val_results if r.file_path}
+    assert {"box_a", "cyl_b", "sphere_c"}.issubset(found_stems)
+
+    # 6. SceneViewerApp discovers scenes from all configured directories
+    app = SceneViewerApp(config_file=str(cfg_file), start_bridge=False, use_opengl=False)
+    try:
+        assert app.scenes_dirs == [dir_a.resolve(), dir_b.resolve(), dir_c.resolve()]
+        assert app.scenes_dir == dir_a.resolve()
+        app_stems = {e.stem for e in app.scene_entries.values()}
+        assert {"box_a", "cyl_b", "sphere_c"}.issubset(app_stems)
+    finally:
+        if getattr(app, "bridge", None) is not None:
+            app.bridge.stop()
+
+
+def test_panel_section_folded_state_persistence(tmp_path, monkeypatch):
+    """Verify properties panel collapsing header states persist in layered editor settings across restarts."""
+    from unittest.mock import patch
+    from cad.core.config import load_editor_settings, save_editor_settings
+    from cad.view import SceneViewerApp
+
+    global_dir = tmp_path / "global_cfg"
+    ws = tmp_path / "workspace_panels"
+    (ws / "scenes").mkdir(parents=True)
+
+    monkeypatch.delenv("CAD_DISABLE_SETTINGS_SAVE", raising=False)
+    monkeypatch.setenv("CAD_GLOBAL_CONFIG_DIR", str(global_dir))
+
+    # 1. Global + Workspace layering merges panel_sections dicts
+    save_editor_settings({"panel_sections": {"header_file_manager": False}}, scope="global")
+    save_editor_settings({"panel_sections": {"header_printability_ui": False}}, scope="workspace", config_dir=ws)
+    eff = load_editor_settings(config_dir=ws)
+    assert eff["panel_sections"]["header_file_manager"] is False
+    assert eff["panel_sections"]["header_printability_ui"] is False
+
+    # 2. Simulate DPG header state store across two viewer sessions (both panel & inner section states)
+    dpg_headers = {
+        "panel_workspace": True,
+        "header_scene_selector": True,
+        "header_file_manager": True,
+        "header_printability_ui": True,
+        "header_editor_settings": False,
+    }
+
+    with patch("cad.view.dpg.does_item_exist", side_effect=lambda t: t in dpg_headers), \
+         patch("cad.view.dpg.get_value", side_effect=lambda t: dpg_headers[t]), \
+         patch("cad.view.dpg.set_value", side_effect=lambda t, v: dpg_headers.__setitem__(t, bool(v))):
+        app1 = SceneViewerApp(config_dir=str(ws), start_bridge=False, use_opengl=False)
+        app1._apply_panel_sections_ui()
+        # Saved states from global + workspace were restored into DPG headers
+        assert dpg_headers["header_file_manager"] is False
+        assert dpg_headers["header_printability_ui"] is False
+        assert dpg_headers["header_scene_selector"] is True
+        assert dpg_headers["panel_workspace"] is True
+
+        # User folds the Workspace panel while keeping Scene Selector unfolded inside it,
+        # and opens Editor Settings
+        dpg_headers["panel_workspace"] = False
+        dpg_headers["header_scene_selector"] = True
+        dpg_headers["header_editor_settings"] = True
+        app1._poll_panel_section_states(force=True)
+
+        # Simulate restart: reset DPG widgets to defaults, create fresh app2, apply saved states
+        dpg_headers["panel_workspace"] = True
+        dpg_headers["header_scene_selector"] = False
+        dpg_headers["header_editor_settings"] = False
+        app2 = SceneViewerApp(config_dir=str(ws), start_bridge=False, use_opengl=False)
+        app2._apply_panel_sections_ui()
+        assert dpg_headers["panel_workspace"] is False
+        assert dpg_headers["header_scene_selector"] is True
+        assert dpg_headers["header_editor_settings"] is True
+        assert dpg_headers["header_file_manager"] is False
+
+
+def test_panel_sections_auto_discovery_and_defaults():
+    """Verify PanelGroup folders and inner PanelSection classes are auto-discovered in order with unique tags."""
+    from cad.viewer.panels import (
+        PanelGroup,
+        PanelSection,
+        discover_panel_groups,
+        discover_panel_sections,
+        get_panel_section_defaults,
+    )
+
+    groups = discover_panel_groups(force_refresh=True)
+    assert len(groups) == 5
+    panel_orders = [(p.panel_order, p.__name__) for p, _ in groups]
+    assert panel_orders == sorted(panel_orders)
+
+    seen_tags = set()
+    for panel_cls, sections in groups:
+        assert issubclass(panel_cls, PanelGroup)
+        assert panel_cls.panel_tag
+        assert panel_cls.panel_tag not in seen_tags
+        seen_tags.add(panel_cls.panel_tag)
+        assert len(sections) >= 1
+        sec_orders = [(s.section_order, s.__name__) for s in sections]
+        assert sec_orders == sorted(sec_orders)
+        for cls in sections:
+            assert issubclass(cls, PanelSection)
+            assert callable(getattr(cls, "build_section_ui", None))
+            for tag in cls.section_headers:
+                assert tag not in seen_tags, f"Duplicate panel/section tag: {tag}"
+                seen_tags.add(tag)
+
+    flat_sections = discover_panel_sections(force_refresh=True)
+    assert len(flat_sections) == sum(len(s) for _, s in groups)
+
+    defaults = get_panel_section_defaults(force_refresh=True)
+    assert defaults["panel_workspace"] is True
+    assert defaults["panel_settings"] is True
+    assert defaults["header_scene_selector"] is True
+    assert defaults["header_editor_settings"] is False
+    assert defaults["header_scene_controls"] is True
+    assert set(defaults.keys()) == seen_tags
+
+
 # ==============================================================================
 # 7. core.rendering.preview
 # ==============================================================================

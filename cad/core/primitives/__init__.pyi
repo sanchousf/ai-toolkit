@@ -20,6 +20,9 @@ from .primitives import (
     WedgeModel as WedgeModel,
     RegularPrismModel as RegularPrismModel,
 )
+from .heightfield import (
+    HeightfieldModel as HeightfieldModel,
+)
 from ..geometry.file_model import (
     FileModel as FileModel,
     MeshFileModel as MeshFileModel,

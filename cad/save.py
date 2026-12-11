@@ -157,6 +157,11 @@ def save_scene(
     workers: Optional[int] = None,
     ascii_stl: bool = False,
     ascii: bool = False,
+    cleanup: bool = False,
+    unpinch: bool = False,
+    prune_slivers: bool = False,
+    min_volume: float = 1.0,
+    unpinch_offset: float = 2e-3,
     auto_orient: bool = False,
     explode_ratio: Optional[float] = None,
     printer_bed: Optional[str] = None,
@@ -319,11 +324,17 @@ def save_scene(
 
     save_in_memory = in_memory or output_path is None or str(output_path) == "-"
     is_ascii = bool(ascii_stl or ascii or kwargs.get("ascii", False))
+    export_kwargs = dict(kwargs)
+    export_kwargs.setdefault("cleanup", cleanup)
+    export_kwargs.setdefault("unpinch", unpinch)
+    export_kwargs.setdefault("prune_slivers", prune_slivers)
+    export_kwargs.setdefault("min_volume", min_volume)
+    export_kwargs.setdefault("unpinch_offset", unpinch_offset)
     if save_in_memory:
-        return CADExporter.export_to_bytes(model, file_format=fmt, ascii=is_ascii, **kwargs)
+        return CADExporter.export_to_bytes(model, file_format=fmt, ascii=is_ascii, **export_kwargs)
     else:
         out_p = Path(output_path).resolve()
-        CADExporter.export(model, out_p, file_format=fmt, ascii=is_ascii, **kwargs)
+        CADExporter.export(model, out_p, file_format=fmt, ascii=is_ascii, **export_kwargs)
         return out_p
 
 
@@ -345,6 +356,11 @@ def save_to_memory(
     workers: Optional[int] = None,
     ascii_stl: bool = False,
     ascii: bool = False,
+    cleanup: bool = False,
+    unpinch: bool = False,
+    prune_slivers: bool = False,
+    min_volume: float = 1.0,
+    unpinch_offset: float = 2e-3,
     auto_orient: bool = False,
     explode_ratio: Optional[float] = None,
     printer_bed: Optional[str] = None,
@@ -386,6 +402,11 @@ def save_to_memory(
         sdf_chunk_size=sdf_chunk_size,
         workers=workers,
         ascii_stl=bool(ascii_stl or ascii or kwargs.get("ascii", False)),
+        cleanup=cleanup,
+        unpinch=unpinch,
+        prune_slivers=prune_slivers,
+        min_volume=min_volume,
+        unpinch_offset=unpinch_offset,
         auto_orient=auto_orient,
         explode_ratio=explode_ratio,
         printer_bed=printer_bed,
@@ -523,6 +544,41 @@ examples:
         dest="ascii_stl",
         action="store_true",
         help="Export STL in ASCII format instead of default binary."
+    )
+    parser.add_argument(
+        "--cleanup",
+        dest="cleanup",
+        action="store_true",
+        default=False,
+        help="Run post-boolean STL cleanup (prune small disconnected sliver shells and unpinch duplicate-coordinate vertices)."
+    )
+    parser.add_argument(
+        "--unpinch",
+        dest="unpinch",
+        action="store_true",
+        default=False,
+        help="Separate pinched duplicate-coordinate vertices so binary STL export stays 2-manifold in slicers."
+    )
+    parser.add_argument(
+        "--prune-slivers",
+        dest="prune_slivers",
+        action="store_true",
+        default=False,
+        help="Decompose connected shells and prune disconnected boolean slivers below --min-volume."
+    )
+    parser.add_argument(
+        "--min-volume",
+        dest="min_volume",
+        type=float,
+        default=1.0,
+        help="Minimum shell volume in mm³ to keep when --cleanup or --prune-slivers is enabled (default: 1.0)."
+    )
+    parser.add_argument(
+        "--unpinch-offset",
+        dest="unpinch_offset",
+        type=float,
+        default=2e-3,
+        help="Maximum inward displacement in mm when unpinching duplicate vertices (default: 0.002)."
     )
     parser.add_argument(
         "--format",
@@ -947,7 +1003,7 @@ def main(argv: Optional[List[str]] = None):
     args = parser.parse_args(argv)
 
     # Discover scenes using config fallback
-    from cad.core.config import resolve_scene_and_dir, get_printer_bed, load_workspace_config
+    from cad.core.config import resolve_scene_and_dirs, get_printer_bed, load_workspace_config
 
     cfg = load_workspace_config(config_dir=args.config_dir, config_file=args.config)
 
@@ -955,13 +1011,14 @@ def main(argv: Optional[List[str]] = None):
     if is_debug:
         print(f"[DEBUG] CLI started: scene={args.scene}, file={args.scene_file}, scenes_dir={args.scenes_dir}")
 
-    scenes_dir, default_sc = resolve_scene_and_dir(
+    scenes_dirs, default_sc = resolve_scene_and_dirs(
         scenes_dir=args.scenes_dir,
         scene=args.scene,
         config_dir=args.config_dir,
         config_file=args.config,
         default_dir=WORKSPACE_ROOT,
     )
+    scenes_dir = scenes_dirs[0]
 
     scene_val = getattr(args, "scene", None)
     explicit_files = []
@@ -985,11 +1042,12 @@ def main(argv: Optional[List[str]] = None):
         sys.stdout = sys.stderr
 
     scene_entries = discover_scenes(
-        directories=[scenes_dir] if scenes_dir.is_dir() else [],
+        directories=[d for d in scenes_dirs if d.is_dir()],
         explicit_files=explicit_files,
     )
     if is_debug:
-        print(f"[DEBUG] Discovered {len(scene_entries)} scene(s) in {scenes_dir}.")
+        dirs_display = ", ".join(str(d) for d in scenes_dirs)
+        print(f"[DEBUG] Discovered {len(scene_entries)} scene(s) in {dirs_display}.")
 
     # Handle --list-scenes
     if args.list_scenes:
@@ -1005,7 +1063,8 @@ def main(argv: Optional[List[str]] = None):
             ]
             print(json.dumps(scene_list, indent=2))
         else:
-            print(f"\nAvailable Scenes in {scenes_dir}:")
+            dirs_display = ", ".join(str(d) for d in scenes_dirs)
+            print(f"\nAvailable Scenes in {dirs_display}:")
             for name in scene_entries:
                 print(f"  * {name}")
             print()
@@ -1326,11 +1385,19 @@ def main(argv: Optional[List[str]] = None):
         in_memory_export = bool(getattr(args, "in_memory", False) or getattr(args, "stdout", False) or target_export == "-")
         exported_bytes = None
 
+        cleanup_kwargs = {
+            "cleanup": bool(getattr(args, "cleanup", False)),
+            "unpinch": bool(getattr(args, "unpinch", False)),
+            "prune_slivers": bool(getattr(args, "prune_slivers", False)),
+            "min_volume": float(getattr(args, "min_volume", 1.0)),
+            "unpinch_offset": float(getattr(args, "unpinch_offset", 2e-3)),
+        }
+
         if in_memory_export:
             fmt = (args.format or (Path(target_export).suffix.lower().lstrip(".") if target_export and target_export != "-" else "stl")).lower().strip().lstrip(".")
             fmt_desc = f"{fmt.upper()} (ASCII)" if (fmt == "stl" and args.ascii_stl) else fmt.upper()
             try:
-                exported_bytes = CADExporter.export_to_bytes(model, file_format=fmt, ascii=args.ascii_stl)
+                exported_bytes = CADExporter.export_to_bytes(model, file_format=fmt, ascii=args.ascii_stl, **cleanup_kwargs)
                 did_save_action = True
                 if not args.json and not (getattr(args, "stdout", False) or target_export == "-"):
                     print(f"[SUCCESS] Saved CAD model in memory: {len(exported_bytes):,} bytes ({fmt_desc}) without writing to disk.")
@@ -1365,7 +1432,7 @@ def main(argv: Optional[List[str]] = None):
             try:
                 pm.set_stage(f"Exporting CAD ({fmt_desc})", total=1, unit="files")
                 print(f"[INFO] Exporting CAD to: {export_target} ({fmt_desc})...")
-                CADExporter.export(model, export_target, file_format=args.format, ascii=args.ascii_stl)
+                CADExporter.export(model, export_target, file_format=args.format, ascii=args.ascii_stl, **cleanup_kwargs)
                 pm.update(completed=1, message="Exported CAD file", unit="files")
                 size_kb = os.path.getsize(export_target) / 1024.0
                 print(f"[SUCCESS] Exported CAD file: {export_target} ({size_kb:.1f} KB)")

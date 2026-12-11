@@ -25,6 +25,9 @@ from .primitives import (
     MIN_DIMENSION,
     MIN_PRIMITIVE_DIMENSION,
 )
+from .heightfield import (
+    HeightfieldModel,
+)
 from ..geometry.file_model import (
     FileModel,
     MeshFileModel,
@@ -47,6 +50,7 @@ __all__ = [
     "TorusModel",
     "WedgeModel",
     "RegularPrismModel",
+    "HeightfieldModel",
     "MIN_DIMENSION",
     "MIN_PRIMITIVE_DIMENSION",
     "PolylineModel",

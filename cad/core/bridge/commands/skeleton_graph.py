@@ -17,6 +17,23 @@ class SkeletonGraphCommand(BridgeCommand):
     usage = "skeleton-graph [bands|target] [bands]"
     help = "Extract pose-agnostic geodesic tips, branch junctions, bend joints, and limb centerlines"
 
+    @classmethod
+    def register_arguments(cls, parser: Any) -> None:
+        parser.add_argument(
+            "--min-branch-ratio",
+            dest="min_branch_ratio",
+            type=float,
+            default=None,
+            help="Minimum geodesic branch length ratio (0..1) for skeleton-graph extremity detection",
+        )
+        parser.add_argument(
+            "--bend-angle",
+            dest="bend_angle",
+            type=float,
+            default=None,
+            help="Minimum turning angle in degrees for skeleton-graph bend joint detection",
+        )
+
     def execute(self, args: argparse.Namespace, ctx: CommandContext) -> Any:
         params: Dict[str, Any] = {}
         if args.target:

@@ -26,7 +26,32 @@ from ..core.primitives.primitives import (
     PolylineModel,
     TextModel,
 )
+from ..core.primitives.heightfield import (
+    HeightfieldModel as HeightfieldModel,
+)
+from ..core.presets import (
+    TerrainModel as TerrainModel,
+    RockModel as RockModel,
+)
+from ..core.noise_generator import (
+    NoiseGenerator as NoiseGenerator,
+    PerlinNoise as PerlinNoise,
+    SimplexNoise as SimplexNoise,
+    ValueNoise as ValueNoise,
+    VoronoiNoise as VoronoiNoise,
+    RadialVoronoiNoise as RadialVoronoiNoise,
+    FBMNoise as FBMNoise,
+    WhiteNoise as WhiteNoise,
+    CompositeNoise as CompositeNoise,
+)
 from ..core.modeling.sketch import Sketch2D, ExtrusionModel, RevolveModel, SweepModel, LoftModel
+from ..core.modeling.displacement import (
+    displace_mesh as displace_mesh,
+)
+from ..core.modeling.subdivide import (
+    subdivide_mesh as subdivide_mesh,
+    tessellate_mesh as tessellate_mesh,
+)
 from ..core.io.exporter import CADExporter
 from ..core.geometry.file_model import (
     FileModel as FileModel,

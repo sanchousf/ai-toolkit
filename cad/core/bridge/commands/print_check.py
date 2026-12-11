@@ -15,9 +15,21 @@ class PrintCheckCommand(BridgeCommand):
     usage = "print-check [bed]"
     help = "Run 3D printability analysis on current scene model"
 
+    @classmethod
+    def register_arguments(cls, parser: Any) -> None:
+        parser.add_argument(
+            "--details",
+            "--detailed",
+            dest="details",
+            action="store_true",
+            help="Include exact defect edge coordinates/bounds and shell breakdown",
+        )
+
     def execute(self, args: argparse.Namespace, ctx: CommandContext) -> Any:
         bed = args.target or "bambu"
-        res = ctx.get_json(f"analysis/print_check?bed={bed}", timeout=10.0)
+        details = getattr(args, "details", False)
+        qs = f"bed={bed}&details=true" if details else f"bed={bed}"
+        res = ctx.get_json(f"analysis/print_check?{qs}", timeout=10.0)
         if getattr(args, "json", False):
             print(json.dumps(res, indent=2))
         else:
@@ -46,7 +58,10 @@ class PrintCheckCommand(BridgeCommand):
                 bed_contact_area_mm2=res["bed_contact_area_mm2"],
                 min_wall_thickness_mm=res["min_wall_thickness_mm"],
                 has_thin_walls=res["has_thin_walls"],
+                non_manifold_edges_count=res.get("non_manifold_edges_count", 0),
+                component_count=res.get("component_count", 1),
                 warnings=res.get("warnings", []),
+                defect_details=res.get("defect_details"),
             )
             print("\n" + rep.summary_text() + "\n")
         return res

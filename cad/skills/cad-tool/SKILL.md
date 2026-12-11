@@ -59,12 +59,14 @@ pip install -U sanchousf-ai-toolkit-cad
 
 | Capability | Primary Class / Function | Module |
 | :--- | :--- | :--- |
-| **Standard 3D Primitives** | `BoxModel`, `RoundedBoxModel`, `CylinderModel`, `SphereModel`, `ConeModel`, `TorusModel`, `WedgeModel`, `RegularPrismModel`, `TextModel`, `PolylineModel` | `cad.scene` or `cad.core.primitives` |
+| **Standard 3D Primitives** | `BoxModel`, `RoundedBoxModel`, `CylinderModel`, `SphereModel`, `ConeModel`, `TorusModel`, `WedgeModel`, `RegularPrismModel`, `HeightfieldModel`, `TextModel`, `PolylineModel` | `cad.scene` or `cad.core.primitives` |
+| **Procedural Terrain & Presets** | `TerrainModel` (any `NoiseGenerator`), `RockModel` (planar-cleavage) | `cad.scene` or `cad.core.presets` |
+| **Noise Generators (2D/3D)** | `NoiseGenerator`, `PerlinNoise`, `SimplexNoise`, `ValueNoise`, `VoronoiNoise`, `RadialVoronoiNoise`, `FBMNoise`, `WhiteNoise`, `CompositeNoise` | `cad.scene` or `cad.core.noise_generator` |
 | **2D Sketching** | `Sketch2D` (`rectangle`, `circle`, `polygon`, `fillet`, `chamfer`, `offset`, booleans) | `cad.scene` or `cad.core.modeling.sketch` |
 | **3D Modeling Operations** | `ExtrusionModel`, `RevolveModel`, `SweepModel`, `LoftModel` | `cad.scene` or `cad.core.modeling.operations` |
-| **Solid Modifiers & Patterns** | `linear_pattern`, `circular_pattern`, `mirror_object`, `align_objects` | `cad.scene` or `cad.core.modeling.modifiers` |
+| **Solid Modifiers & Patterns** | `linear_pattern`, `circular_pattern`, `radial_tilt`, `radial_pattern`, `radial_frame_matrix`, `relax_sdf_tangential`, `snuggle_radial_layer`, `subdivide_mesh` / `obj.tessellate()`, `displace_mesh` / `obj.displace()`, `obj.smooth_edges()`, `mirror_object`, `align_objects` | `cad.scene` or `cad.core.modeling.modifiers` |
 | **Exact Manifold Booleans** | `obj.union(other)`, `obj.difference(other)`, `obj.intersection(other)` | `MeshObject` (via `manifold3d`) |
-| **Fuzzy / Penetrating Union** | `obj.fuse(other, overlap=0.5)`, `fuzzy_union()`, `obj.remove_slivers()` | `MeshObject` / `cad.core.modeling` |
+| **Fuzzy Union & STL Cleanup** | `obj.fuse(other, overlap=0.5)`, `obj.remove_slivers()`, `obj.unpinch_vertices()`, `obj.cleanup_for_export()`, `CADExporter.export(..., cleanup=True)` | `MeshObject` / `cad.core.modeling` / `cad.core.io` |
 | **Cavity Detection & Plugs** | `detect_hollow_spaces()`, `CavityAlgorithm` (`manifold`, `linear_slice`, `step_slice`), `CavityInfo`, `cad-check --cavities` | `cad.core.analysis.topology` |
 | **Cavity Fill & Solidification** | `SolidifyOp`, `CavitiesOp`, `PlugOp`, `fill_cavity()`, `cad-save --solidify`, `cad-bridge solidify` | `cad.scene` / `cad.core.modeling` |
 | **Composite SDF Operators** | `UnionOp() + SolidifyOp()`, `UnionOp() + PlugOp()`, chained declarative pipelines | `cad.scene` or `cad.core.sdf` |
@@ -78,6 +80,7 @@ pip install -U sanchousf-ai-toolkit-cad
 | **Skeletal Rigging & Auto-Rigging** | `Bone`, `compute_bone_weights` (`voxel`, `heat`, `geodesic`, `distance`), `RigGuideSet` / `auto_rig_humanoid`, `solve_two_bone_ik` / `solve_fabrik_ik`, `cad-bridge rig-guides` / `auto-rig` (`cad-rigging` skill) | `cad.core.rigging` / `cad.core.geometry` |
 | **Visual X-Ray, Rulers & Multi-View QA** | `render_multiview_to_file()`, `cad save -i ... --xray-bones --rulers --views --focus --param`, `cad-bridge screenshot` | `cad.core.rendering` / `cad.save` / `cad-bridge` |
 | **In-Memory Scene Evaluation** | `load_scene_from_code(code, name)` | `cad.scene` or `cad.scene.loader` |
+| **Non-Blocking UI Rebuild Button** | `self.add_async_button(parent_tag, on_change, label=..., busy_label="Applying... {percent}% ({elapsed:.1f}s)")` | `cad.scene.BaseScene` |
 | **Live 60 FPS Animation** | `is_animated = True`, dynamic VBO invalidation | `cad.scene.BaseScene` |
 | **Multi-Scene Management** | `register_in_memory_scene`, `switch_scene` | `cad.view` / `CollabBridge` |
 | **File Export** | `CADExporter.export(model, path, format="stl"\|"obj"\|"glb"\|"3mf"\|"fbx"\|"blend"...)` | `cad.core.io.exporter` / `cad.core.io.fbx` |
@@ -141,8 +144,11 @@ cad check scenes/parametric_demo.py --json
 # Validate with verbose step-by-step diagnostic tracing & call stacks
 cad check scenes/parametric_demo.py --debug
 
-# Validate all scenes in workspace with strict watertight/bed check
+# Validate all scenes in workspace with strict watertight/bed check (exits 1 on warnings)
 cad check --all --strict
+
+# Detailed defect report: exact 3D coordinates/bounds of open & non-manifold edges, shell breakdown, and per-child topology
+cad check scenes/parametric_demo.py --details --strict --json
 
 # Validate in-memory Python script string without creating any file on disk
 cad check --code "from cad.scene import BoxModel; model = BoxModel(20, 20, 20)" --json
@@ -262,6 +268,7 @@ cad save -s my_scene -e output/model.stl --debug
 > - **In-Memory Scene**: `--code "<code>"` or `--code -` (stdin).
 > - **In-Memory & Stdout Export**: `--memory` / `--bytes` / `--to-bytes` (serializes geometry to memory without disk write; returns raw bytes programmatically or base64 in `--json`); `-o -` / `--stdout` (pipes raw bytes to stdout).
 > - **ASCII STL Output**: `--ascii` / `--ascii-stl` (or format `stl_ascii` / `stla`) exports STL as human-readable ASCII text (`solid ... facet normal ... vertex ... endfacet ... endsolid`) instead of default binary.
+> - **Post-Boolean STL Cleanup**: `--cleanup` (or individual `--prune-slivers` / `--unpinch`), `--min-volume <mm³>` (default `1.0`), and `--unpinch-offset <mm>` (default `0.002`) prune small disconnected boolean slivers and separate pinched duplicate-coordinate vertices before export.
 > - **Unified Export Target**: `-e`, `-o`, `--export`, `--output` (auto-detects format from `.stl`, `.obj`, `.glb`, `.3mf`, `.fbx`, `.ply`, `.dxf`, `.svg`).
 > - **Solidify / Cavity Plugging**:
 >   - `--solidify` (aliases: `--fill-cavity`, `--plug-cavity`): Scans for enclosed cavities and plugs them with boolean union before export.
@@ -353,14 +360,34 @@ cad-bridge solidify --algorithm linear_slice --step 0.4         # Solidify using
 cad-bridge plug "Housing" --plug-only                           # Extract cavity plug only without merging
 cad-bridge plug "Base" --plug-only --no-auto-cap --max-z 16.8   # Plug with targeted boundaries and preserved sockets
 
-# Deep topology, cross-section centering, anatomy scanning, rig QA, and X-ray screenshots
+# Deep topology, printability, cross-section centering, anatomy scanning, rig QA, and instant viewport snapshots
 cad-bridge topology --json
+cad-bridge print-check --details --json                         # Live printability & exact defect edge coordinates/shell breakdown
 cad-bridge slice-center 15.0,-2.0,110.0 Z --json
 cad-bridge scan-sections Z 24 --json
 cad-bridge rig-check --json
+cad-bridge snapshot preview.png                                 # Instant live viewport framebuffer grab (no scene rebuild)
+cad-bridge snapshot preview.png --live --resolution 1280x720    # Resized live viewport snapshot
 cad-bridge screenshot rig_xray.png front,side,iso --xray-bones --bone-labels
 cad-bridge screenshot hand_check.png front,side --xray-bones --focus Hand_L
 ```
+
+#### Checking `cad-bridge` Output & Error Reference
+**Always inspect `cad-bridge` output and exit codes after every call** — never assume a command succeeded just because the CLI returned quickly:
+1. **Check exit code & stdout/stderr**: Non-zero exit codes (`1` or `2`), `[CollabBridge Client ...]` lines, or JSON responses containing `"error"`, `"status": "error"`, or `"valid": false` indicate failure.
+2. **Check async viewer errors with `cad-bridge last-error`**: Mutating commands (`push-code`, `push-project`, `scene`, `reload`, `solidify`, `export`, `auto-rig`) queue work on the viewer's main thread and return HTTP 200 (`queued`/`ok`) immediately. Always run `cad-bridge last-error` (or `cad-bridge status --json`) afterward to catch script syntax/runtime errors or geometry exceptions.
+
+| Output / Error Pattern | Meaning | Action |
+| :--- | :--- | :--- |
+| `[CollabBridge Client] CAD Viewer is not currently running on port <P> (Connection Refused).` *(exit 2)* | No viewer is listening on port `<P>`, or viewer was started with `--no-bridge` / a different port. | Start `cad` (or check active port in `cad.config.json` / pass `-p <port>`). |
+| `[CollabBridge Client Error] <msg>` *(exit 1)* | Local CLI/client failure (unknown command, missing local file, bad CLI argument value, or timeout). | Read `<msg>`, fix the argument or file path, and retry. |
+| `[CollabBridge CLI] Skipping conflicting argument ...` / `reserved global flag` *(stderr log)* | A bridge command registered a flag that collides with a global flag or another command's incompatible definition. The CLI still runs, but that flag is disabled for that command. | Do not rely on the skipped flag — use a non-conflicting flag alias, positional argument, or direct HTTP endpoint instead, and upgrade `sanchousf-ai-toolkit-cad` (or report the logged message). |
+| `usage: cad-bridge ... error: unrecognized arguments` / `invalid choice` / `Empty command segment around '--then'` *(exit 2)* | CLI syntax error (typo in subcommand/flag, unsupported option value, or malformed `--then` chain). | Run `cad-bridge --help` or check `references/cli_reference.md` for valid flags. |
+| `{"error": "No active model"}` / `{"error": "No model active"}` *(HTTP 404)* | Viewer is running, but no scene/model is currently loaded (or the active scene failed to build). | Load a scene (`cad-bridge scene <name>` or `push-code`) and check `cad-bridge last-error`. |
+| `{"error": "Object '<name>' not found"}` / `Unknown POST endpoint` / `Path '...' not found` *(HTTP 404)* | Target object/scene name does not exist in the active tree, or the viewer version lacks that endpoint. | Inspect names via `cad-bridge tree --json` / `cad-bridge scenes`, or upgrade `cad`. |
+| `{"error": "Missing '...' parameter ..."}` / `Invalid JSON body` / `Unknown weight_method` *(HTTP 400)* | Required parameter missing or malformed (e.g. coordinates not `[x, y, z]`, invalid enum value). | Fix the command arguments or JSON payload and retry. |
+| `{"error": "HTTP 500: ..."}` / `{"status": "error", "error": "..."}` *(HTTP 500)* | Unhandled server-side exception inside the viewer during snapshot, export, topology, or analysis. | Read the `"error"` message and run `cad-bridge last-error` for full context. |
+| `cad-bridge last-error` returns `Error loading in-memory scene: ...` / `Error loading project: ...` / `Error executing action ...` | Asynchronous failure in pushed scene code, project loader, or queued viewer action. | Fix the reported Python/geometry error in your scene code and re-push via `cad-bridge push-code`. |
 
 ### 6. File Objects & External 3D Asset Loading (`FileModel`)
 Seamlessly import existing 3D assets (3MF, STL, OBJ, PLY, GLB, GLTF, BLEND) and external Python scenes (`.py`) into CAD scenes with full spatial transformations, multi-part grouping, and exact Signed Distance Field (SDF) evaluation:
@@ -417,6 +444,7 @@ When writing scenes that inherit from `BaseScene`, adhere to the 3 distinct engi
 
 ### Phase 1: Instantiation (`__init__`)
 - **Responsibility**: Initialize instance attributes, assign default parameter values, and evaluate the initial model (`self.model = self.construct_model()`).
+- **Performance Warning**: **Always set `self.model = self.construct_model()` in `__init__`**. If `__init__` is omitted or `self.model` is left `None`, `BaseScene.get_model()` falls back to calling `self.construct_model()` on every viewport query/frame, causing 1–3 FPS lag for procedural or CSG meshes.
 - **Contract**: **Never invoke Dear PyGui functions (`dpg.*`) during `__init__`**. Instantiation must remain purely headless, safe for batch validation, CLI inspection, and automated unit testing without a display context.
 
 ### Phase 2: UI Setup (`setup_ui`)
@@ -426,6 +454,25 @@ When writing scenes that inherit from `BaseScene`, adhere to the 3 distinct engi
   - Use unique tags (e.g. prefixing with scene or part name) to avoid collisions when switching scenes.
   - In widget callbacks, re-assign `self.model = self.construct_model()` and invoke `on_change_callback()` to signal the renderer to rebuild the GPU mesh buffers.
   - **DPG callback signature is always `(sender, app_data, user_data)`** — always declare all three parameters. Pass the attribute name as `user_data=` when adding widgets and use `setattr(self, user_data, app_data)` to dispatch. This is the only pattern that works both interactively and through `cad check --param`.
+- **Left-Panel Readability & Layout Best Practices** (default sidebar width is `380 px`, resizable via splitter with horizontal scrollbar):
+  - **Set explicit `width=170..190` on sliders, inputs, and combos**: Dear PyGui renders `label` to the **right** of the widget, so omitting `width` or using long labels clips text off the right edge. Keep labels short (1–3 words, e.g. `"Crack Depth"`) and put detailed hints in `with dpg.tooltip(tag): dpg.add_text(..., wrap=260)`.
+  - **Always wrap text**: Pass `wrap=340` (or `wrap=0` for container-width wrap) on descriptive `dpg.add_text(...)` items.
+  - **Group > 6 controls with `dpg.collapsing_header`**: Keep primary controls in an open header (`default_open=True`) and advanced/fine-tuning controls in collapsed headers (`default_open=False`).
+  - **Keep horizontal rows narrow**: Use at most 2 buttons (`width=165` each) or 2 short checkboxes per `dpg.group(horizontal=True)` row.
+  - **Guard heavy rebuilds**: For expensive booleans or high-poly tessellation, provide a `"Boolean Fuse"` toggle (off by default) or an explicit `"Rebuild"` button so slider drags stay snappy.
+
+### Scene Loading Progress Bar (`report_progress`)
+When switching or reloading scenes in the viewer, `SceneViewerApp` loads the scene asynchronously on a background thread and displays a left-panel loading spinner + progress bar so the window never freezes:
+- **Indeterminate by default**: If a scene does not report progress, the bar pulses smoothly with elapsed time and no fake percentages.
+- **Real progress & custom stages**: Call `self.report_progress(progress, stage)` (or `self.set_progress(...)`, `self.set_loading_stage(stage)`, or standalone `report_scene_progress(...)`) inside `__init__()` or `construct_model()`:
+  ```python
+  self.report_progress(0.20, "Generating terrain heightfield...")
+  # ...
+  self.report_progress(0.65, "Sculpting cleaved rocks...")
+  # ...
+  self.report_progress(0.90, "Running CSG union & cleanup...")
+  ```
+  Pass `progress=None` with `stage="..."` to update only the stage text while staying indeterminate. Safe no-op in headless `cad check` / `cad save` runs.
 
 ### Phase 3: Model Evaluation (`construct_model` & `get_model`)
 - **Responsibility**: Pure function of the scene parameters that returns a watertight 3D entity (`MeshObject`, `ObjectGroup`, or `CSGNode`).
@@ -490,8 +537,8 @@ Unless instructed otherwise, follow these engineering conventions when authoring
    * *Anti-pattern*: Updating child transforms in a loop without setting `is_animated = True`. The CAD viewer caches OpenGL VBO vertex buffers for stationary scenes and will not re-upload geometry.
    * *Fix*: Declare `is_animated: bool = True` on the `BaseScene` class. The viewer then queries `get_model()` every frame and forces GPU VBO buffer recreation (`reload_geometry=True`).
 7. **`BaseScene` vs `CadScene` & Model Caching Contract**:
-   * *Anti-pattern*: Overriding `def get_model(self): return self.construct_model()`. The 3D viewport queries `get_model()` every frame (~60 FPS). Bypassing `self.model` forces the engine to recalculate boolean operations, mesh slices, and geometry from scratch every frame.
-   * *Fix*: Define `construct_model()` and initialize `self.model = self.construct_model()` in `__init__`. Do not override `get_model()` unless necessary; `BaseScene.get_model()` returns `self.model` automatically. `get_model()` can be overridden if necessary, but in this case caching the model must be done manually.
+   * *Anti-pattern*: Omitting `__init__` (leaving `self.model` unset) or overriding `def get_model(self): return self.construct_model()`. The 3D viewport queries `get_model()` every frame (~60 FPS). When `self.model` is missing or `get_model()` bypasses it, `BaseScene.get_model()` falls back to `self.construct_model()`, forcing the engine to recalculate boolean operations, mesh slices, and procedural geometry from scratch every frame (1–3 FPS).
+   * *Fix*: Define `construct_model()` and initialize `self.model = self.construct_model()` in `__init__` (after `super().__init__()`). Do not override `get_model()` unless necessary; `BaseScene.get_model()` returns `self.model` automatically. `get_model()` can be overridden if necessary, but in this case caching the model must be done manually.
 8. **Accessing Children in Multi-Mesh `FileModel` Containers**:
    * *Anti-pattern*: Expecting `FileModel("multi.3mf").vertices` to contain all vertices directly without checking children.
    * *Fix*: Multi-object files return a `FileGroupModel`. Access individual sub-components via `model.children` (e.g. `[c.name for c in model.children]`).
@@ -902,6 +949,108 @@ plug_model = SDFGroup(
     objects=[base_mesh, bottom_seal, feet_seal],
     op=composite_plug,
 )
+```
+
+---
+
+### Recipe 7: Diorama / Fractured Stone Base (Noise-Driven Terrain, Cleaved Rocks & Export Cleanup)
+Build 3D-printable fractured stone stands, impact craters, and organic diorama bases cleanly by combining multi-frequency noise generators into `TerrainModel`:
+```python
+from cad.scene import (
+    BaseScene,
+    TerrainModel,
+    RockModel,
+    FBMNoise,
+    PerlinNoise,
+    VoronoiNoise,
+    CompositeNoise,
+    SDFGroup,
+    UnionOp,
+    CADExporter,
+    radial_pattern,
+)
+
+class ImpactDioramaBaseScene(BaseScene):
+    name = "Impact Diorama Base"
+
+    def __init__(self):
+        super().__init__()
+        # Always cache initial build in __init__ to keep viewport at 60 FPS
+        self.model = self.construct_model()
+
+    def construct_model(self):
+        # 1. Combine multi-frequency FBM terrain + Voronoi stone plate steps & cracks
+        stone_noise = CompositeNoise(
+            generators=[
+                FBMNoise(PerlinNoise(seed=42), octaves=4, frequency=0.04, amplitude=1.6),
+                VoronoiNoise(seed=7, frequency=0.055, mode="cell_id", amplitude=1.4, offset=-0.7),
+                VoronoiNoise(seed=7, frequency=0.055, mode="crack", crack_width=0.08, amplitude=2.8),
+            ],
+            combiner=lambda relief, plate_step, crack: relief + plate_step - crack,
+        )
+
+        # 2. Watertight polar terrain deck with subtle impact crater & rim falloff
+        deck = TerrainModel(
+            noise=stone_noise,
+            mode="polar",
+            radius=65.0,
+            height=14.0,
+            crater_depth=3.0,
+            crater_radius=26.0,
+            edge_falloff=4.0,
+            name="Cracked_Deck",
+        )
+
+        # 2. Faceted planar-cleavage rock shards (guaranteed convex & watertight)
+        shards = [
+            RockModel(
+                size=(18.0 + (i % 3) * 4.0, 14.0, 22.0 + (i % 2) * 8.0),
+                num_planes=16,
+                angularity=0.65,
+                flat_bottom=True,
+                taper_top=0.35,
+                seed=100 + i,
+                name=f"Shard_{i}",
+            )
+            for i in range(8)
+        ]
+
+        # 3. Flare shards outward around the crater rim in local (radial, tangent, up) frames
+        ring = radial_pattern(
+            shards,
+            radius=50.0,
+            z=6.0,                 # Embed bottom cleanly into deck to avoid coplanar seams
+            tilt_out_deg=28.0,     # Flare tops outward away from impact center
+            roll_deg=[-8.0, 6.0],  # Alternate subtle sideways lean
+            name="Impact_Ring",
+        )
+
+        # 4. Exact manifold boolean union + post-boolean cleanup
+        fused = SDFGroup("Diorama_Raw", [deck, *ring.children], op=UnionOp())
+        # Prune tiny disconnected boolean sliver shells (decompose() + min_volume)
+        # and unpinch duplicate-coordinate vertices so binary STL stays 2-manifold in slicers
+        return fused.cleanup_for_export(min_volume=2.0, unpinch_offset=2e-3)
+
+# Or enable cleanup directly during export:
+# CADExporter.export(scene.model, "diorama_base.stl", cleanup=True, min_volume=2.0)
+```
+
+**Noise Shaping & Masking with `CompositeNoise`**:
+Besides blending multiple noises, `CompositeNoise`'s `combiner` function (or `noise.map(fn)`) can apply arbitrary mathematical effects or spatial/noise masks:
+- **Sharpen peaks / valleys**: `CompositeNoise(fbm, lambda n: np.sign(n) * (np.abs(n) ** 2))` or `lambda n: np.maximum(0.0, n) ** 2` for crisp mountain peaks and ridges.
+- **Terracing / stepped strata**: `CompositeNoise(fbm, lambda n: np.floor(n * 4.0) / 4.0)`.
+- **Noise-driven masking** (one noise masks another): `CompositeNoise([detail, mask], lambda d, m: d * np.clip(m, 0.0, 1.0))` (e.g., apply fine roughness only outside cracks or on high ridges).
+- **Spatial coordinate masks (`pass_coords=True`)**: `CompositeNoise([noise], lambda n, x, y: n * np.clip((np.hypot(x, y) - 18.0) / 8.0, 0.0, 1.0), pass_coords=True)` to flatten a center mounting pad or fade detail near edges.
+- **Uniform physical-mm radial cracks**: prefer `RadialVoronoiNoise(max_radius=65.0, ring_spacing=15.0, mode="crack", crack_width=2.0, physical_units=True)` over polar-mapped `VoronoiNoise` so crack widths stay uniform in mm from `r = 0` to the outer rim with zero center pinching.
+- **Natural Gaussian stone ridges & variation masking**: `VoronoiNoise(mode="gaussian", sharpness=120.0, mask=mask_noise, sharpness_mod=mod_noise, variation=0.85)` varies both ridge height (`mask`, tuned via `mask_offset`, `mask_scale`, `mask_power`) and ridge sharpness (`sharpness_mod`, tuned via `sharpness_range`, `sharpness_power`) per region.
+- **Selective sharp-edge smoothing (`obj.smooth_edges`)**: softens harsh faceted/boolean creases without blurring flat faces: `obj.smooth_edges(passes=3, angle_deg=14.0, cos_ramp_width=0.15, band_rings=1, strength=0.45, ring_decay=0.75, keep_flat_bottom=True)` (`cos_ramp_width` controls the cosine transition ramp width around `angle_deg`; narrower values create a crisper threshold, wider values blend more gradually).
+- **SDF-aware radial ring packing**: after `radial_pattern(...)`, call `relax_sdf_tangential(rocks, center=(0, 0, 0), target_overlap=-0.5)` to push apart overlapping siblings tangentially at constant radius, and `snuggle_radial_layer(inner_rocks, outer_rocks, min_radius=..., max_radius=..., min_overlap=0.3, max_overlap=1.1)` to slide an inner ring radially until it achieves controlled SDF contact with an outer ring (both accept lightweight `proxies` meshes for fast iteration).
+
+**Fast Visual Iteration Loop**:
+Instead of running `cad save -i preview.png` (which spawns a fresh Python process and rebuilds the scene from scratch every time), push code to the running viewer and grab an instant live framebuffer snapshot:
+```bash
+cat diorama_base.py | cad-bridge push-code - diorama_base
+cad-bridge snapshot preview.png
 ```
 
 ---

@@ -222,19 +222,19 @@ def create_hole_tool(
         # Counterbore head cylinder at [ -cb_h, 0 ] + small extension above surface to ensure clean cut
         margin = 0.05
         m_head = manifold3d.Manifold.cylinder(
-            height=cb_h + margin,
-            radius_low=cb_r,
-            radius_high=cb_r,
-            circular_segments=circular_segments,
+            float(cb_h + margin),
+            float(cb_r),
+            float(cb_r),
+            int(circular_segments),
         ).translate([0.0, 0.0, -cb_h])
 
         # Shaft cylinder at [ -depth, -cb_h ]
         shaft_h = depth - cb_h
         m_shaft = manifold3d.Manifold.cylinder(
-            height=shaft_h,
-            radius_low=drill_r,
-            radius_high=drill_r,
-            circular_segments=circular_segments,
+            float(shaft_h),
+            float(drill_r),
+            float(drill_r),
+            int(circular_segments),
         ).translate([0.0, 0.0, -depth])
 
         m_tool = m_head + m_shaft
@@ -251,28 +251,28 @@ def create_hole_tool(
 
         # Cone segment at [ -cs_h, 0 ]: bottom radius at -cs_h is drill_r, top radius at 0 is cs_r
         m_cone = manifold3d.Manifold.cylinder(
-            height=cs_h,
-            radius_low=drill_r,
-            radius_high=cs_r,
-            circular_segments=circular_segments,
+            float(cs_h),
+            float(drill_r),
+            float(cs_r),
+            int(circular_segments),
         ).translate([0.0, 0.0, -cs_h])
 
         # Shaft segment at [ -depth, -cs_h ]
         shaft_h = depth - cs_h
         m_shaft = manifold3d.Manifold.cylinder(
-            height=shaft_h,
-            radius_low=drill_r,
-            radius_high=drill_r,
-            circular_segments=circular_segments,
+            float(shaft_h),
+            float(drill_r),
+            float(drill_r),
+            int(circular_segments),
         ).translate([0.0, 0.0, -depth])
 
         # Small extra cylindrical cap above surface for clean cut
         margin = 0.05
         m_cap = manifold3d.Manifold.cylinder(
-            height=margin,
-            radius_low=cs_r,
-            radius_high=cs_r,
-            circular_segments=circular_segments,
+            float(margin),
+            float(cs_r),
+            float(cs_r),
+            int(circular_segments),
         )
 
         m_tool = m_cone + m_shaft + m_cap
@@ -281,10 +281,10 @@ def create_hole_tool(
         # Standard clearance or blind cylindrical hole
         margin = 0.05
         m_tool = manifold3d.Manifold.cylinder(
-            height=depth + margin,
-            radius_low=drill_r,
-            radius_high=drill_r,
-            circular_segments=circular_segments,
+            float(depth + margin),
+            float(drill_r),
+            float(drill_r),
+            int(circular_segments),
         ).translate([0.0, 0.0, -depth])
 
     # Transform cutter to requested 3D position and direction
@@ -552,10 +552,10 @@ def create_metric_thread(
 
     # Cylindrical core body
     core_cylinder = manifold3d.Manifold.cylinder(
-        height=length,
-        radius_low=r_min,
-        radius_high=r_min,
-        circular_segments=max(sections_per_turn, 32),
+        float(length),
+        float(r_min),
+        float(r_min),
+        int(max(sections_per_turn, 32)),
     )
 
     m_thread = core_cylinder + m_ribbon

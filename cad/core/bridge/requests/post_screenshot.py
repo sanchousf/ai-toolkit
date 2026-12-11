@@ -36,12 +36,72 @@ class PostScreenshotRequest(BridgeRequest):
         focus_name = ctx.data.get("focus")
         views_raw = ctx.data.get("views")
         view_single = ctx.data.get("view") or ctx.data.get("orientation")
+        live_requested = bool(ctx.data.get("live", False)) or (
+            isinstance(view_single, str) and view_single.lower().strip() in ("live", "viewport", "current")
+        )
+
+        # Check if we can grab an instant live framebuffer directly from the running viewer
+        has_custom_render_opts = any(
+            k in ctx.data
+            for k in (
+                "views",
+                "focus",
+                "xray_bones",
+                "show_bones",
+                "bone_labels",
+                "bone_axes",
+                "show_rulers",
+                "rulers",
+                "render_mode",
+                "supersample",
+            )
+        ) or (
+            view_single is not None
+            and str(view_single).lower().strip() not in ("live", "viewport", "current")
+        )
+
+        renderer = getattr(getattr(ctx.bridge, "app", None), "renderer", None)
+        out_path = Path(str(filepath)).expanduser().resolve()
+
+        if (live_requested or not has_custom_render_opts) and renderer is not None:
+            get_frame = getattr(renderer, "get_last_frame_rgba", None)
+            frame = get_frame() if callable(get_frame) else None
+            if frame is not None and getattr(frame, "ndim", 0) == 3 and frame.shape[2] >= 3:
+                try:
+                    from PIL import Image
+
+                    out_path.parent.mkdir(parents=True, exist_ok=True)
+                    img = Image.fromarray(frame, mode="RGBA" if frame.shape[2] == 4 else "RGB")
+                    if "width" in ctx.data or "height" in ctx.data:
+                        target_w = max(64, int(ctx.data.get("width", img.width)))
+                        target_h = max(64, int(ctx.data.get("height", img.height)))
+                        if (target_w, target_h) != (img.width, img.height):
+                            img = img.resize((target_w, target_h), Image.Resampling.LANCZOS)
+                    if out_path.suffix.lower() in (".jpg", ".jpeg"):
+                        img = img.convert("RGB")
+                    img.save(str(out_path))
+                    return HTTPStatus.OK, {
+                        "status": "ok",
+                        "filepath": str(out_path),
+                        "source": "live_framebuffer",
+                        "views": ["live"],
+                        "width": int(img.width),
+                        "height": int(img.height),
+                        "show_bones": False,
+                        "xray_bones": False,
+                        "bone_count": 0,
+                        "focus": None,
+                    }
+                except Exception:
+                    # Fall through to software render using live camera if PIL save fails
+                    pass
 
         focus_obj = None
         if focus_name:
             focus_obj = ctx.bridge._find_object_by_name(model, str(focus_name))
 
         try:
+            import copy
             from ...rendering.image_renderer import (
                 _collect_bones,
                 render_multiview_to_file,
@@ -53,8 +113,6 @@ class PostScreenshotRequest(BridgeRequest):
             # If the scene contains bones and neither show_bones nor xray_bones was explicitly False, show them
             if bones and "show_bones" not in ctx.data and "xray_bones" not in ctx.data:
                 show_bones = True
-
-            out_path = Path(str(filepath)).expanduser().resolve()
 
             if views_raw:
                 if isinstance(views_raw, str):
@@ -80,6 +138,7 @@ class PostScreenshotRequest(BridgeRequest):
                 return HTTPStatus.OK, {
                     "status": "ok",
                     "filepath": str(saved),
+                    "source": "software_multiview",
                     "views": view_list,
                     "panel_width": width,
                     "panel_height": height,
@@ -91,12 +150,27 @@ class PostScreenshotRequest(BridgeRequest):
                     "focus": focus_obj.name if focus_obj is not None else None,
                 }
 
-            cam = setup_camera_for_scene(
-                model=focus_obj if focus_obj is not None else model,
-                orientation=view_single or "iso",
-                aspect=float(width) / float(height),
-                margin=0.04,
-            )
+            # Use live viewer camera if live was requested (or default) and camera is available
+            live_cam = getattr(renderer, "camera", None) if renderer is not None else None
+            if live_requested and live_cam is not None and focus_obj is None:
+                cam = copy.deepcopy(live_cam)
+                cam.aspect = float(width) / float(height)
+                view_label = "live"
+                source_label = "live_camera_render"
+            else:
+                cam = setup_camera_for_scene(
+                    model=focus_obj if focus_obj is not None else model,
+                    orientation=(
+                        "iso"
+                        if (not view_single or str(view_single).lower().strip() in ("live", "viewport", "current"))
+                        else str(view_single)
+                    ),
+                    aspect=float(width) / float(height),
+                    margin=0.04,
+                )
+                view_label = str(view_single or "iso")
+                source_label = "software_render"
+
             saved = render_scene_to_file(
                 filepath=out_path,
                 model=model,
@@ -116,7 +190,8 @@ class PostScreenshotRequest(BridgeRequest):
             return HTTPStatus.OK, {
                 "status": "ok",
                 "filepath": str(saved),
-                "views": [str(view_single or "iso")],
+                "source": source_label,
+                "views": [view_label],
                 "width": width,
                 "height": height,
                 "show_bones": show_bones,
