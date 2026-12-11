@@ -24,7 +24,6 @@ theme:
         name: Switch to dark mode
   features:
     - navigation.tabs
-    - navigation.sections
     - navigation.top
     - navigation.indexes
     - search.suggest
@@ -66,6 +65,8 @@ markdown_extensions:
   - tables
   - toc:
       permalink: true
+  - pymdownx.arithmatex:
+      generic: true
   - pymdownx.details
   - pymdownx.highlight:
       anchor_linenums: true
@@ -78,6 +79,9 @@ markdown_extensions:
   - pymdownx.tabbed:
       alternate_style: true
 
+extra_javascript:
+  - https://unpkg.com/mathjax@3/es5/tex-mml-chtml.js
+
 nav:
   - Home: index.md
   - Getting Started:
@@ -87,6 +91,28 @@ nav:
       - Overview & Viewer: cad/overview.md
       - CLI & CollabBridge: cad/cli-and-bridge.md
       - Scene Authoring & Config: cad/scene-authoring.md
+      - Modeling & Primitives:
+          - cad/modeling/index.md
+          - Primitives, Presets & Files: cad/modeling/primitives.md
+          - 2D Sketches & Modifiers: cad/modeling/sketches.md
+          - Subdivision & Displacement: cad/modeling/displacement.md
+      - Procedural Noise:
+          - cad/noise/index.md
+          - Gradient, Lattice & FBM: cad/noise/gradient-noise.md
+          - Voronoi & Radial Voronoi: cad/noise/voronoi.md
+          - Composite Noise & Masking: cad/noise/composite.md
+      - Signed Distance Fields (SDF):
+          - cad/sdf/index.md
+          - Boolean Operators: cad/sdf/booleans.md
+          - Smooth Blending & Morphing: cad/sdf/smooth-blending.md
+          - Cavity & Solidification Ops: cad/sdf/cavities.md
+      - Rigging & Skinning:
+          - cad/rigging/index.md
+          - Guide-Pin Auto-Rigger: cad/rigging/auto-rig.md
+          - Skinning & Inverse Kinematics: cad/rigging/skinning-ik.md
+      - Printability & Inspection:
+          - cad/printability/index.md
+          - Live Slicing & Mesh Cleanup: cad/printability/slicing-cleanup.md
   - Video Toolkit:
       - Overview & CLI: video/overview.md
   - API Reference: reference/

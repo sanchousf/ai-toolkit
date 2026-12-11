@@ -1,0 +1,20 @@
+# 2D Sketches, 3D Features & Modifiers
+
+## 2D Sketch-to-3D Pipeline (`Sketch2D`)
+
+Build 2D profiles using rectangles, circles, polygons, fillets, chamfers, offsets, and 2D booleans (`union`, `difference`, `intersection`), then turn them into watertight 3D solids:
+
+- **`ExtrusionModel`** — Linear extrusion along Z with optional draft/taper.
+- **`RevolveModel`** — Rotational sweep around an axis (lathe profiles, vases, pulleys, rings).
+- **`SweepModel`** — Sweeps a 2D cross-section along an arbitrary 3D path.
+- **`LoftModel`** — Smoothly transitions between two or more 2D cross-sections at different heights.
+
+## Exact CSG Booleans & Mechanical Features
+
+Every `MeshObject` supports exact 2-manifold CSG via **Manifold3D** (`.union()`, `.difference()`, `.intersection()`, plus penetrating `.fuse()` / `fuzzy_union()`). `CADPart` adds parametric engineering features such as counterbored/countersunk holes and metric threads.
+
+## Placement & Layout Modifiers (`cad.core.modeling.modifiers`)
+
+- **`linear_pattern` / `circular_pattern` / `mirror`**: Classic mechanical arrays and symmetry.
+- **`radial_frame_matrix` / `radial_tilt` / `radial_pattern`**: Places objects around a circle with a clean local `(radial, tangent, up)` frame and outward/inward flare angles — ideal for diorama rock rings, spikes, or petals without manual rotation matrix math.
+- **`relax_sdf_tangential` / `snuggle_radial_layer`**: Tangentially relaxes and snuggles radial arrangements against a target SDF surface to prevent interpenetration or floating gaps.

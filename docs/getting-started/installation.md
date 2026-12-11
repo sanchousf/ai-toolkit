@@ -39,8 +39,8 @@ cd ai-toolkit
 
 - **Root CLI (`ai-toolkit`)**: `pip install -e ".[dev]" && pytest tests/ -v`
 - **3D CAD Toolkit (`cad/`)**:
-  - Linux / macOS / Termux: `cd cad && ./setup_dev.sh && ./run_tests.sh`
-  - Windows: `cd cad && setup_dev.bat && run_tests.bat`
+    - Linux / macOS / Termux: `cd cad && ./setup_dev.sh && ./run_tests.sh`
+    - Windows: `cd cad && setup_dev.bat && run_tests.bat`
 - **Video Toolkit (`video/`)**: `cd video && pip install -e ".[dev]" && pytest -v --cov=core`
 
 ## Building These Docs Locally

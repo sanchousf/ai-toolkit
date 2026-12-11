@@ -17,12 +17,12 @@ The **3D CAD Toolkit** (`sanchousf-ai-toolkit-cad`) combines a hardware-accelera
 - **Instant Startup & Progress Feedback**: Opens immediately with an empty viewport and loads the initial scene asynchronously with a live progress bar (`BaseScene.report_progress()`), plus a centered popup progress bar for bridge-pushed updates and non-blocking Print Checks.
 - **Modular Foldable Properties Panel (`cad/viewer/panels/`)**: Two-level auto-discovered **Panels → Sections** architecture with distinct uppercase accent Panel headers, compact inner Section headers, draggable splitter resizing, responsive widget widths, and persisted folded/expanded states (`panel_sections` in `.cad/settings.json` / Global settings).
 - **3D Navigation & Editing**:
-  - **Left Drag**: Orbit camera around active 3D pivot; click to select meshes or skeleton bones.
-  - **Right Drag + WASD/Q/E**: First-person fly mode with adaptive camera speed.
-  - **Middle Click / Alt+Left Click / `P`**: Pick exact 3D orbit pivot (`Esc` resets).
-  - **`Q`/`W`/`E`/`R`/`M`/`P`**: Select, Move, Rotate, Scale, Caliper Measure, Pick Pivot (`WORLD`/`LOCAL` gizmo spaces).
-  - **`Ctrl + Left Drag` / `Ctrl + Right Drag`**: Draw or erase 3D Scratchpad annotations (`C` / `1`–`8` for colors).
-  - **`Ctrl + Z` / `Ctrl + Y`**: Global Undo / Redo across all interactive edits.
+    - **Left Drag**: Orbit camera around active 3D pivot; click to select meshes or skeleton bones.
+    - **Right Drag + WASD/Q/E**: First-person fly mode with adaptive camera speed.
+    - **Middle Click / Alt+Left Click / `P`**: Pick exact 3D orbit pivot (`Esc` resets).
+    - **`Q`/`W`/`E`/`R`/`M`/`P`**: Select, Move, Rotate, Scale, Caliper Measure, Pick Pivot (`WORLD`/`LOCAL` gizmo spaces).
+    - **`Ctrl + Left Drag` / `Ctrl + Right Drag`**: Draw or erase 3D Scratchpad annotations (`C` / `1`–`8` for colors).
+    - **`Ctrl + Z` / `Ctrl + Y`**: Global Undo / Redo across all interactive edits.
 
 ## Architecture
 
