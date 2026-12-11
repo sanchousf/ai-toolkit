@@ -25,7 +25,6 @@ theme:
   features:
     - navigation.tabs
     - navigation.sections
-    - navigation.expand
     - navigation.top
     - navigation.indexes
     - search.suggest
@@ -35,6 +34,12 @@ theme:
 
 plugins:
   - search
+  - gen-files:
+      scripts:
+        - docs/gen_ref_pages.py
+  - literate-nav:
+      nav_file: SUMMARY.md
+  - section-index
   - mkdocstrings:
       default_handler: python
       handlers:
@@ -78,19 +83,10 @@ nav:
   - Getting Started:
       - Installation: getting-started/installation.md
       - AI Agent Skills: getting-started/skills.md
-      - CLI Manager API: api/manager.md
   - 3D CAD Toolkit:
       - Overview & Viewer: cad/overview.md
       - CLI & CollabBridge: cad/cli-and-bridge.md
       - Scene Authoring & Config: cad/scene-authoring.md
-      - API Reference:
-          - Primitives & Presets: cad/api/primitives-presets.md
-          - Noise & Modeling: cad/api/noise-and-modeling.md
-          - Geometry & SDF: cad/api/geometry-sdf.md
-          - Analysis & I/O: cad/api/analysis-io.md
-          - Rigging & Skinning: cad/api/rigging.md
-          - Scene & Config: cad/api/scene-and-config.md
-          - Viewer & Bridge: cad/api/viewer-and-bridge.md
   - Video Toolkit:
       - Overview & CLI: video/overview.md
-      - API Reference: video/api.md
+  - API Reference: reference/
