@@ -140,6 +140,7 @@ nav:
           - Composite Noise & Masking: cad/noise/composite.md
       - Signed Distance Fields (SDF):
           - cad/sdf/index.md
+          - SDF Function Objects: cad/sdf/function-objects.md
           - Boolean Operators: cad/sdf/booleans.md
           - Smooth Blending & Morphing: cad/sdf/smooth-blending.md
           - Cavity & Solidification Ops: cad/sdf/cavities.md

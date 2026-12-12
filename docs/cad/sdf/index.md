@@ -32,6 +32,7 @@ flowchart LR
 
 ## In This Section
 
+- **[SDF Function Objects (`SDFModel`)](function-objects.md)** — Build arbitrary complex solids (gyroids, twisted columns, hollow shells, noise-sculpted forms) directly from vectorized Python/NumPy SDF callbacks.
 - **[Boolean Operators](booleans.md)** — `UnionOp`, `DifferenceOp`, `IntersectionOp`.
 - **[Smooth Blending & Morphing](smooth-blending.md)** — `SmoothUnionOp`, `SmoothDifferenceOp`, `SmoothIntersectionOp`, `BlendOp`.
 - **[Cavity & Solidification Operators](cavities.md)** — `SolidifyOp`, `CavitiesOp`, `PlugOp`, and `CompositeOp` operator chains.
