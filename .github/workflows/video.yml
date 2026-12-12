@@ -11,16 +11,12 @@ name: Video CI
       - 'pyproject.toml'
       - 'setup.py'
       - '.github/workflows/video.yml'
+      - '.github/workflows/ci-template.yml'
   pull_request:
     branches:
       - main
       - 'dev/**'
       - 'release/**'
-    paths:
-      - 'video/**'
-      - 'pyproject.toml'
-      - 'setup.py'
-      - '.github/workflows/video.yml'
   workflow_dispatch:
     inputs:
       run_full:
@@ -33,47 +29,20 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
-    name: Video (${{ matrix.target.label }} - Py ${{ matrix.python-version }})
-    runs-on: ${{ matrix.target.runner }}
-
-    strategy:
-      fail-fast: false
-      matrix:
-        target: >-
-          ${{
-            inputs.run_full
-              && fromJSON('[{"label":"Linux","runner":"ubuntu-24.04"},{"label":"Windows","runner":"windows-latest"},{"label":"macOS","runner":"macos-latest"}]')
-            || github.base_ref == 'main'
-              && fromJSON('[{"label":"Linux","runner":"ubuntu-24.04"},{"label":"Windows","runner":"windows-latest"}]')
-            || fromJSON('[{"label":"Linux","runner":"ubuntu-24.04"}]')
-          }}
-        python-version: ['3.12']
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python-version }}
-
-      - name: Run Video CI composite action
-        uses: ./video/ci
-
-      - name: Upload HTML coverage report artifact
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: coverage-report-video-${{ matrix.target.label }}
-          path: video/htmlcov/
-          retention-days: 14
-
-      - name: Upload coverage to Codecov
-        if: always()
-        uses: codecov/codecov-action@v4
-        with:
-          file: video/coverage.xml
-          fail_ci_if_error: false
-          token: ${{ secrets.CODECOV_TOKEN }}
+  ci:
+    name: Video CI
+    uses: ./.github/workflows/ci-template.yml
+    with:
+      project_name: Video
+      project_key: video
+      coverage_html_path: 'video/htmlcov/'
+      coverage_xml_path: 'video/coverage.xml'
+      run_full: ${{ inputs.run_full || false }}
+      paths_filter: |
+        changed:
+          - 'video/**'
+          - 'pyproject.toml'
+          - 'setup.py'
+          - '.github/workflows/video.yml'
+          - '.github/workflows/ci-template.yml'
+    secrets: inherit

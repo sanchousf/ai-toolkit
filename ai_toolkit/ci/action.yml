@@ -1,0 +1,24 @@
+name: 'AI-Toolkit CI Action'
+description: 'Installs dependencies, runs unit tests, and verifies CLI & package build for AI-Toolkit'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Install package and dev dependencies
+      shell: bash
+      run: |
+        python -m pip install --upgrade pip
+        pip install -e ".[dev]"
+
+    - name: Run AI-Toolkit tests
+      shell: bash
+      run: |
+        pytest tests/ -v
+
+    - name: Verify CLI and package build
+      shell: bash
+      run: |
+        ai-toolkit --version
+        ai-toolkit list
+        python -m build . --outdir dist/main/
+        twine check dist/main/*

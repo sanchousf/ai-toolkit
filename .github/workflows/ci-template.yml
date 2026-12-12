@@ -1,0 +1,140 @@
+name: CI Template
+
+'on':
+  workflow_call:
+    inputs:
+      project_name:
+        description: 'Human-readable project name (e.g., AI-Toolkit, CAD, Video)'
+        type: string
+        required: true
+      project_key:
+        description: 'Project identifier (ai-toolkit, cad, video)'
+        type: string
+        required: true
+      paths_filter:
+        description: 'YAML filter definition for dorny/paths-filter with a top-level "changed" key'
+        type: string
+        required: true
+      cache_dependency_path:
+        description: 'Optional pip cache dependency file path (e.g., cad/requirements-dev.txt)'
+        type: string
+        required: false
+        default: ''
+      coverage_html_path:
+        description: 'Optional path to HTML coverage report directory'
+        type: string
+        required: false
+        default: ''
+      coverage_xml_path:
+        description: 'Optional path to coverage XML file for Codecov'
+        type: string
+        required: false
+        default: ''
+      run_full:
+        description: 'Run full cross-platform matrix (Linux, Windows, macOS)'
+        type: boolean
+        required: false
+        default: false
+    secrets:
+      CODECOV_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  changes:
+    name: Check Changes
+    runs-on: ubuntu-24.04
+    outputs:
+      should_run: ${{ github.event_name != 'pull_request' || steps.filter.outputs.changed == 'true' }}
+    steps:
+      - name: Detect changed files in PR
+        if: github.event_name == 'pull_request'
+        id: filter
+        uses: dorny/paths-filter@v3
+        with:
+          filters: ${{ inputs.paths_filter }}
+
+  test:
+    name: ${{ inputs.project_name }} (${{ matrix.target.label }} - Py ${{ matrix.python-version }})
+    needs: changes
+    if: needs.changes.outputs.should_run == 'true'
+    runs-on: ${{ matrix.target.runner }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        target: >-
+          ${{
+            inputs.run_full
+              && fromJSON('[{"label":"Linux","runner":"ubuntu-24.04"},{"label":"Windows","runner":"windows-latest"},{"label":"macOS","runner":"macos-latest"}]')
+            || github.base_ref == 'main'
+              && fromJSON('[{"label":"Linux","runner":"ubuntu-24.04"},{"label":"Windows","runner":"windows-latest"}]')
+            || fromJSON('[{"label":"Linux","runner":"ubuntu-24.04"}]')
+          }}
+        python-version: ['3.12']
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: ${{ inputs.cache_dependency_path != '' && 'pip' || '' }}
+          cache-dependency-path: ${{ inputs.cache_dependency_path }}
+
+      - name: Run AI-Toolkit CI composite action
+        if: inputs.project_key == 'ai-toolkit'
+        uses: ./ai_toolkit/ci
+
+      - name: Run CAD CI composite action
+        if: inputs.project_key == 'cad'
+        uses: ./cad/ci
+
+      - name: Run Video CI composite action
+        if: inputs.project_key == 'video'
+        uses: ./video/ci
+
+      - name: Upload HTML coverage report artifact
+        if: always() && inputs.coverage_html_path != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report-${{ inputs.project_key }}-${{ matrix.target.label }}
+          path: ${{ inputs.coverage_html_path }}
+          retention-days: 14
+
+      - name: Upload coverage to Codecov
+        if: always() && inputs.coverage_xml_path != ''
+        uses: codecov/codecov-action@v4
+        with:
+          file: ${{ inputs.coverage_xml_path }}
+          fail_ci_if_error: false
+          token: ${{ secrets.CODECOV_TOKEN }}
+
+  gate:
+    name: Gate
+    needs: [changes, test]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Evaluate CI gate status
+        shell: bash
+        run: |
+          if [ "${{ needs.changes.result }}" != "success" ]; then
+            echo "::error::Change detection failed (${{ needs.changes.result }})."
+            exit 1
+          fi
+          if [ "${{ needs.test.result }}" == "skipped" ]; then
+            echo "No matching files changed — skipping ${{ inputs.project_name }} tests."
+            exit 0
+          fi
+          if [ "${{ needs.test.result }}" == "success" ]; then
+            echo "${{ inputs.project_name }} tests passed."
+            exit 0
+          fi
+          echo "::error::${{ inputs.project_name }} tests did not succeed (${{ needs.test.result }})."
+          exit 1
