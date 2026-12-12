@@ -5,5 +5,6 @@
 ## In This Section
 
 - **[Primitives, Presets & File Assets](primitives.md)** — Built-in 3D shapes, `HeightfieldModel`, `TerrainModel`, `RockModel`, and universal `FileModel` loading.
+- **[3D Text Primitive (`TextModel`)](text.md)** — TrueType/OpenType extruded 3D text with SDF beveling, multi-line layout, embossing/engraving, and cross-platform font discovery.
 - **[2D Sketches, 3D Features & Modifiers](sketches.md)** — `Sketch2D`, `ExtrusionModel`, `RevolveModel`, `SweepModel`, `LoftModel`, radial/circular patterns, and relaxation helpers.
 - **[Mesh Subdivision, Displacement & Smoothing](displacement.md)** — `tessellate()`, `displace()` (2D UV/XY & 3D local space), and selective `smooth_edges()`.

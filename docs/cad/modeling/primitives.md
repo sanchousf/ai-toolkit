@@ -6,7 +6,7 @@ All primitives produce closed, watertight 2-manifold `MeshObject` solids in mill
 
 - **`BoxModel(length, width, height)`** & **`RoundedBoxModel(..., radius)`** — Rectangular blocks and filleted enclosures.
 - **`CylinderModel(radius, height)`**, **`ConeModel`**, **`SphereModel`**, **`TorusModel`**, **`WedgeModel`**, **`RegularPrismModel`**.
-- **`TextModel(text, font_size, depth)`** — Extruded 3D TrueType/OpenType text using system or custom fonts.
+- **[`TextModel(text, font_size, depth)`](text.md)** — Extruded 3D TrueType/OpenType text with SDF beveling, multi-line layout, and cross-platform font discovery.
 - **`PolylineModel(points, radius)`** — 3D swept tubes and structural paths.
 - **`HeightfieldModel`** — Watertight closed polar (circular) or Cartesian (rectangular) heightfield solid with flat bottom cap and vertical skirt walls.
 

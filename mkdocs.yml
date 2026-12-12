@@ -130,6 +130,7 @@ nav:
       - Modeling & Primitives:
           - cad/modeling/index.md
           - Primitives, Presets & Files: cad/modeling/primitives.md
+          - 3D Text Primitive: cad/modeling/text.md
           - 2D Sketches & Modifiers: cad/modeling/sketches.md
           - Subdivision & Displacement: cad/modeling/displacement.md
       - Procedural Noise:
