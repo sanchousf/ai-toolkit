@@ -1,6 +1,10 @@
 # Video Toolkit (`video/`)
 
+[![Documentation](https://img.shields.io/badge/docs-GitHub%20Pages-blue)](https://sanchousf.github.io/ai-toolkit/video/overview/)
+
 Fast, lossless (**zero-reencode**) video container and audio/subtitle track manipulation toolkit for single files or batch media libraries.
+
+> **Full Documentation & API Reference:** [Video Toolkit Docs](https://sanchousf.github.io/ai-toolkit/video/overview/) • [API Reference](https://sanchousf.github.io/ai-toolkit/reference/video/)
 
 ---
 

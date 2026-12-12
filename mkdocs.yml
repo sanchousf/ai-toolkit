@@ -1,0 +1,156 @@
+site_name: AI Toolkit
+site_description: Modular 3D CAD, procedural modeling, skeletal rigging, lossless video manipulation, and AI agent skills built for human–AI collaboration.
+site_url: https://sanchousf.github.io/ai-toolkit/
+repo_url: https://github.com/sanchousf/ai-toolkit
+repo_name: sanchousf/ai-toolkit
+edit_uri: edit/main/docs/
+
+theme:
+  name: material
+  palette:
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      accent: cyan
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      accent: cyan
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+  features:
+    - navigation.tabs
+    - navigation.top
+    - navigation.indexes
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.action.edit
+
+plugins:
+  - search
+  - gen-files:
+      scripts:
+        - docs/gen_ref_pages.py
+  - literate-nav:
+      nav_file: SUMMARY.md
+  - mkdocstrings:
+      default_handler: python
+      handlers:
+        python:
+          paths: [.]
+          options:
+            docstring_style: google
+            show_source: true
+            show_root_heading: true
+            show_root_full_path: false
+            show_symbol_type_heading: true
+            show_symbol_type_toc: true
+            members_order: source
+            separate_signature: true
+            show_signature_annotations: true
+            signature_crossrefs: true
+            merge_init_into_class: true
+            docstring_section_style: list
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.arithmatex:
+      generic: true
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+
+extra_javascript:
+  - https://unpkg.com/mathjax@3/es5/tex-mml-chtml.js
+
+nav:
+  - Home: index.md
+  - Getting Started:
+      - Installation: getting-started/installation.md
+      - AI Agent Skills: getting-started/skills.md
+  - 3D CAD Toolkit:
+      - Overview: cad/overview.md
+      - Viewer:
+          - cad/viewer/index.md
+          - 3D Viewport & Controls: cad/viewer/viewport.md
+          - 3D Scratchpad & AI Annotations: cad/viewer/scratchpad.md
+          - Properties Panel:
+              - cad/viewer/properties-panel/index.md
+              - Workspace & Files:
+                  - cad/viewer/properties-panel/workspace/index.md
+                  - Scene Selector: cad/viewer/properties-panel/workspace/scene-selector.md
+                  - CAD File Manager: cad/viewer/properties-panel/workspace/file-manager.md
+              - Scene & Selection:
+                  - cad/viewer/properties-panel/scene/index.md
+                  - Scene Objects: cad/viewer/properties-panel/scene/scene-objects.md
+                  - Selected Object Properties: cad/viewer/properties-panel/scene/selected-properties.md
+                  - Scene Controls: cad/viewer/properties-panel/scene/scene-controls.md
+              - Modeling & Editing Tools:
+                  - cad/viewer/properties-panel/tools/index.md
+                  - CAD Tools & Gizmo: cad/viewer/properties-panel/tools/cad-tools.md
+                  - Scratchpad / Annotations: cad/viewer/properties-panel/tools/scratchpad.md
+                  - Mesh Decimation & Remesh: cad/viewer/properties-panel/tools/remesh.md
+                  - Rigging & Skeleton: cad/viewer/properties-panel/tools/rigging.md
+              - Printability & Inspection:
+                  - cad/viewer/properties-panel/inspection/index.md
+                  - 3D Printability & Auto-Orient: cad/viewer/properties-panel/inspection/printability.md
+                  - Live Slicing & Cavity Inspector: cad/viewer/properties-panel/inspection/live-slicing.md
+              - Viewport, Settings & Diagnostics:
+                  - cad/viewer/properties-panel/settings/index.md
+                  - Flying Camera & Display: cad/viewer/properties-panel/settings/camera-display.md
+                  - Editor Settings: cad/viewer/properties-panel/settings/editor-settings.md
+                  - Statistics, Capabilities & Status: cad/viewer/properties-panel/settings/stats-status.md
+      - CLI & CollabBridge: cad/cli-and-bridge.md
+      - Projects & Scenes:
+          - cad/projects-and-scenes/index.md
+          - Scenes & Multi-Module: cad/projects-and-scenes/scenes.md
+          - Custom Scene UI & Async Buttons: cad/projects-and-scenes/custom-ui.md
+          - Loading Progress & Stages: cad/projects-and-scenes/progress.md
+          - ObjectGroup vs. SDFGroup: cad/projects-and-scenes/groups.md
+          - Caching & Performance: cad/projects-and-scenes/caching.md
+          - Animated Scenes: cad/projects-and-scenes/animation.md
+      - Modeling & Primitives:
+          - cad/modeling/index.md
+          - Primitives, Presets & Files: cad/modeling/primitives.md
+          - 3D Text Primitive: cad/modeling/text.md
+          - 2D Sketches & Modifiers: cad/modeling/sketches.md
+          - Subdivision & Displacement: cad/modeling/displacement.md
+      - Procedural Noise:
+          - cad/noise/index.md
+          - Gradient, Lattice & FBM: cad/noise/gradient-noise.md
+          - Voronoi & Radial Voronoi: cad/noise/voronoi.md
+          - Composite Noise & Masking: cad/noise/composite.md
+      - Signed Distance Fields (SDF):
+          - cad/sdf/index.md
+          - SDF Function Objects: cad/sdf/function-objects.md
+          - Boolean Operators: cad/sdf/booleans.md
+          - Smooth Blending & Morphing: cad/sdf/smooth-blending.md
+          - Cavity & Solidification Ops: cad/sdf/cavities.md
+      - Rigging & Skinning:
+          - cad/rigging/index.md
+          - Guide-Pin Auto-Rigger: cad/rigging/auto-rig.md
+          - Skinning & Inverse Kinematics: cad/rigging/skinning-ik.md
+      - Printability & Inspection:
+          - cad/printability/index.md
+          - Live Slicing & Mesh Cleanup: cad/printability/slicing-cleanup.md
+  - Video Toolkit:
+      - Overview & CLI: video/overview.md
+  - API Reference: reference/

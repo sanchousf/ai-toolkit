@@ -187,7 +187,7 @@ class SelectedPropertiesPanelMixin(PanelSection):
             if dpg.does_item_exist("text_status"):
                 dpg.set_value("text_status", self.status_message)
             self._update_rig_status_label(obj)
-            if hasattr(self, "bridge"):
+            if getattr(self, "bridge", None) is not None:
                 self.bridge.update_selection(obj, name, info)
         else:
             dpg.set_value("prop_obj_name", "(None - Click object in 3D view)")
@@ -201,7 +201,7 @@ class SelectedPropertiesPanelMixin(PanelSection):
             self._build_dynamic_properties_ui(None)
             self._sync_scene_tree_selection(None)
             self._update_rig_status_label(None)
-            if hasattr(self, "bridge"):
+            if getattr(self, "bridge", None) is not None:
                 self.bridge.update_selection(None, "", {})
 
         # Refresh live slicing bounds and plane for the new target (selected object or whole scene)
@@ -218,7 +218,7 @@ class SelectedPropertiesPanelMixin(PanelSection):
         """Deselect the currently selected object."""
         self.renderer.deselect()
         self._sync_scene_tree_selection(None)
-        if hasattr(self, "bridge"):
+        if getattr(self, "bridge", None) is not None:
             self.bridge.update_selection(None, "", {})
         if dpg.does_item_exist("btn_select_parent"):
             dpg.hide_item("btn_select_parent")
@@ -1016,7 +1016,7 @@ class SelectedPropertiesPanelMixin(PanelSection):
                 lambda o=obj, p=prop_name, v=new_val_copy: _apply_generic_prop(o, p, v),
                 merge_key=f"prop:{id(obj)}:{prop_name}",
             )
-        if hasattr(self, "bridge"):
+        if getattr(self, "bridge", None) is not None:
             self.bridge.record_tweak(str(obj.name), prop_name, val)
 
     def _create_op_by_name(self, name: str) -> SDFOperation:
@@ -1198,7 +1198,7 @@ class SelectedPropertiesPanelMixin(PanelSection):
             else:
                 self.active_scene.construct_model()
             self.on_model_modified()
-            if hasattr(self, "bridge"):
+            if getattr(self, "bridge", None) is not None:
                 param_names = ["zone_u", "zone_v", "zone_width_du", "zone_height_dv"]
                 p_name = param_names[user_data] if 0 <= user_data < len(param_names) else f"param_{user_data}"
                 self.bridge.record_tweak(sel_name, p_name, float(app_data))

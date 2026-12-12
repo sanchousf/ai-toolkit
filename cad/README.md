@@ -1,6 +1,10 @@
 # 3D CAD Toolkit
 
+[![Documentation](https://img.shields.io/badge/docs-GitHub%20Pages-blue)](https://sanchousf.github.io/ai-toolkit/cad/overview/)
+
 A high-performance, modular 3D Computer-Aided Design (CAD), procedural modeling, skeletal rigging, and visualization engine built for **collaborative human–AI creation**.
+
+> **Full Documentation & Guides:** [3D CAD Docs](https://sanchousf.github.io/ai-toolkit/cad/overview/) • [Viewer & Properties Panel](https://sanchousf.github.io/ai-toolkit/cad/viewer/) • [3D Scratchpad](https://sanchousf.github.io/ai-toolkit/cad/viewer/scratchpad/) • [SDF & Function Objects](https://sanchousf.github.io/ai-toolkit/cad/sdf/) • [API Reference](https://sanchousf.github.io/ai-toolkit/reference/cad/)
 
 ---
 

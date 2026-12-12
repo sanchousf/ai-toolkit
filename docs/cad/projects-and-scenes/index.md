@@ -1,0 +1,73 @@
+# Projects & Configuration
+
+This section covers how CAD projects are structured, what each configuration file does, how scenes work, how to group objects, how caching keeps the viewer fast, and how to build animated scenes.
+
+## Project Directory Layout
+
+A typical CAD project created with `cad init` looks like this:
+
+```text
+my_cad_project/
+├── cad.config.json        # Project configuration (shared with team / git)
+├── .cad/
+│   └── settings.json      # Workspace viewer settings (UI layout, camera, gizmo)
+├── scenes/                # Python scene scripts (.py)
+│   ├── simple_box.py
+│   └── assembly.py
+└── output/                # Exported STL / 3MF / GLB / PNG files
+```
+
+## Project Configuration File (`cad.config.json`, `.cadrc`, or `pyproject.toml`)
+
+The **project file** tells `cad`, `cad save`, `cad check`, and `cad-bridge` where to find your scenes and how to build/validate them. Discovery searches upward from your current directory to the Git root in priority order: `.cadrc` → `cad.config.json` → `pyproject.toml` (`[tool.cad]`).
+
+```json
+{
+  "name": "My Enclosure Project",
+  "scenes_dir": ["scenes", "../shared_parts"],
+  "default_scene": "assembly",
+  "export_dir": "output",
+  "units": "mm",
+  "printer_bed": "bambu",
+  "bridge_port": 8765,
+  "merge": true
+}
+```
+
+| Key | Purpose |
+| :--- | :--- |
+| `scenes_dir` / `scenes_dirs` | Single folder (`"scenes"`) or list of folders (`["scenes", "../shared_parts"]`) scanned for `.py` scene scripts (resolved relative to the config file). |
+| `default_scene` | Scene stem or class name opened automatically when running `cad` with no arguments. |
+| `export_dir` | Default output directory for `cad save` exports. |
+| `printer_bed` | Printer build-volume preset (`"bambu"`, `"k1_max"`, `"voron350"`, etc.) or `"WxDxH"` string used by `cad check` and **Print Check**. |
+| `bridge_port` | TCP port for the CollabBridge HTTP server (default `8765`). |
+| `merge` / `voxel_size` | Default boolean merge and SDF meshing settings for headless exports. |
+
+## Viewer Settings File (`.cad/settings.json` & Global `settings.json`)
+
+The **viewer settings file** stores your personal interactive UI preferences — separate from `cad.config.json` so tweaking viewport options doesn't dirty your project config:
+
+- **Workspace Viewer Settings**: `<project>/.cad/settings.json` — overrides settings for the current project only.
+- **Global Viewer Settings**:
+    - Windows: `%APPDATA%\ai-toolkit-cad\settings.json`
+    - macOS: `~/Library/Application Support/ai-toolkit-cad/settings.json`
+    - Linux: `~/.config/ai-toolkit-cad/settings.json`
+- **Layering Order**: `Built-in Defaults` → `Global settings.json` → `Workspace .cad/settings.json`.
+- **What is stored**: Render mode (`Shaded + Wireframe`, `Shaded`, etc.), selection highlight style, grid/axes/HUD visibility, camera speed & mouse inversion, gizmo space & snap steps, rigging display options, and **`panel_sections`** (which properties panels and inner sections are folded or expanded).
+
+You can inspect or edit viewer settings from the **Editor Settings** section in the viewer or via CLI:
+
+```bash
+cad config set selection_highlight_mode Silhouette --global
+cad config get selection_highlight_mode
+cad config reset --global
+```
+
+## In This Section
+
+- **[Scenes & Multi-Module Composition](scenes.md)** — `CadScene` lifecycle, simple single-box example, and parent + child scenes across modules.
+- **[Custom Scene UI & Async Buttons](custom-ui.md)** — Dear PyGui controls in `Scene Controls` and `add_async_button()`.
+- **[Loading Progress & Stages](progress.md)** — Scene loading progress bar, default output, `report_progress()`, and custom stages.
+- **[ObjectGroup vs. SDFGroup](groups.md)** — Choosing between hierarchical assemblies and volumetric SDF fusion.
+- **[Scene Caching & Performance](caching.md)** — Automatic `get_model()` / GPU VBO caching, `@memoize_geometry`, and good vs. bad practices.
+- **[Animated Scenes](animation.md)** — Building smooth 60 FPS live animations with `is_animated` and `get_model()`.
