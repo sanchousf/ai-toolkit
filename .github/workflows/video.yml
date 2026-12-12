@@ -24,6 +24,10 @@ name: Video CI
         type: boolean
         default: false
 
+permissions:
+  contents: read
+  pull-requests: read
+
 concurrency:
   group: video-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
