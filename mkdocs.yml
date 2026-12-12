@@ -91,6 +91,7 @@ nav:
       - Viewer:
           - cad/viewer/index.md
           - 3D Viewport & Controls: cad/viewer/viewport.md
+          - 3D Scratchpad & AI Annotations: cad/viewer/scratchpad.md
           - Properties Panel:
               - cad/viewer/properties-panel/index.md
               - Workspace & Files:

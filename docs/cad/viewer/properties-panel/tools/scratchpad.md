@@ -2,6 +2,8 @@
 
 Interactive 3D polyline sketching canvas (`header_scratchpad`) for marking up models and sharing annotations with AI agents via `cad-bridge drawings --json`.
 
+For a complete workflow guide, semantic color conventions, live screenshots, and AI collaboration examples, see **[3D Scratchpad & AI Annotations](../../scratchpad.md)**.
+
 ## UI Controls
 
 | Control | Description |

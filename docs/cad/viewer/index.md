@@ -18,4 +18,5 @@ The interactive viewer (`cad` / `cad-view`) is a Dear PyGui + OpenGL desktop wor
 ## In This Section
 
 - **[3D Viewport, HUD & Controls](viewport.md)** — Camera navigation, mouse/keyboard shortcuts, 3D gizmos, selection highlights, and HUD overlay.
+- **[3D Scratchpad & AI Annotations](scratchpad.md)** — Freehand 3D surface sketching, semantic color-coding for AI agents, `cad-bridge drawings`, and stroke-to-solid sweeping.
 - **[Properties Panel](properties-panel/index.md)** — Detailed breakdown of all 5 foldable panels and their 14 inner sections.
