@@ -11,16 +11,12 @@ name: CAD CI
       - 'pyproject.toml'
       - 'setup.py'
       - '.github/workflows/cad.yml'
+      - '.github/workflows/ci-template.yml'
   pull_request:
     branches:
       - main
       - 'dev/**'
       - 'release/**'
-    paths:
-      - 'cad/**'
-      - 'pyproject.toml'
-      - 'setup.py'
-      - '.github/workflows/cad.yml'
   workflow_dispatch:
     inputs:
       run_full:
@@ -28,54 +24,30 @@ name: CAD CI
         type: boolean
         default: false
 
+permissions:
+  contents: read
+  pull-requests: read
+
 concurrency:
   group: cad-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  test:
-    name: CAD (${{ matrix.target.label }} - Py ${{ matrix.python-version }})
-    runs-on: ${{ matrix.target.runner }}
-
-    strategy:
-      fail-fast: false
-      matrix:
-        target: >-
-          ${{
-            inputs.run_full
-              && fromJSON('[{"label":"Linux","runner":"ubuntu-24.04"},{"label":"Windows","runner":"windows-latest"},{"label":"macOS","runner":"macos-latest"}]')
-            || github.base_ref == 'main'
-              && fromJSON('[{"label":"Linux","runner":"ubuntu-24.04"},{"label":"Windows","runner":"windows-latest"}]')
-            || fromJSON('[{"label":"Linux","runner":"ubuntu-24.04"}]')
-          }}
-        python-version: ['3.12']
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python-version }}
-          cache: 'pip'
-          cache-dependency-path: 'cad/requirements-dev.txt'
-
-      - name: Run CAD CI composite action
-        uses: ./cad/ci
-
-      - name: Upload HTML coverage report artifact
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: coverage-report-cad-${{ matrix.target.label }}
-          path: cad/htmlcov/
-          retention-days: 14
-
-      - name: Upload coverage to Codecov
-        if: always()
-        uses: codecov/codecov-action@v4
-        with:
-          file: cad/coverage.xml
-          fail_ci_if_error: false
-          token: ${{ secrets.CODECOV_TOKEN }}
+  ci:
+    name: CAD CI
+    uses: ./.github/workflows/ci-template.yml
+    with:
+      project_name: CAD
+      project_key: cad
+      cache_dependency_path: 'cad/requirements-dev.txt'
+      coverage_html_path: 'cad/htmlcov/'
+      coverage_xml_path: 'cad/coverage.xml'
+      run_full: ${{ inputs.run_full || false }}
+      paths_filter: |
+        changed:
+          - 'cad/**'
+          - 'pyproject.toml'
+          - 'setup.py'
+          - '.github/workflows/cad.yml'
+          - '.github/workflows/ci-template.yml'
+    secrets: inherit
