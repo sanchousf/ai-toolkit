@@ -1,6 +1,10 @@
 # AI Toolkit
 
+[![Documentation](https://img.shields.io/badge/docs-GitHub%20Pages-blue)](https://sanchousf.github.io/ai-toolkit/)
+
 A modular repository of specialized engineering and media tools, automation workflows, and AI agent skills designed for **human–AI collaboration** first, and autonomous automation where it shines.
+
+> **Full Documentation & API Reference:** [sanchousf.github.io/ai-toolkit](https://sanchousf.github.io/ai-toolkit/) — [3D CAD Guide](https://sanchousf.github.io/ai-toolkit/cad/overview/) • [Interactive Viewer & 3D Scratchpad](https://sanchousf.github.io/ai-toolkit/cad/viewer/scratchpad/) • [Video Toolkit](https://sanchousf.github.io/ai-toolkit/video/overview/) • [API Reference](https://sanchousf.github.io/ai-toolkit/reference/)
 
 ![3D CAD & Scene Viewer — Exploded Electronics Enclosure Assembly](docs/images/cad_viewer_assembly.png)
 

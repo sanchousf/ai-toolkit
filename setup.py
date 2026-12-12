@@ -37,7 +37,7 @@ setup(
         "Homepage": "https://github.com/sanchousf/ai-toolkit",
         "Repository": "https://github.com/sanchousf/ai-toolkit",
         "Issues": "https://github.com/sanchousf/ai-toolkit/issues",
-        "Documentation": "https://github.com/sanchousf/ai-toolkit#readme",
+        "Documentation": "https://sanchousf.github.io/ai-toolkit/",
     },
     license="MIT",
     python_requires=">=3.9",
