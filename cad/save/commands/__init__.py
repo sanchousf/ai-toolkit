@@ -14,7 +14,7 @@ import inspect
 import pkgutil
 from typing import Dict, List, Optional, Type
 
-from .base import SaveCommand, SaveContext
+from .base import ModelSaveCommand, SaveCommand, SaveContext
 
 _COMMAND_MAP_CACHE: Optional[Dict[str, SaveCommand]] = None
 
@@ -68,6 +68,7 @@ def get_command_map(refresh: bool = False) -> Dict[str, SaveCommand]:
 
 __all__ = [
     "SaveCommand",
+    "ModelSaveCommand",
     "SaveContext",
     "discover_command_classes",
     "build_command_map",

@@ -433,7 +433,6 @@ def _build_save_command_tools(
     save_run_commands_fn: Optional[Callable[..., Any]] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, ToolHandler]]:
     """Dynamically construct headless MCP tools from ``cad.save.commands.get_command_map()``."""
-    from cad.save.cli_parser import register_common_arguments
     from cad.save.commands import get_command_map as get_save_command_map
 
     cmds = save_command_map if save_command_map is not None else get_save_command_map()
@@ -445,29 +444,23 @@ def _build_save_command_tools(
             unique_commands.append(cmd)
     unique_commands.sort(key=lambda c: c.name)
 
-    common_collector = _CommandArgCollector()
-    register_common_arguments(common_collector)
     # Exclude interactive-only / forced flags from MCP schema
-    _EXCLUDED_COMMON_DESTS = {"start_viewer", "progress", "json", "debug", "trace"}
-    common_model_args = [a for a in common_collector.args if a.dest not in _EXCLUDED_COMMON_DESTS]
-    common_discovery_args = [
-        a for a in common_model_args if a.dest in ("scenes_dir", "config_dir", "config")
-    ]
+    _EXCLUDED_DESTS = {"start_viewer", "progress", "json", "debug", "trace"}
 
     tools: List[Dict[str, Any]] = []
     handlers: Dict[str, ToolHandler] = {}
 
     for cmd in unique_commands:
-        cmd_collector = _CommandArgCollector()
-        cmd.register_arguments(cmd_collector)
+        collector = _CommandArgCollector()
+        cmd.register_all_arguments(collector)
 
-        base_args = common_model_args if getattr(cmd, "requires_model", True) else common_discovery_args
         combined_args: List[_CapturedArg] = []
         seen_dests: set[str] = set()
-        for captured in (*cmd_collector.args, *base_args):
-            if captured.dest not in seen_dests:
-                seen_dests.add(captured.dest)
-                combined_args.append(captured)
+        for captured in collector.args:
+            if captured.dest in _EXCLUDED_DESTS or captured.dest in seen_dests:
+                continue
+            seen_dests.add(captured.dest)
+            combined_args.append(captured)
 
         properties = {captured.dest: _captured_arg_to_schema(captured) for captured in combined_args}
         tool_name = f"cad_save_{cmd.name.replace('-', '_')}"

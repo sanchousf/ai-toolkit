@@ -17,16 +17,15 @@ from cad.core.rendering import (
 )
 
 from ..api import parse_color, parse_floats, parse_resolution
-from .base import SaveCommand, SaveContext
+from .base import ModelSaveCommand, SaveContext
 
 
-class PreviewCommand(SaveCommand):
+class PreviewCommand(ModelSaveCommand):
     name = "preview"
     aliases = ("image", "render", "snapshot")
     category = "Rendering"
     usage = "preview -i <out.png> [--views front,side,iso] [--xray-bones] [--rulers]"
     help = "Render a headless single-view or multi-view preview image of a CAD scene"
-    requires_model = True
 
     @classmethod
     def register_arguments(cls, parser: Any) -> None:

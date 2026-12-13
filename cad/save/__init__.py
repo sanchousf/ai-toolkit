@@ -17,17 +17,38 @@ from .api import (
     save_scene,
     save_to_memory,
 )
-from .cli_parser import build_arg_parser, parse_save_args
-from .commands import SaveCommand, SaveContext, build_command_map, discover_command_classes, get_command_map
+from .cli_parser import (
+    GLOBAL_RESERVED_FLAGS,
+    ArgumentConflict,
+    ArgumentConflictError,
+    ArgumentRegistrar,
+    build_arg_parser,
+    collect_command_arguments,
+    parse_save_args,
+)
+from .commands import (
+    ModelSaveCommand,
+    SaveCommand,
+    SaveContext,
+    build_command_map,
+    discover_command_classes,
+    get_command_map,
+)
 from .runner import main, run_commands
 
 __all__ = [
     "WORKSPACE_ROOT",
     "SaveCommand",
+    "ModelSaveCommand",
     "SaveContext",
     "discover_command_classes",
     "build_command_map",
     "get_command_map",
+    "GLOBAL_RESERVED_FLAGS",
+    "ArgumentConflict",
+    "ArgumentConflictError",
+    "ArgumentRegistrar",
+    "collect_command_arguments",
     "build_arg_parser",
     "parse_save_args",
     "run_commands",

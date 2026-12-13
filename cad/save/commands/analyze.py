@@ -8,16 +8,15 @@ from typing import Any, Dict
 
 from cad.core.analysis import analyze_printability
 
-from .base import SaveCommand, SaveContext
+from .base import ModelSaveCommand, SaveContext
 
 
-class AnalyzeCommand(SaveCommand):
+class AnalyzeCommand(ModelSaveCommand):
     name = "analyze"
     aliases = ("print-check", "analyze-print")
     category = "Analysis"
     usage = "analyze [-s SCENE | --code CODE] [--printer-bed BED] [--json]"
     help = "Run comprehensive 3D printability diagnostics (watertightness, overhangs, bed fit)"
-    requires_model = True
 
     @classmethod
     def register_arguments(cls, parser: Any) -> None:

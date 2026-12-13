@@ -12,16 +12,15 @@ from typing import Any
 from cad.core.common import CADExportError, extract_location_from_exc
 from cad.core.io import CADExporter
 
-from .base import SaveCommand, SaveContext
+from .base import ModelSaveCommand, SaveContext
 
 
-class ExportCommand(SaveCommand):
+class ExportCommand(ModelSaveCommand):
     name = "export"
     aliases = ("mesh", "stl")
     category = "Export"
     usage = "export -o <file.stl|obj|3mf|glb|fbx|dxf|svg> | --memory [--format FMT]"
     help = "Export a CAD scene to a 3D mesh/CAD file or in-memory bytes"
-    requires_model = True
 
     @classmethod
     def register_arguments(cls, parser: Any) -> None:

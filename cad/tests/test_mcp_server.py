@@ -311,3 +311,11 @@ def test_save_export_and_preview_end_to_end_via_mcp(tmp_path) -> None:
     assert preview_data["status"] == "success"
     assert out_png.is_file()
 
+
+def test_save_cli_parser_collects_command_arguments_without_conflicts() -> None:
+    from cad.save.cli_parser import collect_command_arguments
+
+    registrar = collect_command_arguments(get_save_command_map(), strict=True)
+    assert not registrar.has_conflicts
+
+
