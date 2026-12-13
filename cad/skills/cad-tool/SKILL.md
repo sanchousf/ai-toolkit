@@ -1,7 +1,7 @@
 ---
 name: cad-tool
 description: >-
-  Expert guide for using the AI-Toolkit 3D CAD modeling engine, parametric scene authoring, CSG booleans, 2D sketch-to-extrusion pipelines, procedural synthesis, skeletal rigging/skinning, and CLI commands (cad-view, cad-save, cad-bridge, cad-check). Activate this skill whenever the user asks to create 3D models, write CAD scenes, generate 3D assets (STL, OBJ, GLB, 3MF, FBX, DXF, SVG), perform mesh decimation/analysis, or launch/control the interactive CAD viewer. CRITICAL DIRECTIVE: Unless instructed otherwise, you must do all changes in memory and then ask if you should store latest changes to the file.
+  Expert guide for using the AI-Toolkit 3D CAD modeling engine, Human-AI collaborative 3D Scratchpad spatial annotations, parametric scene authoring, CSG booleans, 2D sketch-to-extrusion pipelines, procedural synthesis, skeletal rigging/skinning, and CLI commands (cad-view, cad-save, cad-check, cad-bridge). Activate this skill whenever the user asks to create 3D models, inspect 3D Scratchpad drawings/annotations, write CAD scenes, generate 3D assets (STL, OBJ, GLB, 3MF, FBX, DXF, SVG), perform mesh decimation/analysis, or launch/control the interactive CAD viewer. CRITICAL DIRECTIVE: Unless instructed otherwise, you must do all changes in memory and then ask if you should store latest changes to the file.
 license: MIT
 metadata:
   version: v2
@@ -71,6 +71,7 @@ pip install -U sanchousf-ai-toolkit-cad
 | **Cavity Fill & Solidification** | `SolidifyOp`, `CavitiesOp`, `PlugOp`, `fill_cavity()`, `cad-save --solidify`, `cad-bridge solidify` | `cad.scene` / `cad.core.modeling` |
 | **Composite SDF Operators** | `UnionOp() + SolidifyOp()`, `UnionOp() + PlugOp()`, chained declarative pipelines | `cad.scene` or `cad.core.sdf` |
 | **Hole Sealing & Patching** | Targeted perimeter extrusion, `orient(poly, sign=1.0)`, `Bottom_Seal`, `Feet_Seal` | `cad.scene` / `cad.core.modeling` |
+| **3D Scratchpad & Spatial Markup** | `SceneScratchpad`, `cad-bridge drawings --json` (`cad_bridge_drawings`), `sweep`, `polyline` | `cad.core.scratchpad` / `cad-bridge` |
 | **Live Slicing & Cross-Section** | `cad --slice`, `cad-bridge section [axis] [offset]`, `set_clip_plane()` | `cad.view` / `cad.core.rendering` |
 | **Topology & Defect Diagnostics** | `obj.inspect_topology()`, `analyze_topology()`, `cad-bridge topology` | `cad.core.analysis.topology` |
 | **Anatomy, Centering & Rig QA** | `extract_skeleton_graph()`, `slice_center()`, `scan_sections()` (cardinal & oblique axes), `verify_rig()`, `cad-bridge skeleton-graph` / `slice-center` / `scan-sections` / `rig-check` | `cad.core.analysis` |
@@ -332,7 +333,8 @@ cad-bridge validate scenes/my_scene.py
 cad-bridge export output/model.stl
 cad-bridge export memory --format stl --json
 
-# Query scratchpad 3D annotations with colors, lengths, and bounds (JSON)
+# Query scratchpad 3D annotations with colors, lengths, centroids, closed-loop flags, and bounds (JSON)
+# Always check drawings --json + screenshot when the user refers to what they drew in the viewer!
 cad-bridge drawings --json
 
 # Query or set active scratchpad drawing color

@@ -2,7 +2,7 @@
   "name": "ai-toolkit",
   "displayName": "AI Toolkit (3D CAD & Video)",
   "version": "0.10.1",
-  "description": "Collaborative 3D CAD modeling, interactive viewport, printability validation, and lossless (zero-reencode) video track editing via MCP.",
+  "description": "Human-AI collaborative 3D CAD modeling with a live 3D Scratchpad (draw directly on models), interactive viewport, printability validation, and lossless (zero-reencode) video track editing via MCP.",
   "author": {
     "name": "sanchousf",
     "url": "https://github.com/sanchousf"
@@ -13,8 +13,8 @@
     "url": "https://github.com/sanchousf/ai-toolkit"
   },
   "suggestedPrompts": [
+    "Read the 3D Scratchpad strokes I drew in the CAD viewer (red = cut, green = add) and update the model",
     "Open the 3D CAD viewer and build a parametric 60x40x20 mm rounded enclosure with M3 mounting holes",
-    "Validate my CAD scene for 3D printability, check for trapped cavities, and render a multi-view preview PNG",
     "Inspect all audio and subtitle tracks in this video folder and add matching sidecar subtitles losslessly"
   ]
 }

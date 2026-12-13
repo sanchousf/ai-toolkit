@@ -38,7 +38,7 @@ This provides the `video`, `video-tracks`, `video-mcp`, and `sanchousf-ai-toolki
 
 ### Model Context Protocol (MCP) Server (`video-mcp` / `uvx`)
 
-Run the zero-dependency stdio MCP server (`io.github.sanchousf/ai-toolkit-video`) in any MCP client via `uvx`:
+Run the zero-dependency stdio MCP server (`io.github.sanchousf/ai-toolkit-video`) in any MCP client via [`uvx`](https://docs.astral.sh/uv/getting-started/installation/) (requires `uv` installed):
 
 ```json
 {
