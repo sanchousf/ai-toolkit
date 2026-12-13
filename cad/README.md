@@ -4,7 +4,7 @@
 
 [![Documentation](https://img.shields.io/badge/docs-GitHub%20Pages-blue)](https://sanchousf.github.io/ai-toolkit/cad/overview/)
 
-A high-performance, modular 3D Computer-Aided Design (CAD), procedural modeling, skeletal rigging, and visualization engine built for **collaborative human–AI creation**.
+A high-performance, modular 3D Computer-Aided Design (CAD), procedural modeling, skeletal rigging, and visualization engine built for **human–AI collaborative 3D design** — featuring a live **3D Scratchpad** so you can draw directly on models instead of describing geometry in chat.
 
 > **Full Documentation & Guides:** [3D CAD Docs](https://sanchousf.github.io/ai-toolkit/cad/overview/) • [Viewer & Properties Panel](https://sanchousf.github.io/ai-toolkit/cad/viewer/) • [3D Scratchpad](https://sanchousf.github.io/ai-toolkit/cad/viewer/scratchpad/) • [SDF & Function Objects](https://sanchousf.github.io/ai-toolkit/cad/sdf/) • [API Reference](https://sanchousf.github.io/ai-toolkit/reference/cad/)
 
@@ -16,7 +16,8 @@ This toolkit is designed around a simple premise: **humans and AI agents build b
 
 Every subsystem in `cad/` is therefore built as a **shared human + agent surface**:
 
-- **Interactive Viewer + Live Bridge (`cad` ↔ `cad-bridge`)**: You can orbit, slice, measure, annotate joints with the **3D Scratchpad**, tweak **custom per-scene UI elements**, drag **Auto-Rig Guide Pins** (`W` gizmo or `Shift+Click` surface-midpoint placement), or pose bones in **Rig Edit Mode** — while an AI agent inspects your exact viewport, strokes, hierarchy, and pins over the HTTP/CLI bridge and applies programmatic updates live.
+- **3D Scratchpad — Draw on the Model, Not in Chat**: Describing 3D edits in plain text is slow and ambiguous. With the **3D Scratchpad** (`Ctrl+Left Drag`), you draw freehand 3D polylines directly onto model surfaces or cross-section caps using an 8-color semantic palette (e.g., red for cuts, green for additions, cyan for chamfers). The AI agent reads exact 3D millimeter coordinates, centroids, bounds, closed loops, and colors via `cad-bridge drawings --json` (`cad_bridge_drawings`), or sweeps strokes directly into solid CAD geometry (`cad-bridge sweep` / `polyline`).
+- **Interactive Viewer + Live Bridge (`cad` ↔ `cad-bridge`)**: Orbit, slice, measure, annotate with the **3D Scratchpad**, tweak **custom per-scene UI elements**, drag **Auto-Rig Guide Pins** (`W` gizmo or `Shift+Click` surface-midpoint placement), or pose bones in **Rig Edit Mode** — while an AI agent inspects your exact viewport, strokes, hierarchy, and pins over the HTTP/CLI/MCP bridge and applies programmatic updates live.
 - **Same Pipeline, Two Drivers**: Features like the **Guide-Pin Auto-Rigger**, **Cavity Solidifier**, and **Cross-Section Slicer** expose the exact same editable controls to both manual GUI editing and headless/bridge automation. Start automatically, refine by hand, or have the agent finish the tedious steps (mirroring, hinge alignment, skinning, verification).
 - **Safe In-Memory Iteration**: Changes can be pushed, previewed, and verified in memory (`--code`, `cad-bridge push-code`) with zero disk footprint until you decide to save.
 
@@ -31,6 +32,21 @@ Every subsystem in `cad/` is therefore built as a **shared human + agent surface
 | Live Cross-Section Slicing & Hollow Cavity Caps | Live Slider-Driven Parametric CAD |
 | :---: | :---: |
 | ![Live Cross-Section Slicing](../docs/images/cad_viewer_slicing.png) | ![Parametric CAD Feature Explorer](../docs/images/cad_viewer_parametric.png) |
+
+---
+
+## 3D Scratchpad: Draw Directly on Models Instead of Chat
+
+![3D Scratchpad — Draw directly on a 3D model and let AI reshape it live](../docs/images/scratchpad_demo.webp)
+
+![3D Scratchpad annotations drawn on an electronics enclosure](../docs/images/viewer/scratchpad_annotations.png)
+
+Instead of trying to explain *"cut a pocket slightly left of the top corner and route a handle on the right"* in text:
+1. **Draw in 3D (`Ctrl + Left Drag`)** directly onto any mesh surface or cross-section cap, using semantic colors (`1`–`8` / `C`: e.g., **Red** for cuts, **Green** for additions, **Cyan** for edge chamfers, **Orange** for clearances). Erase any individual stroke with `Ctrl + Right Drag`.
+2. **Tell your AI agent** to inspect your drawings (`cad_bridge_drawings` / `cad-bridge drawings --json` + `screenshot`).
+3. **Exact 3D execution:** The agent receives true 3D millimeter coordinates, centroids, bounding boxes, arc lengths, closed-loop flags, and color names—and can either generate exact parametric CAD code at those coordinates or convert strokes directly into geometry (`cad_bridge_sweep` / `cad_bridge_polyline`).
+
+See the full **[3D Scratchpad Guide](https://sanchousf.github.io/ai-toolkit/cad/viewer/scratchpad/)** for controls, semantic palette conventions, and examples.
 
 ---
 
@@ -191,7 +207,7 @@ This installs the console scripts `cad`, `cad-view`, `cad-save`, `cad-bridge`, `
 
 ### Model Context Protocol (MCP) Server (`cad-mcp` / `uvx`)
 
-Run the zero-dependency stdio MCP server (`io.github.sanchousf/ai-toolkit-cad`) in any MCP client via `uvx`:
+Run the zero-dependency stdio MCP server (`io.github.sanchousf/ai-toolkit-cad`) in any MCP client via [`uvx`](https://docs.astral.sh/uv/getting-started/installation/) (requires `uv` installed):
 
 ```json
 {

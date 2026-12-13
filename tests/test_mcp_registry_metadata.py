@@ -38,6 +38,10 @@ def test_server_json_matches_version_and_package(
     assert data["$schema"] == "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json"
     assert data["name"] == mcp_name
     assert data["version"] == expected_version
+    assert 1 <= len(data["description"]) <= 100, (
+        f"{server_json_path} description exceeds MCP Registry 100-char limit "
+        f"({len(data['description'])} chars)"
+    )
 
     packages = data["packages"]
     assert len(packages) == 1

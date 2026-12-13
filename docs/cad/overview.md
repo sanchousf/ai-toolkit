@@ -1,6 +1,6 @@
 # 3D CAD Toolkit Overview
 
-The **3D CAD Toolkit** (`sanchousf-ai-toolkit-cad`) combines a hardware-accelerated Dear PyGui 3D viewport, parametric & procedural modeling, modular noise generators, Manifold3D CSG booleans, SDF meshing, skeletal rigging, 3D printability diagnostics, an HTTP/CLI AI Agent CollabBridge, and a built-in **Model Context Protocol (MCP) server** (`cad-mcp` / `uvx sanchousf-ai-toolkit-cad`, see [MCP Servers](../getting-started/mcp.md)).
+The **3D CAD Toolkit** (`sanchousf-ai-toolkit-cad`) is built for **human–AI collaborative 3D design**, combining a hardware-accelerated Dear PyGui 3D viewport, a live **3D Scratchpad** (draw directly on models instead of describing geometry in chat), parametric & procedural modeling, modular noise generators, Manifold3D CSG booleans, SDF meshing, skeletal rigging, 3D printability diagnostics, an HTTP/CLI AI Agent CollabBridge, and a built-in **Model Context Protocol (MCP) server** (`cad-mcp` / `uvx sanchousf-ai-toolkit-cad`, see [MCP Servers](../getting-started/mcp.md)).
 
 ## Viewer Showcase
 
@@ -11,6 +11,12 @@ The **3D CAD Toolkit** (`sanchousf-ai-toolkit-cad`) combines a hardware-accelera
 | Live Cross-Section Slicing & Hollow Cavity Caps | Live Slider-Driven Parametric CAD |
 | :---: | :---: |
 | ![Live Cross-Section Slicing](../images/cad_viewer_slicing.png) | ![Parametric CAD Feature Explorer](../images/cad_viewer_parametric.png) |
+
+## 3D Scratchpad: Draw on Models Instead of Chat
+
+![3D Scratchpad annotations drawn on an electronics enclosure](../images/viewer/scratchpad_annotations.png)
+
+Describing 3D locations and edits in plain text is slow and ambiguous. With the **[3D Scratchpad](viewer/scratchpad.md)**, you draw freehand 3D polylines directly onto model surfaces or cross-section caps (`Ctrl + Left Drag`) using semantic colors (`1`–`8`: e.g., Red for cuts, Green for additions, Cyan for edge chamfers). Your AI agent queries exact 3D millimeter coordinates, centroids, bounding boxes, closed-loop flags, and colors via `cad-bridge drawings --json` (`cad_bridge_drawings`), or converts strokes directly into solid geometry (`sweep` / `polyline`).
 
 ## Interactive Viewer Highlights
 
