@@ -134,3 +134,25 @@ def test_publish_mcp_registry_helper_skips_and_publishes() -> None:
     assert status == "published"
     assert [c[1] for c in cmds_called] == ["validate", "publish"]
 
+
+def test_antigravity_plugin_manifests_are_valid_and_in_sync() -> None:
+    ws_plugin = _REPO_ROOT / ".agents" / "plugins" / "ai-toolkit" / "plugin.json"
+    ws_mcp = _REPO_ROOT / ".agents" / "plugins" / "ai-toolkit" / "mcp_config.json"
+    root_plugin = _REPO_ROOT / ".antigravity-plugin" / "plugin.json"
+    root_mcp = _REPO_ROOT / "mcp_config.json"
+
+    for p in (ws_plugin, ws_mcp, root_plugin, root_mcp):
+        assert p.is_file(), f"Missing {p}"
+
+    ws_plugin_data = json.loads(ws_plugin.read_text(encoding="utf-8"))
+    root_plugin_data = json.loads(root_plugin.read_text(encoding="utf-8"))
+    assert ws_plugin_data == root_plugin_data
+    assert ws_plugin_data["name"] == "ai-toolkit"
+    assert len(ws_plugin_data["suggestedPrompts"]) == 3
+
+    ws_mcp_data = json.loads(ws_mcp.read_text(encoding="utf-8"))
+    root_mcp_data = json.loads(root_mcp.read_text(encoding="utf-8"))
+    assert ws_mcp_data == root_mcp_data
+    assert set(ws_mcp_data["mcpServers"]) == {"ai-toolkit-cad", "ai-toolkit-video"}
+
+
