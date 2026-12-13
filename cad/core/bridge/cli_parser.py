@@ -130,6 +130,10 @@ class ArgumentRegistrar:
     def set_owner(self, command_name: str) -> None:
         self._current_owner = command_name
 
+    def add_argument_group(self, *_args: Any, **_kwargs: Any) -> "ArgumentRegistrar":
+        """Accept argparse argument-group calls transparently during collection."""
+        return self
+
     def add_argument(self, *flags: str, **kwargs: Any) -> None:
         if not flags or not all(isinstance(f, str) and f.startswith("-") for f in flags):
             self._record_conflict(

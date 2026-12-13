@@ -1,6 +1,6 @@
 # Video Toolkit Overview
 
-The **Video Toolkit** (`sanchousf-ai-toolkit-video`) provides fast, lossless (**zero-reencode**) video container and audio/subtitle track manipulation via **MKVToolNix** and **FFmpeg** (`-c copy`).
+The **Video Toolkit** (`sanchousf-ai-toolkit-video`) provides fast, lossless (**zero-reencode**) video container and audio/subtitle track manipulation via **MKVToolNix** and **FFmpeg** (`-c copy`), with a CLI, Python API, and built-in **Model Context Protocol (MCP) server** (`video-mcp` / `uvx sanchousf-ai-toolkit-video`, see [MCP Servers](../getting-started/mcp.md)).
 
 ## Backend Setup
 

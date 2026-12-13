@@ -69,3 +69,22 @@ jobs:
         with:
           packages-dir: dist/main/
           skip-existing: true
+
+      - name: Install Official MCP Registry publisher CLI
+        run: |
+          set -euo pipefail
+          os="$(uname -s | tr '[:upper:]' '[:lower:]')_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"
+          curl --fail --location --silent --show-error \
+            "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_${os}.tar.gz" \
+            | tar xz mcp-publisher
+          chmod +x ./mcp-publisher
+
+      - name: Authenticate with Official MCP Registry via GitHub OIDC
+        run: ./mcp-publisher login github-oidc
+
+      - name: Publish CAD & Video manifests to Official MCP Registry
+        run: |
+          python scripts/publish_mcp_registry.py \
+            --publisher ./mcp-publisher \
+            cad/server.json \
+            video/server.json

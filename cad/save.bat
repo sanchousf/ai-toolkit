@@ -10,5 +10,5 @@ if not exist "%VENV_PYTHON%" (
 )
 
 cd /d "%CAD_ROOT_DIR%"
-"%VENV_PYTHON%" save.py %*
+"%VENV_PYTHON%" -m cad.save %*
 exit /b %errorlevel%

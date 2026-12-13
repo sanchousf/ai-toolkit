@@ -13,7 +13,7 @@ metadata:
 
 # Video Track & Container Skill (`ai-toolkit`)
 
-This skill teaches agents how to inspect and edit video containers (`.mkv`, `.mp4`, `.mov`, `.webm`, `.ts`, etc.) **without re-encoding** using `video tracks` and `video.core`.
+This skill teaches agents how to inspect and edit video containers (`.mkv`, `.mp4`, `.mov`, `.webm`, `.ts`, etc.) **without re-encoding** using `video tracks`, `video.core`, or the `video-mcp` / `sanchousf-ai-toolkit-video` MCP server (`video_check_backends`, `video_tracks_info`, `video_tracks_cli`).
 
 ---
 

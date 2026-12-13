@@ -83,6 +83,8 @@ cad-view = "cad.view:main"
 cad-save = "cad.save:main"
 cad-bridge = "cad.core.bridge.bridge:main"
 cad-check = "cad.check:main"
+cad-mcp = "cad.mcp_server:main"
+sanchousf-ai-toolkit-cad = "cad.mcp_server:main"
 cad = "cad.view:main"
 
 [tool.setuptools.package-dir]
@@ -91,6 +93,8 @@ cad = "cad.view:main"
 [tool.setuptools]
 packages = [
     "cad",
+    "cad.check",
+    "cad.check.commands",
     "cad.core",
     "cad.core.analysis",
     "cad.core.bridge",
@@ -107,6 +111,9 @@ packages = [
     "cad.core.scratchpad",
     "cad.core.sdf",
     "cad.core.spatial",
+    "cad.mcp_server",
+    "cad.save",
+    "cad.save.commands",
     "cad.scene",
     "cad.scenes",
     "cad.scripts",
