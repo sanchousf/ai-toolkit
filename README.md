@@ -6,6 +6,8 @@ A modular repository of specialized engineering and media tools, automation work
 
 > **Full Documentation & API Reference:** [sanchousf.github.io/ai-toolkit](https://sanchousf.github.io/ai-toolkit/) — [3D CAD Guide](https://sanchousf.github.io/ai-toolkit/cad/overview/) • [Interactive Viewer & 3D Scratchpad](https://sanchousf.github.io/ai-toolkit/cad/viewer/scratchpad/) • [Video Toolkit](https://sanchousf.github.io/ai-toolkit/video/overview/) • [API Reference](https://sanchousf.github.io/ai-toolkit/reference/)
 
+![3D Scratchpad — Draw directly on a 3D model and let AI reshape it live](docs/images/scratchpad_demo.webp)
+
 ![3D CAD & Scene Viewer — Exploded Electronics Enclosure Assembly](docs/images/cad_viewer_assembly.png)
 
 ---

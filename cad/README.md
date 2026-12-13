@@ -37,6 +37,8 @@ Every subsystem in `cad/` is therefore built as a **shared human + agent surface
 
 ## 3D Scratchpad: Draw Directly on Models Instead of Chat
 
+![3D Scratchpad — Draw directly on a 3D model and let AI reshape it live](../docs/images/scratchpad_demo.webp)
+
 ![3D Scratchpad annotations drawn on an electronics enclosure](../docs/images/viewer/scratchpad_annotations.png)
 
 Instead of trying to explain *"cut a pocket slightly left of the top corner and route a handle on the right"* in text:

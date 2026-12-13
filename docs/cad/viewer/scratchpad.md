@@ -2,6 +2,8 @@
 
 The **3D Scratchpad** lets you draw freehand 3D polylines directly onto models, cross-section slices, or open 3D space inside the viewport. Unlike 2D screen markup, every stroke is **raycasted into true 3D millimeter coordinates** and exposed to AI agents over **CollabBridge** — turning visual feedback into exact, machine-readable geometry.
 
+![3D Scratchpad — Draw directly on a 3D model and let AI reshape it live](../../images/scratchpad_demo.webp)
+
 ![3D Scratchpad annotations drawn directly on an electronics enclosure with color-coded strokes](../../images/viewer/scratchpad_annotations.png)
 
 ---

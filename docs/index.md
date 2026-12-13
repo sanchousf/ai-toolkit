@@ -2,6 +2,8 @@
 
 A modular repository of specialized engineering and media tools, automation workflows, and AI agent skills designed for **human–AI collaboration** first, and autonomous automation where it shines.
 
+![3D Scratchpad — Draw directly on a 3D model and let AI reshape it live](images/scratchpad_demo.webp)
+
 ![3D CAD & Scene Viewer — Exploded Electronics Enclosure Assembly](images/cad_viewer_assembly.png)
 
 ## Toolkits & Packages
