@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import io
 import json
-from typing import Any, Dict
+from typing import Any, Dict, List
 
+from cad.core.bridge.commands import get_command_map
 from cad.mcp_server import SERVER_NAME, CadMCPServer
 from cad.version import __version__
 
@@ -36,25 +37,122 @@ def test_initialize_ping_and_notification() -> None:
     assert ping_resp == {"jsonrpc": "2.0", "id": 2, "result": {}}
 
 
-def test_tools_list_and_list_skills_call() -> None:
+def test_tools_list_exposes_all_bridge_commands_and_flags() -> None:
     server = CadMCPServer()
 
     list_resp = server.handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     assert list_resp is not None
-    tool_names = {t["name"] for t in list_resp["result"]["tools"]}
-    assert {
-        "cad_bridge_status",
-        "cad_bridge_object",
-        "cad_bridge_command",
-        "cad_bridge_cli",
-        "cad_check_scene",
-        "cad_list_skills",
-    }.issubset(tool_names)
+    tools_by_name = {t["name"]: t for t in list_resp["result"]["tools"]}
+
+    # Every unique command from get_command_map() must be exposed
+    command_map = get_command_map()
+    unique_names = {cmd.name for cmd in command_map.values()}
+    for cmd_name in unique_names:
+        expected_tool = f"cad_bridge_{cmd_name.replace('-', '_')}"
+        assert expected_tool in tools_by_name, f"Missing MCP tool for bridge command '{cmd_name}'"
+
+    # Static companion tools must also be present
+    assert {"cad_bridge_cli", "cad_check_scene", "cad_list_skills"}.issubset(tools_by_name)
+
+    # Verify command-specific CLI flags are exposed in JSON schema
+    screenshot_props = tools_by_name["cad_bridge_screenshot"]["inputSchema"]["properties"]
+    assert screenshot_props["live"]["type"] == "boolean"
+    assert screenshot_props["xray_bones"]["type"] == "boolean"
+    assert screenshot_props["views"]["type"] == "string"
+    assert screenshot_props["width"]["type"] == "integer"
+    assert screenshot_props["port"]["type"] == "integer"
+
+
+def test_bridge_tool_dispatches_through_run_commands() -> None:
+    captured_parsed: List[Any] = []
+
+    def _fake_run_commands(parsed_commands: Any, **_kwargs: Any) -> List[Any]:
+        captured_parsed.extend(parsed_commands)
+        print("snapshot saved")
+        return [{"ok": True, "count": len(parsed_commands)}]
+
+    server = CadMCPServer(run_commands_fn=_fake_run_commands)
+
+    resp = server.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "cad_bridge_screenshot",
+                "arguments": {
+                    "target": "out.png",
+                    "live": True,
+                    "width": 1280,
+                    "port": 9001,
+                },
+            },
+        }
+    )
+    assert resp is not None
+    assert resp["result"]["isError"] is False
+    payload = json.loads(resp["result"]["content"][0]["text"])
+    assert payload["result"] == {"ok": True, "count": 1}
+    assert "snapshot saved" in payload["stdout"]
+
+    assert len(captured_parsed) == 1
+    ns = captured_parsed[0]
+    assert ns.command == "screenshot"
+    assert ns.target == "out.png"
+    assert ns.live is True
+    assert ns.width == 1280
+    assert ns.port == 9001
+
+
+def test_bridge_cli_supports_then_chaining_via_run_commands() -> None:
+    captured_parsed: List[Any] = []
+
+    def _fake_run_commands(parsed_commands: Any, **_kwargs: Any) -> List[Any]:
+        captured_parsed.extend(parsed_commands)
+        return [{"step": i} for i in range(len(parsed_commands))]
+
+    server = CadMCPServer(run_commands_fn=_fake_run_commands)
+    resp = server.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "cad_bridge_cli",
+                "arguments": {"args": ["select", "Box", "--then", "translate", "10,0,0"]},
+            },
+        }
+    )
+    assert resp is not None
+    assert resp["result"]["isError"] is False
+    assert [ns.command for ns in captured_parsed] == ["select", "translate"]
+    assert captured_parsed[0].target == "Box"
+    assert captured_parsed[1].target == "10,0,0"
+
+
+def test_bridge_command_system_exit_returns_tool_error() -> None:
+    server = CadMCPServer()
+    # `select` calls sys.exit(1) when target is missing
+    resp = server.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "cad_bridge_select", "arguments": {}},
+        }
+    )
+    assert resp is not None
+    assert resp["result"]["isError"] is True
+    assert "Error:" in resp["result"]["content"][0]["text"]
+
+
+def test_list_skills_and_resources_read() -> None:
+    server = CadMCPServer()
 
     call_resp = server.handle_message(
         {
             "jsonrpc": "2.0",
-            "id": 2,
+            "id": 1,
             "method": "tools/call",
             "params": {"name": "cad_list_skills", "arguments": {}},
         }
@@ -66,11 +164,7 @@ def test_tools_list_and_list_skills_call() -> None:
     assert "cad-tool" in skill_names
     assert "cad-rigging" in skill_names
 
-
-def test_resources_list_and_read() -> None:
-    server = CadMCPServer()
-
-    res_list = server.handle_message({"jsonrpc": "2.0", "id": 1, "method": "resources/list"})
+    res_list = server.handle_message({"jsonrpc": "2.0", "id": 2, "method": "resources/list"})
     assert res_list is not None
     uris = {r["uri"] for r in res_list["result"]["resources"]}
     assert "skill://cad-tool" in uris
@@ -78,7 +172,7 @@ def test_resources_list_and_read() -> None:
     read_resp = server.handle_message(
         {
             "jsonrpc": "2.0",
-            "id": 2,
+            "id": 3,
             "method": "resources/read",
             "params": {"uri": "skill://cad-tool"},
         }

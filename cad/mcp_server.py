@@ -1,9 +1,14 @@
 """
 Zero-dependency Model Context Protocol (MCP) stdio server for AI-Toolkit 3D CAD.
 
-Exposes 3D CAD tools (CollabBridge viewer control, headless scene/printability
-validation, and skill discovery) plus bundled ``SKILL.md`` guides as MCP resources
-over JSON-RPC 2.0 newline-delimited stdio.
+Dynamically discovers every CollabBridge command from
+:func:`cad.core.bridge.commands.get_command_map`, converts each command's
+registered CLI arguments into an MCP tool schema, and dispatches all bridge
+operations through :func:`cad.core.bridge.bridge.run_commands` (preserving
+multi-step viewer orchestration, config resolution, and ``--then`` chaining).
+
+Also exposes headless scene validation (``cad_check_scene``) and bundled
+``SKILL.md`` guides as MCP resources over JSON-RPC 2.0 newline-delimited stdio.
 
 Entrypoints:
     - ``sanchousf-ai-toolkit-cad`` (for ``uvx sanchousf-ai-toolkit-cad``)
@@ -19,8 +24,9 @@ import io
 import json
 import sys
 import traceback
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, TextIO
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, TextIO, Tuple
 
 # Allow running directly as `python cad/mcp_server.py` without editable install
 _PACKAGE_ROOT = Path(__file__).resolve().parent
@@ -48,50 +54,304 @@ def _json_text(data: Any) -> str:
     return json.dumps(data, indent=2, default=str)
 
 
-def _tool_bridge_status(arguments: Dict[str, Any]) -> Dict[str, Any]:
-    from cad.core.bridge.bridge import DEFAULT_PORT, query_status
+@dataclass
+class _CapturedArg:
+    """Metadata captured from a single ``parser.add_argument(...)`` call on a BridgeCommand."""
 
-    port = int(arguments.get("port", DEFAULT_PORT))
-    return query_status(port=port)
-
-
-def _tool_bridge_object(arguments: Dict[str, Any]) -> Dict[str, Any]:
-    from cad.core.bridge.bridge import DEFAULT_PORT, query_object
-
-    name = str(arguments["name"])
-    port = int(arguments.get("port", DEFAULT_PORT))
-    return query_object(name=name, port=port)
-
-
-def _tool_bridge_command(arguments: Dict[str, Any]) -> Dict[str, Any]:
-    from cad.core.bridge.bridge import DEFAULT_PORT, send_command
-
-    endpoint = str(arguments["endpoint"])
-    payload = arguments.get("payload")
-    if payload is not None and not isinstance(payload, dict):
-        raise ValueError("'payload' must be a JSON object when provided.")
-    port = int(arguments.get("port", DEFAULT_PORT))
-    return send_command(endpoint=endpoint, payload=payload, port=port)
+    flags: Tuple[str, ...]
+    dest: str
+    primary_flag: str
+    action: str
+    arg_type: Any
+    nargs: Any
+    choices: Optional[List[Any]]
+    default: Any
+    help_text: str
 
 
-def _tool_bridge_cli(arguments: Dict[str, Any]) -> Dict[str, Any]:
+class _CommandArgCollector:
+    """Lightweight parser stand-in passed to ``BridgeCommand.register_arguments``."""
+
+    def __init__(self) -> None:
+        self.args: List[_CapturedArg] = []
+
+    def add_argument(self, *flags: str, **kwargs: Any) -> None:
+        flag_tuple = tuple(str(f) for f in flags)
+        if not flag_tuple or not all(f.startswith("-") for f in flag_tuple):
+            return
+        long_flags = [f for f in flag_tuple if f.startswith("--")]
+        primary_flag = long_flags[0] if long_flags else flag_tuple[0]
+        dest = kwargs.get("dest")
+        if dest is None:
+            dest = primary_flag.lstrip("-").replace("-", "_")
+        action = str(kwargs.get("action", "store"))
+        raw_choices = kwargs.get("choices")
+        choices = list(raw_choices) if raw_choices is not None else None
+        self.args.append(
+            _CapturedArg(
+                flags=flag_tuple,
+                dest=str(dest),
+                primary_flag=primary_flag,
+                action=action,
+                arg_type=kwargs.get("type"),
+                nargs=kwargs.get("nargs"),
+                choices=choices,
+                default=kwargs.get("default"),
+                help_text=str(kwargs.get("help") or ""),
+            )
+        )
+
+
+def _python_type_to_json_type(arg_type: Any) -> str:
+    if arg_type is int:
+        return "integer"
+    if arg_type is float:
+        return "number"
+    if arg_type is bool:
+        return "boolean"
+    return "string"
+
+
+def _captured_arg_to_schema(arg: _CapturedArg) -> Dict[str, Any]:
+    schema: Dict[str, Any] = {}
+    if arg.action in ("store_true", "store_false"):
+        schema["type"] = "boolean"
+    elif (
+        arg.action == "append"
+        or arg.nargs in ("+", "*")
+        or (isinstance(arg.nargs, int) and arg.nargs > 1)
+    ):
+        item_schema: Dict[str, Any] = {"type": _python_type_to_json_type(arg.arg_type)}
+        if arg.choices is not None:
+            item_schema["enum"] = arg.choices
+        schema["type"] = "array"
+        schema["items"] = item_schema
+    else:
+        schema["type"] = _python_type_to_json_type(arg.arg_type)
+        if arg.choices is not None:
+            schema["enum"] = arg.choices
+
+    if arg.help_text:
+        schema["description"] = arg.help_text
+    if (
+        arg.default is not None
+        and arg.default is not argparse.SUPPRESS
+        and isinstance(arg.default, (bool, int, float, str, list))
+    ):
+        schema["default"] = arg.default
+    return schema
+
+
+def _build_argv_for_command(
+    cmd_name: str,
+    captured_args: Sequence[_CapturedArg],
+    arguments: Mapping[str, Any],
+) -> List[str]:
+    """Convert MCP tool arguments into a ``cad-bridge`` CLI argv list."""
+    argv: List[str] = [cmd_name]
+
+    target = arguments.get("target")
+    value = arguments.get("value")
+    if target is not None:
+        argv.append(str(target))
+        if value is not None:
+            argv.append(str(value))
+    elif value is not None:
+        raise ValueError("'value' cannot be provided without 'target'.")
+
+    if arguments.get("json"):
+        argv.append("--json")
+    if arguments.get("port") is not None:
+        argv.extend(["--port", str(int(arguments["port"]))])
+    if arguments.get("config_dir") is not None:
+        argv.extend(["--config-dir", str(arguments["config_dir"])])
+    if arguments.get("config") is not None:
+        argv.extend(["--config", str(arguments["config"])])
+
+    for arg in captured_args:
+        if arg.dest not in arguments:
+            continue
+        val = arguments[arg.dest]
+        if val is None:
+            continue
+
+        if arg.action == "store_true":
+            if bool(val):
+                argv.append(arg.primary_flag)
+        elif arg.action == "store_false":
+            if not bool(val):
+                argv.append(arg.primary_flag)
+        elif arg.action == "append":
+            items = val if isinstance(val, list) else [val]
+            for item in items:
+                argv.extend([arg.primary_flag, str(item)])
+        elif arg.nargs in ("+", "*") or (isinstance(arg.nargs, int) and arg.nargs > 1):
+            items = val if isinstance(val, list) else [val]
+            if items:
+                argv.append(arg.primary_flag)
+                argv.extend(str(item) for item in items)
+        else:
+            argv.extend([arg.primary_flag, str(val)])
+
+    return argv
+
+
+def _execute_bridge_argv(
+    argv: Sequence[str],
+    *,
+    command_map: Optional[Dict[str, Any]] = None,
+    run_commands_fn: Optional[Callable[..., List[Any]]] = None,
+) -> Dict[str, Any]:
+    """Parse ``cad-bridge`` CLI argv and execute via ``run_commands`` safely."""
     from cad.core.bridge.bridge import DEFAULT_PORT, run_commands
     from cad.core.bridge.cli_parser import parse_bridge_args
     from cad.core.bridge.commands import get_command_map
 
+    cmds = command_map if command_map is not None else get_command_map()
+    runner = run_commands_fn if run_commands_fn is not None else run_commands
+
+    captured_out = io.StringIO()
+    captured_err = io.StringIO()
+    with contextlib.redirect_stdout(captured_out), contextlib.redirect_stderr(captured_err):
+        try:
+            parsed = parse_bridge_args(list(argv), command_map=cmds, default_port=DEFAULT_PORT)
+            results = runner(parsed, command_map=cmds)
+        except SystemExit as exc:
+            code = exc.code if isinstance(exc.code, int) else 1
+            err_msg = (captured_err.getvalue() or captured_out.getvalue()).strip()
+            raise RuntimeError(
+                err_msg or f"Bridge command exited with status {code}."
+            ) from exc
+
+    return {
+        "result": results[0] if len(results) == 1 else results,
+        "stdout": captured_out.getvalue(),
+    }
+
+
+def _build_bridge_command_tools(
+    *,
+    command_map: Optional[Dict[str, Any]] = None,
+    run_commands_fn: Optional[Callable[..., List[Any]]] = None,
+) -> Tuple[List[Dict[str, Any]], Dict[str, ToolHandler]]:
+    """Dynamically construct MCP tools and handlers from ``get_command_map()``."""
+    from cad.core.bridge.commands import get_command_map
+
+    cmds = command_map if command_map is not None else get_command_map()
+    unique_commands = []
+    seen_ids: set[int] = set()
+    for cmd in cmds.values():
+        if id(cmd) not in seen_ids:
+            seen_ids.add(id(cmd))
+            unique_commands.append(cmd)
+    unique_commands.sort(key=lambda c: c.name)
+
+    tools: List[Dict[str, Any]] = []
+    handlers: Dict[str, ToolHandler] = {}
+
+    for cmd in unique_commands:
+        collector = _CommandArgCollector()
+        cmd.register_arguments(collector)
+
+        properties: Dict[str, Any] = {
+            "target": {
+                "type": "string",
+                "description": (
+                    f"Primary positional argument for `{cmd.usage or cmd.name}`."
+                ),
+            },
+            "value": {
+                "type": "string",
+                "description": (
+                    f"Secondary positional argument for `{cmd.usage or cmd.name}`."
+                ),
+            },
+        }
+        for captured in collector.args:
+            if captured.dest not in properties:
+                properties[captured.dest] = _captured_arg_to_schema(captured)
+
+        properties.setdefault(
+            "port",
+            {
+                "type": "integer",
+                "description": "Optional CollabBridge HTTP port override (default: from config or 8765).",
+            },
+        )
+        properties.setdefault(
+            "json",
+            {
+                "type": "boolean",
+                "description": "Emit raw JSON formatting in captured bridge stdout.",
+            },
+        )
+        properties.setdefault(
+            "config_dir",
+            {
+                "type": "string",
+                "description": "Optional workspace directory for resolving bridge port config.",
+            },
+        )
+        properties.setdefault(
+            "config",
+            {
+                "type": "string",
+                "description": "Optional explicit path to a CAD config file.",
+            },
+        )
+
+        tool_name = f"cad_bridge_{cmd.name.replace('-', '_')}"
+        desc_parts = [f"[{cmd.category}] {cmd.help}" if cmd.help else f"[{cmd.category}] CollabBridge `{cmd.name}` command."]
+        if cmd.usage:
+            desc_parts.append(f"Usage: {cmd.usage}.")
+        if cmd.aliases:
+            desc_parts.append(f"Aliases: {', '.join(cmd.aliases)}.")
+
+        tools.append(
+            {
+                "name": tool_name,
+                "description": " ".join(desc_parts),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": properties,
+                    "additionalProperties": False,
+                },
+            }
+        )
+
+        def _make_handler(
+            command_name: str,
+            captured_args: Tuple[_CapturedArg, ...],
+        ) -> ToolHandler:
+            def _handler(arguments: Dict[str, Any]) -> Dict[str, Any]:
+                argv = _build_argv_for_command(command_name, captured_args, arguments)
+                return _execute_bridge_argv(
+                    argv,
+                    command_map=cmds,
+                    run_commands_fn=run_commands_fn,
+                )
+
+            return _handler
+
+        handlers[tool_name] = _make_handler(cmd.name, tuple(collector.args))
+
+    return tools, handlers
+
+
+def _tool_bridge_cli(
+    arguments: Dict[str, Any],
+    *,
+    command_map: Optional[Dict[str, Any]] = None,
+    run_commands_fn: Optional[Callable[..., List[Any]]] = None,
+) -> Dict[str, Any]:
     raw_args = arguments.get("args")
     if not isinstance(raw_args, list) or not all(isinstance(a, str) for a in raw_args):
         raise ValueError("'args' must be a list of CLI argument strings.")
-
-    command_map = get_command_map()
-    parsed = parse_bridge_args(raw_args, command_map=command_map, default_port=DEFAULT_PORT)
-    captured = io.StringIO()
-    with contextlib.redirect_stdout(captured):
-        results = run_commands(parsed, command_map=command_map)
-    return {
-        "results": results,
-        "stdout": captured.getvalue(),
-    }
+    return _execute_bridge_argv(
+        raw_args,
+        command_map=command_map,
+        run_commands_fn=run_commands_fn,
+    )
 
 
 def _tool_check_scene(arguments: Dict[str, Any]) -> Dict[str, Any]:
@@ -138,76 +398,17 @@ def _tool_list_skills(_arguments: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-TOOLS: List[Dict[str, Any]] = [
-    {
-        "name": "cad_bridge_status",
-        "description": "Query live scene, camera, selection, scratchpad, and rig status from a running CAD viewer via CollabBridge.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "port": {
-                    "type": "integer",
-                    "description": "CollabBridge HTTP port (default: 8765).",
-                    "default": 8765,
-                }
-            },
-            "additionalProperties": False,
-        },
-    },
-    {
-        "name": "cad_bridge_object",
-        "description": "Fetch full metadata, transforms, bounding box, and geometry details for a named object in the running CAD viewer.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "name": {
-                    "type": "string",
-                    "description": "Exact object name in the active CAD scene.",
-                },
-                "port": {
-                    "type": "integer",
-                    "description": "CollabBridge HTTP port (default: 8765).",
-                    "default": 8765,
-                },
-            },
-            "required": ["name"],
-            "additionalProperties": False,
-        },
-    },
-    {
-        "name": "cad_bridge_command",
-        "description": "Send a CollabBridge HTTP POST command (e.g. push-code, new-scene, snapshot, slice, auto-rig, rig-guides, export) to the running CAD viewer.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "endpoint": {
-                    "type": "string",
-                    "description": "Bridge endpoint path (e.g. 'push-code', 'snapshot', 'slice', 'auto-rig').",
-                },
-                "payload": {
-                    "type": "object",
-                    "description": "Optional JSON payload dictionary for the endpoint.",
-                },
-                "port": {
-                    "type": "integer",
-                    "description": "CollabBridge HTTP port (default: 8765).",
-                    "default": 8765,
-                },
-            },
-            "required": ["endpoint"],
-            "additionalProperties": False,
-        },
-    },
+STATIC_TOOLS: List[Dict[str, Any]] = [
     {
         "name": "cad_bridge_cli",
-        "description": "Execute one or more `cad-bridge` CLI commands (supports `--then` command chaining).",
+        "description": "Execute one or more `cad-bridge` CLI commands in sequence via `run_commands` (supports `--then` command chaining).",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "args": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "CLI arguments as passed to `cad-bridge` (e.g. ['status'] or ['snapshot', '--output', 'view.png']).",
+                    "description": "CLI arguments as passed to `cad-bridge` (e.g. ['select', 'Box', '--then', 'translate', '10,0,0']).",
                 }
             },
             "required": ["args"],
@@ -261,15 +462,6 @@ TOOLS: List[Dict[str, Any]] = [
     },
 ]
 
-TOOL_HANDLERS: Dict[str, ToolHandler] = {
-    "cad_bridge_status": _tool_bridge_status,
-    "cad_bridge_object": _tool_bridge_object,
-    "cad_bridge_command": _tool_bridge_command,
-    "cad_bridge_cli": _tool_bridge_cli,
-    "cad_check_scene": _tool_check_scene,
-    "cad_list_skills": _tool_list_skills,
-}
-
 
 class CadMCPServer:
     """Minimal, zero-dependency JSON-RPC 2.0 MCP server over stdio."""
@@ -281,11 +473,38 @@ class CadMCPServer:
         version: str = __version__,
         tools: Optional[List[Dict[str, Any]]] = None,
         handlers: Optional[Dict[str, ToolHandler]] = None,
+        command_map: Optional[Dict[str, Any]] = None,
+        run_commands_fn: Optional[Callable[..., List[Any]]] = None,
     ) -> None:
         self.name = name
         self.version = version
-        self.tools = tools if tools is not None else TOOLS
-        self.handlers = handlers if handlers is not None else TOOL_HANDLERS
+        self._command_map = command_map
+        self._run_commands_fn = run_commands_fn
+        self._tools: Optional[List[Dict[str, Any]]] = tools
+        self._handlers: Optional[Dict[str, ToolHandler]] = handlers
+
+    def _ensure_tools_loaded(self) -> Tuple[List[Dict[str, Any]], Dict[str, ToolHandler]]:
+        if self._tools is not None and self._handlers is not None:
+            return self._tools, self._handlers
+
+        bridge_tools, bridge_handlers = _build_bridge_command_tools(
+            command_map=self._command_map,
+            run_commands_fn=self._run_commands_fn,
+        )
+        all_tools = [*bridge_tools, *STATIC_TOOLS]
+        all_handlers: Dict[str, ToolHandler] = {
+            **bridge_handlers,
+            "cad_bridge_cli": lambda args: _tool_bridge_cli(
+                args,
+                command_map=self._command_map,
+                run_commands_fn=self._run_commands_fn,
+            ),
+            "cad_check_scene": _tool_check_scene,
+            "cad_list_skills": _tool_list_skills,
+        }
+        self._tools = all_tools
+        self._handlers = all_handlers
+        return all_tools, all_handlers
 
     def _list_resources(self) -> List[Dict[str, Any]]:
         resources: List[Dict[str, Any]] = []
@@ -354,18 +573,20 @@ class CadMCPServer:
                 return self._result(msg_id, {})
 
             if method == "tools/list":
-                return self._result(msg_id, {"tools": self.tools})
+                tools, _ = self._ensure_tools_loaded()
+                return self._result(msg_id, {"tools": tools})
 
             if method == "tools/call":
+                _, handlers = self._ensure_tools_loaded()
                 tool_name = params.get("name")
                 arguments = params.get("arguments") or {}
-                if not isinstance(tool_name, str) or tool_name not in self.handlers:
+                if not isinstance(tool_name, str) or tool_name not in handlers:
                     return self._error(msg_id, -32602, f"Unknown tool: {tool_name!r}")
                 if not isinstance(arguments, dict):
                     return self._error(msg_id, -32602, "Tool 'arguments' must be an object.")
                 try:
                     with contextlib.redirect_stdout(sys.stderr):
-                        output = self.handlers[tool_name](arguments)
+                        output = handlers[tool_name](arguments)
                     return self._result(
                         msg_id,
                         {
