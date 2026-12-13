@@ -1,6 +1,6 @@
 # 3D CAD Toolkit Overview
 
-The **3D CAD Toolkit** (`sanchousf-ai-toolkit-cad`) combines a hardware-accelerated Dear PyGui 3D viewport, parametric & procedural modeling, modular noise generators, Manifold3D CSG booleans, SDF meshing, skeletal rigging, 3D printability diagnostics, and an HTTP/CLI AI Agent CollabBridge.
+The **3D CAD Toolkit** (`sanchousf-ai-toolkit-cad`) combines a hardware-accelerated Dear PyGui 3D viewport, parametric & procedural modeling, modular noise generators, Manifold3D CSG booleans, SDF meshing, skeletal rigging, 3D printability diagnostics, an HTTP/CLI AI Agent CollabBridge, and a built-in **Model Context Protocol (MCP) server** (`cad-mcp` / `uvx sanchousf-ai-toolkit-cad`, see [MCP Servers](../getting-started/mcp.md)).
 
 ## Viewer Showcase
 
@@ -30,8 +30,10 @@ The **3D CAD Toolkit** (`sanchousf-ai-toolkit-cad`) combines a hardware-accelera
 cad/
 ├── view.py               # High-level CLI & viewer entrypoint (`cad`, `cad-view`)
 ├── viewer/               # Modular viewer package (`app`, `cli`, `window/`, `panels/`, `scene/`)
-├── save.py               # Headless exporter & snapshot renderer (`cad-save`)
-├── check.py              # Headless scene validator & printability analyzer (`cad-check`)
+├── save/                 # Modular headless exporter & snapshot package (`cad-save`, `commands/`)
+├── check/                # Modular headless scene validator & printability package (`cad-check`, `commands/`)
+├── mcp_server/           # Zero-dependency stdio MCP server (`cad-mcp`, `sanchousf-ai-toolkit-cad`)
+├── server.json           # Official MCP Registry manifest (`io.github.sanchousf/ai-toolkit-cad`)
 ├── core/
 │   ├── primitives/       # Box, RoundedBox, Sphere, Cylinder, Cone, Torus, Heightfield, Text, Polyline
 │   ├── presets/          # TerrainModel, RockModel

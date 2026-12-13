@@ -1,0 +1,49 @@
+# Model Context Protocol (MCP) Servers
+
+Both the **3D CAD Toolkit** and the **Video Toolkit** ship zero-dependency stdio **Model Context Protocol (MCP)** servers published on the Official MCP Registry:
+
+| Server | Official Registry Name | PyPI Package | Local CLI Alias |
+| :--- | :--- | :--- | :--- |
+| **3D CAD Toolkit** | `io.github.sanchousf/ai-toolkit-cad` | `sanchousf-ai-toolkit-cad` | `cad-mcp` |
+| **Video Toolkit** | `io.github.sanchousf/ai-toolkit-video` | `sanchousf-ai-toolkit-video` | `video-mcp` |
+
+---
+
+## Client Configuration (`uvx`)
+
+Add either or both servers to your MCP client configuration (Claude Desktop, Cursor, VS Code, Antigravity, etc.):
+
+```json
+{
+  "mcpServers": {
+    "ai-toolkit-cad": {
+      "command": "uvx",
+      "args": ["sanchousf-ai-toolkit-cad"]
+    },
+    "ai-toolkit-video": {
+      "command": "uvx",
+      "args": ["sanchousf-ai-toolkit-video"]
+    }
+  }
+}
+```
+
+If you already have the packages installed in a local environment, you can also invoke `cad-mcp` / `video-mcp` directly (or `python -m cad.mcp_server` / `python -m video.mcp_server`).
+
+---
+
+## Exposed Capabilities
+
+### 3D CAD MCP Server (`ai-toolkit-cad`)
+
+- **Interactive Viewer Launch (`cad_open_viewer`)**: Launches the interactive Dear PyGui 3D viewer (`cad-view`) detached in the background with CollabBridge enabled so MCP-only agents can collaborate live with a human (reuses an already-running viewer by default).
+- **Live CollabBridge Commands (`cad_bridge_*`, `cad_bridge_cli`)**: Dynamically discovered at runtime from `cad.core.bridge.commands.get_command_map()` and dispatched via `run_commands()` — includes scene injection (`push-code`, `new-scene`), live snapshots/X-ray screenshots, cross-section slicing, cavity solidification, auto-rigging, and `--then` command chaining.
+- **Headless Export & Rendering (`cad_save_*`)**: Dynamically discovered from `cad.save.commands.get_command_map()` (`cad_save_scenes`, `cad_save_export`, `cad_save_preview`, `cad_save_analyze`) for exporting STL/OBJ/3MF/GLB/FBX/DXF/SVG meshes and rendering single/multi-view PNG previews without opening a GUI window.
+- **Headless Scene Validation (`cad_check_*`)**: Dynamically discovered from `cad.check.commands.get_command_map()` (`cad_check_validate`, `cad_check_all`, `cad_check_capabilities`) for watertightness, manifold integrity, cavity analysis, and 3D printer bed fit checks.
+- **Bundled Skill Resources (`skill://<name>`)**: Exposes all bundled `cad/skills/*/SKILL.md` guides as readable MCP Markdown resources (`cad-tool`, `cad-rigging`, `cad-macro-automator`, `cad-mesh-surgery`, `cad-slicer-sandbox`, `cad-visual-inspector`).
+
+### Video MCP Server (`ai-toolkit-video`)
+
+- **Backend Discovery (`video_check_backends`)**: Inspects available MKVToolNix (`mkvmerge`, `mkvextract`, `mkvpropedit`) and FFmpeg (`ffmpeg`, `ffprobe`) executables.
+- **Track Inspection & Editing (`video_tracks_info`, `video_tracks_cli`)**: Losslessly inspects, adds, extracts, removes, or edits audio and subtitle tracks (`--dry-run`, `--in-place`, `--auto-sidecars`) without re-encoding.
+- **Bundled Skill Resource (`skill://video-tool`)**: Exposes `video/skills/video-tool/SKILL.md` as an MCP Markdown resource.

@@ -100,8 +100,10 @@ cad/
 │   ├── window/              # Main window layout, viewport, fonts, splitter, bridge popup, input & Win32 helpers
 │   ├── panels/              # Left properties panel (one module per section: file manager, tree, inspector, rigging, slicing, etc.)
 │   └── scene/               # Scene loading, async progress, hot-reload watcher & parameter tweaks
-├── save.py                  # Headless exporter & snapshot generator (`cad-save`)
-├── check.py                 # Headless scene validator & printability analyzer (`cad-check`)
+├── save/                    # Modular headless exporter & snapshot package (`cad-save`, `commands/`)
+├── check/                   # Modular headless scene validator & printability package (`cad-check`, `commands/`)
+├── mcp_server/              # Zero-dependency stdio MCP server (`cad-mcp`, `sanchousf-ai-toolkit-cad`)
+├── server.json              # Official MCP Registry manifest (`io.github.sanchousf/ai-toolkit-cad`)
 ├── remesh.py                # Standalone mesh decimation & remeshing tool
 ├── view.sh / view.bat       # Repo-local launchers for the interactive viewer
 ├── run.sh / run.bat         # Repo-local launchers for bundled example scenes
@@ -185,7 +187,24 @@ ai-toolkit install cad
 ai-toolkit install "cad[all]"
 ```
 
-This installs the console scripts `cad`, `cad-view`, `cad-save`, `cad-bridge`, and `cad-check` onto your `PATH`.
+This installs the console scripts `cad`, `cad-view`, `cad-save`, `cad-bridge`, `cad-check`, `cad-mcp`, and `sanchousf-ai-toolkit-cad` onto your `PATH`.
+
+### Model Context Protocol (MCP) Server (`cad-mcp` / `uvx`)
+
+Run the zero-dependency stdio MCP server (`io.github.sanchousf/ai-toolkit-cad`) in any MCP client via `uvx`:
+
+```json
+{
+  "mcpServers": {
+    "ai-toolkit-cad": {
+      "command": "uvx",
+      "args": ["sanchousf-ai-toolkit-cad"]
+    }
+  }
+}
+```
+
+This exposes `cad_open_viewer` (launches the interactive viewer for human-AI collaboration), all CollabBridge commands (`cad_bridge_*`, `cad_bridge_cli`), headless export & preview rendering (`cad_save_*`), headless scene validation (`cad_check_*`), and all bundled `cad/skills/*/SKILL.md` guides as `skill://` MCP resources.
 
 ### Local Source Setup (Repository Checkout / Contributors)
 

@@ -87,6 +87,28 @@ npx skills add sanchousf/ai-toolkit --skill cad-tool --skill cad-rigging
 npx skills add sanchousf/ai-toolkit --skill video-tool
 ```
 
+### Model Context Protocol (MCP) Servers
+
+Both toolkits ship zero-dependency stdio **MCP servers** published to the Official MCP Registry (`io.github.sanchousf/ai-toolkit-cad` and `io.github.sanchousf/ai-toolkit-video`). Any MCP client (Claude Desktop, Cursor, VS Code, Antigravity, etc.) can launch them directly via `uvx`:
+
+```json
+{
+  "mcpServers": {
+    "ai-toolkit-cad": {
+      "command": "uvx",
+      "args": ["sanchousf-ai-toolkit-cad"]
+    },
+    "ai-toolkit-video": {
+      "command": "uvx",
+      "args": ["sanchousf-ai-toolkit-video"]
+    }
+  }
+}
+```
+
+- **`ai-toolkit-cad`** (`cad-mcp` / `sanchousf-ai-toolkit-cad`): Exposes `cad_open_viewer`, all CollabBridge commands (`cad_bridge_*`, `cad_bridge_cli`), headless export/rendering (`cad_save_*`), headless validation (`cad_check_*`), and all bundled `cad/skills/*/SKILL.md` guides as `skill://` MCP resources.
+- **`ai-toolkit-video`** (`video-mcp` / `sanchousf-ai-toolkit-video`): Exposes lossless track & backend tools (`video_check_backends`, `video_tracks_info`, `video_tracks_cli`, `video_list_skills`) and `skill://video-tool` as an MCP resource.
+
 ---
 
 ## Highlights
@@ -140,8 +162,10 @@ ai-toolkit/
 │   ├── pyproject.toml        # `sanchousf-ai-toolkit-cad` package definition
 │   ├── view.py               # High-level 3D CAD viewer & unified CLI entrypoint (`cad`, `cad-view`)
 │   ├── viewer/               # Modular viewer package (`app`, `cli`, `window/`, `panels/`, `scene/`)
-│   ├── save.py               # Headless scene exporter & snapshot generator (`cad-save`)
-│   ├── check.py              # Headless scene validator & printability analyzer (`cad-check`)
+│   ├── save/                 # Modular headless exporter & snapshot package (`cad-save`, `commands/`)
+│   ├── check/                # Modular headless scene validator & printability package (`cad-check`, `commands/`)
+│   ├── mcp_server/           # Zero-dependency stdio MCP server (`cad-mcp`, `sanchousf-ai-toolkit-cad`)
+│   ├── server.json           # Official MCP Registry manifest (`io.github.sanchousf/ai-toolkit-cad`)
 │   ├── remesh.py             # Standalone mesh decimation & remeshing tool
 │   ├── core/                 # Modeling, noise_generator, presets, rendering, SDF, rigging, I/O, analysis & CollabBridge
 │   ├── scene/                # BaseScene, geometry caching, in-memory loader & mock UI
@@ -155,6 +179,8 @@ ai-toolkit/
 │   ├── pyproject.toml        # `sanchousf-ai-toolkit-video` package definition
 │   ├── cli.py                # Unified `video` CLI entrypoint (`tracks`, `setup`, `install-skills`)
 │   ├── tracks.py             # `video-tracks` CLI entrypoint
+│   ├── mcp_server.py         # Zero-dependency stdio MCP server (`video-mcp`, `sanchousf-ai-toolkit-video`)
+│   ├── server.json           # Official MCP Registry manifest (`io.github.sanchousf/ai-toolkit-video`)
 │   ├── core/                 # MKVToolNix/FFmpeg backends, discovery, models & operations
 │   ├── skills/               # Bundled `video-tool` AI agent skill & installer
 │   ├── ci/                   # Video CI composite action

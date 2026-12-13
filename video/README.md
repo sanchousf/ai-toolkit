@@ -34,7 +34,24 @@ ai-toolkit install video
 pip install -e video/
 ```
 
-This provides the `video` and `video-tracks` console scripts (you can also run `python -m video ...` directly).
+This provides the `video`, `video-tracks`, `video-mcp`, and `sanchousf-ai-toolkit-video` console scripts (you can also run `python -m video ...` directly).
+
+### Model Context Protocol (MCP) Server (`video-mcp` / `uvx`)
+
+Run the zero-dependency stdio MCP server (`io.github.sanchousf/ai-toolkit-video`) in any MCP client via `uvx`:
+
+```json
+{
+  "mcpServers": {
+    "ai-toolkit-video": {
+      "command": "uvx",
+      "args": ["sanchousf-ai-toolkit-video"]
+    }
+  }
+}
+```
+
+This exposes `video_check_backends`, `video_tracks_info`, `video_tracks_cli`, `video_list_skills`, and the bundled `skill://video-tool` Markdown resource.
 
 ### Check or Install Native Backends (`video setup`)
 
@@ -178,6 +195,8 @@ video/
 ├── pyproject.toml           # `sanchousf-ai-toolkit-video` package metadata & console scripts
 ├── cli.py                   # Unified `video` CLI entrypoint (`tracks`, `setup`, `install-skills`)
 ├── tracks.py                # `video-tracks` CLI entrypoint
+├── mcp_server.py            # Zero-dependency stdio MCP server (`video-mcp`, `sanchousf-ai-toolkit-video`)
+├── server.json              # Official MCP Registry manifest (`io.github.sanchousf/ai-toolkit-video`)
 ├── pytest.ini               # Pytest configuration
 ├── core/
 │   ├── backends.py          # MKVToolNix & FFmpeg lossless command builders and parsers

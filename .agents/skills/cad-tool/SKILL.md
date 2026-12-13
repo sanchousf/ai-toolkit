@@ -167,7 +167,7 @@ cad check scenes/parametric_demo.py --param "plate_length=120" --json
 > faster in tight agent validation loops.
 
 ### 3. Interactive Viewer (`cad` or `cad-view`)
-Launch interactive Dear PyGui 3D CAD viewer:
+Launch interactive Dear PyGui 3D CAD viewer (or call the `cad_open_viewer` MCP tool when operating through the `cad-mcp` / `sanchousf-ai-toolkit-cad` MCP server without shell access):
 ```bash
 # Launch default viewer scanning current directory for scenes
 cad
