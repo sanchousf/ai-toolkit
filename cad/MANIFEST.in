@@ -2,6 +2,7 @@ include *.py
 include *.pyi
 include *.md
 include py.typed
+recursive-include check *.py *.pyi
 recursive-include core *.py *.pyi
 recursive-include mcp_server *.py *.pyi
 recursive-include save *.py *.pyi

@@ -93,6 +93,8 @@ cad = "cad.view:main"
 [tool.setuptools]
 packages = [
     "cad",
+    "cad.check",
+    "cad.check.commands",
     "cad.core",
     "cad.core.analysis",
     "cad.core.bridge",

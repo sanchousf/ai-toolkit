@@ -6,6 +6,7 @@ import io
 import json
 from typing import Any, Dict, List
 
+from cad.check.commands import get_command_map as get_check_command_map
 from cad.core.bridge.commands import get_command_map
 from cad.mcp_server import SERVER_NAME, CadMCPServer
 from cad.save.commands import get_command_map as get_save_command_map
@@ -53,7 +54,19 @@ def test_tools_list_exposes_all_bridge_commands_and_flags() -> None:
         assert expected_tool in tools_by_name, f"Missing MCP tool for bridge command '{cmd_name}'"
 
     # Static companion tools must also be present
-    assert {"cad_bridge_cli", "cad_check_scene", "cad_list_skills"}.issubset(tools_by_name)
+    assert {"cad_bridge_cli", "cad_list_skills"}.issubset(tools_by_name)
+
+    # Every unique headless check command from cad.check.commands.get_command_map() must be exposed
+    check_map = get_check_command_map()
+    for check_cmd_name in {cmd.name for cmd in check_map.values()}:
+        expected_tool = f"cad_check_{check_cmd_name.replace('-', '_')}"
+        assert expected_tool in tools_by_name, f"Missing MCP tool for check command '{check_cmd_name}'"
+
+    validate_props = tools_by_name["cad_check_validate"]["inputSchema"]["properties"]
+    assert validate_props["target"]["type"] == "string"
+    assert validate_props["code"]["type"] == "string"
+    assert validate_props["cavities"]["type"] == "boolean"
+    assert validate_props["cavity_algorithm"]["type"] == "string"
 
     # Every unique headless save command from cad.save.commands.get_command_map() must be exposed
     save_map = get_save_command_map()
@@ -313,9 +326,47 @@ def test_save_export_and_preview_end_to_end_via_mcp(tmp_path) -> None:
 
 
 def test_save_cli_parser_collects_command_arguments_without_conflicts() -> None:
+    from cad.check.cli_parser import collect_command_arguments as collect_check_args
     from cad.save.cli_parser import collect_command_arguments
 
     registrar = collect_command_arguments(get_save_command_map(), strict=True)
     assert not registrar.has_conflicts
+
+    check_registrar = collect_check_args(get_check_command_map(), strict=True)
+    assert not check_registrar.has_conflicts
+
+
+def test_check_validate_and_capabilities_via_mcp() -> None:
+    server = CadMCPServer()
+    code = "from cad.scene import BoxModel; model = BoxModel(20, 20, 20, name='CheckBox')"
+
+    val_resp = server.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "cad_check_validate",
+                "arguments": {"code": code, "details": True},
+            },
+        }
+    )
+    assert val_resp is not None
+    assert val_resp["result"]["isError"] is False
+    val_data = json.loads(val_resp["result"]["content"][0]["text"])
+    assert val_data["passed"] == 1
+    assert val_data["failed"] == 0
+
+    cap_resp = server.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "cad_check_capabilities", "arguments": {}},
+        }
+    )
+    assert cap_resp is not None
+    assert cap_resp["result"]["isError"] is False
+
 
 

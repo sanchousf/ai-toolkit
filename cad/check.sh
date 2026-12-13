@@ -9,5 +9,5 @@ if [ -z "$PYTHON" ]; then
     exit 1
 fi
 
-exec "$PYTHON" "$CAD_ROOT_DIR/check.py" "$@"
+exec "$PYTHON" -m cad.check "$@"
 
