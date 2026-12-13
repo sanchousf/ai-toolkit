@@ -24,6 +24,7 @@ from .check_tools import build_check_tools
 from .save_tools import build_save_tools
 from .schema import ToolHandler, json_text
 from .skill_tools import build_skill_tools, list_skill_resources, read_skill_resource
+from .viewer_tools import build_viewer_tools
 
 SERVER_NAME = "io.github.sanchousf/ai-toolkit-cad"
 DEFAULT_PROTOCOL_VERSION = "2025-03-26"
@@ -71,13 +72,15 @@ class CadMCPServer:
             save_run_commands_fn=self._save_run_commands_fn,
         )
         check_tools, check_handlers = build_check_tools()
+        viewer_tools, viewer_handlers = build_viewer_tools()
         skill_tools, skill_handlers = build_skill_tools()
 
-        self._tools = [*bridge_tools, *save_tools, *check_tools, *skill_tools]
+        self._tools = [*bridge_tools, *save_tools, *check_tools, *viewer_tools, *skill_tools]
         self._handlers = {
             **bridge_handlers,
             **save_handlers,
             **check_handlers,
+            **viewer_handlers,
             **skill_handlers,
         }
         return self._tools, self._handlers

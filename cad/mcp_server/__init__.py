@@ -21,6 +21,7 @@ from .server import (
     main,
 )
 from .skill_tools import build_skill_tools, list_skill_resources, read_skill_resource
+from .viewer_tools import build_viewer_tools
 
 __all__ = [
     "SERVER_NAME",
@@ -34,6 +35,7 @@ __all__ = [
     "build_bridge_tools",
     "build_save_tools",
     "build_check_tools",
+    "build_viewer_tools",
     "build_skill_tools",
     "list_skill_resources",
     "read_skill_resource",

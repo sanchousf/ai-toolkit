@@ -54,7 +54,7 @@ def test_tools_list_exposes_all_bridge_commands_and_flags() -> None:
         assert expected_tool in tools_by_name, f"Missing MCP tool for bridge command '{cmd_name}'"
 
     # Static companion tools must also be present
-    assert {"cad_bridge_cli", "cad_list_skills"}.issubset(tools_by_name)
+    assert {"cad_bridge_cli", "cad_open_viewer", "cad_list_skills"}.issubset(tools_by_name)
 
     # Every unique headless check command from cad.check.commands.get_command_map() must be exposed
     check_map = get_check_command_map()
@@ -367,6 +367,59 @@ def test_check_validate_and_capabilities_via_mcp() -> None:
     )
     assert cap_resp is not None
     assert cap_resp["result"]["isError"] is False
+
+
+def test_open_viewer_already_running_and_launch() -> None:
+    from cad.mcp_server.viewer_tools import build_viewer_tools
+
+    # 1. Already running -> reuses existing viewer without spawning
+    spawned: list[list[str]] = []
+
+    class _FakeProc:
+        pid = 43210
+
+        def poll(self):
+            return None
+
+    def _fake_popen(cmd, **_kwargs):
+        spawned.append(cmd)
+        return _FakeProc()
+
+    _, handlers_running = build_viewer_tools(
+        probe_status_fn=lambda port: {"scene": "Demo", "port": port},
+        popen_fn=_fake_popen,
+        sleep_fn=lambda _: None,
+    )
+    res_running = handlers_running["cad_open_viewer"]({"port": 8765})
+    assert res_running["status"] == "already_running"
+    assert res_running["port"] == 8765
+    assert spawned == []
+
+    # 2. Not running -> launches detached cad.view and waits until bridge responds
+    probe_calls = {"n": 0}
+
+    def _probe_becomes_ready(port: int):
+        probe_calls["n"] += 1
+        if probe_calls["n"] == 1:
+            raise ConnectionRefusedError("not yet")
+        return {"scene": "MyScene", "port": port}
+
+    _, handlers_launch = build_viewer_tools(
+        probe_status_fn=_probe_becomes_ready,
+        popen_fn=_fake_popen,
+        sleep_fn=lambda _: None,
+    )
+    res_launch = handlers_launch["cad_open_viewer"](
+        {"scene": "my_scene.py", "port": 8799, "render_backend": "cpu"}
+    )
+    assert res_launch["status"] == "launched"
+    assert res_launch["pid"] == 43210
+    assert res_launch["bridge_ready"] is True
+    assert len(spawned) == 1
+    assert "--bridge-port" in spawned[0] and "8799" in spawned[0]
+    assert "--scene" in spawned[0] and "my_scene.py" in spawned[0]
+    assert "--cpu" in spawned[0]
+
 
 
 
