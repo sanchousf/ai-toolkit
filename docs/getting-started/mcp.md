@@ -30,6 +30,16 @@ Add either or both servers to your MCP client configuration (Claude Desktop, Cur
 
 If you already have the packages installed in a local environment, you can also invoke `cad mcp` / `cad-mcp` or `video mcp` / `video-mcp` directly (or `python -m cad.mcp_server` / `python -m video.mcp_server`).
 
+### Antigravity Plugin Support
+
+This repository also ships native Antigravity plugin manifests:
+
+- **Direct install from GitHub** (`.antigravity-plugin/plugin.json` + `mcp_config.json`):
+  ```bash
+  agy plugin install https://github.com/sanchousf/ai-toolkit
+  ```
+- **Workspace auto-discovery** (`.agents/plugins/ai-toolkit/`): Opening this repository in Antigravity automatically discovers and enables both `ai-toolkit-cad` and `ai-toolkit-video` MCP servers as a single toggleable plugin.
+
 ---
 
 ## Exposed Capabilities

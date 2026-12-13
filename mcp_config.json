@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "ai-toolkit-cad": {
+      "command": "uvx",
+      "args": ["sanchousf-ai-toolkit-cad"]
+    },
+    "ai-toolkit-video": {
+      "command": "uvx",
+      "args": ["sanchousf-ai-toolkit-video"]
+    }
+  }
+}
