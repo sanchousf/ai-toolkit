@@ -28,7 +28,7 @@ Add either or both servers to your MCP client configuration (Claude Desktop, Cur
 }
 ```
 
-If you already have the packages installed in a local environment, you can also invoke `cad-mcp` / `video-mcp` directly (or `python -m cad.mcp_server` / `python -m video.mcp_server`).
+If you already have the packages installed in a local environment, you can also invoke `cad mcp` / `cad-mcp` or `video mcp` / `video-mcp` directly (or `python -m cad.mcp_server` / `python -m video.mcp_server`).
 
 ---
 

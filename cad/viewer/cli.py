@@ -32,6 +32,10 @@ def dispatch_subcommand(args_list: Sequence[str]) -> bool:
         from cad.core.bridge.bridge import main as bridge_main
         sys.exit(bridge_main(rest))
 
+    if cmd == "mcp":
+        from cad.mcp_server import main as mcp_main
+        sys.exit(mcp_main(rest))
+
     if cmd in ("init", "new-project", "init-project"):
         from cad.core.init import run_init_cli
         sys.exit(run_init_cli(rest))
@@ -65,6 +69,7 @@ subcommands:
   check, validate     Run headless scene validator and geometry health analyzer
   save, export        Export scene models to 3D files (STL, OBJ, GLB, etc.) or images
   bridge              Query and control running CAD viewer via CollabBridge IPC
+  mcp                 Start the Model Context Protocol (MCP) stdio server
   init                Initialize a new CAD project with structure and config
   config              Inspect and validate workspace configuration
   info, schema        Inspect primitive and operation schemas

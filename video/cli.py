@@ -34,6 +34,7 @@ def _build_parser() -> argparse.ArgumentParser:
 subcommands:
   tracks            Inspect, add, extract, remove, or edit audio/subtitle tracks
   setup             Check or install native backends (MKVToolNix, FFmpeg)
+  mcp               Start the Model Context Protocol (MCP) stdio server
   install-skills    Install bundled video-* agent skills
 
 examples:
@@ -118,6 +119,10 @@ def main(argv: Optional[list[str]] = None) -> int:
             return tracks_main(args_list[1:])
         if subcmd == "setup":
             return _run_setup(args_list[1:])
+        if subcmd == "mcp":
+            from video.mcp_server import main as mcp_main
+
+            return mcp_main(args_list[1:])
         if subcmd in ("install-skills", "install-skill"):
             from video.skills.install import main as install_main
 
