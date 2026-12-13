@@ -1,5 +1,24 @@
 # Installation
 
+## Prerequisites (Python 3.9+)
+
+> **Using MCP via `uvx`?** You do **not** need to install Python manually — [`uv`](mcp.md#prerequisites-uv-uvx) automatically downloads and manages Python for you.
+
+For `pip` or local CLI installations, install **Python 3.9+** (3.11–3.13 recommended) from [python.org/downloads](https://www.python.org/downloads/) or via your package manager:
+
+- **Windows (winget):**
+  ```powershell
+  winget install --id=Python.Python.3.12 -e
+  ```
+- **macOS (Homebrew):**
+  ```bash
+  brew install python
+  ```
+- **Ubuntu / Debian:**
+  ```bash
+  sudo apt update && sudo apt install -y python3 python3-pip python3-venv
+  ```
+
 ## PyPI & `ai-toolkit` Manager CLI (Recommended)
 
 ```bash
