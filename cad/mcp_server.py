@@ -70,10 +70,13 @@ class _CapturedArg:
 
 
 class _CommandArgCollector:
-    """Lightweight parser stand-in passed to ``BridgeCommand.register_arguments``."""
+    """Lightweight parser stand-in passed to ``register_arguments``."""
 
     def __init__(self) -> None:
         self.args: List[_CapturedArg] = []
+
+    def add_argument_group(self, *_args: Any, **_kwargs: Any) -> "_CommandArgCollector":
+        return self
 
     def add_argument(self, *flags: str, **kwargs: Any) -> None:
         flag_tuple = tuple(str(f) for f in flags)
@@ -338,6 +341,177 @@ def _build_bridge_command_tools(
     return tools, handlers
 
 
+def _build_argv_for_save_command(
+    cmd_name: str,
+    captured_args: Sequence[_CapturedArg],
+    arguments: Mapping[str, Any],
+) -> List[str]:
+    """Convert MCP tool arguments into a headless ``cad-save`` CLI argv list."""
+    argv: List[str] = [cmd_name, "--json", "--no-view", "--no-progress"]
+
+    for arg in captured_args:
+        if arg.dest not in arguments:
+            continue
+        val = arguments[arg.dest]
+        if val is None:
+            continue
+
+        if arg.action == "store_true":
+            if bool(val):
+                argv.append(arg.primary_flag)
+        elif arg.action == "store_false":
+            if not bool(val):
+                argv.append(arg.primary_flag)
+        elif arg.action == "append":
+            items = val if isinstance(val, list) else [val]
+            for item in items:
+                argv.extend([arg.primary_flag, str(item)])
+        elif arg.nargs in ("+", "*") or (isinstance(arg.nargs, int) and arg.nargs > 1):
+            items = val if isinstance(val, list) else [val]
+            if items:
+                argv.append(arg.primary_flag)
+                argv.extend(str(item) for item in items)
+        elif arg.nargs == "?":
+            if isinstance(val, bool):
+                if val:
+                    argv.append(arg.primary_flag)
+            else:
+                argv.extend([arg.primary_flag, str(val)])
+        else:
+            argv.extend([arg.primary_flag, str(val)])
+
+    return argv
+
+
+def _execute_save_argv(
+    argv: Sequence[str],
+    *,
+    save_command_map: Optional[Dict[str, Any]] = None,
+    save_run_commands_fn: Optional[Callable[..., Any]] = None,
+) -> Dict[str, Any]:
+    """Parse ``cad-save`` CLI argv and execute via ``cad.save.run_commands`` safely."""
+    from cad.save.cli_parser import parse_save_args
+    from cad.save.commands import get_command_map as get_save_command_map
+    from cad.save.runner import run_commands as run_save_commands
+
+    cmds = save_command_map if save_command_map is not None else get_save_command_map()
+    runner = save_run_commands_fn if save_run_commands_fn is not None else run_save_commands
+
+    captured_out = io.StringIO()
+    captured_err = io.StringIO()
+    with contextlib.redirect_stdout(captured_out), contextlib.redirect_stderr(captured_err):
+        try:
+            parsed = parse_save_args(list(argv), command_map=cmds)
+            result = runner(parsed, command_map=cmds)
+        except SystemExit as exc:
+            code = exc.code if isinstance(exc.code, int) else 1
+            if code != 0:
+                err_msg = (captured_err.getvalue() or captured_out.getvalue()).strip()
+                raise RuntimeError(
+                    err_msg or f"Save command exited with status {code}."
+                ) from exc
+            result = None
+
+    stdout_text = captured_out.getvalue().strip()
+    parsed_json: Any = None
+    if stdout_text:
+        try:
+            parsed_json = json.loads(stdout_text)
+        except json.JSONDecodeError:
+            parsed_json = None
+
+    if parsed_json is not None:
+        return parsed_json
+    if isinstance(result, bytes):
+        return {"size_bytes": len(result), "stdout": stdout_text}
+    return {"result": result, "stdout": stdout_text}
+
+
+def _build_save_command_tools(
+    *,
+    save_command_map: Optional[Dict[str, Any]] = None,
+    save_run_commands_fn: Optional[Callable[..., Any]] = None,
+) -> Tuple[List[Dict[str, Any]], Dict[str, ToolHandler]]:
+    """Dynamically construct headless MCP tools from ``cad.save.commands.get_command_map()``."""
+    from cad.save.cli_parser import register_common_arguments
+    from cad.save.commands import get_command_map as get_save_command_map
+
+    cmds = save_command_map if save_command_map is not None else get_save_command_map()
+    unique_commands = []
+    seen_ids: set[int] = set()
+    for cmd in cmds.values():
+        if id(cmd) not in seen_ids:
+            seen_ids.add(id(cmd))
+            unique_commands.append(cmd)
+    unique_commands.sort(key=lambda c: c.name)
+
+    common_collector = _CommandArgCollector()
+    register_common_arguments(common_collector)
+    # Exclude interactive-only / forced flags from MCP schema
+    _EXCLUDED_COMMON_DESTS = {"start_viewer", "progress", "json", "debug", "trace"}
+    common_model_args = [a for a in common_collector.args if a.dest not in _EXCLUDED_COMMON_DESTS]
+    common_discovery_args = [
+        a for a in common_model_args if a.dest in ("scenes_dir", "config_dir", "config")
+    ]
+
+    tools: List[Dict[str, Any]] = []
+    handlers: Dict[str, ToolHandler] = {}
+
+    for cmd in unique_commands:
+        cmd_collector = _CommandArgCollector()
+        cmd.register_arguments(cmd_collector)
+
+        base_args = common_model_args if getattr(cmd, "requires_model", True) else common_discovery_args
+        combined_args: List[_CapturedArg] = []
+        seen_dests: set[str] = set()
+        for captured in (*cmd_collector.args, *base_args):
+            if captured.dest not in seen_dests:
+                seen_dests.add(captured.dest)
+                combined_args.append(captured)
+
+        properties = {captured.dest: _captured_arg_to_schema(captured) for captured in combined_args}
+        tool_name = f"cad_save_{cmd.name.replace('-', '_')}"
+        desc_parts = [
+            f"[Headless Save / {cmd.category}] {cmd.help}"
+            if cmd.help
+            else f"[Headless Save / {cmd.category}] `cad-save {cmd.name}` command."
+        ]
+        if cmd.usage:
+            desc_parts.append(f"Usage: {cmd.usage}.")
+        if cmd.aliases:
+            desc_parts.append(f"Aliases: {', '.join(cmd.aliases)}.")
+
+        tools.append(
+            {
+                "name": tool_name,
+                "description": " ".join(desc_parts),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": properties,
+                    "additionalProperties": False,
+                },
+            }
+        )
+
+        def _make_handler(
+            command_name: str,
+            captured_args: Tuple[_CapturedArg, ...],
+        ) -> ToolHandler:
+            def _handler(arguments: Dict[str, Any]) -> Dict[str, Any]:
+                argv = _build_argv_for_save_command(command_name, captured_args, arguments)
+                return _execute_save_argv(
+                    argv,
+                    save_command_map=cmds,
+                    save_run_commands_fn=save_run_commands_fn,
+                )
+
+            return _handler
+
+        handlers[tool_name] = _make_handler(cmd.name, tuple(combined_args))
+
+    return tools, handlers
+
+
 def _tool_bridge_cli(
     arguments: Dict[str, Any],
     *,
@@ -475,11 +649,15 @@ class CadMCPServer:
         handlers: Optional[Dict[str, ToolHandler]] = None,
         command_map: Optional[Dict[str, Any]] = None,
         run_commands_fn: Optional[Callable[..., List[Any]]] = None,
+        save_command_map: Optional[Dict[str, Any]] = None,
+        save_run_commands_fn: Optional[Callable[..., Any]] = None,
     ) -> None:
         self.name = name
         self.version = version
         self._command_map = command_map
         self._run_commands_fn = run_commands_fn
+        self._save_command_map = save_command_map
+        self._save_run_commands_fn = save_run_commands_fn
         self._tools: Optional[List[Dict[str, Any]]] = tools
         self._handlers: Optional[Dict[str, ToolHandler]] = handlers
 
@@ -491,9 +669,14 @@ class CadMCPServer:
             command_map=self._command_map,
             run_commands_fn=self._run_commands_fn,
         )
-        all_tools = [*bridge_tools, *STATIC_TOOLS]
+        save_tools, save_handlers = _build_save_command_tools(
+            save_command_map=self._save_command_map,
+            save_run_commands_fn=self._save_run_commands_fn,
+        )
+        all_tools = [*bridge_tools, *save_tools, *STATIC_TOOLS]
         all_handlers: Dict[str, ToolHandler] = {
             **bridge_handlers,
+            **save_handlers,
             "cad_bridge_cli": lambda args: _tool_bridge_cli(
                 args,
                 command_map=self._command_map,

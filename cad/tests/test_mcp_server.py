@@ -8,6 +8,7 @@ from typing import Any, Dict, List
 
 from cad.core.bridge.commands import get_command_map
 from cad.mcp_server import SERVER_NAME, CadMCPServer
+from cad.save.commands import get_command_map as get_save_command_map
 from cad.version import __version__
 
 
@@ -53,6 +54,22 @@ def test_tools_list_exposes_all_bridge_commands_and_flags() -> None:
 
     # Static companion tools must also be present
     assert {"cad_bridge_cli", "cad_check_scene", "cad_list_skills"}.issubset(tools_by_name)
+
+    # Every unique headless save command from cad.save.commands.get_command_map() must be exposed
+    save_map = get_save_command_map()
+    for save_cmd_name in {cmd.name for cmd in save_map.values()}:
+        expected_tool = f"cad_save_{save_cmd_name.replace('-', '_')}"
+        assert expected_tool in tools_by_name, f"Missing MCP tool for save command '{save_cmd_name}'"
+
+    export_props = tools_by_name["cad_save_export"]["inputSchema"]["properties"]
+    assert export_props["export_path"]["type"] == "string"
+    assert export_props["in_memory"]["type"] == "boolean"
+    assert export_props["code"]["type"] == "string"
+
+    preview_props = tools_by_name["cad_save_preview"]["inputSchema"]["properties"]
+    assert preview_props["image_path"]["type"] == "string"
+    assert preview_props["views"]["type"] == "string"
+    assert preview_props["xray_bones"]["type"] == "boolean"
 
     # Verify command-specific CLI flags are exposed in JSON schema
     screenshot_props = tools_by_name["cad_bridge_screenshot"]["inputSchema"]["properties"]
@@ -243,3 +260,54 @@ def test_serve_stdio_loop() -> None:
     assert lines[1]["error"]["code"] == -32700
     assert lines[2]["id"] == 2
     assert any(r["uri"] == "skill://cad-tool" for r in lines[2]["result"]["resources"])
+
+
+def test_save_export_and_preview_end_to_end_via_mcp(tmp_path) -> None:
+    server = CadMCPServer()
+    code = "from cad.scene import BoxModel; model = BoxModel(20, 15, 10, name='McpBox')"
+
+    # 1. Headless STL export via cad_save_export
+    out_stl = tmp_path / "mcp_box.stl"
+    export_resp = server.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "cad_save_export",
+                "arguments": {"code": code, "export_path": str(out_stl)},
+            },
+        }
+    )
+    assert export_resp is not None
+    assert export_resp["result"]["isError"] is False
+    export_data = json.loads(export_resp["result"]["content"][0]["text"])
+    assert export_data["status"] == "success"
+    assert export_data["model"] == "McpBox"
+    assert out_stl.is_file()
+
+    # 2. Headless PNG preview render via cad_save_preview
+    out_png = tmp_path / "mcp_box.png"
+    preview_resp = server.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "cad_save_preview",
+                "arguments": {
+                    "code": code,
+                    "image_path": str(out_png),
+                    "width": 160,
+                    "height": 120,
+                    "supersample": 1,
+                },
+            },
+        }
+    )
+    assert preview_resp is not None
+    assert preview_resp["result"]["isError"] is False
+    preview_data = json.loads(preview_resp["result"]["content"][0]["text"])
+    assert preview_data["status"] == "success"
+    assert out_png.is_file()
+

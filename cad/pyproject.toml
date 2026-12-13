@@ -109,6 +109,8 @@ packages = [
     "cad.core.scratchpad",
     "cad.core.sdf",
     "cad.core.spatial",
+    "cad.save",
+    "cad.save.commands",
     "cad.scene",
     "cad.scenes",
     "cad.scripts",
