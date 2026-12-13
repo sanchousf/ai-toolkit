@@ -1,0 +1,23 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.sanchousf/ai-toolkit-cad",
+  "title": "AI-Toolkit 3D CAD",
+  "description": "Modular 3D CAD modeling, CollabBridge viewer control, skeletal rigging, and printability validation",
+  "repository": {
+    "url": "https://github.com/sanchousf/ai-toolkit",
+    "source": "github",
+    "subfolder": "cad"
+  },
+  "version": "0.9.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "sanchousf-ai-toolkit-cad",
+      "version": "0.9.0",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

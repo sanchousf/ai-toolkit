@@ -1,3 +1,5 @@
+<!-- mcp-name: io.github.sanchousf/ai-toolkit-video -->
+
 # Video Toolkit (`video/`)
 
 [![Documentation](https://img.shields.io/badge/docs-GitHub%20Pages-blue)](https://sanchousf.github.io/ai-toolkit/video/overview/)

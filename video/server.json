@@ -1,0 +1,23 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.sanchousf/ai-toolkit-video",
+  "title": "AI-Toolkit Video",
+  "description": "Fast, lossless (zero-reencode) video container and audio/subtitle track manipulation",
+  "repository": {
+    "url": "https://github.com/sanchousf/ai-toolkit",
+    "source": "github",
+    "subfolder": "video"
+  },
+  "version": "0.1.2",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "sanchousf-ai-toolkit-video",
+      "version": "0.1.2",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

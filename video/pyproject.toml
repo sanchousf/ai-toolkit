@@ -49,6 +49,8 @@ dev = [
 [project.scripts]
 video = "video.cli:main"
 video-tracks = "video.tracks:main"
+video-mcp = "video.mcp_server:main"
+sanchousf-ai-toolkit-video = "video.mcp_server:main"
 
 [tool.setuptools.package-dir]
 "video" = "."

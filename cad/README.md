@@ -1,3 +1,5 @@
+<!-- mcp-name: io.github.sanchousf/ai-toolkit-cad -->
+
 # 3D CAD Toolkit
 
 [![Documentation](https://img.shields.io/badge/docs-GitHub%20Pages-blue)](https://sanchousf.github.io/ai-toolkit/cad/overview/)
