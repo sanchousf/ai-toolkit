@@ -105,6 +105,8 @@ packages = [
     "cad.core.geometry",
     "cad.core.io",
     "cad.core.modeling",
+    "cad.core.noise_generator",
+    "cad.core.presets",
     "cad.core.primitives",
     "cad.core.rendering",
     "cad.core.rigging",
@@ -118,6 +120,15 @@ packages = [
     "cad.scenes",
     "cad.scripts",
     "cad.skills",
+    "cad.viewer",
+    "cad.viewer.panels",
+    "cad.viewer.panels.inspection",
+    "cad.viewer.panels.scene",
+    "cad.viewer.panels.settings",
+    "cad.viewer.panels.tools",
+    "cad.viewer.panels.workspace",
+    "cad.viewer.scene",
+    "cad.viewer.window",
 ]
 
 [tool.setuptools.package-data]

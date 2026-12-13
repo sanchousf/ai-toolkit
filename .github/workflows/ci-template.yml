@@ -58,21 +58,21 @@ jobs:
           filters: ${{ inputs.paths_filter }}
 
   test:
-    name: ${{ inputs.project_name }} (${{ matrix.target.label }} - Py ${{ matrix.python-version }})
+    name: Tests
     needs: changes
     if: needs.changes.outputs.should_run == 'true'
-    runs-on: ${{ matrix.target.runner }}
+    runs-on: ${{ matrix.os == 'Windows' && 'windows-latest' || matrix.os == 'macOS' && 'macos-latest' || 'ubuntu-24.04' }}
 
     strategy:
       fail-fast: false
       matrix:
-        target: >-
+        os: >-
           ${{
             inputs.run_full
-              && fromJSON('[{"label":"Linux","runner":"ubuntu-24.04"},{"label":"Windows","runner":"windows-latest"},{"label":"macOS","runner":"macos-latest"}]')
+              && fromJSON('["Linux","Windows","macOS"]')
             || github.base_ref == 'main'
-              && fromJSON('[{"label":"Linux","runner":"ubuntu-24.04"},{"label":"Windows","runner":"windows-latest"}]')
-            || fromJSON('[{"label":"Linux","runner":"ubuntu-24.04"}]')
+              && fromJSON('["Linux","Windows"]')
+            || fromJSON('["Linux"]')
           }}
         python-version: ['3.12']
 
@@ -103,7 +103,7 @@ jobs:
         if: always() && inputs.coverage_html_path != ''
         uses: actions/upload-artifact@v4
         with:
-          name: coverage-report-${{ inputs.project_key }}-${{ matrix.target.label }}
+          name: coverage-report-${{ inputs.project_key }}-${{ matrix.os }}
           path: ${{ inputs.coverage_html_path }}
           retention-days: 14
 

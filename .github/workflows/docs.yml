@@ -1,17 +1,8 @@
 name: Documentation
 
 'on':
-  push:
-    branches:
-      - main
-    paths:
-      - 'docs/**'
-      - 'mkdocs.yml'
-      - 'requirements-docs.txt'
-      - 'ai_toolkit/**/*.py'
-      - 'cad/**/*.py'
-      - 'video/**/*.py'
-      - '.github/workflows/docs.yml'
+  release:
+    types: [published]
   pull_request:
     branches:
       - main
@@ -20,6 +11,9 @@ name: Documentation
       - 'docs/**'
       - 'mkdocs.yml'
       - 'requirements-docs.txt'
+      - 'ai_toolkit/**/*.py'
+      - 'cad/**/*.py'
+      - 'video/**/*.py'
       - '.github/workflows/docs.yml'
   workflow_dispatch:
 
@@ -56,14 +50,14 @@ jobs:
         run: mkdocs build --clean
 
       - name: Upload GitHub Pages artifact
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
         uses: actions/upload-pages-artifact@v3
         with:
           path: site
 
   deploy:
     name: Deploy to GitHub Pages
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
     needs: build
     runs-on: ubuntu-24.04
     environment:
