@@ -109,6 +109,7 @@ packages = [
     "cad.core.scratchpad",
     "cad.core.sdf",
     "cad.core.spatial",
+    "cad.mcp_server",
     "cad.save",
     "cad.save.commands",
     "cad.scene",

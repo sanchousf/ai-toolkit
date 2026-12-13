@@ -3,6 +3,7 @@ include *.pyi
 include *.md
 include py.typed
 recursive-include core *.py *.pyi
+recursive-include mcp_server *.py *.pyi
 recursive-include save *.py *.pyi
 recursive-include scene *.py *.pyi
 recursive-include scenes *.py
