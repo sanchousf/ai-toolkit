@@ -78,3 +78,59 @@ def test_readme_contains_ownership_marker_and_survives_link_rewrite(
         repo_root=_REPO_ROOT,
     )
     assert marker in rewritten
+
+
+def test_publish_mcp_registry_helper_skips_and_publishes() -> None:
+    import subprocess
+
+    spec = importlib.util.spec_from_file_location(
+        "publish_mcp_registry", _REPO_ROOT / "scripts" / "publish_mcp_registry.py"
+    )
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    cad_manifest = _REPO_ROOT / "cad" / "server.json"
+    cad_data = json.loads(cad_manifest.read_text(encoding="utf-8"))
+
+    # Case 1: Already published -> validates and skips without calling publish
+    cmds_called: list[list[str]] = []
+
+    def _fake_run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+        cmds_called.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+
+    def _fake_fetch_already(url: str):
+        if "registry.modelcontextprotocol.io" in url:
+            return {"servers": [{"server": {"name": cad_data["name"], "version": cad_data["version"]}}]}
+        return None
+
+    status = mod.publish_manifest(
+        cad_manifest,
+        publisher_bin="mcp-publisher",
+        fetch_json=_fake_fetch_already,
+        run_cmd=_fake_run,
+    )
+    assert status == "skipped"
+    assert [c[1] for c in cmds_called] == ["validate"]
+
+    # Case 2: New version -> waits for PyPI marker and publishes
+    cmds_called.clear()
+
+    def _fake_fetch_ready(url: str):
+        if "registry.modelcontextprotocol.io" in url:
+            return {"servers": []}
+        if "pypi.org" in url:
+            return {"info": {"description": f"<!-- mcp-name: {cad_data['name']} -->\n# CAD"}}
+        return None
+
+    status = mod.publish_manifest(
+        cad_manifest,
+        publisher_bin="mcp-publisher",
+        fetch_json=_fake_fetch_ready,
+        run_cmd=_fake_run,
+        sleep_fn=lambda _: None,
+    )
+    assert status == "published"
+    assert [c[1] for c in cmds_called] == ["validate", "publish"]
+
