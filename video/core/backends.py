@@ -255,6 +255,8 @@ class MkvToolNixBackend:
                 cmd.extend(["--forced-display-flag", f"0:{'yes' if add.forced else 'no'}"])
             if add.delay_ms:
                 cmd.extend(["--sync", f"0:{add.delay_ms}"])
+            if add.charset:
+                cmd.extend(["--sub-charset", f"0:{add.charset}"])
             cmd.append(str(add.path))
         return cmd
 
@@ -458,6 +460,8 @@ class FFmpegBackend:
         for add in additions:
             if add.delay_ms:
                 cmd.extend(["-itsoffset", f"{add.delay_ms / 1000.0:.3f}"])
+            if add.charset:
+                cmd.extend(["-sub_charenc", add.charset])
             cmd.extend(["-i", str(add.path)])
 
         cmd.extend(["-map", "0"])

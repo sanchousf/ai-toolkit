@@ -99,6 +99,16 @@ class BatchProgress:
         total_pct = (self._completed * 100 + active_sum) / self.total
         return max(0, min(100, int(total_pct)))
 
+    @staticmethod
+    def _format_duration(seconds: float) -> str:
+        if seconds < 60:
+            return f"{seconds:.1f}s"
+        mins, secs = divmod(int(round(seconds)), 60)
+        hours, mins = divmod(mins, 60)
+        if hours:
+            return f"{hours}h{mins:02d}m{secs:02d}s"
+        return f"{mins}m{secs:02d}s"
+
     def format_line(self, done: bool = False) -> str:
         """Format the current progress line (safe to call under lock)."""
         overall_pct = 100 if done else self._overall_percent_locked()
@@ -108,8 +118,10 @@ class BatchProgress:
         elapsed = time.monotonic() - self._start_time
 
         if done:
-            detail = f"Done in {elapsed:.1f}s"
-        elif self._current_label:
+            detail = f"Done in {self._format_duration(elapsed)}"
+            return f"[{bar}] {shown_idx}/{self.total} ({overall_pct:3d}%) | {detail}"
+
+        if self._current_label:
             name = self._current_label
             if len(name) > 36:
                 name = f"...{name[-33:]}"
@@ -118,7 +130,15 @@ class BatchProgress:
         else:
             detail = "Working..."
 
-        return f"[{bar}] {shown_idx}/{self.total} ({overall_pct:3d}%) | {detail}"
+        overall_frac = (self._completed * 100 + sum(self._active.values())) / (100 * self.total)
+        elapsed_str = self._format_duration(elapsed)
+        if overall_frac > 0.01:
+            eta = max(0.0, elapsed * (1.0 - overall_frac) / overall_frac)
+            timing = f"elapsed {elapsed_str}, ETA {self._format_duration(eta)}"
+        else:
+            timing = f"elapsed {elapsed_str}, ETA --"
+
+        return f"[{bar}] {shown_idx}/{self.total} ({overall_pct:3d}%) | {detail} | {timing}"
 
     def _render_locked(self, done: bool = False, force_line: bool = False) -> None:
         line = self.format_line(done=done)

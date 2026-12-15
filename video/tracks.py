@@ -14,7 +14,12 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from video.core.discovery import find_tools, parse_sidecar_rule, parse_track_flag_edit
+from video.core.discovery import (
+    detect_subtitle_charset,
+    find_tools,
+    parse_sidecar_rule,
+    parse_track_flag_edit,
+)
 from video.core.models import MediaInfo, OperationResult, ToolPaths, TrackAddition
 from video.core.operations import (
     add_tracks,
@@ -107,6 +112,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_add.add_argument("--default", action="store_true", default=None, help="Mark added track as default.")
     p_add.add_argument("--forced", action="store_true", default=None, help="Mark added track as forced.")
     p_add.add_argument("--delay-ms", type=int, default=0, help="Sync offset in milliseconds for added track.")
+    p_add.add_argument(
+        "--sub-charset",
+        help="Character encoding for added subtitle --track (e.g. cp1251, utf-8). Auto-detected if omitted.",
+    )
     p_add.add_argument(
         "--auto-sidecars",
         action="store_true",
@@ -281,6 +290,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                     default=args.default,
                     forced=args.forced,
                     delay_ms=args.delay_ms,
+                    charset=args.sub_charset or detect_subtitle_charset(p),
                 )
                 for p in (args.tracks or [])
             ]

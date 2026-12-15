@@ -63,6 +63,19 @@ def test_parse_mkvmerge_json() -> None:
     assert extension_for_track(info.tracks[2]) == ".srt"
 
 
+def test_mkv_build_add_command_with_sub_charset() -> None:
+    tools = ToolPaths(mkvmerge=Path("/usr/bin/mkvmerge"), mkvextract=Path("/usr/bin/mkvextract"))
+    be = MkvToolNixBackend(tools)
+    cmd = be.build_add_command(
+        Path("ep.mkv"),
+        Path("out.mkv"),
+        [TrackAddition(path=Path("ep.srt"), language="rus", name="Russian [MC-Ent]", default=False, charset="cp1251")],
+    )
+    assert "--sub-charset" in cmd
+    idx = cmd.index("--sub-charset")
+    assert cmd[idx + 1] == "0:cp1251"
+
+
 def test_parse_ffprobe_json() -> None:
     sample = {
         "format": {"format_name": "mov,mp4,m4a,3gp,3g2,mj2", "duration": "60.25"},

@@ -70,6 +70,7 @@ class TrackAddition:
     default: Optional[bool] = None
     forced: Optional[bool] = None
     delay_ms: int = 0
+    charset: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -83,6 +84,7 @@ class SidecarRule:
     forced: Optional[bool] = None
     delay_ms: int = 0
     pattern: Optional[str] = None  # e.g. "[AniMedia]/*.mka", "*/RUS Subs/*.ass"
+    charset: Optional[str] = None
 
 
 @dataclass(frozen=True)

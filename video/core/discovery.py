@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 from pathlib import Path, PurePosixPath
 from typing import Iterable, Optional
@@ -288,6 +289,7 @@ def parse_sidecar_rule(raw: str) -> SidecarRule:
         forced=_parse_bool(fields["forced"]) if "forced" in fields else None,
         delay_ms=int(fields["delay"]) if "delay" in fields else 0,
         pattern=pattern,
+        charset=fields.get("charset"),
     )
 
 
@@ -307,14 +309,65 @@ def parse_track_flag_edit(raw: str) -> TrackFlagEdit:
     )
 
 
-def detect_subtitle_language(path: Path, max_bytes: int = 16384) -> Optional[str]:
-    """Heuristically detect non-Latin subtitle language from UTF-8 text content."""
+def detect_subtitle_charset(path: Path, max_bytes: int = 16384) -> Optional[str]:
+    """Detect non-UTF-8 legacy encoding for text subtitle files, or return None if UTF-8/Unicode."""
     if path.suffix.lower() not in TEXT_SUBTITLE_EXTENSIONS or not path.is_file():
         return None
     try:
-        sample = path.read_bytes()[:max_bytes].decode("utf-8", errors="ignore")
+        raw = path.read_bytes()[:max_bytes]
     except OSError:
         return None
+    if not raw:
+        return None
+    if raw.startswith((b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff")):
+        return None
+    try:
+        raw.decode("utf-8")
+        return None
+    except UnicodeDecodeError:
+        pass
+
+    # Check Windows-1251 (Cyrillic) by counting decoded Cyrillic characters
+    cp1251_text = raw.decode("cp1251", errors="ignore")
+    cyrillic = sum(1 for ch in cp1251_text if 0x0400 <= ord(ch) <= 0x04FF)
+    non_ascii = sum(1 for b in raw if b >= 0x80)
+    if cyrillic >= 10 or (cyrillic >= 5 and non_ascii > 0 and cyrillic / non_ascii > 0.5):
+        return "cp1251"
+
+    # Check Shift-JIS / CP932 (Japanese)
+    try:
+        sjis_text = raw.decode("cp932")
+        kana = sum(1 for ch in sjis_text if (0x3040 <= ord(ch) <= 0x309F) or (0x30A0 <= ord(ch) <= 0x30FF))
+        if kana >= 5:
+            return "cp932"
+    except UnicodeDecodeError:
+        pass
+
+    # Check GBK (Chinese) and EUC-KR (Korean)
+    for enc, lo, hi in (("gbk", 0x4E00, 0x9FFF), ("euc-kr", 0xAC00, 0xD7AF)):
+        try:
+            decoded = raw.decode(enc)
+            if sum(1 for ch in decoded if lo <= ord(ch) <= hi) >= 10:
+                return enc
+        except UnicodeDecodeError:
+            pass
+
+    return None
+
+
+def detect_subtitle_language(path: Path, max_bytes: int = 16384) -> Optional[str]:
+    """Heuristically detect non-Latin subtitle language from text content."""
+    if path.suffix.lower() not in TEXT_SUBTITLE_EXTENSIONS or not path.is_file():
+        return None
+    try:
+        raw = path.read_bytes()[:max_bytes]
+    except OSError:
+        return None
+    try:
+        sample = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        enc = detect_subtitle_charset(path, max_bytes=max_bytes)
+        sample = raw.decode(enc or "utf-8", errors="ignore")
 
     counts = {"rus": 0, "jpn": 0, "kor": 0, "chi": 0, "ara": 0, "heb": 0, "gre": 0}
     for ch in sample:
@@ -354,6 +407,14 @@ def _escape_glob_brackets(pattern: str) -> str:
     return "".join(out)
 
 
+def _match_glob_with_literal_brackets(target: PurePosixPath, pat: str) -> bool:
+    """Match a glob pattern, preferring literal `[...]` folder names over character classes."""
+    if "[" in pat or "]" in pat:
+        if target.match(_escape_glob_brackets(pat)):
+            return True
+    return target.match(pat)
+
+
 def _match_sidecar_rule(
     candidate: Path,
     pattern_rules: list[SidecarRule],
@@ -362,29 +423,62 @@ def _match_sidecar_rule(
     """Return the first matching path-pattern rule, falling back to extension rules."""
     if pattern_rules:
         cand_posix = PurePosixPath(candidate.as_posix().lower())
+        parent_posix = PurePosixPath(candidate.parent.name.lower())
         for rule in pattern_rules:
             pat = (rule.pattern or "").lower()
             if pat.startswith("**/"):
                 pat = pat[3:]
             if not pat:
                 continue
-            if cand_posix.match(pat):
+            if _match_glob_with_literal_brackets(cand_posix, pat):
                 return rule
-            if "[" in pat or "]" in pat:
-                if cand_posix.match(_escape_glob_brackets(pat)):
-                    return rule
+            if "/" not in pat and _match_glob_with_literal_brackets(parent_posix, pat):
+                return rule
     return ext_rules.get(candidate.suffix.lower())
 
 
+_TAG_RE = re.compile(r"\[[^\]]+\]")
+
+
 def _render_sidecar_name(template: Optional[str], candidate: Path) -> Optional[str]:
-    """Expand `{parent}`, `{stem}`, and `{ext}` placeholders in a sidecar track name."""
+    """Expand `{parent}`, `{tag}`, `{stem}`, and `{ext}` placeholders in a sidecar track name."""
     if template is None:
         return None
+    tag_match = _TAG_RE.search(candidate.parent.name)
+    tag = tag_match.group(0) if tag_match else ""
     return (
         template.replace("{parent}", candidate.parent.name)
+        .replace("{tag}", tag)
         .replace("{stem}", candidate.stem)
         .replace("{ext}", candidate.suffix.lstrip("."))
     )
+
+
+def _expand_sidecar_dir(video_dir: Path, directory: Path) -> list[Path]:
+    """Resolve a single `--sidecar-dir` entry (including globs and video-relative paths)."""
+    if not directory.is_absolute():
+        rel_candidate = video_dir / directory
+        if rel_candidate.is_dir():
+            return [rel_candidate]
+        if directory.is_dir():
+            return [directory]
+    elif directory.is_dir():
+        return [directory]
+
+    dir_str = str(directory)
+    has_glob = any(ch in dir_str for ch in ("*", "?", "["))
+    if not has_glob:
+        return []
+
+    if not directory.is_absolute():
+        rel_matches = sorted(p for p in video_dir.glob(dir_str) if p.is_dir())
+        if rel_matches:
+            return rel_matches
+        return sorted(p for p in Path(".").glob(dir_str) if p.is_dir())
+
+    anchor = Path(directory.anchor) if directory.anchor else Path("/")
+    rel_pat = str(directory.relative_to(anchor))
+    return sorted(p for p in anchor.glob(rel_pat) if p.is_dir())
 
 
 def _resolve_sidecar_dirs(
@@ -403,17 +497,12 @@ def _resolve_sidecar_dirs(
 
     resolved: list[Path] = []
     seen: set[Path] = set()
-    for directory in raw_dirs:
-        if not directory.is_dir() and not directory.is_absolute():
-            rel_candidate = video_path.parent / directory
-            if rel_candidate.is_dir():
-                directory = rel_candidate
-        if not directory.is_dir():
-            continue
-        key = directory.resolve()
-        if key not in seen:
-            seen.add(key)
-            resolved.append(directory)
+    for raw in raw_dirs:
+        for directory in _expand_sidecar_dir(video_path.parent, raw):
+            key = directory.resolve()
+            if key not in seen:
+                seen.add(key)
+                resolved.append(directory)
     return resolved
 
 
@@ -465,13 +554,17 @@ def find_sidecar_tracks(
                     forced_val = rule.forced if rule.forced is not None else (True if forced else None)
                     default_val = rule.default
                     delay_ms = rule.delay_ms
+                    charset_val = rule.charset
                 else:
                     forced_val = True if forced else None
                     default_val = None
                     delay_ms = 0
+                    charset_val = None
 
                 if lang is None:
                     lang = detect_subtitle_language(candidate)
+                if charset_val is None and ext in TEXT_SUBTITLE_EXTENSIONS:
+                    charset_val = detect_subtitle_charset(candidate)
 
                 matches.append(
                     TrackAddition(
@@ -481,6 +574,7 @@ def find_sidecar_tracks(
                         default=default_val,
                         forced=forced_val,
                         delay_ms=delay_ms,
+                        charset=charset_val,
                     )
                 )
     return matches

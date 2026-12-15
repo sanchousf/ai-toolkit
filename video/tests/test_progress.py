@@ -29,6 +29,8 @@ def test_batch_progress_rendering() -> None:
     assert "1/2" in line
     assert "25%" in line
     assert "Episode_01.mkv (50%)" in line
+    assert "elapsed " in line
+    assert "ETA " in line
 
     bar.finish_file(f1)
     bar.start_file(f2)
