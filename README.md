@@ -147,7 +147,7 @@ The **[Video Toolkit](video/README.md)** provides fast, lossless (**zero-reencod
 
 - **Zero Re-Encoding**: Copies video, audio, and subtitle bitstreams directly at disk I/O speed via **MKVToolNix** (`mkvmerge`, `mkvextract`, `mkvpropedit`) for Matroska containers and **FFmpeg** (`-c copy`, `ffprobe`, with `static-ffmpeg` bundled fallback) for universal containers (`.mp4`, `.mov`, `.ts`, etc.).
 - **Complete Track Workflow**: `video tracks` supports `info` (`--json`), `add`, `extract`, `remove`, instant in-place MKV header edits via `set-flags` (including multi-track `--spec`), and short audio clipping via `sample`.
-- **Smart Batch & Sidecar Automation**: Parallel worker execution (`-j/--jobs`), terminal progress bar, `--dry-run` previews, atomic `--in-place` replacement, and `--auto-sidecars` with `--sidecar-dir`, `--sidecar-recursive`, `--sidecar-rule` glob/extension templates, and automatic script-based subtitle language detection.
+- **Smart Batch & Sidecar Automation**: Parallel worker execution (`-j/--jobs`), terminal progress bar with elapsed/ETA timing, `--dry-run` previews, atomic `--in-place` replacement, and `--auto-sidecars` with per-folder glob `--sidecar-dir`, `--sidecar-recursive`, `--sidecar-rule` glob/extension templates (`{parent}`, `{tag}`, `charset=`), `--sub-charset`, and automatic legacy subtitle charset & script-based language detection.
 - **Bundled Agent Skill & Setup Helper**: Includes `video setup` to verify or install MKVToolNix and `video --install-skills` for the bundled `video-tool` skill.
 
 See **[video/README.md](video/README.md)** for full CLI and Python API usage.

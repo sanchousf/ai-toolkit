@@ -78,17 +78,17 @@ video tracks add movie.mkv --track movie.en.srt --lang eng --default
 # + per-extension rules when sidecar filenames don't contain language tags
 video tracks add ./library --auto-sidecars \
   --sidecar-rule ".mka:lang=eng,name=English (AAC),default=no" \
-  --sidecar-rule ".ass:lang=rus,name=Russian (ASS),default=yes" \
+  --sidecar-rule ".ass:lang=spa,name=Spanish (ASS),default=yes" \
   --output-dir ./merged --jobs 4
 
 # Subfolder sidecars (repeatable/glob --sidecar-dir resolved per video folder, --sidecar-recursive,
 # path-glob rules with literal [...] brackets, {parent} and {tag} templates, and optional charset=)
 video tracks add ./library --auto-sidecars \
-  --sidecar-dir "Rus Sound *" --sidecar-dir "RUS Subs" --sidecar-recursive \
-  --sidecar-rule "*[AniMedia]*:lang=rus,name=Russian {tag},default=no" \
-  --sidecar-rule "*[OSLIKt]*:lang=rus,name=Russian {tag},default=no" \
-  --sidecar-rule ".srt:lang=rus,name=Russian (SRT),charset=cp1251,default=no" \
-  --sidecar-rule ".ass:lang=rus,name=Russian (ASS),default=yes" \
+  --sidecar-dir "Dubs *" --sidecar-dir "Subs" --sidecar-recursive \
+  --sidecar-rule "*[Dub]*:lang=eng,name=English {tag},default=no" \
+  --sidecar-rule "*[AltDub]*:lang=eng,name=English {tag},default=no" \
+  --sidecar-rule ".srt:lang=jpn,name=Japanese (SRT),charset=cp932,default=no" \
+  --sidecar-rule ".ass:lang=eng,name=English (ASS),default=yes" \
   --in-place --jobs 4
 ```
 
@@ -115,12 +115,12 @@ video tracks set-flags movie.mkv --id 1 --lang eng --name "English 5.1" --defaul
 video tracks set-flags ./library \
   --spec "1:lang=jpn,name=Japanese (FLAC),default=yes" \
   --spec "2:lang=eng,name=English (AAC),default=no" \
-  --spec "3:lang=rus,name=Russian (ASS),default=yes"
+  --spec "3:lang=spa,name=Spanish (ASS),default=yes"
 ```
 
 ### 6. Auto-Detecting Unknown Audio or Subtitle Language
 When the user does not specify a language and metadata is missing (`lang=und`) or untrusted:
-1. **Text subtitles (`.srt`, `.ass`, `.ssa`, `.vtt`)**: `add --auto-sidecars` and `--track` automatically detect legacy non-UTF-8 encodings (`cp1251`, `cp932`, `gbk`, `euc-kr` — override with `--sub-charset` or `charset=` in `--sidecar-rule`) and non-Latin scripts (Russian/Cyrillic, Japanese, Korean, Chinese, etc.). For Latin-script subtitles, read the first ~30 dialogue lines.
+1. **Text subtitles (`.srt`, `.ass`, `.ssa`, `.vtt`)**: `add --auto-sidecars` and `--track` automatically detect legacy non-UTF-8 encodings (`cp1251`, `cp932`, `gbk`, `euc-kr` — override with `--sub-charset` or `charset=` in `--sidecar-rule`) and non-Latin scripts (Japanese, Korean, Chinese, Cyrillic, etc.). For Latin-script subtitles, read the first ~30 dialogue lines.
 2. **Audio tracks / `.mka` sidecars**: Cut a short 45-second `.mka` sample (into a scratch/temp directory) and inspect it with `read_file` to listen to the spoken language before tagging:
    ```bash
    video tracks sample movie.mkv --id 2 --start 00:01:00 --duration 45 --output /tmp/sample.mka

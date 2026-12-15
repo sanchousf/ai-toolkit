@@ -89,15 +89,20 @@ video tracks add movie.mkv --track movie.en.srt --lang eng --default
 video tracks add movie.mkv --track commentary.ac3 --lang eng --name "Director Commentary" --delay-ms 250
 
 # Batch-add matching sidecar files (Movie.en.srt, Movie.spa.forced.ass, Movie.ac3, etc.)
-# Automatically detects non-Latin subtitle scripts when filenames omit language tags
+# Automatically detects non-Latin subtitle scripts and legacy charsets (cp1251, cp932, gbk, euc-kr)
 video tracks add ./movies --auto-sidecars --in-place --jobs 4
 
-# Pull sidecars from subfolders with per-extension or path-glob metadata rules (supports {parent})
+# Pull sidecars from subfolders (supports glob --sidecar-dir resolved per video folder,
+# --sidecar-recursive, literal [...] path-glob rules, {parent}/{tag} templates, and charset=)
 video tracks add ./movies --auto-sidecars \
-  --sidecar-dir "Rus Sound" --sidecar-dir "RUS Subs" --sidecar-recursive \
-  --sidecar-rule "[AniMedia]/*.mka:lang=rus,name=Russian ({parent}),default=no" \
-  --sidecar-rule ".ass:lang=rus,name=Russian (ASS),default=yes" \
+  --sidecar-dir "Dubs *" --sidecar-dir "Subs" --sidecar-recursive \
+  --sidecar-rule "*[Dub]*:lang=eng,name=English {tag},default=no" \
+  --sidecar-rule ".srt:lang=jpn,name=Japanese (SRT),charset=cp932,default=no" \
+  --sidecar-rule ".ass:lang=eng,name=English (ASS),default=yes" \
   --output-dir ./merged --jobs 4
+
+# Override auto-detected subtitle encoding explicitly for --track
+video tracks add movie.mkv --track movie.jp.srt --lang jpn --sub-charset cp932
 ```
 
 ### 3. Extract Tracks (`video tracks extract`)
@@ -133,7 +138,7 @@ video tracks set-flags movie.mkv --id 1 --lang eng --name "English 5.1" --defaul
 video tracks set-flags ./movies \
   --spec "1:lang=jpn,name=Japanese (FLAC),default=yes" \
   --spec "2:lang=eng,name=English (AAC),default=no" \
-  --spec "3:lang=rus,name=Russian (ASS),default=yes"
+  --spec "3:lang=eng,name=English (ASS),default=yes"
 ```
 
 ### 6. Sample Audio for Language Verification (`video tracks sample`)
@@ -203,7 +208,7 @@ video/
 │   ├── discovery.py         # Tool discovery, sidecar matching, script/language detection & rules
 │   ├── models.py            # Dataclasses (`MediaInfo`, `TrackInfo`, `TrackAddition`, `OperationResult`)
 │   ├── operations.py        # High-level batch & single-file operations API
-│   └── progress.py          # Terminal progress bar & stdout progress parsers
+│   └── progress.py          # Terminal progress bar with ETA & stdout progress parsers
 ├── skills/                  # Bundled `video-tool` AI agent skill & installer
 ├── ci/
 │   └── action.yml           # GitHub Actions composite action for Video
