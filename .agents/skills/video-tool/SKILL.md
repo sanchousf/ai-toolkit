@@ -52,7 +52,7 @@ video setup --check
 | Command | Purpose |
 | :--- | :--- |
 | `video tracks info <target>` | List video, audio, and subtitle tracks (`--json`, `-r/--recursive`). |
-| `video tracks add <target>` | Losslessly mux audio/subtitle tracks (`--track`, `--auto-sidecars`, `--lang`, `--name`, `--default`, `--forced`, `--delay-ms`). |
+| `video tracks add <target>` | Losslessly mux audio/subtitle tracks (`--track`, `--auto-sidecars`, `--lang`, `--name`, `--default`, `--forced`, `--delay-ms`, `--sub-charset`). |
 | `video tracks extract <target>` | Demux/extract audio or subtitle tracks (`--id`, `--type`, `--lang`, `--output-dir`). |
 | `video tracks remove <target>` | Strip tracks (`--id`, `--type`, `--no-audio`, `--no-subtitles`, `--lang`, `--keep-lang`). |
 | `video tracks set-flags <target>` | Instant in-place MKV header edits via `mkvpropedit` (`--id`, `--lang`, `--name`, `--default`/`--no-default`, `--forced`/`--no-forced`, `--spec`). |
@@ -81,11 +81,13 @@ video tracks add ./library --auto-sidecars \
   --sidecar-rule ".ass:lang=rus,name=Russian (ASS),default=yes" \
   --output-dir ./merged --jobs 4
 
-# Subfolder sidecars (repeatable --sidecar-dir, --sidecar-recursive, path-glob rules, {parent} template)
+# Subfolder sidecars (repeatable/glob --sidecar-dir resolved per video folder, --sidecar-recursive,
+# path-glob rules with literal [...] brackets, {parent} and {tag} templates, and optional charset=)
 video tracks add ./library --auto-sidecars \
-  --sidecar-dir "Rus Sound" --sidecar-dir "RUS Subs" --sidecar-recursive \
-  --sidecar-rule "[AniMedia]/*.mka:lang=rus,name=Russian (AniMedia),default=no" \
-  --sidecar-rule "[OSLIKt]/*.mka:lang=rus,name=Russian (OSLIKt),default=no" \
+  --sidecar-dir "Rus Sound *" --sidecar-dir "RUS Subs" --sidecar-recursive \
+  --sidecar-rule "*[AniMedia]*:lang=rus,name=Russian {tag},default=no" \
+  --sidecar-rule "*[OSLIKt]*:lang=rus,name=Russian {tag},default=no" \
+  --sidecar-rule ".srt:lang=rus,name=Russian (SRT),charset=cp1251,default=no" \
   --sidecar-rule ".ass:lang=rus,name=Russian (ASS),default=yes" \
   --in-place --jobs 4
 ```
@@ -118,7 +120,7 @@ video tracks set-flags ./library \
 
 ### 6. Auto-Detecting Unknown Audio or Subtitle Language
 When the user does not specify a language and metadata is missing (`lang=und`) or untrusted:
-1. **Text subtitles (`.srt`, `.ass`, `.ssa`, `.vtt`)**: `add --auto-sidecars` automatically detects non-Latin scripts (Russian/Cyrillic, Japanese, Korean, Chinese, etc.). For Latin-script subtitles, read the first ~30 dialogue lines.
+1. **Text subtitles (`.srt`, `.ass`, `.ssa`, `.vtt`)**: `add --auto-sidecars` and `--track` automatically detect legacy non-UTF-8 encodings (`cp1251`, `cp932`, `gbk`, `euc-kr` — override with `--sub-charset` or `charset=` in `--sidecar-rule`) and non-Latin scripts (Russian/Cyrillic, Japanese, Korean, Chinese, etc.). For Latin-script subtitles, read the first ~30 dialogue lines.
 2. **Audio tracks / `.mka` sidecars**: Cut a short 45-second `.mka` sample (into a scratch/temp directory) and inspect it with `read_file` to listen to the spoken language before tagging:
    ```bash
    video tracks sample movie.mkv --id 2 --start 00:01:00 --duration 45 --output /tmp/sample.mka
