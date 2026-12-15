@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from video.core.discovery import (
+    detect_subtitle_charset,
     detect_subtitle_language,
     discover_videos,
     find_sidecar_tracks,
@@ -187,3 +188,62 @@ def test_find_sidecar_tracks_multi_dir_recursive_and_pattern_rules(tmp_path: Pat
     assert by_path[ass_sub.resolve()].name == "Russian (ASS)"
     assert by_path[ass_sub.resolve()].language == "rus"
     assert by_path[ass_sub.resolve()].default is True
+
+
+def test_detect_subtitle_charset_cp1251_and_utf8(tmp_path: Path) -> None:
+    vid = tmp_path / "Ep01.mkv"
+    vid.write_bytes(b"v")
+    srt_cp1251 = tmp_path / "Ep01.mc.srt"
+    srt_utf8 = tmp_path / "Ep01.utf.srt"
+    russian = "1\r\n00:00:01,000 --> 00:00:03,000\r\nПривет мир! Проверка кодировки.\r\n"
+    srt_cp1251.write_bytes(russian.encode("cp1251"))
+    srt_utf8.write_bytes(russian.encode("utf-8"))
+
+    assert detect_subtitle_charset(srt_cp1251) == "cp1251"
+    assert detect_subtitle_charset(srt_utf8) is None
+    assert detect_subtitle_language(srt_cp1251) == "rus"
+
+    found = {t.path.name: t for t in find_sidecar_tracks(vid)}
+    assert found["Ep01.mc.srt"].charset == "cp1251"
+    assert found["Ep01.mc.srt"].language == "rus"
+    assert found["Ep01.utf.srt"].charset is None
+
+
+def test_sidecar_rule_literal_brackets_tag_template_and_per_folder_dirs(tmp_path: Path, monkeypatch) -> None:
+    # Create root and Specials folders both having "Rus sound [MC-Ent]" and "Rus sound [Евгения Лурье]"
+    root_mc = tmp_path / "Rus sound [MC-Ent]"
+    root_el = tmp_path / "Rus sound [Евгения Лурье]"
+    spec_dir = tmp_path / "Specials"
+    spec_mc = spec_dir / "Rus sound [MC-Ent]"
+    spec_el = spec_dir / "Rus sound [Евгения Лурье]"
+    for d in (root_mc, root_el, spec_mc, spec_el):
+        d.mkdir(parents=True)
+
+    spec_vid = spec_dir / "Sp01.mkv"
+    spec_vid.write_bytes(b"v")
+    (root_mc / "Sp01.mka").write_bytes(b"wrong-folder")
+    s_mc = spec_mc / "Sp01.mka"
+    s_el = spec_el / "Sp01.mka"
+    s_mc.write_bytes(b"mc")
+    s_el.write_bytes(b"el")
+
+    # Even when CWD is tmp_path (so "Rus sound [MC-Ent]" exists in CWD), Specials/Sp01.mkv must
+    # resolve relative --sidecar-dir against Specials/ first!
+    monkeypatch.chdir(tmp_path)
+
+    rule_mc = parse_sidecar_rule("*[MC-Ent]*:lang=rus,name=Russian {tag},default=no")
+    rule_el = parse_sidecar_rule("*[Евгения Лурье]*:lang=rus,name=Russian {tag},default=no")
+
+    found = find_sidecar_tracks(
+        spec_vid,
+        search_dirs=[Path("Rus sound [MC-Ent]"), Path("Rus sound [Евгения Лурье]")],
+        rules=[rule_mc, rule_el],
+    )
+    by_path = {t.path.resolve(): t for t in found}
+    assert set(by_path) == {s_mc.resolve(), s_el.resolve()}
+    assert by_path[s_mc.resolve()].name == "Russian [MC-Ent]"
+    assert by_path[s_el.resolve()].name == "Russian [Евгения Лурье]"
+
+    # Glob in --sidecar-dir should also expand per video folder
+    found_glob = find_sidecar_tracks(spec_vid, search_dirs=[Path("Rus sound *")], rules=[rule_mc, rule_el])
+    assert {t.path.resolve() for t in found_glob} == {s_mc.resolve(), s_el.resolve()}
