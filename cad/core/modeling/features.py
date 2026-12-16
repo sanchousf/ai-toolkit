@@ -146,7 +146,7 @@ def mesh_boolean(
     part_name = name or f"{a.name}_{op_clean}_{b.name}"
 
     from ..geometry.enums import EvaluationPath
-    from ..sdf.sdf import (
+    from ..sdf import (
         SDFGroup,
         SDFOps,
         UnionOp,

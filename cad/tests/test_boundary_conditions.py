@@ -701,7 +701,7 @@ def test_printability_and_scratchpad_remaining_edge_cases():
 
 def test_sdf_and_raycast_remaining_edge_cases():
     from cad.core.spatial.raycast import collect_leaf_mesh_objects, raycast_camera_plane
-    from cad.core.sdf.sdf import SDFGroup, merge_to_sdf_group
+    from cad.core.sdf import SDFGroup, merge_to_sdf_group
     from cad.core.primitives import SphereModel
     from cad.core.rendering.camera import FlyingCamera
 

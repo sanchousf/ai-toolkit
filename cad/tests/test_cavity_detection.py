@@ -195,7 +195,7 @@ def test_vector3_and_axis_helpers():
 def test_detect_hollow_spaces_with_vector_axes():
     """Verify detect_hollow_spaces accepts Vector3, tuple, and Axis constants."""
     from cad.core.geometry.vector import Vector3, Axis
-    from cad.core.sdf.sdf import CavitiesOp, SolidifyOp
+    from cad.core.sdf import CavitiesOp, SolidifyOp
 
     # Create box with enclosed internal cavity (40x40x40 hollow shell with 20x20x20 void)
     outer = trimesh.creation.box(extents=(40.0, 40.0, 40.0))
@@ -231,7 +231,7 @@ def test_detect_hollow_spaces_with_vector_axes():
 def test_detect_hollow_spaces_algorithms_exclusive():
     """Verify that manifold, linear_slice, and step_slice are 3 separate algorithms and strictly exclusive."""
     from cad.core.geometry.enums import CavityAlgorithm
-    from cad.core.sdf.sdf import CavitiesOp, SolidifyOp
+    from cad.core.sdf import CavitiesOp, SolidifyOp
 
     # 1. Open cup sealed with bottom plate (has trapped void detectable by slicing)
     outer_tm = trimesh.creation.box(extents=(40.0, 40.0, 30.0))

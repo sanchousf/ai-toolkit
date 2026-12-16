@@ -195,7 +195,7 @@ def test_gizmo_rotate_scale_and_snap_coverage():
 
 
 def test_sdf_extra_ops_and_blender_io_edge_coverage(tmp_path):
-    from cad.core.sdf.sdf import EvaluationPath, is_sdf_object, resolve_evaluation_path
+    from cad.core.sdf import EvaluationPath, is_sdf_object, resolve_evaluation_path
 
     # is_sdf_object & resolve_evaluation_path edge branches
     assert is_sdf_object(None) is False

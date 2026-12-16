@@ -117,6 +117,7 @@ packages = [
     "cad.core.rigging",
     "cad.core.scratchpad",
     "cad.core.sdf",
+    "cad.core.sdf.sdf_operations",
     "cad.core.spatial",
     "cad.mcp_server",
     "cad.save",

@@ -39,7 +39,7 @@ if HAS_OCP:
     from OCP.GeomAbs import GeomAbs_Plane
 
 if TYPE_CHECKING:
-    from ..sdf.sdf import SDFModel
+    from ..sdf import SDFModel
 
 
 def _resolution_to_deflections(
@@ -432,7 +432,7 @@ class BRepObject(MeshObject):
           at that resolution before building the fast approximate SDF (unless precise=True).
         - If precise=True, uses exact OCCT BRepExtrema distance evaluation.
         """
-        from ..sdf.sdf import SDFModel
+        from ..sdf import SDFModel
         from ..sdf.mesh_sdf import TriangleMeshSDF
 
         if not precise and resolution is not None and resolution != self.mesh_resolution:
