@@ -202,6 +202,18 @@ class CADPart(MeshObject):
                 self.recompute_normals()
                 self.invalidate_transform_cache()
 
+    def to_brep(self, sew: bool = True, tolerance: float = 1e-4) -> Any:
+        """
+        Convert this CADPart into a BRepObject.
+        Uses base_object.to_brep() when no additional mesh-only features were applied,
+        otherwise converts the evaluated part mesh to a faceted BRepObject.
+        """
+        if self._base_object is not None and len(self.feature_tree.features) <= 1:
+            brep = self._base_object.to_brep(sew=sew, tolerance=tolerance)
+            brep._transform = self._transform.copy()
+            return brep
+        return super().to_brep(sew=sew, tolerance=tolerance)
+
 
 class CADAssembly(ObjectGroup):
     """

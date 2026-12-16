@@ -207,6 +207,14 @@ from .introspection import (
     PRIMITIVES_SCHEMA,
     OPERATIONS_SCHEMA,
 )
+from .brep import (
+    HAS_OCP,
+    BRepObject,
+    BRepPoint,
+    BRepEdge,
+    BRepPlane,
+    mesh_to_brep,
+)
 from .rigging import (
     STANDARD_GUIDE_PINS,
     RigGuideSet,
@@ -222,6 +230,12 @@ from .rigging import (
 __all__ = [
     # Geometry
     "MeshObject",
+    "BRepObject",
+    "BRepPoint",
+    "BRepEdge",
+    "BRepPlane",
+    "HAS_OCP",
+    "mesh_to_brep",
     "ObjectGroup",
     "ObjectsGroup",
     "CADPart",

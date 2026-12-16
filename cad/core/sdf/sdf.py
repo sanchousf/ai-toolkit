@@ -62,6 +62,30 @@ def is_sdf_object(obj: Any) -> bool:
     return False
 
 
+def _is_brep_object(obj: Any) -> bool:
+    """Return True if obj is a BRepObject, wraps one, or is an SDFGroup evaluated via BREP."""
+    if obj is None:
+        return False
+    if obj.__class__.__name__ == "BRepObject":
+        return True
+    base = getattr(obj, "_base_object", None)
+    if base is not None and base.__class__.__name__ == "BRepObject":
+        return True
+    if hasattr(obj, "get_result_type") and callable(obj.get_result_type):
+        try:
+            return obj.get_result_type() == "brep"
+        except Exception:
+            pass
+    return False
+
+
+def _is_brep_capable_child(obj: Any) -> bool:
+    """Return True if obj can provide a B-rep representation without falling back to SDF voxelization."""
+    if obj is None or is_sdf_object(obj):
+        return False
+    return hasattr(obj, "to_brep") and callable(obj.to_brep)
+
+
 def resolve_evaluation_path(
     op: Any,
     children: Sequence[Any],
@@ -103,7 +127,17 @@ def resolve_evaluation_path(
     if any(is_sdf_object(c) for c in children):
         return EvaluationPath.SDF
 
-    # Rule b: Check if the operation supports exact CSG boolean evaluation
+    # Rule b: If any operand is a BRepObject and all operands + op support B-rep, choose BREP path
+    op_supports_brep = bool(getattr(op, "supports_brep", False))
+    if op_supports_brep and children and any(_is_brep_object(c) for c in children):
+        try:
+            from ..brep import HAS_OCP
+            if HAS_OCP and all(_is_brep_capable_child(c) for c in children):
+                return EvaluationPath.BREP
+        except Exception:
+            pass
+
+    # Rule c: Check if the operation supports exact CSG boolean evaluation
     op_supports_csg = False
     if hasattr(op, "supports_csg"):
         op_supports_csg = bool(op.supports_csg)
@@ -147,6 +181,15 @@ class SDFOperation:
     def supports_csg(self) -> bool:
         """Return True if this operation can be evaluated exactly via Manifold3D CSG."""
         return (self.__class__.construct_manifold is not SDFOperation.construct_manifold)
+
+    @property
+    def supports_brep(self) -> bool:
+        """Return True if this operation can be evaluated exactly via OpenCascade B-rep."""
+        return (self.__class__.construct_brep is not SDFOperation.construct_brep)
+
+    def construct_brep(self, group: Any, parent_transform: Optional[np.ndarray] = None) -> Optional[Any]:
+        """Construct exact BRepObject for this operation, or return None if unsupported."""
+        return None
 
     def resolve_path(self, children: Sequence[Any], requested_path: Union[EvaluationPath, str, None] = None) -> EvaluationPath:
         """Universal check method to determine execution path for this operation and given children."""
@@ -286,6 +329,23 @@ class UnionOp(SDFOperation):
                 res = res + m
             return res
 
+    def construct_brep(self, group: Any, parent_transform: Optional[np.ndarray] = None) -> Optional[Any]:
+        from OCP.BRepAlgoAPI import BRepAlgoAPI_Fuse
+        from ..brep.brep_object import BRepObject
+
+        valid_children = [c for c in group.children if _is_brep_capable_child(c)]
+        if not valid_children:
+            return None
+        shapes = [c.to_brep().transformed_shape(parent_transform) for c in valid_children]
+        res_shape = shapes[0]
+        for s in shapes[1:]:
+            algo = BRepAlgoAPI_Fuse(res_shape, s)
+            algo.Build()
+            if not algo.IsDone():
+                raise RuntimeError("B-rep UnionOp failed")
+            res_shape = algo.Shape()
+        return BRepObject(res_shape, name=group.name, color=group.color, mesh_resolution=group.mesh_resolution)
+
 
 UnionOperation = UnionOp
 
@@ -320,6 +380,23 @@ class IntersectionOp(SDFOperation):
         for m in manis[1:]:
             res = res ^ m
         return res
+
+    def construct_brep(self, group: Any, parent_transform: Optional[np.ndarray] = None) -> Optional[Any]:
+        from OCP.BRepAlgoAPI import BRepAlgoAPI_Common
+        from ..brep.brep_object import BRepObject
+
+        valid_children = [c for c in group.children if _is_brep_capable_child(c)]
+        if not valid_children:
+            return None
+        shapes = [c.to_brep().transformed_shape(parent_transform) for c in valid_children]
+        res_shape = shapes[0]
+        for s in shapes[1:]:
+            algo = BRepAlgoAPI_Common(res_shape, s)
+            algo.Build()
+            if not algo.IsDone():
+                raise RuntimeError("B-rep IntersectionOp failed")
+            res_shape = algo.Shape()
+        return BRepObject(res_shape, name=group.name, color=group.color, mesh_resolution=group.mesh_resolution)
 
 
 IntersectionOperation = IntersectionOp
@@ -358,6 +435,23 @@ class DifferenceOp(SDFOperation):
         for m in manis[1:]:
             res = res - m
         return res
+
+    def construct_brep(self, group: Any, parent_transform: Optional[np.ndarray] = None) -> Optional[Any]:
+        from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+        from ..brep.brep_object import BRepObject
+
+        valid_children = [c for c in group.children if _is_brep_capable_child(c)]
+        if not valid_children:
+            return None
+        shapes = [c.to_brep().transformed_shape(parent_transform) for c in valid_children]
+        res_shape = shapes[0]
+        for s in shapes[1:]:
+            algo = BRepAlgoAPI_Cut(res_shape, s)
+            algo.Build()
+            if not algo.IsDone():
+                raise RuntimeError("B-rep DifferenceOp failed")
+            res_shape = algo.Shape()
+        return BRepObject(res_shape, name=group.name, color=group.color, mesh_resolution=group.mesh_resolution)
 
 
 DifferenceOperation = DifferenceOp
@@ -1100,6 +1194,22 @@ class SDFModel(MeshObject):
 
         self.invalidate_transform_cache()
 
+    def to_brep(
+        self,
+        sew: bool = True,
+        tolerance: float = 1e-4,
+        resolution: Optional[Union[int, Tuple[int, int, int]]] = None,
+    ) -> Any:
+        """
+        Convert this SDFModel into a faceted BRepObject by meshing the SDF at the given
+        (or current) resolution and wrapping the resulting watertight mesh as a B-rep.
+        """
+        if resolution is not None and resolution != self.mesh_resolution:
+            self.construct_mesh(resolution=resolution)
+        elif not self._mesh_cached or len(self._vertices) == 0:
+            self.construct_mesh()
+        return super().to_brep(sew=sew, tolerance=tolerance)
+
 
 # Alias for naming preference
 SDFObject = SDFModel
@@ -1207,11 +1317,40 @@ class SDFGroup(ObjectGroup):
 
     def get_result_type(self) -> str:
         """
-        Quick inspection method returning the type of result object: 'csg' or 'sdf'.
+        Quick inspection method returning the type of result object: 'csg', 'sdf', or 'brep'.
         """
         if self._evaluated_path is not None:
             return self._evaluated_path.value
         return resolve_evaluation_path(self._op, self.children, self._path).value
+
+    def to_brep(self, sew: bool = True, tolerance: float = 1e-4) -> Any:
+        """
+        Convert this SDFGroup into a BRepObject.
+        Returns the exact B-rep boolean result if evaluated via EvaluationPath.BREP (or if all
+        children and the operation support B-rep), otherwise converts the evaluated mesh.
+        """
+        cached = getattr(self, "_brep_object", None)
+        if cached is not None:
+            from ..brep.brep_object import BRepObject
+            res = BRepObject(
+                cached.shape,
+                name=self.name,
+                color=self._color,
+                mesh_resolution=self.mesh_resolution,
+            )
+            res._transform = self._transform.copy()
+            return res
+
+        if getattr(self._op, "supports_brep", False) and self.children and all(_is_brep_capable_child(c) for c in self.children):
+            try:
+                brep_obj = self._op.construct_brep(self, parent_transform=None)
+                if brep_obj is not None:
+                    brep_obj._transform = self._transform.copy()
+                    return brep_obj
+            except Exception:
+                pass
+
+        return super().to_brep(sew=sew, tolerance=tolerance)
 
     def update_parameters(self, **kwargs) -> None:
         """Update SDFGroup parameters and regenerate mesh."""
@@ -1372,6 +1511,29 @@ class SDFGroup(ObjectGroup):
         # Determine execution path using universal resolver
         active_path = resolve_evaluation_path(self._op, self.children, self._path)
         self._evaluated_path = active_path
+        self._brep_object = None
+
+        if active_path == EvaluationPath.BREP and chunk_size is None:
+            try:
+                brep_obj = self._op.construct_brep(self, parent_transform=None)
+                if brep_obj is not None:
+                    self._brep_object = brep_obj
+                    self._vertices = np.array(brep_obj._vertices, dtype=np.float32, copy=True)
+                    self._faces = np.array(brep_obj._faces, dtype=np.int32, copy=True)
+                    self._mesh_cached = True
+                    if self._origin_mode == OriginMode.GROUND and len(self._vertices) > 0:
+                        min_z = float(np.min(self._vertices[:, 2]))
+                        self._vertices[:, 2] -= min_z
+                        self._z_ground_offset = -min_z
+                    else:
+                        self._z_ground_offset = 0.0
+                    self.recompute_normals()
+                    self.invalidate_transform_cache()
+                    return
+            except Exception:
+                # Fallback to CSG if B-rep boolean fails
+                active_path = EvaluationPath.CSG if getattr(self._op, "supports_csg", False) else EvaluationPath.SDF
+                self._evaluated_path = active_path
 
         if active_path == EvaluationPath.CSG and chunk_size is None:
             try:

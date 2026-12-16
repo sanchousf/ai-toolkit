@@ -243,6 +243,22 @@ class BoxModel(MeshObject):
 
         return float(dist[0]) if is_single else dist
 
+    def to_brep(self, sew: bool = True, tolerance: float = 1e-4) -> Any:
+        """Construct an exact analytic BRepObject for this BoxModel."""
+        from ..brep.converters import box_to_brep
+
+        brep = box_to_brep(
+            length=self._length,
+            width=self._width,
+            height=self._height,
+            origin_mode=self._origin_mode,
+            name=self.name,
+            color=self._color,
+            mesh_resolution=self._mesh_resolution,
+        )
+        brep._transform = self._transform.copy()
+        return brep
+
 
 class SphereModel(MeshObject):
     """
@@ -378,6 +394,20 @@ class SphereModel(MeshObject):
         dist = np.linalg.norm(p_rel, axis=-1) - self._radius
 
         return float(dist[0]) if is_single else dist
+
+    def to_brep(self, sew: bool = True, tolerance: float = 1e-4) -> Any:
+        """Construct an exact analytic BRepObject for this SphereModel."""
+        from ..brep.converters import sphere_to_brep
+
+        brep = sphere_to_brep(
+            radius=self._radius,
+            origin_mode=self._origin_mode,
+            name=self.name,
+            color=self._color,
+            mesh_resolution=self.mesh_resolution,
+        )
+        brep._transform = self._transform.copy()
+        return brep
 
     def signed_distance_gradient_local(self, point: np.ndarray, eps: float = 1e-5) -> np.ndarray:
         """Exact analytical gradient vector of 3D Sphere SDF in local frame."""
@@ -539,6 +569,21 @@ class CylinderModel(MeshObject):
         dist = outside + inside
 
         return float(dist[0]) if is_single else dist
+
+    def to_brep(self, sew: bool = True, tolerance: float = 1e-4) -> Any:
+        """Construct an exact analytic BRepObject for this CylinderModel."""
+        from ..brep.converters import cylinder_to_brep
+
+        brep = cylinder_to_brep(
+            radius=self._radius,
+            height=self._height,
+            origin_mode=self._origin_mode,
+            name=self.name,
+            color=self._color,
+            mesh_resolution=self.mesh_resolution,
+        )
+        brep._transform = self._transform.copy()
+        return brep
 
 
 class CapsuleModel(MeshObject):
@@ -725,6 +770,20 @@ class CapsuleModel(MeshObject):
 
         return float(dist[0]) if is_single else dist
 
+    def to_brep(self, sew: bool = True, tolerance: float = 1e-4) -> Any:
+        """Construct an exact analytic BRepObject for this SphereModel."""
+        from ..brep.converters import sphere_to_brep
+
+        brep = sphere_to_brep(
+            radius=self._radius,
+            origin_mode=self._origin_mode,
+            name=self.name,
+            color=self._color,
+            mesh_resolution=self.mesh_resolution,
+        )
+        brep._transform = self._transform.copy()
+        return brep
+
     def signed_distance_gradient_local(self, point: np.ndarray, eps: float = 1e-5) -> np.ndarray:
         """Exact analytical gradient vector of 3D Capsule SDF in local frame."""
         p = np.asarray(point, dtype=np.float32)
@@ -749,6 +808,21 @@ class CapsuleModel(MeshObject):
         grad = np.where(norm == 0.0, default_dir, v / safe_norm)
 
         return grad[0] if is_single else grad
+
+    def to_brep(self, sew: bool = True, tolerance: float = 1e-4) -> Any:
+        """Construct an exact analytic BRepObject for this CapsuleModel."""
+        from ..brep.converters import capsule_to_brep
+
+        brep = capsule_to_brep(
+            radius=self._radius,
+            height=self._height,
+            origin_mode=self._origin_mode,
+            name=self.name,
+            color=self._color,
+            mesh_resolution=self.mesh_resolution,
+        )
+        brep._transform = self._transform.copy()
+        return brep
 
 
 class ConeModel(MeshObject):
@@ -917,6 +991,22 @@ class ConeModel(MeshObject):
         dist = np.where(is_inside, -inside_d, unsigned_d)
         return float(dist[0]) if is_single else dist
 
+    def to_brep(self, sew: bool = True, tolerance: float = 1e-4) -> Any:
+        """Construct an exact analytic BRepObject for this ConeModel."""
+        from ..brep.converters import cone_to_brep
+
+        brep = cone_to_brep(
+            base_radius=self._base_radius,
+            top_radius=self._top_radius,
+            height=self._height,
+            origin_mode=self._origin_mode,
+            name=self.name,
+            color=self._color,
+            mesh_resolution=self.mesh_resolution,
+        )
+        brep._transform = self._transform.copy()
+        return brep
+
 
 class TorusModel(MeshObject):
     """
@@ -1070,6 +1160,20 @@ class TorusModel(MeshObject):
 
         return float(dist[0]) if is_single else dist
 
+    def to_brep(self, sew: bool = True, tolerance: float = 1e-4) -> Any:
+        """Construct an exact analytic BRepObject for this SphereModel."""
+        from ..brep.converters import sphere_to_brep
+
+        brep = sphere_to_brep(
+            radius=self._radius,
+            origin_mode=self._origin_mode,
+            name=self.name,
+            color=self._color,
+            mesh_resolution=self.mesh_resolution,
+        )
+        brep._transform = self._transform.copy()
+        return brep
+
     def signed_distance_gradient_local(self, point: np.ndarray, eps: float = 1e-5) -> np.ndarray:
         """Exact analytical gradient vector of 3D Torus SDF in local frame."""
         p = np.asarray(point, dtype=np.float32)
@@ -1095,6 +1199,21 @@ class TorusModel(MeshObject):
         grad = np.concatenate([gx, gy, gz], axis=-1)
 
         return grad[0] if is_single else grad
+
+    def to_brep(self, sew: bool = True, tolerance: float = 1e-4) -> Any:
+        """Construct an exact analytic BRepObject for this TorusModel."""
+        from ..brep.converters import torus_to_brep
+
+        brep = torus_to_brep(
+            major_radius=self._major_radius,
+            tube_radius=self._tube_radius,
+            origin_mode=self._origin_mode,
+            name=self.name,
+            color=self._color,
+            mesh_resolution=self.mesh_resolution,
+        )
+        brep._transform = self._transform.copy()
+        return brep
 
 
 

@@ -869,6 +869,28 @@ class MeshObject(ABC):
         self._mesh_cached = True
         self.recompute_normals()
 
+    def to_brep(self, sew: bool = True, tolerance: float = 1e-4) -> Any:
+        """
+        Convert this MeshObject into a BRepObject.
+        Base MeshObject converts its canonical triangle mesh into a faceted B-rep;
+        analytic primitives override this method to produce exact B-rep solids.
+        """
+        from ..brep.converters import mesh_to_brep
+
+        verts = self._vertices if len(self._vertices) > 0 else np.empty((0, 3), dtype=np.float32)
+        faces = self._faces if len(self._faces) > 0 else np.empty((0, 3), dtype=np.int32)
+        brep = mesh_to_brep(
+            verts,
+            faces,
+            name=self.name,
+            sew=sew,
+            tolerance=tolerance,
+            color=self._color,
+            mesh_resolution=self.mesh_resolution,
+        )
+        brep._transform = self._transform.copy()
+        return brep
+
     # ---------------- Signed Distance Function (SDF) Hierarchy ----------------
 
     def signed_distance_local(self, point: np.ndarray) -> Union[float, np.ndarray]:

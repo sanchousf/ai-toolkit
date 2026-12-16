@@ -261,13 +261,15 @@ class EvaluationPath(str, Enum):
     """
     Evaluation / execution path for geometric operations and SDFGroups.
 
-    AUTO: Automatically selects CSG for manifold meshes or SDF if an operand is an SDF object or the op requires SDF.
+    AUTO: Automatically selects CSG for manifold meshes, BREP for BRepObjects, or SDF if an operand is an SDF object or the op requires SDF.
     CSG:  Forces exact Manifold3D constructive solid geometry boolean evaluation.
     SDF:  Forces signed distance field voxelization and marching cubes meshing.
+    BREP: Forces exact OpenCascade (OCP) Boundary Representation boolean evaluation.
     """
     AUTO = "auto"
     CSG = "csg"
     SDF = "sdf"
+    BREP = "brep"
 
     @classmethod
     def from_value(cls, val: Union[str, EvaluationPath], default: Optional[EvaluationPath] = None) -> EvaluationPath:
@@ -277,7 +279,9 @@ class EvaluationPath(str, Enum):
         s = str(val).lower().strip()
         if "auto" in s:
             return cls.AUTO
-        if "csg" in s or "manifold" in s or "exact" in s or "brep" in s:
+        if "brep" in s or "b-rep" in s or "ocp" in s or "opencascade" in s:
+            return cls.BREP
+        if "csg" in s or "manifold" in s or "exact" in s:
             return cls.CSG
         if "sdf" in s or "voxel" in s or "marching" in s:
             return cls.SDF

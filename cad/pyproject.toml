@@ -58,6 +58,9 @@ Documentation = "https://sanchousf.github.io/ai-toolkit/cad/overview/"
 remesh = [
     "pyvista>=0.40.0",
 ]
+brep = [
+    "cadquery-ocp>=7.7.0",
+]
 blender = [
     "bpy>=4.0.0",
 ]
@@ -76,6 +79,7 @@ dev = [
 all = [
     "pyvista>=0.40.0",
     "bpy>=4.0.0",
+    "cadquery-ocp>=7.7.0",
 ]
 
 [project.scripts]
@@ -97,6 +101,7 @@ packages = [
     "cad.check.commands",
     "cad.core",
     "cad.core.analysis",
+    "cad.core.brep",
     "cad.core.bridge",
     "cad.core.bridge.actions",
     "cad.core.bridge.commands",

@@ -77,6 +77,34 @@ def get_remesh_info() -> Dict[str, Any]:
     }
 
 
+def is_brep_installed() -> bool:
+    """Return True if OpenCascade B-rep support (cadquery-ocp) is installed."""
+    try:
+        from ..brep import HAS_OCP
+        return bool(HAS_OCP)
+    except Exception:
+        return False
+
+
+def get_brep_info() -> Dict[str, Any]:
+    """Return status dictionary for OpenCascade B-rep backend."""
+    installed = is_brep_installed()
+    version = None
+    if installed:
+        try:
+            import OCP
+            version = getattr(OCP, "__version__", None)
+        except Exception:
+            pass
+
+    return {
+        "installed": installed,
+        "backend": "OpenCascade (cadquery-ocp)" if installed else None,
+        "version": version,
+        "description": "Exact B-rep geometry, curvature-adaptive meshing, and B-rep booleans",
+    }
+
+
 def get_installed_capabilities() -> Dict[str, Dict[str, Any]]:
     """
     Return a dictionary of optional capabilities that are ACTUALLY installed.
@@ -92,6 +120,10 @@ def get_installed_capabilities() -> Dict[str, Dict[str, Any]]:
     if remesh_info["installed"]:
         caps["remesh"] = remesh_info
 
+    brep_info = get_brep_info()
+    if brep_info["installed"]:
+        caps["brep"] = brep_info
+
     return caps
 
 
@@ -100,6 +132,7 @@ def get_all_capabilities() -> Dict[str, Dict[str, Any]]:
     return {
         "blender": get_blender_info(),
         "remesh": get_remesh_info(),
+        "brep": get_brep_info(),
     }
 
 
@@ -129,6 +162,8 @@ __all__ = [
     "get_blender_info",
     "is_remesh_installed",
     "get_remesh_info",
+    "is_brep_installed",
+    "get_brep_info",
     "get_installed_capabilities",
     "get_all_capabilities",
     "get_available_formats",
