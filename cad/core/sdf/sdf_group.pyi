@@ -1,16 +1,12 @@
 from __future__ import annotations
 from typing import Sequence
-import copy
-from typing import Tuple, Optional, List, Union, Callable, Iterator, Dict, Any
+from typing import Tuple, Optional, List, Union, Callable, Any
 import numpy as np
 from ..geometry.object import MeshObject, ObjectGroup
 from ..geometry.enums import OriginMode, CSGOperation, EvaluationPath
-from ..geometry.transform import combine_transforms, compose_transform_matrix
 from ..modeling.remesh import MeshSimplifier
 from ..common.progress import ProgressManager
-from .sdf_mesher import SDFMesher
-from .sdf_helpers import is_sdf_object, _is_brep_capable_child, resolve_evaluation_path
-from .sdf_operations import SDFOperation, SDFOps, UnionOp, CallableOp
+from .sdf_operations import SDFOperation
 
 class SDFGroup(ObjectGroup):
     def __init__(self, name: str = ..., objects: Optional[List[MeshObject]] = ..., op: Union[CSGOperation, str, Callable[[List[Union[float, np.ndarray]]], Union[float, np.ndarray]], SDFOperation] = ..., resolution: Union[int, Tuple[int, int, int]] = ..., color: Tuple[int, int, int, int] = ..., simplify: bool = ..., simplifier: Optional[MeshSimplifier] = ..., origin_mode: Union[OriginMode, str] = ..., path: Union[EvaluationPath, str] = ..., **op_kwargs): ...

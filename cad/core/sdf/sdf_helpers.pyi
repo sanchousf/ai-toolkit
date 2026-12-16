@@ -1,7 +1,7 @@
 from __future__ import annotations
-from typing import Tuple, Optional, List, Union, Callable, Dict, Any, Sequence
+from typing import Tuple, Optional, List, Union, Callable, Any, Sequence
 import numpy as np
-from ..geometry.object import MeshObject, ObjectGroup
+from ..geometry.object import MeshObject
 from ..geometry.enums import OriginMode, CSGOperation, EvaluationPath
 from ..modeling.remesh import MeshSimplifier
 from ..common.progress import ProgressManager

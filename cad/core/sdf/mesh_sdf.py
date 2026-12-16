@@ -7,8 +7,7 @@ For non-watertight meshes, returns unsigned minimum distance to triangles.
 """
 
 from __future__ import annotations
-import math
-from typing import Tuple, Optional, List, Union, Sequence, Any
+from typing import Tuple, Optional, Union, Sequence, Any
 import numpy as np
 from scipy.spatial import cKDTree
 

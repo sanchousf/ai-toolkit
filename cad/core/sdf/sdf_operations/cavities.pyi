@@ -1,15 +1,8 @@
 from __future__ import annotations
-import copy
-import math
-from typing import Tuple, Optional, List, Union, Callable, Dict, Any, Sequence
+from typing import Optional, List, Union, Any, Sequence
 import numpy as np
-from ..sdf_helpers import _is_valid_csg_child, _is_brep_capable_child
-from ...geometry.enums import CavityAlgorithm, EvaluationPath
-from ...geometry.vector import Vector3, Axis
-from ...geometry.transform import combine_transforms
-from ...modeling.remesh import MeshSimplifier
-from ...common.progress import ProgressManager
-from ...common.constants import MIN_FEATURE_SIZE
+from ...geometry.enums import CavityAlgorithm
+from ...geometry.vector import Vector3
 from .base import SDFOperation
 
 class CavitiesOp(SDFOperation):

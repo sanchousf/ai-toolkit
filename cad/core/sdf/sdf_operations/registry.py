@@ -3,12 +3,10 @@ SDFOps Factory & Registry Module.
 """
 
 from __future__ import annotations
-from typing import Union, Callable, Dict, Any, List
-import numpy as np
+from typing import Union, Callable, Dict
 
 from ...geometry.enums import CSGOperation
 from .base import SDFOperation
-from .callable_op import CallableOp
 from .union import UnionOp
 from .intersection import IntersectionOp
 from .difference import DifferenceOp

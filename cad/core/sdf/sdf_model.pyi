@@ -5,7 +5,6 @@ import numpy as np
 from ..geometry.object import MeshObject
 from ..geometry.enums import OriginMode
 from ..modeling.remesh import MeshSimplifier
-from .sdf_mesher import SDFMesher
 
 class SDFModel(MeshObject):
     @property
