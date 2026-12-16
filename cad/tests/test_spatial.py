@@ -1196,17 +1196,15 @@ class TestBVHAndSpatialAcceleration:
         assert not idx.is_valid(b1)
 
         # Invalidate via structure version bump
-        prev_struct_ver = ObjectGroup._global_structure_version
-        ObjectGroup._global_structure_version += 1
-        try:
-            assert not idx.is_valid(grp)
-        finally:
-            ObjectGroup._global_structure_version = prev_struct_ver
+        prev_struct_ver = grp.structure_version
+        b1.invalidate_structure()
+        assert grp.structure_version > prev_struct_ver
+        assert not idx.is_valid(grp)
 
         # Invalidate via transform cache bump on child
-        prev_xform_ver = MeshObject._global_transform_version
+        prev_xform_ver = grp.transform_version
         b1.invalidate_transform_cache()
-        assert MeshObject._global_transform_version > prev_xform_ver
+        assert grp.transform_version > prev_xform_ver
         assert not idx.is_valid(grp)
 
         # get_or_create_spatial_index caching

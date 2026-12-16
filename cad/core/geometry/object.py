@@ -55,8 +55,6 @@ class MeshObject(ABC):
     and mesh caching.
     """
 
-    _global_transform_version: int = 0
-
     def __init__(
         self,
         name: str = "MeshObject",
@@ -83,6 +81,8 @@ class MeshObject(ABC):
         self.mesh_resolution: Union[int, Tuple[int, int, int]] = mesh_resolution
         self._user_data: Any = user_data
         self._parent: Optional[ObjectGroup] = None
+        self._structure_version: int = 0
+        self._transform_version: int = 0
         
         # Mesh cache
         self._mesh_cached: bool = False
@@ -142,19 +142,35 @@ class MeshObject(ABC):
         """Whether this entity is visible in 3D viewports and rendering."""
         return getattr(self, "_visible", True)
 
+    @property
+    def structure_version(self) -> int:
+        """Per-subtree monotonic version counter incremented on hierarchy or visibility changes."""
+        return getattr(self, "_structure_version", 0)
+
+    @property
+    def transform_version(self) -> int:
+        """Per-subtree monotonic version counter incremented on transform changes."""
+        return getattr(self, "_transform_version", 0)
+
+    def invalidate_structure(self) -> None:
+        """Increment structure version on this node and all ancestors, invalidating group caches."""
+        self._structure_version = (getattr(self, "_structure_version", 0) + 1) & 0x7FFFFFFF
+        if hasattr(self, "invalidate_cache"):
+            self.invalidate_cache()
+        p = getattr(self, "_parent", None)
+        while p is not None:
+            p._structure_version = (getattr(p, "_structure_version", 0) + 1) & 0x7FFFFFFF
+            if hasattr(p, "invalidate_cache"):
+                p.invalidate_cache()
+            p = getattr(p, "_parent", None)
+
     @visible.setter
     def visible(self, val: bool) -> None:
         val_b = bool(val)
         if getattr(self, "_visible", True) != val_b:
             self._visible = val_b
             self.invalidate_transform_cache()
-            p = getattr(self, "_parent", None)
-            while p is not None:
-                if hasattr(p, "invalidate_cache"):
-                    p.invalidate_cache()
-                p = getattr(p, "_parent", None)
-            from .object_group import ObjectGroup
-            ObjectGroup._global_structure_version = (ObjectGroup._global_structure_version + 1) & 0x7FFFFFFF
+            self.invalidate_structure()
 
     @property
     def is_visible(self) -> bool:
@@ -800,12 +816,13 @@ class MeshObject(ABC):
         Invalidate spatial transform caches (world vertices, normals, bounding box)
         without destroying local canonical geometry cache (_mesh_cached).
         """
-        MeshObject._global_transform_version = (MeshObject._global_transform_version + 1) & 0x7FFFFFFF
+        self._transform_version = (getattr(self, "_transform_version", 0) + 1) & 0x7FFFFFFF
         self._cached_world_transform = None
         p = getattr(self, "_parent", None)
         visited = {id(self)}
         while p is not None and id(p) not in visited:
             visited.add(id(p))
+            p._transform_version = (getattr(p, "_transform_version", 0) + 1) & 0x7FFFFFFF
             p._cached_world_transform = None
             if hasattr(p, "_cached_world_verts"):
                 p._cached_world_verts = None

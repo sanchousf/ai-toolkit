@@ -96,6 +96,16 @@ class BaseScene:
                 pass
         report_scene_progress(p_val, stage)
 
+    @property
+    def structure_version(self) -> int:
+        """Current structure version of the active scene root model."""
+        return getattr(self.model, "structure_version", 0)
+
+    @property
+    def transform_version(self) -> int:
+        """Current transform version of the active scene root model."""
+        return getattr(self.model, "transform_version", 0)
+
     def set_progress(self, progress: Optional[float] = None, stage: Optional[str] = None) -> None:
         """Alias for `report_progress(progress, stage)`."""
         self.report_progress(progress=progress, stage=stage)

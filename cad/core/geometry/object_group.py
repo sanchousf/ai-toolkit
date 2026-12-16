@@ -33,7 +33,6 @@ class ObjectGroup(MeshObject):
     Propagates parent transformations down to children when computing world vertices and normals,
     and transforms query points from world to local space when evaluating signed distance functions.
     """
-    _global_structure_version: int = 0
 
     def __init__(
         self,
@@ -147,8 +146,7 @@ class ObjectGroup(MeshObject):
                 self.children.append(obj)
                 modified = True
         if modified:
-            ObjectGroup._global_structure_version += 1
-            self.invalidate_cache()
+            self.invalidate_structure()
         return self
 
     def append(self, obj: MeshObject) -> ObjectGroup:
@@ -162,8 +160,7 @@ class ObjectGroup(MeshObject):
             if getattr(obj, "_parent", None) is self:
                 obj._parent = None
             self.children.remove(obj)
-            ObjectGroup._global_structure_version += 1
-            self.invalidate_cache()
+            self.invalidate_structure()
 
     def clear(self) -> None:
         if self.children:
@@ -171,8 +168,7 @@ class ObjectGroup(MeshObject):
                 if getattr(child, "_parent", None) is self:
                     child._parent = None
             self.children.clear()
-            ObjectGroup._global_structure_version += 1
-            self.invalidate_cache()
+            self.invalidate_structure()
 
     def __len__(self) -> int:
         return len(self.children)
