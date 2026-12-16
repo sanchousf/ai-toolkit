@@ -21,9 +21,6 @@ class SDFModel(MeshObject):
     def is_sdf_object(self) -> bool:
         return True
 
-    def get_result_type(self) -> str:
-        return "sdf"
-
     def __init__(
         self,
         sdf_func: Callable[[np.ndarray], Union[float, np.ndarray]],

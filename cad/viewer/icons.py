@@ -2,45 +2,114 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Dict, Type
 
-from cad.core.geometry import ObjectGroup
+from cad.core.brep import BRepObject
+from cad.core.geometry import (
+    Bone,
+    CADAssembly,
+    CADPart,
+    FileGroupModel,
+    FileModel,
+    MeshFileModel,
+    MeshObject,
+    ObjectGroup,
+    SceneFileModel,
+)
+from cad.core.modeling.assembly import Assembly
+from cad.core.modeling.operations import (
+    ExtrusionModel,
+    LoftModel,
+    RevolveModel,
+    SweepModel,
+)
+from cad.core.presets import RockModel, TerrainModel
+from cad.core.primitives import (
+    BoxModel,
+    CapsuleModel,
+    ConeModel,
+    CylinderModel,
+    HeightfieldModel,
+    PolylineModel,
+    RegularPrismModel,
+    RoundedBoxModel,
+    SphereModel,
+    TextObject,
+    TorusModel,
+    WedgeModel,
+)
+from cad.core.sdf import SDFGroup, SDFModel
 
 
-def get_object_icon(obj: Any) -> str:
-    """Return an intuitive emoji icon according to object class type."""
-    cls_name = obj.__class__.__name__ if hasattr(obj, "__class__") else type(obj).__name__
-    if "SDF" in cls_name:
-        return "🔮"
-    if isinstance(obj, ObjectGroup) or hasattr(obj, "children"):
-        return "📁"
-    if "Box" in cls_name:
-        return "⬛"
-    if "Sphere" in cls_name:
-        return "⚪"
-    if "Cylinder" in cls_name or "Capsule" in cls_name:
-        return "🥫"
-    if "Cone" in cls_name:
-        return "🔺"
-    if "Torus" in cls_name:
-        return "🍩"
-    if "Assembly" in cls_name:
-        return "🗃"
-    if "CADPart" in cls_name or "Part" in cls_name:
-        return "⚙"
-    if "Wedge" in cls_name:
-        return "📐"
-    if "Prism" in cls_name:
-        return "⬡"
-    if "Extrude" in cls_name:
-        return "🏛"
-    if "Revolve" in cls_name:
-        return "🔄"
-    if "Sweep" in cls_name:
-        return "〰"
-    if "Loft" in cls_name:
-        return "🏺"
+TYPE_ICONS: Dict[Type[Any], str] = {
+    # Core representations & containers
+    MeshObject: "🔷",
+    BRepObject: "💎",
+    SDFModel: "🔮",
+    SDFGroup: "🔮",
+    ObjectGroup: "📁",
+    CADAssembly: "🗃",
+    Assembly: "🗃",
+    CADPart: "⚙",
+    Bone: "🦴",
+    # File / imported assets
+    FileModel: "📄",
+    MeshFileModel: "📄",
+    FileGroupModel: "📦",
+    SceneFileModel: "🎬",
+    # Primitives
+    BoxModel: "⬛",
+    RoundedBoxModel: "⬛",
+    SphereModel: "⚪",
+    CylinderModel: "🥫",
+    CapsuleModel: "💊",
+    ConeModel: "🔺",
+    TorusModel: "🍩",
+    WedgeModel: "📐",
+    RegularPrismModel: "⬡",
+    PolylineModel: "✏",
+    TextObject: "🔤",
+    HeightfieldModel: "⛰",
+    # Modeling operations
+    ExtrusionModel: "🏛",
+    RevolveModel: "🔄",
+    SweepModel: "〰",
+    LoftModel: "🏺",
+    # Procedural presets
+    TerrainModel: "🏔",
+    RockModel: "🪨",
+}
+
+
+def get_object_type_icon(obj_type: Type[Any]) -> str:
+    """Return an intuitive emoji icon for a CAD class by walking its MRO against TYPE_ICONS."""
+    for cls in obj_type.__mro__:
+        icon = TYPE_ICONS.get(cls)
+        if icon is not None:
+            return icon
     return "🔷"
 
 
-__all__ = ["get_object_icon"]
+def get_object_icon(obj: Any) -> str:
+    """Return an intuitive emoji icon for a CAD object instance or class."""
+    obj_type = obj if isinstance(obj, type) else type(obj)
+    obj = obj if not isinstance(obj, type) else None
+
+    icon = get_object_type_icon(obj_type)
+
+    if obj is not None:
+        if hasattr(obj, "children") and not icon.startswith("📁"):
+            icon = "📁" + icon
+
+        if hasattr(obj, "get_result_type") and callable(obj.get_result_type):
+            try:
+                res_icon = get_object_type_icon(obj.get_result_type())
+                if res_icon not in icon:
+                    icon = icon + res_icon
+            except Exception:
+                pass
+
+    return icon
+
+
+__all__ = ["TYPE_ICONS", "get_object_type_icon", "get_object_icon"]

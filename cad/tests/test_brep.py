@@ -162,7 +162,7 @@ def test_brep_booleans_and_evaluation_path():
     assert path == EvaluationPath.BREP
 
     grp = SDFGroup("BRepCut", objects=[b1, c1], op=DifferenceOp(), path=EvaluationPath.AUTO)
-    assert grp.get_result_type() == "brep"
+    assert grp.get_result_type() is BRepObject
     assert not grp.is_sdf_object
     assert len(grp.faces) > 0
     grp_brep = grp.to_brep()
@@ -172,5 +172,23 @@ def test_brep_booleans_and_evaluation_path():
     p_box = BoxModel(10.0, 10.0, 10.0, origin_mode=OriginMode.CENTER)
     p_cyl = CylinderModel(3.0, 20.0, origin_mode=OriginMode.CENTER)
     grp_forced = SDFGroup("ForcedBRep", objects=[p_box, p_cyl], op=DifferenceOp(), path=EvaluationPath.BREP)
-    assert grp_forced.get_result_type() == "brep"
+    assert grp_forced.get_result_type() is BRepObject
     assert math.isclose(grp_forced.to_brep().volume(), expected_vol, rel_tol=1e-3)
+
+
+def test_brep_scene_explorer_icons():
+    from cad.viewer.icons import get_object_icon, get_object_type_icon
+
+    assert get_object_type_icon(BRepObject) == "💎"
+    assert get_object_icon(BRepObject) == "💎"
+
+    box_brep = BoxModel(10.0, 10.0, 10.0).to_brep()
+    assert "💎" in get_object_icon(box_brep)
+
+    grp = SDFGroup(
+        "BRepGroup",
+        objects=[box_brep, CylinderModel(2.0, 12.0).to_brep()],
+        op=DifferenceOp(),
+        path=EvaluationPath.BREP,
+    )
+    assert "💎" in get_object_icon(grp)

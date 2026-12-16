@@ -32,7 +32,9 @@ def is_sdf_object(obj: Any) -> bool:
         return True
     if hasattr(obj, "get_result_type") and callable(obj.get_result_type):
         try:
-            return obj.get_result_type() == "sdf"
+            from .sdf_model import SDFModel
+            rt = obj.get_result_type()
+            return isinstance(rt, type) and issubclass(rt, SDFModel)
         except Exception:
             pass
     # An object without faces/vertices that only provides an SDF callback
@@ -55,7 +57,9 @@ def _is_brep_object(obj: Any) -> bool:
         return True
     if hasattr(obj, "get_result_type") and callable(obj.get_result_type):
         try:
-            return obj.get_result_type() == "brep"
+            from ..brep.brep_object import BRepObject
+            rt = obj.get_result_type()
+            return isinstance(rt, type) and issubclass(rt, BRepObject)
         except Exception:
             pass
     return False

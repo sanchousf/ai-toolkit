@@ -213,7 +213,6 @@ def mesh_boolean(
         color=a.color,
         material=getattr(a, "material", "Generic"),
     )
-    part._evaluated_path = EvaluationPath.CSG
     return part
 
 

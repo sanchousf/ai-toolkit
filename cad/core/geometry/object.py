@@ -223,15 +223,13 @@ class MeshObject(ABC):
         """
         return False
 
-    def get_result_type(self) -> str:
+    def get_result_type(self) -> type:
         """
-        Quick inspection method returning the geometric representation type of this object ('csg', 'sdf', or 'mesh').
+        Return the geometric representation class produced by this object.
+        Defaults to the object's dynamic class (`type(self)`); composite containers
+        (e.g. SDFGroup, CADPart) override this to reflect their evaluated result type.
         """
-        if getattr(self, "_evaluated_path", None) is not None:
-            return getattr(self._evaluated_path, "value", str(self._evaluated_path))
-        if self.is_sdf_object:
-            return "sdf"
-        return "mesh"
+        return type(self)
 
 
     # ---------------- 3D Spatial Transformation Properties ----------------

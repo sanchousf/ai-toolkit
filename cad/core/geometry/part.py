@@ -202,13 +202,21 @@ class CADPart(MeshObject):
                 self.recompute_normals()
                 self.invalidate_transform_cache()
 
+    def get_result_type(self) -> type:
+        """
+        Return the geometric representation class of this CADPart.
+        Delegates to base_object (kept up to date by rebuild()), or returns type(self) if empty.
+        """
+        if self._base_object is not None and self._base_object is not self:
+            return self._base_object.get_result_type()
+        return type(self)
+
     def to_brep(self, sew: bool = True, tolerance: float = 1e-4) -> Any:
         """
-        Convert this CADPart into a BRepObject.
-        Uses base_object.to_brep() when no additional mesh-only features were applied,
-        otherwise converts the evaluated part mesh to a faceted BRepObject.
+        Convert this CADPart into a BRepObject by delegating to base_object when present,
+        otherwise converting the part's mesh.
         """
-        if self._base_object is not None and len(self.feature_tree.features) <= 1:
+        if self._base_object is not None and self._base_object is not self:
             brep = self._base_object.to_brep(sew=sew, tolerance=tolerance)
             brep._transform = self._transform.copy()
             return brep

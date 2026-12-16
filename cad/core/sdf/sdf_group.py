@@ -111,13 +111,23 @@ class SDFGroup(ObjectGroup):
             return self._evaluated_path == EvaluationPath.SDF
         return resolve_evaluation_path(self._op, self.children, self._path) == EvaluationPath.SDF
 
-    def get_result_type(self) -> str:
+    def get_result_type(self) -> type:
         """
-        Quick inspection method returning the type of result object: 'csg', 'sdf', or 'brep'.
+        Quick inspection method returning the result representation class:
+        MeshObject (CSG), SDFModel (SDF), or BRepObject (BREP).
         """
-        if self._evaluated_path is not None:
-            return self._evaluated_path.value
-        return resolve_evaluation_path(self._op, self.children, self._path).value
+        path = (
+            self._evaluated_path
+            if self._evaluated_path is not None
+            else resolve_evaluation_path(self._op, self.children, self._path)
+        )
+        if path == EvaluationPath.BREP:
+            from ..brep.brep_object import BRepObject
+            return BRepObject
+        if path == EvaluationPath.SDF:
+            from .sdf_model import SDFModel
+            return SDFModel
+        return MeshObject
 
     def to_brep(self, sew: bool = True, tolerance: float = 1e-4) -> Any:
         """

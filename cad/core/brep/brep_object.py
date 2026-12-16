@@ -173,9 +173,6 @@ class BRepObject(MeshObject):
         self._mesh_sdf = None
         self.triangulate()
 
-    def get_result_type(self) -> str:
-        return "brep"
-
     def transformed_shape(self, parent_transform: Optional[np.ndarray] = None) -> "TopoDS_Shape":
         """Return a copy of the OCP shape with this object's world/local transform applied."""
         mat = self.transform_matrix
