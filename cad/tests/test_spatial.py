@@ -54,7 +54,7 @@ from cad.core.spatial.raycast import (
     raycast_scene_geometry,
     raycast_camera_plane,
 )
-from cad.core.sdf_mesher import SDFMesher, normalize_resolution
+from cad.core.sdf.sdf_mesher import SDFMesher, normalize_resolution
 from cad.core.sdf import (
     SDFOperation,
     UnionOp,
@@ -722,7 +722,7 @@ class TestSDFMesher:
     def test_chunked_mesher_handles_chunks_without_surface(self):
         """Verify chunked mesher gracefully skips chunks where no isosurface exists or where skimage raises without crashing."""
         from unittest.mock import patch
-        import cad.core.sdf_mesher as sm_mod
+        import cad.core.sdf.sdf_mesher as sm_mod
 
         def small_sphere_sdf(p):
             return np.linalg.norm(p, axis=-1) - 2.0
@@ -752,7 +752,7 @@ class TestSDFMesher:
                 return real_mc(*args, **kwargs)
 
             # Test both single-worker and multi-worker modes handle chunk failure gracefully
-            with patch("cad.core.sdf_mesher._skimage_marching_cubes", side_effect=flaky_mc):
+            with patch("cad.core.sdf.sdf_mesher._skimage_marching_cubes", side_effect=flaky_mc):
                 verts_flaky, faces_flaky, _, _ = mesher.mesh(sdf_func=two_spheres_sdf, bounding_box=bbox, resolution=24, chunk_size=8, workers=2)
                 assert len(verts_flaky) > 0
                 assert len(faces_flaky) > 0

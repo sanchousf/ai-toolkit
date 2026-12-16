@@ -42,7 +42,7 @@ from cad.core.sdf import (
     merge_to_sdf_group,
     extract_leaf_objects,
 )
-from cad.core.sdf_mesher import SDFMesher
+from cad.core.sdf.sdf_mesher import SDFMesher
 from cad.core.primitives import (
     BoxModel,
     SphereModel,
@@ -578,7 +578,7 @@ def test_anisotropic_vector_resolution():
     assert len(f_norm) == len(faces)
 
     # Verify resolution normalization helper
-    from cad.core.sdf_mesher import normalize_resolution
+    from cad.core.sdf.sdf_mesher import normalize_resolution
     assert normalize_resolution(24) == (24, 24, 24)
     assert normalize_resolution((40, 40, 8)) == (40, 40, 8)
     assert normalize_resolution([50, 30, 10]) == (50, 30, 10)

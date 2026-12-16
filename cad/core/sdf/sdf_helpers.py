@@ -4,11 +4,13 @@ Provides inspection, evaluation path resolution, and group-merging utilities.
 """
 
 from __future__ import annotations
+import copy
 from typing import Tuple, Optional, List, Union, Callable, Any, Sequence
 import numpy as np
 
-from ..geometry.object import MeshObject, ObjectGroup
+from ..geometry.object import MeshObject
 from ..geometry.enums import OriginMode, CSGOperation, EvaluationPath
+from ..geometry.transform import combine_transforms
 from ..modeling.remesh import MeshSimplifier
 from ..common.progress import ProgressManager
 
@@ -220,6 +222,10 @@ def merge_to_sdf_group(
     Returns:
         Constructed SDFGroup containing the single merged mesh.
     """
+    from .sdf_operations.registry import SDFOps
+    from .sdf_operations.union import UnionOp
+    from .sdf_group import SDFGroup
+
     # 1. Resolve operation
     csg_op = CSGOperation.from_value(op) if isinstance(op, (str, CSGOperation)) else op
     if isinstance(csg_op, CSGOperation):
