@@ -19,7 +19,7 @@ if str(CAD_DIR) not in sys.path:
 
 from cad.core.geometry.object import MeshObject, ObjectGroup
 from cad.core.geometry.part import CADPart
-from cad.core.primitives.primitives import BoxModel
+from cad.core.primitives import BoxModel
 from cad.core.rendering.camera import FlyingCamera
 from cad.core.rendering.gizmo import TransformGizmo, GizmoMode
 from cad.core.rendering.grid import GridPlane

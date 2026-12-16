@@ -43,7 +43,7 @@ from cad.core.sdf.sdf import (
     extract_leaf_objects,
 )
 from cad.core.sdf.sdf_mesher import SDFMesher
-from cad.core.primitives.primitives import (
+from cad.core.primitives import (
     BoxModel,
     SphereModel,
     CylinderModel,

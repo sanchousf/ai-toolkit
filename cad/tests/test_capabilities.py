@@ -22,7 +22,7 @@ from cad.core.common.capabilities import (
     get_available_formats,
 )
 from cad.core.geometry.object import MeshObject
-from cad.core.primitives.primitives import BoxModel
+from cad.core.primitives import BoxModel
 from cad.core.introspection import run_introspection_cli, get_operations_schema
 from cad.check import main as check_main
 from cad.scenes.test import TestScene

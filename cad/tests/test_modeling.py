@@ -22,7 +22,7 @@ from cad.core.geometry.part import CADPart, CADAssembly
 from cad.core.geometry.vector import Axis
 from cad.core.geometry.enums import OriginMode, CSGOperation, SimplifierBackend, DecimateMethod
 from cad.core.sdf.sdf import SDFGroup, UnionOp, SmoothUnionOp
-from cad.core.primitives.primitives import BoxModel, CylinderModel, SphereModel
+from cad.core.primitives import BoxModel, CylinderModel, SphereModel
 from cad.core.modeling.assembly import (
     AssemblyMate,
     CoincidentMate,

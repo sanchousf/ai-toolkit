@@ -813,7 +813,7 @@ class TestSDFModelAndGroup:
         assert model.signed_distance_local(np.array([0.0, 0.0, 5.0])) < 1.0
 
     def test_sdf_group_combinations(self):
-        from cad.core.primitives.primitives import SphereModel
+        from cad.core.primitives import SphereModel
 
         s1 = SphereModel(radius=8.0, rings=8, sectors=8)
         s2 = SphereModel(radius=8.0, rings=8, sectors=8)
@@ -857,7 +857,7 @@ class TestSDFModelAndGroup:
         assert len(mesh_obj.vertices) == group.vertex_count
 
     def test_extract_leaf_objects_and_merge_to_sdf_group(self):
-        from cad.core.primitives.primitives import SphereModel, BoxModel
+        from cad.core.primitives import SphereModel, BoxModel
 
         b = BoxModel(length=10.0, width=10.0, height=10.0)
         s = SphereModel(radius=6.0, rings=8, sectors=8)
@@ -984,7 +984,7 @@ class TestCADPartAndAssembly:
         assert empty_grp.bounding_box[0][0] == 0.0
 
         # 3. Ground mode child transform and z ground offset
-        from cad.core.primitives.primitives import SphereModel
+        from cad.core.primitives import SphereModel
         s1 = SphereModel(radius=5.0, rings=8, sectors=8, origin_mode=OriginMode.GROUND)
         grp_ground = SDFGroup("GroundGrp", objects=[s1], origin_mode=OriginMode.GROUND, resolution=10)
         M_child = grp_ground.get_child_transform()
@@ -1029,7 +1029,7 @@ class TestCADPartAndAssembly:
 
     def test_object_group_and_cad_part_gradients_and_features(self):
         """Test ObjectGroup vertex normals, numerical gradients, and CADPart feature integration."""
-        from cad.core.primitives.primitives import BoxModel, SphereModel
+        from cad.core.primitives import BoxModel, SphereModel
         from cad.core.geometry.object import ObjectGroup
         from cad.core.geometry.part import CADPart
 
@@ -1171,7 +1171,7 @@ class TestBVHAndSpatialAcceleration:
 
     def test_scene_spatial_index_lifecycle_and_invalidation(self):
         """Verify SceneSpatialIndex build, validity checks, and version invalidation."""
-        from cad.core.primitives.primitives import BoxModel
+        from cad.core.primitives import BoxModel
         from cad.core.geometry.object import ObjectGroup, MeshObject
 
         # Empty group
@@ -1216,7 +1216,7 @@ class TestBVHAndSpatialAcceleration:
 
     def test_spatial_index_raycast_and_pick_all(self):
         """Verify raycast closest-hit and pick_all sorting with SceneSpatialIndex."""
-        from cad.core.primitives.primitives import BoxModel
+        from cad.core.primitives import BoxModel
         from cad.core.geometry.object import ObjectGroup
 
         # Box A at z in [10, 20], Box B at z in [40, 50]

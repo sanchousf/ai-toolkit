@@ -19,7 +19,7 @@ if str(CAD_DIR) not in sys.path:
 
 from cad.core.geometry.object import MeshObject, ObjectGroup
 from cad.core.geometry.part import CADPart
-from cad.core.primitives.primitives import BoxModel
+from cad.core.primitives import BoxModel
 from cad.core.bridge.bridge import main
 from cad.core.modeling.remesh_custom import CustomMeshSimplifier, point_in_polygon_2d
 from cad.core.rendering.preview import PreviewRenderer

@@ -40,7 +40,7 @@ from cad.core.modeling.remesh_custom import (
     point_in_polygon_2d,
 )
 from cad.core.modeling.sketch import Sketch2D
-from cad.core.primitives.primitives import BoxModel
+from cad.core.primitives import BoxModel
 from cad.core.primitives.text import (
     TextModel,
     get_available_fonts,

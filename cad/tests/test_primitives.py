@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 
 from cad.core.geometry.enums import OriginMode
-from cad.core.primitives.primitives import (
+from cad.core.primitives import (
     BoxModel,
     SphereModel,
     CylinderModel,

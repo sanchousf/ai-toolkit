@@ -22,7 +22,7 @@ if str(CAD_DIR) not in sys.path:
 
 from cad.core.geometry.object import MeshObject
 from cad.core.geometry.part import CADPart
-from cad.core.primitives.primitives import BoxModel, CylinderModel, WedgeModel, RegularPrismModel
+from cad.core.primitives import BoxModel, CylinderModel, WedgeModel, RegularPrismModel
 from cad.core.modeling.sketch import WorkPlane, Sketch2D
 from cad.core.modeling.operations import ExtrusionModel, RevolveModel, SweepModel, LoftModel
 from cad.core.modeling.modifiers import linear_pattern, circular_pattern, mirror_object, align_objects

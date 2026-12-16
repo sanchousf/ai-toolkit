@@ -22,7 +22,7 @@ if str(CAD_DIR) not in sys.path:
 from cad.core.geometry.object import MeshObject, ObjectGroup
 from cad.core.geometry.part import CADPart
 from cad.core.geometry.enums import OriginMode
-from cad.core.primitives.primitives import BoxModel
+from cad.core.primitives import BoxModel
 from cad.core.modeling.sketch import Sketch2D
 from cad.core.modeling.operations import ExtrusionModel, RevolveModel, SweepModel, LoftModel
 from cad.core.modeling.features import Feature, CutFeature, AddFeature
@@ -374,7 +374,7 @@ def test_remesh_remaining_edge_cases():
 # ==============================================================================
 
 def test_primitives_remaining_edge_cases():
-    from cad.core.primitives.primitives import ConeModel, WedgeModel, RegularPrismModel
+    from cad.core.primitives import ConeModel, WedgeModel, RegularPrismModel
 
     # 1. BoxModel subdivide with 3-tuple resolution and 0 resolution
     b = BoxModel(length=10, width=10, height=10, subdivide=True, mesh_resolution=(2, 3, 4))
@@ -702,7 +702,7 @@ def test_printability_and_scratchpad_remaining_edge_cases():
 def test_sdf_and_raycast_remaining_edge_cases():
     from cad.core.spatial.raycast import collect_leaf_mesh_objects, raycast_camera_plane
     from cad.core.sdf.sdf import SDFGroup, merge_to_sdf_group
-    from cad.core.primitives.primitives import SphereModel
+    from cad.core.primitives import SphereModel
     from cad.core.rendering.camera import FlyingCamera
 
     # 1. raycast collect_leaf_mesh_objects with construct_mesh failure & child without get_child_transform
@@ -872,7 +872,7 @@ def test_gl_preview_vbo_and_context_restoration_edge_cases():
     import sys
     import OpenGL
     import cad.core.rendering.gl_preview as gl_mod
-    from cad.core.primitives.primitives import BoxModel
+    from cad.core.primitives import BoxModel
     from cad.core.rendering.camera import FlyingCamera
 
     # 1. _get_current_native_context
