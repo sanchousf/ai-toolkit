@@ -94,6 +94,9 @@ def get_brep_info() -> Dict[str, Any]:
         try:
             import OCP
             version = getattr(OCP, "__version__", None)
+            if not version:
+                from importlib.metadata import version as _pkg_version
+                version = _pkg_version("cadquery-ocp")
         except Exception:
             pass
 

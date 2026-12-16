@@ -46,6 +46,9 @@ class StatsStatusPanelMixin(PanelSection):
                     elif cap_name == "remesh":
                         ver = f" (v{cap_info['version']})" if cap_info.get("version") else ""
                         dpg.add_text(f"  ✔ Remesher - PyVista{ver}", color=(120, 230, 150, 255))
+                    elif cap_name == "brep":
+                        ver = f" (v{cap_info['version']})" if cap_info.get("version") else ""
+                        dpg.add_text(f"  ✔ B-rep Kernel - OpenCascade (OCP){ver}", color=(120, 230, 150, 255))
 
         with dpg.collapsing_header(label="Status", tag="header_status", default_open=True):
             dpg.add_text(self.status_message, tag="text_status", wrap=360, color=(120, 230, 150, 255))
