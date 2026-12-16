@@ -6,7 +6,8 @@ from __future__ import annotations
 from typing import Tuple, Optional, List, Union, Callable, Any
 import numpy as np
 
-from ..geometry.object import MeshObject, ObjectGroup
+from ..geometry.object import MeshObject
+from ..geometry.object_group import ObjectGroup
 from ..geometry.enums import OriginMode, CSGOperation, EvaluationPath
 from ..geometry.transform import combine_transforms, compose_transform_matrix
 from ..modeling.remesh import MeshSimplifier

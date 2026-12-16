@@ -39,7 +39,8 @@ from cad.core.geometry.transform import (
     transform_normals,
 )
 from cad.core.geometry.stl_helper import STLHelper
-from cad.core.geometry.object import MeshObject, ObjectGroup
+from cad.core.geometry.object import MeshObject
+from cad.core.geometry.object_group import ObjectGroup
 from cad.core.geometry.part import CADPart, CADAssembly
 from cad.core.spatial.raycast import (
     ray_triangles_intersection,
@@ -1030,7 +1031,7 @@ class TestCADPartAndAssembly:
     def test_object_group_and_cad_part_gradients_and_features(self):
         """Test ObjectGroup vertex normals, numerical gradients, and CADPart feature integration."""
         from cad.core.primitives import BoxModel, SphereModel
-        from cad.core.geometry.object import ObjectGroup
+        from cad.core.geometry.object_group import ObjectGroup
         from cad.core.geometry.part import CADPart
 
         box = BoxModel(10.0, 10.0, 10.0)
@@ -1172,7 +1173,8 @@ class TestBVHAndSpatialAcceleration:
     def test_scene_spatial_index_lifecycle_and_invalidation(self):
         """Verify SceneSpatialIndex build, validity checks, and version invalidation."""
         from cad.core.primitives import BoxModel
-        from cad.core.geometry.object import ObjectGroup, MeshObject
+        from cad.core.geometry.object import MeshObject
+        from cad.core.geometry.object_group import ObjectGroup
 
         # Empty group
         empty_grp = ObjectGroup("EmptyGrp")
@@ -1217,7 +1219,7 @@ class TestBVHAndSpatialAcceleration:
     def test_spatial_index_raycast_and_pick_all(self):
         """Verify raycast closest-hit and pick_all sorting with SceneSpatialIndex."""
         from cad.core.primitives import BoxModel
-        from cad.core.geometry.object import ObjectGroup
+        from cad.core.geometry.object_group import ObjectGroup
 
         # Box A at z in [10, 20], Box B at z in [40, 50]
         box_a = BoxModel(10.0, 10.0, 10.0, name="BoxA")
@@ -1264,7 +1266,8 @@ class TestBVHAndSpatialAcceleration:
 
     def test_collect_leaf_mesh_objects_skips_group_meshing(self):
         """Verify collect_leaf_mesh_objects does NOT invoke construct_mesh on containers with children."""
-        from cad.core.geometry.object import ObjectGroup, MeshObject
+        from cad.core.geometry.object import MeshObject
+        from cad.core.geometry.object_group import ObjectGroup
 
         # Container group with construct_mesh mocked to fail if called
         grp = ObjectGroup("ContainerGroup")

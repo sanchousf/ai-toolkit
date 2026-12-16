@@ -12,7 +12,8 @@ import numpy as np
 import trimesh
 from scipy.spatial.transform import Rotation
 
-from ..geometry.object import MeshObject, ObjectGroup
+from ..geometry.object import MeshObject
+from ..geometry.object_group import ObjectGroup
 from ..geometry.part import CADPart
 
 

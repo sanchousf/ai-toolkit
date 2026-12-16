@@ -14,7 +14,8 @@ from pathlib import Path
 from typing import Union, Optional, List, Dict, Any, Tuple
 import numpy as np
 
-from ..geometry.object import MeshObject, ObjectGroup
+from ..geometry.object import MeshObject
+from ..geometry.object_group import ObjectGroup
 from ..geometry.part import CADPart
 from ..geometry.transform import combine_transforms, local_to_world as local_to_world_fn
 from ..common.errors import CADExportError, CADDomainError

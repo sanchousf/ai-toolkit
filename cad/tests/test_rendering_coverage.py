@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from cad.core.geometry.bone import Bone
-from cad.core.geometry.object import ObjectGroup
+from cad.core.geometry.object_group import ObjectGroup
 from cad.core.primitives import BoxModel, SphereModel
 from cad.core.rendering.gizmo import GizmoMode, GizmoSpace, TransformGizmo
 from cad.core.rendering.preview import PreviewRenderer

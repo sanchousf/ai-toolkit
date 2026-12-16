@@ -28,7 +28,8 @@ from cad.core.geometry.enums import (
 )
 from cad.core.rendering.gizmo import GizmoMode
 from cad.core.rendering.grid import GridPlane
-from cad.core.geometry.object import MeshObject, ObjectGroup
+from cad.core.geometry.object import MeshObject
+from cad.core.geometry.object_group import ObjectGroup
 from cad.core.geometry.part import CADPart
 from cad.core.geometry.transform import combine_transforms
 from cad.core.io.exporter import CADExporter

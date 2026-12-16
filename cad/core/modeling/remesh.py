@@ -18,7 +18,8 @@ from typing import Tuple, Optional, List, Union, Dict, Any, TYPE_CHECKING
 import numpy as np
 
 if TYPE_CHECKING:
-    from ..geometry.object import MeshObject, ObjectGroup
+    from ..geometry.object import MeshObject
+    from ..geometry.object_group import ObjectGroup
 
 # 1. Detection of PyVista (VTK C++ decimation backend)
 try:

@@ -7,7 +7,7 @@ from typing import Tuple, Optional, List, Union, Callable, Any, Sequence
 import numpy as np
 
 from ...geometry.part import CADPart
-from ...geometry.object import ObjectGroup
+from ...geometry.object_group import ObjectGroup
 from ...modeling.remesh import MeshSimplifier
 from ...common.progress import ProgressManager
 

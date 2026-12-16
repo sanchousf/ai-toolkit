@@ -33,7 +33,7 @@ except ImportError:
 import trimesh
 from shapely.geometry import Polygon
 
-from cad.core.geometry.object import ObjectGroup
+from cad.core.geometry.object_group import ObjectGroup
 from cad.core.geometry.part import CADPart
 from cad.core.geometry.enums import CSGOperation
 from cad.core.analysis.topology import (

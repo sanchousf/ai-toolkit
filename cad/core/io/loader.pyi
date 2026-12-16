@@ -1,7 +1,8 @@
 from __future__ import annotations
 from pathlib import Path
 from typing import Any, List, Optional, Union
-from ..geometry.object import MeshObject, ObjectGroup
+from ..geometry.object import MeshObject
+from ..geometry.object_group import ObjectGroup
 
 class CADLoader:
     SUPPORTED_FORMATS: List[str]

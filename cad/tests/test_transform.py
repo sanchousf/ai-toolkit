@@ -40,7 +40,7 @@ from cad.core.geometry.transform import (
 )
 from cad.core.geometry.vector import Vector3, Axis
 from cad.core.primitives import BoxModel
-from cad.core.geometry.object import ObjectGroup
+from cad.core.geometry.object_group import ObjectGroup
 
 
 class TestQuaternionHelpers:

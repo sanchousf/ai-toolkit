@@ -2,7 +2,8 @@ from __future__ import annotations
 from typing import Optional, List, Tuple, Union, Sequence, Set, Any
 import numpy as np
 
-from .object import MeshObject, ObjectGroup
+from .object import MeshObject
+from .object_group import ObjectGroup
 
 DEFAULT_BONE_COLOR: Tuple[int, int, int, int]
 DEFAULT_SELECTED_BONE_COLOR: Tuple[int, int, int, int]

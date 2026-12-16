@@ -17,7 +17,8 @@ from pathlib import Path
 from typing import Union, Optional, List, Dict, Tuple, Any, Sequence
 import numpy as np
 
-from ..geometry.object import MeshObject, ObjectGroup
+from ..geometry.object import MeshObject
+from ..geometry.object_group import ObjectGroup
 from ..geometry.part import CADPart
 from ..geometry.transform import combine_transforms
 from ..common.errors import CADDomainError

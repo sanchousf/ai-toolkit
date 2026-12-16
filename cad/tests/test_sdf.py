@@ -17,7 +17,8 @@ if str(REPO_ROOT) not in sys.path:
 
 from cad.core.geometry.vector import Axis
 from cad.core.geometry.enums import CSGOperation, OriginMode
-from cad.core.geometry.object import MeshObject, ObjectGroup
+from cad.core.geometry.object import MeshObject
+from cad.core.geometry.object_group import ObjectGroup
 from cad.core.geometry.part import CADPart
 from cad.core.primitives import BoxModel, SphereModel
 from cad.core.modeling.features import exact_mesh_merge

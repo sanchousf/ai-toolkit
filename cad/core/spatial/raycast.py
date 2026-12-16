@@ -8,7 +8,8 @@ from __future__ import annotations
 from typing import Optional, Tuple, List, Any
 import numpy as np
 
-from ..geometry.object import MeshObject, ObjectGroup
+from ..geometry.object import MeshObject
+from ..geometry.object_group import ObjectGroup
 from ..common.constants import GEOMETRIC_TOLERANCE
 
 

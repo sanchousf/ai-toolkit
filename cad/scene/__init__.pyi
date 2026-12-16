@@ -4,7 +4,8 @@ from .base import BaseScene, CadScene, EmptyScene, ErrorScene, ModelWrapperScene
 from .mock_ui import MockDearPyGui, UIControlRecord, headless_ui
 from .cache import GeometryCache as GeometryCache, memoize_geometry as memoize_geometry
 from .loader import SceneEntry, SceneLoader, load_scene_from_file, load_scene_from_code, discover_scenes, resolve_scene
-from ..core.geometry.object import MeshObject, ObjectGroup, ObjectsGroup
+from ..core.geometry.object import MeshObject
+from ..core.geometry.object_group import ObjectGroup, ObjectsGroup
 from ..core.geometry.part import CADPart, CADAssembly
 from ..core.geometry.bone import Bone as Bone
 from ..core.geometry.skinning import (

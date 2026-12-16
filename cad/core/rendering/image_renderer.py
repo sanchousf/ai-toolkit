@@ -623,7 +623,7 @@ def _draw_coordinate_axes(
 def _collect_bones(model: Any) -> List[Any]:
     """Recursively collect all visible Bone instances in a CAD scene hierarchy."""
     from ..geometry.bone import Bone
-    from ..geometry.object import ObjectGroup
+    from ..geometry.object_group import ObjectGroup
 
     bones: List[Any] = []
     seen: set = set()

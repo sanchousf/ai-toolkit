@@ -19,7 +19,8 @@ CAD_DIR = Path(__file__).resolve().parent.parent
 if str(CAD_DIR) not in sys.path:
     sys.path.insert(0, str(CAD_DIR))
 
-from cad.core.geometry.object import MeshObject, ObjectGroup
+from cad.core.geometry.object import MeshObject
+from cad.core.geometry.object_group import ObjectGroup
 from cad.core.geometry.part import CADPart
 from cad.core.geometry.enums import OriginMode
 from cad.core.primitives import BoxModel

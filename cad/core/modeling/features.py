@@ -11,7 +11,8 @@ from typing import List, Dict, Any, Optional, Union, Sequence, Callable
 import numpy as np
 import manifold3d
 
-from ..geometry.object import MeshObject, ObjectGroup
+from ..geometry.object import MeshObject
+from ..geometry.object_group import ObjectGroup
 from ..geometry.part import CADPart
 from ..geometry.enums import OriginMode, CSGOperation, EvaluationPath, BooleanPath
 from ..geometry.vector import Vector3, Axis

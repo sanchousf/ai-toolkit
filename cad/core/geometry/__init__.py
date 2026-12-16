@@ -41,11 +41,8 @@ from .transform import (
 from .vector import Vector3, Axis
 from .stl_helper import STLHelper
 from .part import CADPart, CADAssembly
-from .object import (
-    MeshObject,
-    ObjectGroup,
-    ObjectsGroup,
-)
+from .object import MeshObject
+from .object_group import ObjectGroup, ObjectsGroup
 from .bone import (
     Bone,
     DEFAULT_BONE_COLOR,

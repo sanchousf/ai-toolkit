@@ -10,7 +10,8 @@ import pytest
 
 from cad.core.analysis.slice import slice_center
 from cad.core.geometry.bone import Bone
-from cad.core.geometry.object import MeshObject, ObjectGroup
+from cad.core.geometry.object import MeshObject
+from cad.core.geometry.object_group import ObjectGroup
 from cad.core.geometry.skinning import SkinMethod, compute_bone_weights
 from cad.core.geometry.transform import (
     EulerOrder,

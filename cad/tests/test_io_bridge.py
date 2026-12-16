@@ -27,7 +27,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from cad.core.geometry.object import MeshObject, ObjectGroup
+from cad.core.geometry.object import MeshObject
+from cad.core.geometry.object_group import ObjectGroup
 from cad.core.geometry.part import CADPart
 from cad.core.primitives import BoxModel, SphereModel
 from cad.core.modeling.sketch import Sketch2D
@@ -896,7 +897,8 @@ from cad.core.io.blender import (
 )
 from cad.core.io.loader import CADLoader, _trimesh_to_cad
 from cad.core.io.exporter import CADExporter
-from cad.core.geometry.object import MeshObject, ObjectGroup
+from cad.core.geometry.object import MeshObject
+from cad.core.geometry.object_group import ObjectGroup
 from cad.core.primitives import BoxModel, CylinderModel
 from cad.scene.loader import load_scene_from_file, resolve_scene
 from cad.core.common.errors import CADDomainError

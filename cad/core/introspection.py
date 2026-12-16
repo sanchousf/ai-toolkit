@@ -825,7 +825,7 @@ def inspect_mesh_file(file_path: Union[str, Path]) -> Dict[str, Any]:
         import trimesh
         from .io.fbx import load_fbx
         from .geometry.bone import Bone
-        from .geometry.object import ObjectGroup
+        from .geometry.object_group import ObjectGroup
 
         loaded_cad = load_fbx(path)
         objects_info: List[Dict[str, Any]] = []

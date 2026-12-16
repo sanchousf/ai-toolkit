@@ -1,7 +1,8 @@
 from __future__ import annotations
 from typing import Optional, Tuple, Union, Sequence, Any, List, TypeVar, TYPE_CHECKING
 import numpy as np
-from .object import MeshObject, ObjectGroup
+from .object import MeshObject
+from .object_group import ObjectGroup
 
 if TYPE_CHECKING:
     from ..modeling.features import FeatureTree

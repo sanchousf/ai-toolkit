@@ -13,7 +13,8 @@ from typing import Union, Optional, List, Dict, Any
 import numpy as np
 import trimesh
 
-from ..geometry.object import MeshObject, ObjectGroup
+from ..geometry.object import MeshObject
+from ..geometry.object_group import ObjectGroup
 from ..geometry.part import CADPart
 from ..common.errors import CADDomainError
 from ..common.color import normalize_color

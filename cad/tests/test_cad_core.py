@@ -155,7 +155,8 @@ def test_scene_resolver_flexible_matching():
 
 def test_core_and_scene_modular_imports():
     """Verify modular imports from cad.core and scene packages."""
-    from cad.core.geometry.object import MeshObject, ObjectGroup
+    from cad.core.geometry.object import MeshObject
+    from cad.core.geometry.object_group import ObjectGroup
     from cad.core.primitives import BoxModel, SphereModel
     from cad.scene.base import BaseScene
     from cad.core.bridge import CollabBridge

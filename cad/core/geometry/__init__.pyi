@@ -42,11 +42,8 @@ from .skinning import (
     SkinnedMesh as SkinnedMesh,
     compute_bone_weights as compute_bone_weights,
 )
-from .object import (
-    MeshObject as MeshObject,
-    ObjectGroup as ObjectGroup,
-    ObjectsGroup as ObjectsGroup,
-)
+from .object import MeshObject as MeshObject
+from .object_group import ObjectGroup as ObjectGroup, ObjectsGroup as ObjectsGroup
 from .file_model import (
     FileModel as FileModel,
     MeshFileModel as MeshFileModel,

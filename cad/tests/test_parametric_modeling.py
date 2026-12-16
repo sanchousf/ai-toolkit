@@ -398,7 +398,7 @@ def test_cadpart_feature_tree_rebuild():
 def test_cadpart_direct_sdf_group_and_object_group():
     """Verify CADPart can be initialized directly with an SDFGroup or ObjectGroup."""
     from cad.core.sdf import SDFGroup, DifferenceOp
-    from cad.core.geometry.object import ObjectGroup
+    from cad.core.geometry.object_group import ObjectGroup
 
     b = BoxModel(dx=30.0, dy=30.0, dz=10.0, origin_mode="center")
     c = CylinderModel(radius=5.0, height=20.0, origin_mode="center")

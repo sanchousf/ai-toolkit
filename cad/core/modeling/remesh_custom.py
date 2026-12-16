@@ -23,7 +23,8 @@ except ImportError:
     _ScipyDelaunay = None
     HAS_SCIPY = False
 
-from ..geometry.object import MeshObject, ObjectGroup
+from ..geometry.object import MeshObject
+from ..geometry.object_group import ObjectGroup
 from ..common.progress import ProgressManager
 
 
