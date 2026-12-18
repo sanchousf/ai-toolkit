@@ -17,6 +17,13 @@ from .converters import (
     cone_to_brep as cone_to_brep,
     torus_to_brep as torus_to_brep,
     capsule_to_brep as capsule_to_brep,
+    wedge_to_brep as wedge_to_brep,
+    regular_prism_to_brep as regular_prism_to_brep,
+    rounded_box_to_brep as rounded_box_to_brep,
+    extrude_sketch_to_brep as extrude_sketch_to_brep,
+    revolve_sketch_to_brep as revolve_sketch_to_brep,
+    sweep_sketch_to_brep as sweep_sketch_to_brep,
+    loft_sketches_to_brep as loft_sketches_to_brep,
 )
 
 __all__: Sequence[str]

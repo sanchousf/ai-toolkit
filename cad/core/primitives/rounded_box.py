@@ -165,5 +165,22 @@ class RoundedBoxModel(MeshObject):
         d = np.hypot(np.maximum(d_xy, 0.0), np.maximum(d_z, 0.0)) + np.minimum(np.maximum(d_xy, d_z), 0.0)
         return float(d[0]) if is_single else d
 
+    def to_brep(self, sew: bool = True, tolerance: float = 1e-4) -> Any:
+        """Construct an exact analytic BRepObject for this RoundedBoxModel."""
+        from ..brep.converters import rounded_box_to_brep
+
+        brep = rounded_box_to_brep(
+            length=self._length,
+            width=self._width,
+            height=self._height,
+            radius=self._radius,
+            origin_mode=self._origin_mode,
+            name=self.name,
+            color=self._color,
+            mesh_resolution=self.mesh_resolution,
+        )
+        brep._transform = self._transform.copy()
+        return brep
+
 
 __all__ = ["RoundedBoxModel"]

@@ -187,5 +187,22 @@ class WedgeModel(MeshObject):
         dists = np.maximum.reduce([d_x_bot, d_x_top, d_y_bot, d_y_top, d_z_bot, d_slope])
         return float(dists[0]) if is_single else dists
 
+    def to_brep(self, sew: bool = True, tolerance: float = 1e-4) -> Any:
+        """Construct an exact analytic BRepObject for this WedgeModel."""
+        from ..brep.converters import wedge_to_brep
+
+        brep = wedge_to_brep(
+            dx=self._dx,
+            dy=self._dy,
+            dz=self._dz,
+            ltx=self._ltx,
+            origin_mode=self._origin_mode,
+            name=self.name,
+            color=self._color,
+            mesh_resolution=self.mesh_resolution,
+        )
+        brep._transform = self._transform.copy()
+        return brep
+
 
 __all__ = ["WedgeModel"]

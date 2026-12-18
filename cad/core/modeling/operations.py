@@ -205,6 +205,24 @@ class ExtrusionModel(MeshObject):
         d_3d = np.maximum(d_2d, d_z)
         return float(d_3d[0]) if is_single else d_3d
 
+    def to_brep(self, sew: bool = True, tolerance: float = 1e-4) -> Any:
+        """Construct a BRepObject by extruding the 2D sketch in OpenCascade."""
+        if abs(self._taper_angle) < 1e-6:
+            from ..brep.converters import extrude_sketch_to_brep
+            brep = extrude_sketch_to_brep(
+                sketch=self.sketch,
+                height=self._height,
+                both_directions=self._both_directions,
+                origin_mode=self._origin_mode,
+                name=self.name,
+                color=self._color,
+                mesh_resolution=self.mesh_resolution,
+            )
+            if brep is not None:
+                brep._transform = self._transform.copy()
+                return brep
+        return super().to_brep(sew=sew, tolerance=tolerance)
+
 
 class RevolveModel(MeshObject):
     """
@@ -322,6 +340,23 @@ class RevolveModel(MeshObject):
         self._mesh_cached = True
         self.recompute_normals()
 
+    def to_brep(self, sew: bool = True, tolerance: float = 1e-4) -> Any:
+        """Construct a BRepObject by revolving the 2D sketch in OpenCascade."""
+        from ..brep.converters import revolve_sketch_to_brep
+        brep = revolve_sketch_to_brep(
+            sketch=self.sketch,
+            axis=self._axis,
+            angle_deg=self._angle_deg,
+            origin_mode=self._origin_mode,
+            name=self.name,
+            color=self._color,
+            mesh_resolution=self.mesh_resolution,
+        )
+        if brep is not None:
+            brep._transform = self._transform.copy()
+            return brep
+        return super().to_brep(sew=sew, tolerance=tolerance)
+
 
 class SweepModel(MeshObject):
     """
@@ -388,6 +423,25 @@ class SweepModel(MeshObject):
         self._faces = np.array(m.faces, dtype=np.int32)
         self._mesh_cached = True
         self.recompute_normals()
+
+    def to_brep(self, sew: bool = True, tolerance: float = 1e-4) -> Any:
+        """Construct a BRepObject by sweeping the 2D sketch along the 3D path in OpenCascade."""
+        from ..brep.converters import sweep_sketch_to_brep
+        try:
+            brep = sweep_sketch_to_brep(
+                sketch=self.sketch,
+                path=self._path,
+                origin_mode=self._origin_mode,
+                name=self.name,
+                color=self._color,
+                mesh_resolution=self.mesh_resolution,
+            )
+            if brep is not None:
+                brep._transform = self._transform.copy()
+                return brep
+        except Exception:
+            pass
+        return super().to_brep(sew=sew, tolerance=tolerance)
 
 
 class LoftModel(MeshObject):
@@ -495,6 +549,24 @@ class LoftModel(MeshObject):
         self._faces = faces_arr
         self._mesh_cached = True
         self.recompute_normals()
+
+    def to_brep(self, sew: bool = True, tolerance: float = 1e-4) -> Any:
+        """Construct a BRepObject by lofting through the 2D sketch sections in OpenCascade."""
+        from ..brep.converters import loft_sketches_to_brep
+        try:
+            brep = loft_sketches_to_brep(
+                sketches=self.sketches,
+                origin_mode=self._origin_mode,
+                name=self.name,
+                color=self._color,
+                mesh_resolution=self.mesh_resolution,
+            )
+            if brep is not None:
+                brep._transform = self._transform.copy()
+                return brep
+        except Exception:
+            pass
+        return super().to_brep(sew=sew, tolerance=tolerance)
 
 
 __all__ = [

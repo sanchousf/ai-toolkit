@@ -174,5 +174,21 @@ class RegularPrismModel(MeshObject):
 
         return float(d_3d[0]) if is_single else d_3d
 
+    def to_brep(self, sew: bool = True, tolerance: float = 1e-4) -> Any:
+        """Construct an exact analytic BRepObject for this RegularPrismModel."""
+        from ..brep.converters import regular_prism_to_brep
+
+        brep = regular_prism_to_brep(
+            sides=self._sides,
+            radius=self._radius,
+            height=self._height,
+            origin_mode=self._origin_mode,
+            name=self.name,
+            color=self._color,
+            mesh_resolution=self.mesh_resolution,
+        )
+        brep._transform = self._transform.copy()
+        return brep
+
 
 __all__ = ["RegularPrismModel"]

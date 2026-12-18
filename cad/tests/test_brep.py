@@ -192,3 +192,94 @@ def test_brep_scene_explorer_icons():
         path=EvaluationPath.BREP,
     )
     assert "💎" in get_object_icon(grp)
+
+
+def test_remaining_primitives_to_brep():
+    from cad.core.primitives import WedgeModel, RegularPrismModel, RoundedBoxModel
+
+    # Sharp wedge: V = 0.5 * dx * dy * dz
+    w_sharp = WedgeModel(dx=20.0, dy=10.0, dz=12.0, ltx=0.0, origin_mode=OriginMode.GROUND).to_brep()
+    assert w_sharp.is_valid()
+    assert w_sharp.num_faces == 5
+    assert math.isclose(w_sharp.volume(), 0.5 * 20.0 * 10.0 * 12.0, rel_tol=1e-4)
+
+    # Truncated wedge: V = 0.5 * (dx + ltx) * dy * dz
+    w_trunc = WedgeModel(dx=20.0, dy=10.0, dz=12.0, ltx=8.0, origin_mode=OriginMode.CENTER).to_brep()
+    assert w_trunc.is_valid()
+    assert w_trunc.num_faces == 6
+    assert math.isclose(w_trunc.volume(), 0.5 * (20.0 + 8.0) * 10.0 * 12.0, rel_tol=1e-4)
+
+    # Hexagonal prism: V = (3 * sqrt(3) / 2) * r^2 * h
+    hex_p = RegularPrismModel(sides=6, radius=10.0, height=15.0, origin_mode=OriginMode.GROUND).to_brep()
+    assert hex_p.is_valid()
+    assert hex_p.num_faces == 8
+    expected_hex_vol = (3.0 * math.sqrt(3.0) / 2.0) * (10.0 ** 2) * 15.0
+    assert math.isclose(hex_p.volume(), expected_hex_vol, rel_tol=1e-4)
+
+    # RoundedBox: 6 planar + 4 cylindrical faces = 10 faces
+    rbox = RoundedBoxModel(length=30.0, width=20.0, height=10.0, radius=4.0, origin_mode=OriginMode.GROUND).to_brep()
+    assert rbox.is_valid()
+    assert rbox.num_faces == 10
+    expected_rb_vol = (30.0 * 20.0 - (4.0 - math.pi) * (4.0 ** 2)) * 10.0
+    assert math.isclose(rbox.volume(), expected_rb_vol, rel_tol=1e-3)
+
+
+def test_modeling_operations_to_brep():
+    from cad.core.modeling.sketch import Sketch2D, WorkPlane
+    from cad.core.modeling.operations import ExtrusionModel, RevolveModel, SweepModel, LoftModel
+
+    # 1. Extrusion with hole
+    plate_sk = Sketch2D.rectangle(20.0, 20.0).difference(Sketch2D.circle(4.0))
+    ext_brep = ExtrusionModel(plate_sk, height=10.0, origin_mode=OriginMode.GROUND).to_brep()
+    assert isinstance(ext_brep, BRepObject)
+    assert ext_brep.is_valid()
+    expected_ext_vol = (400.0 - math.pi * 16.0) * 10.0
+    assert math.isclose(ext_brep.volume(), expected_ext_vol, rel_tol=2e-2)
+
+    # 2. Revolve (ring on XZ plane revolved around Z)
+    rev_sk = Sketch2D.rectangle(4.0, 10.0, center=(10.0, 5.0), plane=WorkPlane.xz())
+    rev_brep = RevolveModel(rev_sk, axis="Z", angle_deg=360.0, origin_mode=OriginMode.GROUND).to_brep()
+    assert isinstance(rev_brep, BRepObject)
+    assert rev_brep.is_valid()
+    expected_rev_vol = math.pi * ((12.0 ** 2) - (8.0 ** 2)) * 10.0
+    assert math.isclose(rev_brep.volume(), expected_rev_vol, rel_tol=1e-3)
+
+    # 3. Sweep along straight/L path
+    sw_sk = Sketch2D.rectangle(4.0, 4.0)
+    sw_path = np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 20.0]], dtype=np.float32)
+    sw_brep = SweepModel(sw_sk, path=sw_path, origin_mode=OriginMode.GROUND).to_brep()
+    assert isinstance(sw_brep, BRepObject)
+    assert sw_brep.is_valid()
+    assert math.isclose(sw_brep.volume(), 16.0 * 20.0, rel_tol=1e-2)
+
+    # 4. Loft between two rectangles at z=0 and z=15
+    s0 = Sketch2D.rectangle(10.0, 10.0, plane=WorkPlane.xy(z=0.0))
+    s1 = Sketch2D.rectangle(6.0, 6.0, plane=WorkPlane.xy(z=15.0))
+    loft_brep = LoftModel(sketches=[s0, s1], origin_mode=OriginMode.GROUND).to_brep()
+    assert isinstance(loft_brep, BRepObject)
+    assert loft_brep.is_valid()
+    expected_loft_vol = (15.0 / 3.0) * (100.0 + 36.0 + math.sqrt(100.0 * 36.0))
+    assert math.isclose(loft_brep.volume(), expected_loft_vol, rel_tol=2e-2)
+
+
+def test_brep_fillet_chamfer_and_introspection():
+    from cad.core.introspection import get_operations_schema
+
+    box = BoxModel(20.0, 20.0, 20.0, origin_mode=OriginMode.CENTER).to_brep()
+    orig_vol = box.volume()
+
+    filleted = box.fillet(2.0)
+    assert filleted.is_valid()
+    assert filleted.volume() < orig_vol
+    assert filleted.num_faces > box.num_faces
+
+    # Selective edge chamfer (first 2 edges)
+    chamfered = box.chamfer(2.0, edges=box.edges()[:2])
+    assert chamfered.is_valid()
+    assert chamfered.volume() < orig_vol
+    assert chamfered.num_faces == box.num_faces + 2
+
+    ops_schema = get_operations_schema()
+    assert "BRepFillet" in ops_schema
+    assert "BRepChamfer" in ops_schema
+    assert "BRepBoolean" in ops_schema

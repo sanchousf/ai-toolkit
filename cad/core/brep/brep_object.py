@@ -32,6 +32,7 @@ if HAS_OCP:
     from OCP.BRepExtrema import BRepExtrema_DistShapeShape
     from OCP.BRepClass3d import BRepClass3d_SolidClassifier
     from OCP.BRepAlgoAPI import BRepAlgoAPI_Fuse, BRepAlgoAPI_Cut, BRepAlgoAPI_Common
+    from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet, BRepFilletAPI_MakeChamfer
     from OCP.BRepCheck import BRepCheck_Analyzer
     from OCP.GProp import GProp_GProps
     from OCP.BRepGProp import BRepGProp
@@ -493,3 +494,68 @@ class BRepObject(MeshObject):
         if not algo.IsDone():
             raise RuntimeError("B-rep boolean intersection failed")
         return BRepObject(algo.Shape(), name=name or f"{self.name}_Intersect", color=self._color, mesh_resolution=self.mesh_resolution)
+
+    # ---------------- B-rep Edge Dress-Up (Fillet & Chamfer) ----------------
+
+    def _resolve_edges(self, edges: Optional[Sequence[Union[BRepEdge, "TopoDS_Edge"]]]) -> List["TopoDS_Edge"]:
+        if edges is None:
+            return [TopoDS.Edge(s) for s in self._unique_subshapes(self._shape, TopAbs_EDGE)]
+        resolved: List[TopoDS_Edge] = []
+        for e in edges:
+            if isinstance(e, BRepEdge):
+                resolved.append(e.edge)
+            elif isinstance(e, TopoDS_Edge):
+                resolved.append(e)
+            else:
+                raise TypeError(f"Expected BRepEdge or TopoDS_Edge, got {type(e).__name__}")
+        return resolved
+
+    def fillet(
+        self,
+        radius: float,
+        edges: Optional[Sequence[Union[BRepEdge, "TopoDS_Edge"]]] = None,
+        name: Optional[str] = None,
+    ) -> "BRepObject":
+        """Apply an exact B-rep rolling-ball fillet of the given radius to all or selected edges."""
+        r = float(radius)
+        if r <= 0.0:
+            raise ValueError("Fillet radius must be positive")
+        mk = BRepFilletAPI_MakeFillet(self._shape)
+        for edge in self._resolve_edges(edges):
+            mk.Add(r, edge)
+        mk.Build()
+        if not mk.IsDone():
+            raise RuntimeError(f"B-rep fillet (radius={r}) failed")
+        res = BRepObject(
+            mk.Shape(),
+            name=name or f"{self.name}_Fillet",
+            color=self._color,
+            mesh_resolution=self.mesh_resolution,
+        )
+        res._transform = self._transform.copy()
+        return res
+
+    def chamfer(
+        self,
+        distance: float,
+        edges: Optional[Sequence[Union[BRepEdge, "TopoDS_Edge"]]] = None,
+        name: Optional[str] = None,
+    ) -> "BRepObject":
+        """Apply an exact symmetric B-rep chamfer of the given distance to all or selected edges."""
+        d = float(distance)
+        if d <= 0.0:
+            raise ValueError("Chamfer distance must be positive")
+        mk = BRepFilletAPI_MakeChamfer(self._shape)
+        for edge in self._resolve_edges(edges):
+            mk.Add(d, edge)
+        mk.Build()
+        if not mk.IsDone():
+            raise RuntimeError(f"B-rep chamfer (distance={d}) failed")
+        res = BRepObject(
+            mk.Shape(),
+            name=name or f"{self.name}_Chamfer",
+            color=self._color,
+            mesh_resolution=self.mesh_resolution,
+        )
+        res._transform = self._transform.copy()
+        return res

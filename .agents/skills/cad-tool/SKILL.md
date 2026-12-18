@@ -66,6 +66,7 @@ pip install -U sanchousf-ai-toolkit-cad
 | **3D Modeling Operations** | `ExtrusionModel`, `RevolveModel`, `SweepModel`, `LoftModel` | `cad.scene` or `cad.core.modeling.operations` |
 | **Solid Modifiers & Patterns** | `linear_pattern`, `circular_pattern`, `radial_tilt`, `radial_pattern`, `radial_frame_matrix`, `relax_sdf_tangential`, `snuggle_radial_layer`, `subdivide_mesh` / `obj.tessellate()`, `displace_mesh` / `obj.displace()`, `obj.smooth_edges()`, `mirror_object`, `align_objects` | `cad.scene` or `cad.core.modeling.modifiers` |
 | **Exact Manifold Booleans** | `obj.union(other)`, `obj.difference(other)`, `obj.intersection(other)` | `MeshObject` (via `manifold3d`) |
+| **OpenCascade B-rep Kernel** | `BRepObject`, `BRepPoint`, `BRepEdge`, `BRepPlane`, `obj.to_brep()`, `brep.triangulate()`, `brep.fillet()`, `brep.chamfer()`, `brep.to_sdf()`, `EvaluationPath.BREP` | `cad.core.brep` (optional `cadquery-ocp`) |
 | **Fuzzy Union & STL Cleanup** | `obj.fuse(other, overlap=0.5)`, `obj.remove_slivers()`, `obj.unpinch_vertices()`, `obj.cleanup_for_export()`, `CADExporter.export(..., cleanup=True)` | `MeshObject` / `cad.core.modeling` / `cad.core.io` |
 | **Cavity Detection & Plugs** | `detect_hollow_spaces()`, `CavityAlgorithm` (`manifold`, `linear_slice`, `step_slice`), `CavityInfo`, `cad-check --cavities` | `cad.core.analysis.topology` |
 | **Cavity Fill & Solidification** | `SolidifyOp`, `CavitiesOp`, `PlugOp`, `fill_cavity()`, `cad-save --solidify`, `cad-bridge solidify` | `cad.scene` / `cad.core.modeling` |
