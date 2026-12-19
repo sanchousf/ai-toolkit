@@ -68,11 +68,13 @@ test = [
     "pytest>=8.0.0",
     "pytest-cov>=7.0.0",
     "pyvista>=0.40.0",
+    "cadquery-ocp>=7.7.0",
 ]
 dev = [
     "pytest>=8.0.0",
     "pytest-cov>=7.0.0",
     "pyvista>=0.40.0",
+    "cadquery-ocp>=7.7.0",
     "setuptools>=61.0",
     "wheel",
 ]
