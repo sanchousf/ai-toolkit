@@ -93,9 +93,23 @@ class InputHandlersMixin:
             pass
         return False
 
+    def _is_flying_camera_active(self) -> bool:
+        """Check if Flying Camera mode is active (fly_mode flag or right mouse button held)."""
+        if getattr(self.renderer, "fly_mode", False):
+            return True
+        if getattr(self.renderer, "is_dragging", False) and getattr(self.renderer, "drag_button", -1) == 1:
+            return True
+        try:
+            right_btn = getattr(dpg, "mvMouseButton_Right", 1)
+            if dpg.is_mouse_button_down(right_btn):
+                return True
+        except Exception:
+            pass
+        return False
+
     def _on_key_p_pressed(self) -> None:
         """Toggle Pick Orbit Pivot mode (P)."""
-        if self._is_text_input_or_modifier():
+        if self._is_text_input_or_modifier() or self._is_flying_camera_active():
             return
         if getattr(self.renderer, "tool_mode", "") == "pivot":
             prev_mode = getattr(self.renderer, "_prev_tool_mode_before_pivot", "translate")
@@ -163,7 +177,7 @@ class InputHandlersMixin:
             pass
 
     def _on_key_w_pressed(self) -> None:
-        if self._is_text_input_or_modifier():
+        if self._is_text_input_or_modifier() or self._is_flying_camera_active():
             return
         self.renderer.set_tool_mode("translate")
         self.status_message = "Tool Mode: Move / Translate (W)"
@@ -171,7 +185,7 @@ class InputHandlersMixin:
             dpg.set_value("text_status", self.status_message)
 
     def _on_key_e_pressed(self) -> None:
-        if self._is_text_input_or_modifier():
+        if self._is_text_input_or_modifier() or self._is_flying_camera_active():
             return
         self.renderer.set_tool_mode("rotate")
         self.status_message = "Tool Mode: Rotate (E)"
@@ -179,7 +193,7 @@ class InputHandlersMixin:
             dpg.set_value("text_status", self.status_message)
 
     def _on_key_r_pressed(self) -> None:
-        if self._is_text_input_or_modifier():
+        if self._is_text_input_or_modifier() or self._is_flying_camera_active():
             return
         self.renderer.set_tool_mode("scale")
         self.status_message = "Tool Mode: Scale (R)"
@@ -187,7 +201,7 @@ class InputHandlersMixin:
             dpg.set_value("text_status", self.status_message)
 
     def _on_key_q_pressed(self) -> None:
-        if self._is_text_input_or_modifier():
+        if self._is_text_input_or_modifier() or self._is_flying_camera_active():
             return
         self.renderer.set_tool_mode("select")
         self.status_message = "Tool Mode: Select (Q)"
@@ -195,7 +209,7 @@ class InputHandlersMixin:
             dpg.set_value("text_status", self.status_message)
 
     def _on_key_m_pressed(self) -> None:
-        if self._is_text_input_or_modifier():
+        if self._is_text_input_or_modifier() or self._is_flying_camera_active():
             return
         self.renderer.set_tool_mode("measure")
         self.status_message = "Tool Mode: Caliper Measure (M)"

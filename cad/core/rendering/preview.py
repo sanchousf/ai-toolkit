@@ -205,6 +205,8 @@ class PreviewRenderer:
         self._click_start_pos: Optional[Tuple[float, float]] = None
         self._click_max_drag: float = 0.0
         self._was_left_down: bool = False
+        self._was_right_down: bool = False
+        self._right_press_outside_viewport: bool = False
         self._left_click_alt: bool = False
         self._middle_click_start_pos: Optional[Tuple[float, float]] = None
         self._middle_click_max_drag: float = 0.0
@@ -2939,9 +2941,9 @@ class PreviewRenderer:
             self.scratchpad.set_model(model)
         self._sync_skinning_visualization(model)
 
-        # Update keyboard flight motion and mouse drag
-        self.handle_flight_input(dt)
+        # Update mouse drag first so viewport press-origin state is up to date for flight input
         self.handle_mouse_input()
+        self.handle_flight_input(dt)
 
         # Check if model changed
         if model is not self._cached_model_ref:
@@ -3115,7 +3117,7 @@ class PreviewRenderer:
     def handle_flight_input(self, dt: float) -> None:
         """Poll keyboard for flying camera movement (active when holding right mouse button)."""
         try:
-            if not dpg.is_mouse_button_down(1):
+            if not dpg.is_mouse_button_down(1) or getattr(self, "_right_press_outside_viewport", False):
                 if self.fly_mode and not self.is_dragging:
                     self.fly_mode = False
                     self.is_dirty = True
@@ -3159,6 +3161,14 @@ class PreviewRenderer:
             return
         any_down = left_down or right_down or middle_down
 
+        was_left_down = bool(getattr(self, "_was_left_down", False))
+        was_right_down = bool(getattr(self, "_was_right_down", False))
+        was_middle_down = bool(getattr(self, "_was_middle_down", False))
+
+        left_just_pressed = left_down and not was_left_down
+        right_just_pressed = right_down and not was_right_down
+        middle_just_pressed = middle_down and not was_middle_down
+
         # Get exact viewport container screen coordinates
         vx, vy = 380.0, 0.0
         vw, vh = float(self.width), float(self.height)
@@ -3174,6 +3184,11 @@ class PreviewRenderer:
                 pass
 
         is_in_viewport = (vx <= mouse_pos[0] <= vx + vw) and (vy <= mouse_pos[1] <= vy + vh)
+
+        if right_just_pressed:
+            self._right_press_outside_viewport = not is_in_viewport
+        elif not right_down:
+            self._right_press_outside_viewport = False
 
         # Check for Ctrl / Alt modifiers
         ctrl_down = False
@@ -3191,8 +3206,8 @@ class PreviewRenderer:
         # ---------------- SCRATCHPAD ERASER MODE (Eraser Mode + Left Mouse, or Ctrl + Right Mouse) ----------------
         eraser_mode_on = bool(getattr(self.scratchpad, "eraser_mode", False))
         is_erasing_now = bool(getattr(self.scratchpad, "is_erasing", False))
-        trigger_ctrl_right_erase = (ctrl_down and right_down and is_in_viewport and not self.is_dragging)
-        trigger_mode_left_erase = (eraser_mode_on and left_down and not right_down and not middle_down and is_in_viewport and not self.is_dragging)
+        trigger_ctrl_right_erase = (ctrl_down and right_just_pressed and is_in_viewport and not self.is_dragging)
+        trigger_mode_left_erase = (eraser_mode_on and left_just_pressed and not right_down and not middle_down and is_in_viewport and not self.is_dragging)
         if is_erasing_now or trigger_ctrl_right_erase or trigger_mode_left_erase:
             local_x = mouse_pos[0] - vx
             local_y = mouse_pos[1] - vy
@@ -3220,11 +3235,13 @@ class PreviewRenderer:
                 self.is_dirty = True
 
             self._was_left_down = left_down
+            self._was_right_down = right_down
+            self._was_middle_down = middle_down
             self.last_mouse_pos = mouse_pos
             return
 
         # ---------------- SCRATCHPAD DRAWING MODE (Ctrl + Left Mouse) ----------------
-        if getattr(self.scratchpad, "is_drawing", False) or (not eraser_mode_on and ctrl_down and left_down and is_in_viewport and not self.is_dragging):
+        if getattr(self.scratchpad, "is_drawing", False) or (not eraser_mode_on and ctrl_down and left_just_pressed and is_in_viewport and not self.is_dragging):
             local_x = mouse_pos[0] - vx
             local_y = mouse_pos[1] - vy
             active_model = getattr(self, "_current_model", None) or self._cached_model_ref
@@ -3266,6 +3283,8 @@ class PreviewRenderer:
                 self._click_max_drag = 0.0
 
             self._was_left_down = left_down
+            self._was_right_down = right_down
+            self._was_middle_down = middle_down
             self.last_mouse_pos = mouse_pos
             return
 
@@ -3313,6 +3332,9 @@ class PreviewRenderer:
                 self.refresh_selected_object_transform()
                 self.update_selected_object_info(rebuild_props=False)
                 self.mark_dirty(reload_geometry=True)
+                self._was_left_down = left_down
+                self._was_right_down = right_down
+                self._was_middle_down = middle_down
                 self.last_mouse_pos = mouse_pos
                 return
             else:
@@ -3320,6 +3342,8 @@ class PreviewRenderer:
                 self.gizmo.on_mouse_up()
                 self.is_dragging = False
                 self._was_left_down = False
+                self._was_right_down = right_down
+                self._was_middle_down = middle_down
                 start_state = getattr(self, "_gizmo_drag_start_state", None)
                 self._gizmo_drag_start_state = None
                 if start_state is not None:
@@ -3411,7 +3435,7 @@ class PreviewRenderer:
                 self.is_dirty = True
 
         # 1. Left Mouse Down - Record click origin
-        if left_down and not self._was_left_down:
+        if left_just_pressed:
             if is_in_viewport:
                 self._click_start_pos = mouse_pos
                 self._click_max_drag = 0.0
@@ -3449,6 +3473,8 @@ class PreviewRenderer:
                         self.is_dragging = True
                         self.drag_button = 0
                         self._was_left_down = True
+                        self._was_right_down = right_down
+                        self._was_middle_down = middle_down
                         self.last_mouse_pos = mouse_pos
                         self.is_dirty = True
                         return
@@ -3456,7 +3482,7 @@ class PreviewRenderer:
             self._was_left_down = True
 
         # 1b. Middle Mouse Down - Record click origin (stationary middle-click sets orbit pivot)
-        if middle_down and not self._was_middle_down:
+        if middle_just_pressed:
             if is_in_viewport:
                 self._middle_click_start_pos = mouse_pos
                 self._middle_click_max_drag = 0.0
@@ -3472,10 +3498,10 @@ class PreviewRenderer:
                 self._middle_click_max_drag = max(self._middle_click_max_drag, md_dist)
 
             if not self.is_dragging:
-                # Only initiate drag if click occurred inside the viewport
-                if is_in_viewport:
+                # Only initiate drag if the mouse button press originated inside the viewport
+                if is_in_viewport and (left_just_pressed or right_just_pressed or middle_just_pressed):
                     self.is_dragging = True
-                    self.drag_button = 0 if left_down else (1 if right_down else 2)
+                    self.drag_button = 0 if left_just_pressed else (1 if right_just_pressed else 2)
                     self.last_mouse_pos = mouse_pos
             else:
                 # Continue active drag
@@ -3499,7 +3525,11 @@ class PreviewRenderer:
                         elif self.drag_button == 2 or middle_down:
                             self.camera.pan(dx, dy, self.height)
                 self.last_mouse_pos = mouse_pos
+            self._was_left_down = left_down
+            self._was_right_down = right_down
+            self._was_middle_down = middle_down
         else:
+            self._was_right_down = False
             # 3. Mouse Released - Check if it was a stationary click (< 5px drag)
             if self._was_middle_down:
                 self._was_middle_down = False
