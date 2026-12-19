@@ -134,6 +134,7 @@ nav:
           - 3D Text Primitive: cad/modeling/text.md
           - 2D Sketches & Modifiers: cad/modeling/sketches.md
           - Subdivision & Displacement: cad/modeling/displacement.md
+          - Exact B-rep & STEP/IGES/BREP: cad/modeling/brep.md
       - Procedural Noise:
           - cad/noise/index.md
           - Gradient, Lattice & FBM: cad/noise/gradient-noise.md

@@ -27,7 +27,7 @@ pip install sanchousf-ai-toolkit
 
 # Install with specific toolkits
 pip install "sanchousf-ai-toolkit[cad]"
-pip install "sanchousf-ai-toolkit[cad-all]"   # includes optional remesh (pyvista) & blender (bpy)
+pip install "sanchousf-ai-toolkit[cad-all]"   # includes optional B-rep (cadquery-ocp), remesh (pyvista) & blender (bpy)
 pip install "sanchousf-ai-toolkit[video]"
 pip install "sanchousf-ai-toolkit[all]"       # installs both CAD and Video toolkits
 ```
@@ -36,6 +36,7 @@ You can also install each toolkit directly from PyPI:
 
 ```bash
 pip install sanchousf-ai-toolkit-cad
+pip install "sanchousf-ai-toolkit-cad[brep]"  # optional OpenCascade B-rep kernel (STEP/IGES/BREP, exact fillets/booleans)
 pip install sanchousf-ai-toolkit-video
 ```
 
