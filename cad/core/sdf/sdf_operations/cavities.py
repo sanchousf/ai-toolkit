@@ -131,7 +131,7 @@ class CavitiesOp(SDFOperation):
 
         # Initialize mesh SDF cache for exact distance queries
         try:
-            from .mesh_sdf import TriangleMeshSDF
+            from ..mesh_sdf import TriangleMeshSDF
             dm = res_m.to_mesh()
             pv = np.asarray(dm.vert_properties[:, :3], dtype=np.float32)
             pf = np.asarray(dm.tri_verts, dtype=np.int32)

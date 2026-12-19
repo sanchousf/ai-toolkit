@@ -1,12 +1,20 @@
 from typing import List, Dict, Any, Optional, Tuple, Union
-from .geometry.object import (
-    MeshObject,
-    ObjectGroup,
-    ObjectsGroup,
-    CADPart,
-    CADAssembly,
-    OriginMode,
-    CSGOperation,
+from .geometry import (
+    MeshObject as MeshObject,
+    ObjectGroup as ObjectGroup,
+    ObjectsGroup as ObjectsGroup,
+    CADPart as CADPart,
+    CADAssembly as CADAssembly,
+    OriginMode as OriginMode,
+    CSGOperation as CSGOperation,
+)
+from .brep import (
+    HAS_OCP as HAS_OCP,
+    BRepObject as BRepObject,
+    BRepPoint as BRepPoint,
+    BRepEdge as BRepEdge,
+    BRepPlane as BRepPlane,
+    mesh_to_brep as mesh_to_brep,
 )
 from .geometry.file_model import (
     FileModel,
@@ -23,17 +31,18 @@ from .sdf.mesh_sdf import (
     TriangleMeshSDF,
     compute_mesh_sdf,
 )
-from .primitives.primitives import (
-    BoxModel,
-    SphereModel,
-    CylinderModel,
-    CapsuleModel,
-    ConeModel,
-    TorusModel,
-    WedgeModel,
-    RegularPrismModel,
-    PolylineModel,
-    TextModel,
+from .primitives import (
+    BoxModel as BoxModel,
+    RoundedBoxModel as RoundedBoxModel,
+    SphereModel as SphereModel,
+    CylinderModel as CylinderModel,
+    CapsuleModel as CapsuleModel,
+    ConeModel as ConeModel,
+    TorusModel as TorusModel,
+    WedgeModel as WedgeModel,
+    RegularPrismModel as RegularPrismModel,
+    PolylineModel as PolylineModel,
+    TextModel as TextModel,
 )
 from .primitives.heightfield import (
     HeightfieldModel as HeightfieldModel,

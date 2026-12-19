@@ -14,18 +14,27 @@ from ..core.geometry.skinning import (
     SkinnedMesh as SkinnedMesh,
     compute_bone_weights as compute_bone_weights,
 )
-from ..core.geometry.enums import OriginMode, CSGOperation
-from ..core.primitives.primitives import (
-    BoxModel,
-    SphereModel,
-    CylinderModel,
-    CapsuleModel,
-    ConeModel,
-    TorusModel,
-    WedgeModel,
-    RegularPrismModel,
-    PolylineModel,
-    TextModel,
+from ..core.geometry.enums import OriginMode, CSGOperation, EvaluationPath
+from ..core.brep import (
+    HAS_OCP as HAS_OCP,
+    BRepObject as BRepObject,
+    BRepPoint as BRepPoint,
+    BRepEdge as BRepEdge,
+    BRepPlane as BRepPlane,
+    mesh_to_brep as mesh_to_brep,
+)
+from ..core.primitives import (
+    BoxModel as BoxModel,
+    RoundedBoxModel as RoundedBoxModel,
+    SphereModel as SphereModel,
+    CylinderModel as CylinderModel,
+    CapsuleModel as CapsuleModel,
+    ConeModel as ConeModel,
+    TorusModel as TorusModel,
+    WedgeModel as WedgeModel,
+    RegularPrismModel as RegularPrismModel,
+    PolylineModel as PolylineModel,
+    TextModel as TextModel,
 )
 from ..core.primitives.heightfield import (
     HeightfieldModel as HeightfieldModel,
@@ -53,7 +62,8 @@ from ..core.modeling.subdivide import (
     subdivide_mesh as subdivide_mesh,
     tessellate_mesh as tessellate_mesh,
 )
-from ..core.io.exporter import CADExporter
+from ..core.io.exporter import CADExporter as CADExporter
+from ..core.io.loader import CADLoader as CADLoader
 from ..core.geometry.file_model import (
     FileModel as FileModel,
     MeshFileModel as MeshFileModel,
