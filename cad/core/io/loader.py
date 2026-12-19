@@ -115,13 +115,13 @@ class CADLoader:
 
         # 4. OpenCascade B-rep formats (.step/.stp, .iges/.igs, .brep/.brp)
         if fmt in ("step", "stp"):
-            from .brep_io import load_step
+            from .brep.step import load_step
             return load_step(p, **kwargs)
         if fmt in ("iges", "igs"):
-            from .brep_io import load_iges
+            from .brep.iges import load_iges
             return load_iges(p, **kwargs)
         if fmt in ("brep", "brp"):
-            from .brep_io import load_brep
+            from .brep.brep import load_brep
             return load_brep(p, **kwargs)
 
         # 3. Python scene (.py) format
@@ -215,13 +215,13 @@ class CADLoader:
             return load_fbx_from_bytes(data, name=name, **kwargs)
 
         if fmt in ("step", "stp"):
-            from .brep_io import load_step_from_bytes
+            from .brep.step import load_step_from_bytes
             return load_step_from_bytes(data, name=name, **kwargs)
         if fmt in ("iges", "igs"):
-            from .brep_io import load_iges_from_bytes
+            from .brep.iges import load_iges_from_bytes
             return load_iges_from_bytes(data, name=name, **kwargs)
         if fmt in ("brep", "brp"):
-            from .brep_io import load_brep_from_bytes
+            from .brep.brep import load_brep_from_bytes
             return load_brep_from_bytes(data, name=name, **kwargs)
 
         # Standard formats

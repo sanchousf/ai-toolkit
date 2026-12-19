@@ -43,7 +43,7 @@ from .blender import (
     load_blend,
     load_blend_from_bytes,
 )
-from .brep_io import (
+from .brep import (
     BREP_IO_FORMATS,
     export_step,
     export_step_to_bytes,

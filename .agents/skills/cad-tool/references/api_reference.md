@@ -710,13 +710,13 @@ assert report.passed
 
 ---
 
-## 13. OpenCascade B-rep Kernel & STEP / IGES / BREP I/O (`BRepObject`, `cad.core.brep`, `cad.core.io.brep_io`)
+## 13. OpenCascade B-rep Kernel & STEP / IGES / BREP I/O (`BRepObject`, `cad.core.brep`, `cad.core.io.brep`)
 
 Requires optional `cadquery-ocp` (`OCP`). Analytic primitives (`BoxModel`, `SphereModel`, `CylinderModel`, `ConeModel`, `TorusModel`, `CapsuleModel`, `WedgeModel`, `RegularPrismModel`, `RoundedBoxModel`) and modeling operations (`ExtrusionModel`, `RevolveModel`, `SweepModel`, `LoftModel`) override `.to_brep()` to emit exact analytic OpenCascade solids; generic meshes and SDFs fall back to manifold component-aware sewing (`mesh_to_brep`).
 
 ```python
 from cad.core.brep import HAS_OCP, BRepObject, BRepPoint, BRepEdge, BRepPlane
-from cad.core.io.brep_io import (
+from cad.core.io.brep import (
     export_step, load_step, export_step_to_bytes, load_step_from_bytes,
     export_iges, load_iges, export_iges_to_bytes, load_iges_from_bytes,
     export_brep, load_brep, export_brep_to_bytes, load_brep_from_bytes,

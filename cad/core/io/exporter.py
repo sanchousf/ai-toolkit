@@ -83,13 +83,13 @@ class CADExporter:
 
         # 4. OpenCascade B-rep Export (STEP, IGES, BREP)
         if fmt in ("step", "stp"):
-            from .brep_io import export_step
+            from .brep.step import export_step
             return export_step(model, path, **kwargs)
         if fmt in ("iges", "igs"):
-            from .brep_io import export_iges
+            from .brep.iges import export_iges
             return export_iges(model, path, **kwargs)
         if fmt in ("brep", "brp"):
-            from .brep_io import export_brep
+            from .brep.brep import export_brep
             return export_brep(model, path, **kwargs)
 
         # 3. 2D Sketch / DXF Export
@@ -152,13 +152,13 @@ class CADExporter:
             return export_fbx_to_bytes(model, **kwargs)
 
         if fmt in ("step", "stp"):
-            from .brep_io import export_step_to_bytes
+            from .brep.step import export_step_to_bytes
             return export_step_to_bytes(model, **kwargs)
         if fmt in ("iges", "igs"):
-            from .brep_io import export_iges_to_bytes
+            from .brep.iges import export_iges_to_bytes
             return export_iges_to_bytes(model, **kwargs)
         if fmt in ("brep", "brp"):
-            from .brep_io import export_brep_to_bytes
+            from .brep.brep import export_brep_to_bytes
             return export_brep_to_bytes(model, **kwargs)
 
         if fmt in ("dxf", "svg") or isinstance(model, Sketch2D):

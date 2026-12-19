@@ -85,7 +85,7 @@ pip install -U sanchousf-ai-toolkit-cad
 | **Non-Blocking UI Rebuild Button** | `self.add_async_button(parent_tag, on_change, label=..., busy_label="Applying... {percent}% ({elapsed:.1f}s)")` | `cad.scene.BaseScene` |
 | **Live 60 FPS Animation** | `is_animated = True`, dynamic VBO invalidation | `cad.scene.BaseScene` |
 | **Multi-Scene Management** | `register_in_memory_scene`, `switch_scene` | `cad.view` / `CollabBridge` |
-| **File Export** | `CADExporter.export(model, path, format="stl"\|"obj"\|"glb"\|"3mf"\|"fbx"\|"blend"\|"step"\|"iges"\|"brep"...)` | `cad.core.io.exporter` / `cad.core.io.brep_io` |
+| **File Export** | `CADExporter.export(model, path, format="stl"\|"obj"\|"glb"\|"3mf"\|"fbx"\|"blend"\|"step"\|"iges"\|"brep"...)` | `cad.core.io.exporter` / `cad.core.io.brep` |
 | **Model & Scene Loading** | `FileModel(path)`, `MeshFileModel`, `SceneFileModel`, `CADLoader.load(path)` (supports STL, OBJ, PLY, GLB, GLTF, 3MF, FBX, BLEND, STEP, IGES, BREP) | `cad.scene` / `cad.core.geometry` / `cad.core.io` |
 | **In-Memory CAD Export** | `save_to_memory(scene=..., code=..., format="stl"\|"fbx"\|"blend"...)`, `cad save --memory` | `cad.save` or `cad` / `cad.scene` |
 | **Mesh Simplification** | `MeshSimplifier` (PyVista VTK & Custom fallback) | `cad.core.modeling.remesh` |
