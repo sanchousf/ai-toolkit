@@ -11,7 +11,8 @@ from typing import Dict, List, Optional, Sequence, Tuple, Union, Any
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from ..geometry.object import MeshObject, ObjectGroup
+from ..geometry.object import MeshObject
+from ..geometry.object_group import ObjectGroup
 from ..geometry.part import CADPart
 from ..geometry.transform import euler_to_matrix, matrix_to_euler
 from ..common.constants import GEOMETRIC_TOLERANCE

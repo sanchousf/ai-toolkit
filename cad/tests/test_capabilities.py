@@ -22,7 +22,7 @@ from cad.core.common.capabilities import (
     get_available_formats,
 )
 from cad.core.geometry.object import MeshObject
-from cad.core.primitives.primitives import BoxModel
+from cad.core.primitives import BoxModel
 from cad.core.introspection import run_introspection_cli, get_operations_schema
 from cad.check import main as check_main
 from cad.scenes.test import TestScene
@@ -67,30 +67,37 @@ def test_remesh_capability_detection():
 
 def test_installed_capabilities_filtering():
     """Verify that get_installed_capabilities ONLY returns capabilities that are installed."""
-    # Both active
+    # All active
     with patch("cad.core.common.capabilities.is_blender_installed", return_value=True), \
-         patch("cad.core.common.capabilities.is_remesh_installed", return_value=True):
+         patch("cad.core.common.capabilities.is_remesh_installed", return_value=True), \
+         patch("cad.core.common.capabilities.is_brep_installed", return_value=True):
         caps = get_installed_capabilities()
         assert "blender" in caps
         assert "remesh" in caps
+        assert "brep" in caps
 
     # Only remesh
     with patch("cad.core.common.capabilities.is_blender_installed", return_value=False), \
-         patch("cad.core.common.capabilities.is_remesh_installed", return_value=True):
+         patch("cad.core.common.capabilities.is_remesh_installed", return_value=True), \
+         patch("cad.core.common.capabilities.is_brep_installed", return_value=False):
         caps = get_installed_capabilities()
         assert "blender" not in caps
         assert "remesh" in caps
+        assert "brep" not in caps
 
     # Only blender
     with patch("cad.core.common.capabilities.is_blender_installed", return_value=True), \
-         patch("cad.core.common.capabilities.is_remesh_installed", return_value=False):
+         patch("cad.core.common.capabilities.is_remesh_installed", return_value=False), \
+         patch("cad.core.common.capabilities.is_brep_installed", return_value=False):
         caps = get_installed_capabilities()
         assert "blender" in caps
         assert "remesh" not in caps
+        assert "brep" not in caps
 
-    # Neither installed
+    # None installed
     with patch("cad.core.common.capabilities.is_blender_installed", return_value=False), \
-         patch("cad.core.common.capabilities.is_remesh_installed", return_value=False):
+         patch("cad.core.common.capabilities.is_remesh_installed", return_value=False), \
+         patch("cad.core.common.capabilities.is_brep_installed", return_value=False):
         caps = get_installed_capabilities()
         assert len(caps) == 0
 
@@ -98,6 +105,7 @@ def test_installed_capabilities_filtering():
     all_caps = get_all_capabilities()
     assert "blender" in all_caps
     assert "remesh" in all_caps
+    assert "brep" in all_caps
 
 
 def test_available_formats_filtering():

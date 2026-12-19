@@ -18,7 +18,8 @@ from .gizmo import TransformGizmo, GizmoMode, GizmoSpace
 from .grid import ViewportGrid, GridPlane
 from .measure import MeasurementTool, Measurement
 
-from ..geometry.object import MeshObject, ObjectGroup
+from ..geometry.object import MeshObject
+from ..geometry.object_group import ObjectGroup
 from ..geometry.vector import Vector3
 from ..scratchpad.scratchpad import SceneScratchpad
 from ..common.constants import (
@@ -2403,7 +2404,7 @@ class PreviewRenderer:
         attaching the generated skeleton cleanly onto the active model hierarchy.
         """
         from ..geometry.bone import Bone
-        from ..geometry.object import ObjectGroup
+        from ..geometry.object_group import ObjectGroup
         from ..rigging.auto_rig import build_rig_from_guides
 
         target = model if model is not None else (

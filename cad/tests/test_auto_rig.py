@@ -13,7 +13,8 @@ import numpy as np
 import pytest
 
 from cad.core.geometry.bone import Bone
-from cad.core.geometry.object import MeshObject, ObjectGroup
+from cad.core.geometry.object import MeshObject
+from cad.core.geometry.object_group import ObjectGroup
 from cad.core.geometry.skinning import compute_bone_weights
 from cad.core.primitives import BoxModel, SphereModel
 from cad.core.rigging import (

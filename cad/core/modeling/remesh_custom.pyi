@@ -6,7 +6,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Tuple, List, Dict, Set, Optional, Union, Sequence, Any, ClassMethod
 import numpy as np
-from ..geometry.object import MeshObject, ObjectGroup
+from ..geometry.object import MeshObject
+from ..geometry.object_group import ObjectGroup
 from ..common.progress import ProgressManager
 
 @dataclass

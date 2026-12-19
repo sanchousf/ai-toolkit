@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from cad.core.geometry.bone import Bone
-from cad.core.geometry.object import ObjectGroup
+from cad.core.geometry.object_group import ObjectGroup
 from cad.core.primitives import BoxModel, SphereModel
 from cad.core.rendering.gizmo import GizmoMode, GizmoSpace, TransformGizmo
 from cad.core.rendering.preview import PreviewRenderer
@@ -195,7 +195,7 @@ def test_gizmo_rotate_scale_and_snap_coverage():
 
 
 def test_sdf_extra_ops_and_blender_io_edge_coverage(tmp_path):
-    from cad.core.sdf.sdf import EvaluationPath, is_sdf_object, resolve_evaluation_path
+    from cad.core.sdf import EvaluationPath, is_sdf_object, resolve_evaluation_path
 
     # is_sdf_object & resolve_evaluation_path edge branches
     assert is_sdf_object(None) is False

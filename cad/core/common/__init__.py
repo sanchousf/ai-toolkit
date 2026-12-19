@@ -42,12 +42,20 @@ from .errors import (
     CADExportError,
     extract_location_from_exc,
 )
-from .color import normalize_color
+from .color import (
+    normalize_color,
+    color_to_hex,
+    hex_to_rgba,
+    rgba_to_quantity_color,
+    quantity_color_to_rgba,
+)
 from .capabilities import (
     is_blender_installed,
     get_blender_info,
     is_remesh_installed,
     get_remesh_info,
+    is_brep_installed,
+    get_brep_info,
     get_installed_capabilities,
     get_all_capabilities,
     get_available_formats,
@@ -55,10 +63,16 @@ from .capabilities import (
 
 __all__ = [
     "normalize_color",
+    "color_to_hex",
+    "hex_to_rgba",
+    "rgba_to_quantity_color",
+    "quantity_color_to_rgba",
     "is_blender_installed",
     "get_blender_info",
     "is_remesh_installed",
     "get_remesh_info",
+    "is_brep_installed",
+    "get_brep_info",
     "get_installed_capabilities",
     "get_all_capabilities",
     "get_available_formats",

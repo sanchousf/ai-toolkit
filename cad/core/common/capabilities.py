@@ -77,6 +77,37 @@ def get_remesh_info() -> Dict[str, Any]:
     }
 
 
+def is_brep_installed() -> bool:
+    """Return True if OpenCascade B-rep support (cadquery-ocp) is installed."""
+    try:
+        from ..brep import HAS_OCP
+        return bool(HAS_OCP)
+    except Exception:
+        return False
+
+
+def get_brep_info() -> Dict[str, Any]:
+    """Return status dictionary for OpenCascade B-rep backend."""
+    installed = is_brep_installed()
+    version = None
+    if installed:
+        try:
+            import OCP
+            version = getattr(OCP, "__version__", None)
+            if not version:
+                from importlib.metadata import version as _pkg_version
+                version = _pkg_version("cadquery-ocp")
+        except Exception:
+            pass
+
+    return {
+        "installed": installed,
+        "backend": "OpenCascade (cadquery-ocp)" if installed else None,
+        "version": version,
+        "description": "Exact B-rep geometry, curvature-adaptive meshing, and B-rep booleans",
+    }
+
+
 def get_installed_capabilities() -> Dict[str, Dict[str, Any]]:
     """
     Return a dictionary of optional capabilities that are ACTUALLY installed.
@@ -92,6 +123,10 @@ def get_installed_capabilities() -> Dict[str, Dict[str, Any]]:
     if remesh_info["installed"]:
         caps["remesh"] = remesh_info
 
+    brep_info = get_brep_info()
+    if brep_info["installed"]:
+        caps["brep"] = brep_info
+
     return caps
 
 
@@ -100,27 +135,20 @@ def get_all_capabilities() -> Dict[str, Dict[str, Any]]:
     return {
         "blender": get_blender_info(),
         "remesh": get_remesh_info(),
+        "brep": get_brep_info(),
     }
 
 
 def get_available_formats(include_auto: bool = True) -> List[str]:
     """
-    Return list of CAD file format strings available on this system.
-    Only includes 'BLEND' if Blender (bpy or CLI) is installed.
+    Return list of CAD file format labels available for export on this system,
+    derived from the central CAD format registry (`cad.core.io.formats`).
     """
-    formats: List[str] = []
-    if include_auto:
-        formats.append("AUTO")
+    from ..io.formats import get_supported_formats
 
-    # Standard formats always available
-    formats.extend(["GLB", "STL", "3MF", "OBJ", "PLY", "FBX"])
-
-    # Optional Blender format
-    if is_blender_installed():
-        formats.append("BLEND")
-
-    # Standard 2D and other 3D formats
-    formats.extend(["GLTF", "DXF", "SVG"])
+    formats: List[str] = ["AUTO"] if include_auto else []
+    for spec in get_supported_formats(available_only=True, can_export=True):
+        formats.append(spec.label)
     return formats
 
 
@@ -129,6 +157,8 @@ __all__ = [
     "get_blender_info",
     "is_remesh_installed",
     "get_remesh_info",
+    "is_brep_installed",
+    "get_brep_info",
     "get_installed_capabilities",
     "get_all_capabilities",
     "get_available_formats",

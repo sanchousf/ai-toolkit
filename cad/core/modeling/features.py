@@ -11,7 +11,8 @@ from typing import List, Dict, Any, Optional, Union, Sequence, Callable
 import numpy as np
 import manifold3d
 
-from ..geometry.object import MeshObject, ObjectGroup
+from ..geometry.object import MeshObject
+from ..geometry.object_group import ObjectGroup
 from ..geometry.part import CADPart
 from ..geometry.enums import OriginMode, CSGOperation, EvaluationPath, BooleanPath
 from ..geometry.vector import Vector3, Axis
@@ -146,7 +147,7 @@ def mesh_boolean(
     part_name = name or f"{a.name}_{op_clean}_{b.name}"
 
     from ..geometry.enums import EvaluationPath
-    from ..sdf.sdf import (
+    from ..sdf import (
         SDFGroup,
         SDFOps,
         UnionOp,
@@ -213,7 +214,6 @@ def mesh_boolean(
         color=a.color,
         material=getattr(a, "material", "Generic"),
     )
-    part._evaluated_path = EvaluationPath.CSG
     return part
 
 

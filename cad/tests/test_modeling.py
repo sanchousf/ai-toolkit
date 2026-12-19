@@ -17,12 +17,13 @@ import numpy as np
 import pytest
 import shapely.geometry as sg
 
-from cad.core.geometry.object import MeshObject, ObjectGroup
+from cad.core.geometry.object import MeshObject
+from cad.core.geometry.object_group import ObjectGroup
 from cad.core.geometry.part import CADPart, CADAssembly
 from cad.core.geometry.vector import Axis
 from cad.core.geometry.enums import OriginMode, CSGOperation, SimplifierBackend, DecimateMethod
-from cad.core.sdf.sdf import SDFGroup, UnionOp, SmoothUnionOp
-from cad.core.primitives.primitives import BoxModel, CylinderModel, SphereModel
+from cad.core.sdf import SDFGroup, UnionOp, SmoothUnionOp
+from cad.core.primitives import BoxModel, CylinderModel, SphereModel
 from cad.core.modeling.assembly import (
     AssemblyMate,
     CoincidentMate,

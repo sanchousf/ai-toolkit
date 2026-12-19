@@ -12,19 +12,16 @@ from .text import (
     get_system_fonts_map,
     get_system_font_directories,
 )
-from .primitives import (
-    BoxModel,
-    RoundedBoxModel,
-    SphereModel,
-    CylinderModel,
-    CapsuleModel,
-    ConeModel,
-    TorusModel,
-    WedgeModel,
-    RegularPrismModel,
-    MIN_DIMENSION,
-    MIN_PRIMITIVE_DIMENSION,
-)
+from ..common.constants import MIN_DIMENSION, MIN_PRIMITIVE_DIMENSION
+from .box import BoxModel
+from .rounded_box import RoundedBoxModel
+from .sphere import SphereModel
+from .cylinder import CylinderModel
+from .capsule import CapsuleModel
+from .cone import ConeModel
+from .torus import TorusModel
+from .wedge import WedgeModel
+from .regular_prism import RegularPrismModel
 from .heightfield import (
     HeightfieldModel,
 )

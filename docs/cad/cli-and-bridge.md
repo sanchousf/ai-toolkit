@@ -6,7 +6,7 @@
 
 ```bash
 cad                                         # Launch viewer discovering workspace scenes
-cad scenes/assembly_demo.py                 # Open a specific scene or 3D file (.3mf, .fbx, .stl, .glb, ...)
+cad scenes/assembly_demo.py                 # Open a specific scene or 3D/B-rep file (.step, .iges, .brep, .3mf, .fbx, .stl, .glb, ...)
 cad --code "from cad.scene import BoxModel; model = BoxModel(20, 20, 20)"
 cad -s assembly_demo --slice --slice-axis X --slice-offset 0.0
 cad -s housing --solidify
@@ -19,7 +19,8 @@ cad --opengl                                # or --cpu for software fallback
 # Exact 2-manifold CSG boolean union + post-boolean sliver/pinch STL cleanup
 cad save -s scenes/assembly_demo.py -o output/assembly.stl --merge --cleanup
 
-# Export to 3MF, FBX, GLB, OBJ, PLY, BLEND, DXF, SVG, or ASCII STL
+# Export to STEP, IGES, BREP (with [brep] extra), 3MF, FBX, GLB, OBJ, PLY, BLEND, DXF, SVG, or ASCII STL
+cad save -s scenes/assembly_demo.py -e output/assembly.step
 cad save -s scenes/parametric_demo.py -e output/model.glb
 cad save -s scenes/assembly_demo.py -e output/model.stl --ascii
 

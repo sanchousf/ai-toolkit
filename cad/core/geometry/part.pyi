@@ -1,7 +1,8 @@
 from __future__ import annotations
 from typing import Optional, Tuple, Union, Sequence, Any, List, TypeVar, TYPE_CHECKING
 import numpy as np
-from .object import MeshObject, ObjectGroup
+from .object import MeshObject
+from .object_group import ObjectGroup
 
 if TYPE_CHECKING:
     from ..modeling.features import FeatureTree
@@ -51,6 +52,8 @@ class CADPart(MeshObject):
     ) -> CADPart: ...
     def set_feature_param(self, feature_name: str, param_name: str, value: Any, rebuild: bool = ...) -> bool: ...
     def rebuild(self) -> None: ...
+    def get_result_type(self) -> type: ...
+    def to_brep(self, sew: bool = ..., tolerance: float = ...) -> Any: ...
 
 class CADAssembly(ObjectGroup):
     mates: List[Any]

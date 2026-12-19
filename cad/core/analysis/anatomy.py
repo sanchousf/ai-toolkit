@@ -22,7 +22,8 @@ import numpy as np
 import trimesh
 
 from ..geometry.bone import Bone
-from ..geometry.object import MeshObject, ObjectGroup
+from ..geometry.object import MeshObject
+from ..geometry.object_group import ObjectGroup
 from ..geometry.skinning import _classify_bone_side
 from .slice import _extract_trimesh, _parse_normal, _plane_basis, _segments_to_polygons
 

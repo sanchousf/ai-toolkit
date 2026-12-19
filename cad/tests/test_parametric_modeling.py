@@ -22,7 +22,7 @@ if str(CAD_DIR) not in sys.path:
 
 from cad.core.geometry.object import MeshObject
 from cad.core.geometry.part import CADPart
-from cad.core.primitives.primitives import BoxModel, CylinderModel, WedgeModel, RegularPrismModel
+from cad.core.primitives import BoxModel, CylinderModel, WedgeModel, RegularPrismModel
 from cad.core.modeling.sketch import WorkPlane, Sketch2D
 from cad.core.modeling.operations import ExtrusionModel, RevolveModel, SweepModel, LoftModel
 from cad.core.modeling.modifiers import linear_pattern, circular_pattern, mirror_object, align_objects
@@ -397,8 +397,8 @@ def test_cadpart_feature_tree_rebuild():
 
 def test_cadpart_direct_sdf_group_and_object_group():
     """Verify CADPart can be initialized directly with an SDFGroup or ObjectGroup."""
-    from cad.core.sdf.sdf import SDFGroup, DifferenceOp
-    from cad.core.geometry.object import ObjectGroup
+    from cad.core.sdf import SDFGroup, DifferenceOp
+    from cad.core.geometry.object_group import ObjectGroup
 
     b = BoxModel(dx=30.0, dy=30.0, dz=10.0, origin_mode="center")
     c = CylinderModel(radius=5.0, height=20.0, origin_mode="center")

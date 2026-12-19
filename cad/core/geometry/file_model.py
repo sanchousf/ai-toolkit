@@ -16,7 +16,8 @@ from pathlib import Path
 from typing import Tuple, Optional, List, Union, Sequence, Dict, Any, Callable
 import numpy as np
 
-from .object import MeshObject, ObjectGroup
+from .object import MeshObject
+from .object_group import ObjectGroup
 from ..common.color import normalize_color
 from ..sdf.mesh_sdf import TriangleMeshSDF
 from ..common.constants import DEFAULT_CAD_COLOR

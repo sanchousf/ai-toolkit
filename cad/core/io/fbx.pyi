@@ -3,7 +3,8 @@ from datetime import datetime
 import io
 from pathlib import Path
 from typing import Any, Optional, Union
-from ..geometry.object import MeshObject, ObjectGroup
+from ..geometry.object import MeshObject
+from ..geometry.object_group import ObjectGroup
 from ..geometry.part import CADPart
 
 def export_fbx_to_bytes(

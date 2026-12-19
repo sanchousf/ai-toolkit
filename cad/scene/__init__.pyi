@@ -4,7 +4,8 @@ from .base import BaseScene, CadScene, EmptyScene, ErrorScene, ModelWrapperScene
 from .mock_ui import MockDearPyGui, UIControlRecord, headless_ui
 from .cache import GeometryCache as GeometryCache, memoize_geometry as memoize_geometry
 from .loader import SceneEntry, SceneLoader, load_scene_from_file, load_scene_from_code, discover_scenes, resolve_scene
-from ..core.geometry.object import MeshObject, ObjectGroup, ObjectsGroup
+from ..core.geometry.object import MeshObject
+from ..core.geometry.object_group import ObjectGroup, ObjectsGroup
 from ..core.geometry.part import CADPart, CADAssembly
 from ..core.geometry.bone import Bone as Bone
 from ..core.geometry.skinning import (
@@ -13,18 +14,27 @@ from ..core.geometry.skinning import (
     SkinnedMesh as SkinnedMesh,
     compute_bone_weights as compute_bone_weights,
 )
-from ..core.geometry.enums import OriginMode, CSGOperation
-from ..core.primitives.primitives import (
-    BoxModel,
-    SphereModel,
-    CylinderModel,
-    CapsuleModel,
-    ConeModel,
-    TorusModel,
-    WedgeModel,
-    RegularPrismModel,
-    PolylineModel,
-    TextModel,
+from ..core.geometry.enums import OriginMode, CSGOperation, EvaluationPath
+from ..core.brep import (
+    HAS_OCP as HAS_OCP,
+    BRepObject as BRepObject,
+    BRepPoint as BRepPoint,
+    BRepEdge as BRepEdge,
+    BRepPlane as BRepPlane,
+    mesh_to_brep as mesh_to_brep,
+)
+from ..core.primitives import (
+    BoxModel as BoxModel,
+    RoundedBoxModel as RoundedBoxModel,
+    SphereModel as SphereModel,
+    CylinderModel as CylinderModel,
+    CapsuleModel as CapsuleModel,
+    ConeModel as ConeModel,
+    TorusModel as TorusModel,
+    WedgeModel as WedgeModel,
+    RegularPrismModel as RegularPrismModel,
+    PolylineModel as PolylineModel,
+    TextModel as TextModel,
 )
 from ..core.primitives.heightfield import (
     HeightfieldModel as HeightfieldModel,
@@ -44,7 +54,13 @@ from ..core.noise_generator import (
     WhiteNoise as WhiteNoise,
     CompositeNoise as CompositeNoise,
 )
-from ..core.modeling.sketch import Sketch2D, ExtrusionModel, RevolveModel, SweepModel, LoftModel
+from ..core.modeling.sketch import Sketch2D as Sketch2D
+from ..core.modeling.operations import (
+    ExtrusionModel as ExtrusionModel,
+    RevolveModel as RevolveModel,
+    SweepModel as SweepModel,
+    LoftModel as LoftModel,
+)
 from ..core.modeling.displacement import (
     displace_mesh as displace_mesh,
 )
@@ -52,7 +68,8 @@ from ..core.modeling.subdivide import (
     subdivide_mesh as subdivide_mesh,
     tessellate_mesh as tessellate_mesh,
 )
-from ..core.io.exporter import CADExporter
+from ..core.io.exporter import CADExporter as CADExporter
+from ..core.io.loader import CADLoader as CADLoader
 from ..core.geometry.file_model import (
     FileModel as FileModel,
     MeshFileModel as MeshFileModel,

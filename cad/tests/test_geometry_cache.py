@@ -15,7 +15,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from cad.core.geometry.object import MeshObject
-from cad.core.primitives.primitives import BoxModel, SphereModel
+from cad.core.primitives import BoxModel, SphereModel
 from cad.scene.cache import GeometryCache, memoize_geometry
 from cad.scene.base import BaseScene
 

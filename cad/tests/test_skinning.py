@@ -408,7 +408,7 @@ class TestCommonSkinningVisualizationSettings:
     def test_global_skinning_heatmap_render_mode(self):
         from unittest.mock import patch, MagicMock
         from cad.core.rendering.preview import PreviewRenderer
-        from cad.core.geometry.object import ObjectGroup
+        from cad.core.geometry.object_group import ObjectGroup
 
         b0 = Bone("RootBone", length=20.0)
         b1 = Bone("TipBone", length=20.0)
@@ -475,12 +475,12 @@ class TestSkinningDemoAnimationAndSelection:
 
     def test_skinning_demo_model_reuse_during_animation(self):
         from cad.scenes.skinning_demo import BoneSkinningDemoScene
-        from cad.core.geometry.object import ObjectGroup
+        from cad.core.geometry.object_group import ObjectGroup
 
         scene = BoneSkinningDemoScene()
         initial_model = scene.get_model()
         initial_id = id(initial_model)
-        initial_version = ObjectGroup._global_structure_version
+        initial_version = initial_model.structure_version
 
         scene.animate_rig = True
         for _ in range(5):
@@ -492,8 +492,8 @@ class TestSkinningDemoAnimationAndSelection:
             assert scene.wrist_band in m.children
             assert scene.tentacle_watch in m.children
 
-        # Global structure version must not continuously increment on animation frames
-        assert ObjectGroup._global_structure_version == initial_version
+        # Root structure version must not continuously increment on animation frames
+        assert initial_model.structure_version == initial_version
 
     def test_bone_bounding_box_and_head_position(self):
         b = Bone("Shoulder", length=25.0, radius=2.5)
@@ -823,7 +823,8 @@ class TestAutomaticSkinningOnBoneMoveAndObjectGroupPropagation:
 
     def test_object_group_update_skin_propagates_to_all_children(self):
         from cad.core.geometry.bone import Bone
-        from cad.core.geometry.object import MeshObject, ObjectGroup
+        from cad.core.geometry.object import MeshObject
+        from cad.core.geometry.object_group import ObjectGroup
 
         b0 = Bone("Bone0", length=20.0)
         b1 = Bone("Bone1", length=20.0)
@@ -851,7 +852,8 @@ class TestAutomaticSkinningOnBoneMoveAndObjectGroupPropagation:
 
     def test_object_group_reset_pose_propagates_to_all_children(self):
         from cad.core.geometry.bone import Bone
-        from cad.core.geometry.object import MeshObject, ObjectGroup
+        from cad.core.geometry.object import MeshObject
+        from cad.core.geometry.object_group import ObjectGroup
 
         b0 = Bone("Bone0", length=20.0)
         b1 = Bone("Bone1", length=20.0)

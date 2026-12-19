@@ -81,7 +81,7 @@ class SceneObjectsPanelMixin(PanelSection):
                 return False
 
         curr_model_id = id(model)
-        curr_version = getattr(ObjectGroup, "_global_structure_version", 0)
+        curr_version = getattr(model, "structure_version", 0)
 
         needs_rebuild = force or (curr_model_id != self._last_model_id) or (curr_version != self._last_structure_version)
 
@@ -146,7 +146,7 @@ class SceneObjectsPanelMixin(PanelSection):
             except Exception:
                 pass
             self._last_hierarchy_fingerprint = ()
-            self._last_structure_version = getattr(ObjectGroup, "_global_structure_version", 0)
+            self._last_structure_version = 0
             self._last_model_id = -1
             return
 
@@ -278,7 +278,7 @@ class SceneObjectsPanelMixin(PanelSection):
                 pass
 
         self._last_hierarchy_fingerprint = self.compute_scene_hierarchy_fingerprint(model)
-        self._last_structure_version = getattr(ObjectGroup, "_global_structure_version", 0)
+        self._last_structure_version = getattr(model, "structure_version", 0)
         self._last_model_id = id(model)
 
         # Sync active selection highlight with current renderer selection

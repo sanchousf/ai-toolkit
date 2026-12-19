@@ -1,7 +1,8 @@
 from pathlib import Path
 from typing import Tuple, Optional, List, Union, Sequence, Dict, Any
 import numpy as np
-from .object import MeshObject, ObjectGroup
+from .object import MeshObject
+from .object_group import ObjectGroup
 
 class FileModel(MeshObject):
     file_path: Path

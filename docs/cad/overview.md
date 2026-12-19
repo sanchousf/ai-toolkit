@@ -1,6 +1,6 @@
 # 3D CAD Toolkit Overview
 
-The **3D CAD Toolkit** (`sanchousf-ai-toolkit-cad`) is built for **human–AI collaborative 3D design**, combining a hardware-accelerated Dear PyGui 3D viewport, a live **3D Scratchpad** (draw directly on models instead of describing geometry in chat), parametric & procedural modeling, modular noise generators, Manifold3D CSG booleans, SDF meshing, skeletal rigging, 3D printability diagnostics, an HTTP/CLI AI Agent CollabBridge, and a built-in **Model Context Protocol (MCP) server** (`cad-mcp` / `uvx sanchousf-ai-toolkit-cad`, see [MCP Servers](../getting-started/mcp.md)).
+The **3D CAD Toolkit** (`sanchousf-ai-toolkit-cad`) is built for **human–AI collaborative 3D design**, combining a hardware-accelerated Dear PyGui 3D viewport, a live **3D Scratchpad** (draw directly on models instead of describing geometry in chat), parametric & procedural modeling, modular noise generators, optional **OpenCascade B-rep** (`cadquery-ocp` with STEP/IGES/BREP I/O), Manifold3D CSG booleans, SDF meshing, skeletal rigging, 3D printability diagnostics, an HTTP/CLI AI Agent CollabBridge, and a built-in **Model Context Protocol (MCP) server** (`cad-mcp` / `uvx sanchousf-ai-toolkit-cad`, see [MCP Servers](../getting-started/mcp.md)).
 
 ## Viewer Showcase
 
@@ -45,11 +45,12 @@ cad/
 │   ├── presets/          # TerrainModel, RockModel
 │   ├── noise_generator/  # Perlin, Simplex, Value, White, Voronoi, RadialVoronoi, FBM, Composite
 │   ├── modeling/         # Sketches, Extrude/Revolve/Sweep/Loft, Subdivide, Displace, Modifiers, Assemblies
-│   ├── geometry/         # MeshObject, CADPart, FileModel, Bone, Skinning
+│   ├── geometry/         # MeshObject, ObjectGroup, CADPart, FileModel, Bone, Skinning
+│   ├── brep/             # Optional OpenCascade B-rep (BRepObject, entities, analytic converters)
 │   ├── sdf/              # Analytical & TriangleMeshSDF, Smooth CSG, Solidify/Plug ops
 │   ├── rigging/          # Guide-Pin Auto-Rigger, DQS/LBS weights, 2-bone & FABRIK IK
 │   ├── analysis/         # Printability, 30+ Printer Presets, Topology, Cavities, Rig QA
-│   ├── io/               # 3MF, FBX, STL (bin/ASCII), OBJ, PLY, GLB, GLTF, BLEND, DXF, SVG
+│   ├── io/               # STEP, IGES, BREP, 3MF, FBX, STL (bin/ASCII), OBJ, PLY, GLB, GLTF, BLEND, DXF, SVG
 │   └── bridge/           # CollabBridge REST API & self-registering CLI commands
 └── scene/                # BaseScene/CadScene, async buttons, progress reporting, loader & cache
 ```

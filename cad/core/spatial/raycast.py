@@ -8,7 +8,8 @@ from __future__ import annotations
 from typing import Optional, Tuple, List, Any
 import numpy as np
 
-from ..geometry.object import MeshObject, ObjectGroup
+from ..geometry.object import MeshObject
+from ..geometry.object_group import ObjectGroup
 from ..common.constants import GEOMETRIC_TOLERANCE
 
 
@@ -534,8 +535,8 @@ class SceneSpatialIndex:
         """Check if this spatial index matches current scene structure and transform versions."""
         if model is None or id(model) != self.model_id:
             return False
-        curr_struct = getattr(ObjectGroup, "_global_structure_version", 0)
-        curr_xform = getattr(MeshObject, "_global_transform_version", 0)
+        curr_struct = getattr(model, "structure_version", 0)
+        curr_xform = getattr(model, "transform_version", 0)
         return self.structure_version == curr_struct and self.transform_version == curr_xform
 
     @classmethod
@@ -569,8 +570,8 @@ class SceneSpatialIndex:
             all_maxs = np.empty((0, 3), dtype=np.float32)
             bvh = BVHTree(root=None, count=0)
 
-        struct_ver = getattr(ObjectGroup, "_global_structure_version", 0)
-        xform_ver = getattr(MeshObject, "_global_transform_version", 0)
+        struct_ver = getattr(model, "structure_version", 0)
+        xform_ver = getattr(model, "transform_version", 0)
         return cls(
             model_id=id(model),
             structure_version=struct_ver,

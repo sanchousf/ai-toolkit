@@ -49,7 +49,8 @@ try:
 except (ImportError, Exception):
     dpg = None
 
-from .object import MeshObject, ObjectGroup
+from .object import MeshObject
+from .object_group import ObjectGroup
 from .transform import Transform, combine_transforms, euler_to_matrix, matrix_to_euler
 
 

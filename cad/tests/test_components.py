@@ -19,8 +19,9 @@ if str(SCRIPTS_ROOT) not in sys.path:
 
 from cad.core.geometry.enums import CSGOperation, OriginMode, SimplifierBackend
 from cad.core.common.progress import ProgressManager, NullProgress
-from cad.core.geometry.object import MeshObject, ObjectGroup, ObjectsGroup
-from cad.core.sdf.sdf import (
+from cad.core.geometry.object import MeshObject
+from cad.core.geometry.object_group import ObjectGroup, ObjectsGroup
+from cad.core.sdf import (
     SDFModel,
     SDFObject,
     SDFGroup,
@@ -43,7 +44,7 @@ from cad.core.sdf.sdf import (
     extract_leaf_objects,
 )
 from cad.core.sdf.sdf_mesher import SDFMesher
-from cad.core.primitives.primitives import (
+from cad.core.primitives import (
     BoxModel,
     SphereModel,
     CylinderModel,
@@ -810,7 +811,7 @@ def test_opengl_and_preview_renderer():
     from cad.core.rendering.preview import PreviewRenderer
     from cad.core.rendering.camera import FlyingCamera
     from cad.core.primitives import BoxModel, CylinderModel
-    from cad.core.geometry.object import ObjectGroup
+    from cad.core.geometry.object_group import ObjectGroup
 
     assert HAS_OPENGL is True, "PyOpenGL and glfw should be available"
 

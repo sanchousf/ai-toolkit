@@ -27,7 +27,8 @@ from ..analysis.anatomy import (
 )
 from ..analysis.slice import slice_center
 from ..geometry.bone import Bone
-from ..geometry.object import MeshObject, ObjectGroup
+from ..geometry.object import MeshObject
+from ..geometry.object_group import ObjectGroup
 from ..geometry.skinning import SkinBinding, compute_bone_weights
 
 

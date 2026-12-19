@@ -422,19 +422,44 @@ def get_primitives_schema() -> Dict[str, Dict[str, Any]]:
 
 def get_operations_schema() -> Dict[str, Dict[str, Any]]:
     """Return the complete dictionary of CAD modeling operations and CSG specifications."""
-    from .common.capabilities import is_remesh_installed
-    remesh_ok = is_remesh_installed()
-
-    if remesh_ok:
-        return OPERATIONS_SCHEMA
-
     import copy
+    from .common.capabilities import is_remesh_installed, is_brep_installed
+
+    remesh_ok = is_remesh_installed()
+    brep_ok = is_brep_installed()
+
     schema = copy.deepcopy(OPERATIONS_SCHEMA)
-    if "simplify_mesh" in schema and "parameters" in schema["simplify_mesh"]:
-        p = schema["simplify_mesh"]["parameters"]
-        if "backend" in p:
-            p["backend"]["allowed"] = ["auto", "custom"]
-            p["backend"]["default"] = "custom"
+    if not remesh_ok:
+        if "simplify_mesh" in schema and "parameters" in schema["simplify_mesh"]:
+            p = schema["simplify_mesh"]["parameters"]
+            if "backend" in p:
+                p["backend"]["allowed"] = ["auto", "custom"]
+                p["backend"]["default"] = "custom"
+
+    if brep_ok:
+        schema["BRepFillet"] = {
+            "category": "brep",
+            "description": "Exact OpenCascade rolling-ball fillet on all or selected BRepObject edges.",
+            "parameters": {
+                "radius": {"type": "float", "required": True, "description": "Fillet radius in mm"},
+                "edges": {"type": "list[BRepEdge]", "default": None, "description": "Optional edge subset (None = all edges)"},
+            },
+        }
+        schema["BRepChamfer"] = {
+            "category": "brep",
+            "description": "Exact OpenCascade symmetric chamfer on all or selected BRepObject edges.",
+            "parameters": {
+                "distance": {"type": "float", "required": True, "description": "Chamfer distance in mm"},
+                "edges": {"type": "list[BRepEdge]", "default": None, "description": "Optional edge subset (None = all edges)"},
+            },
+        }
+        schema["BRepBoolean"] = {
+            "category": "brep",
+            "description": "Exact OpenCascade B-rep boolean (Union, Difference, Intersection) via EvaluationPath.BREP or BRepObject.boolean_*.",
+            "parameters": {
+                "path": {"type": "EvaluationPath", "default": "brep", "description": "EvaluationPath.BREP"},
+            },
+        }
     return schema
 
 
@@ -825,7 +850,7 @@ def inspect_mesh_file(file_path: Union[str, Path]) -> Dict[str, Any]:
         import trimesh
         from .io.fbx import load_fbx
         from .geometry.bone import Bone
-        from .geometry.object import ObjectGroup
+        from .geometry.object_group import ObjectGroup
 
         loaded_cad = load_fbx(path)
         objects_info: List[Dict[str, Any]] = []

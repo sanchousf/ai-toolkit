@@ -8,3 +8,4 @@
 - **[3D Text Primitive (`TextModel`)](text.md)** — TrueType/OpenType extruded 3D text with SDF beveling, multi-line layout, embossing/engraving, and cross-platform font discovery.
 - **[2D Sketches, 3D Features & Modifiers](sketches.md)** — `Sketch2D`, `ExtrusionModel`, `RevolveModel`, `SweepModel`, `LoftModel`, radial/circular patterns, and relaxation helpers.
 - **[Mesh Subdivision, Displacement & Smoothing](displacement.md)** — `tessellate()`, `displace()` (2D UV/XY & 3D local space), and selective `smooth_edges()`.
+- **[Exact B-rep & STEP / IGES / BREP I/O](brep.md)** — Optional OpenCascade (`OCP`) `BRepObject`, `.to_brep()`, exact `.fillet()`/`.chamfer()`, `EvaluationPath.BREP`, hybrid B-rep ↔ SDF, and STEP/IGES/BREP export & import.

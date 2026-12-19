@@ -39,7 +39,8 @@ from cad.core.geometry.transform import (
     transform_normals,
 )
 from cad.core.geometry.stl_helper import STLHelper
-from cad.core.geometry.object import MeshObject, ObjectGroup
+from cad.core.geometry.object import MeshObject
+from cad.core.geometry.object_group import ObjectGroup
 from cad.core.geometry.part import CADPart, CADAssembly
 from cad.core.spatial.raycast import (
     ray_triangles_intersection,
@@ -55,7 +56,7 @@ from cad.core.spatial.raycast import (
     raycast_camera_plane,
 )
 from cad.core.sdf.sdf_mesher import SDFMesher, normalize_resolution
-from cad.core.sdf.sdf import (
+from cad.core.sdf import (
     SDFOperation,
     UnionOp,
     IntersectionOp,
@@ -813,7 +814,7 @@ class TestSDFModelAndGroup:
         assert model.signed_distance_local(np.array([0.0, 0.0, 5.0])) < 1.0
 
     def test_sdf_group_combinations(self):
-        from cad.core.primitives.primitives import SphereModel
+        from cad.core.primitives import SphereModel
 
         s1 = SphereModel(radius=8.0, rings=8, sectors=8)
         s2 = SphereModel(radius=8.0, rings=8, sectors=8)
@@ -857,7 +858,7 @@ class TestSDFModelAndGroup:
         assert len(mesh_obj.vertices) == group.vertex_count
 
     def test_extract_leaf_objects_and_merge_to_sdf_group(self):
-        from cad.core.primitives.primitives import SphereModel, BoxModel
+        from cad.core.primitives import SphereModel, BoxModel
 
         b = BoxModel(length=10.0, width=10.0, height=10.0)
         s = SphereModel(radius=6.0, rings=8, sectors=8)
@@ -984,7 +985,7 @@ class TestCADPartAndAssembly:
         assert empty_grp.bounding_box[0][0] == 0.0
 
         # 3. Ground mode child transform and z ground offset
-        from cad.core.primitives.primitives import SphereModel
+        from cad.core.primitives import SphereModel
         s1 = SphereModel(radius=5.0, rings=8, sectors=8, origin_mode=OriginMode.GROUND)
         grp_ground = SDFGroup("GroundGrp", objects=[s1], origin_mode=OriginMode.GROUND, resolution=10)
         M_child = grp_ground.get_child_transform()
@@ -1029,8 +1030,8 @@ class TestCADPartAndAssembly:
 
     def test_object_group_and_cad_part_gradients_and_features(self):
         """Test ObjectGroup vertex normals, numerical gradients, and CADPart feature integration."""
-        from cad.core.primitives.primitives import BoxModel, SphereModel
-        from cad.core.geometry.object import ObjectGroup
+        from cad.core.primitives import BoxModel, SphereModel
+        from cad.core.geometry.object_group import ObjectGroup
         from cad.core.geometry.part import CADPart
 
         box = BoxModel(10.0, 10.0, 10.0)
@@ -1171,8 +1172,9 @@ class TestBVHAndSpatialAcceleration:
 
     def test_scene_spatial_index_lifecycle_and_invalidation(self):
         """Verify SceneSpatialIndex build, validity checks, and version invalidation."""
-        from cad.core.primitives.primitives import BoxModel
-        from cad.core.geometry.object import ObjectGroup, MeshObject
+        from cad.core.primitives import BoxModel
+        from cad.core.geometry.object import MeshObject
+        from cad.core.geometry.object_group import ObjectGroup
 
         # Empty group
         empty_grp = ObjectGroup("EmptyGrp")
@@ -1194,17 +1196,15 @@ class TestBVHAndSpatialAcceleration:
         assert not idx.is_valid(b1)
 
         # Invalidate via structure version bump
-        prev_struct_ver = ObjectGroup._global_structure_version
-        ObjectGroup._global_structure_version += 1
-        try:
-            assert not idx.is_valid(grp)
-        finally:
-            ObjectGroup._global_structure_version = prev_struct_ver
+        prev_struct_ver = grp.structure_version
+        b1.invalidate_structure()
+        assert grp.structure_version > prev_struct_ver
+        assert not idx.is_valid(grp)
 
         # Invalidate via transform cache bump on child
-        prev_xform_ver = MeshObject._global_transform_version
+        prev_xform_ver = grp.transform_version
         b1.invalidate_transform_cache()
-        assert MeshObject._global_transform_version > prev_xform_ver
+        assert grp.transform_version > prev_xform_ver
         assert not idx.is_valid(grp)
 
         # get_or_create_spatial_index caching
@@ -1216,8 +1216,8 @@ class TestBVHAndSpatialAcceleration:
 
     def test_spatial_index_raycast_and_pick_all(self):
         """Verify raycast closest-hit and pick_all sorting with SceneSpatialIndex."""
-        from cad.core.primitives.primitives import BoxModel
-        from cad.core.geometry.object import ObjectGroup
+        from cad.core.primitives import BoxModel
+        from cad.core.geometry.object_group import ObjectGroup
 
         # Box A at z in [10, 20], Box B at z in [40, 50]
         box_a = BoxModel(10.0, 10.0, 10.0, name="BoxA")
@@ -1264,7 +1264,8 @@ class TestBVHAndSpatialAcceleration:
 
     def test_collect_leaf_mesh_objects_skips_group_meshing(self):
         """Verify collect_leaf_mesh_objects does NOT invoke construct_mesh on containers with children."""
-        from cad.core.geometry.object import ObjectGroup, MeshObject
+        from cad.core.geometry.object import MeshObject
+        from cad.core.geometry.object_group import ObjectGroup
 
         # Container group with construct_mesh mocked to fail if called
         grp = ObjectGroup("ContainerGroup")

@@ -5,8 +5,14 @@ import os
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Type, Union
-from cad.core.io import CADExporter, CADLoader
-from cad.core.common import get_available_formats, is_blender_installed
+from cad.core.io import (
+    CADExporter,
+    CADLoader,
+    get_supported_formats,
+    get_supported_extensions,
+    get_format_by_extension,
+)
+from cad.core.common import get_available_formats, is_blender_installed, is_brep_installed
 from cad.scene import ModelWrapperScene, SceneEntry
 from cad.viewer._compat import dpg, load_scene_from_file
 from ..base import PanelSection
@@ -23,7 +29,12 @@ class FileManagerPanelMixin(PanelSection):
     def _setup_ui_file_manager(self) -> None:
         """Build the Universal CAD File Manager (Save / Load Any Format)."""
         with dpg.collapsing_header(label="CAD File Manager", tag="header_file_manager", default_open=True):
-            hint_path = "Path (e.g. model.glb, part.stl, scene.blend)" if is_blender_installed() else "Path (e.g. model.glb, part.stl)"
+            hint_parts = ["model.glb", "part.stl"]
+            if is_brep_installed():
+                hint_parts.append("part.step")
+            if is_blender_installed():
+                hint_parts.append("scene.blend")
+            hint_path = f"Path (e.g. {', '.join(hint_parts)})"
             with dpg.group(horizontal=True):
                 dpg.add_input_text(
                     tag="input_file_path",
@@ -71,10 +82,9 @@ class FileManagerPanelMixin(PanelSection):
             height=450,
             default_path=current_folder_str,
         ):
-            # All Supported Files filter (shows all supported 3D models, 2D drawings, and scene scripts)
-            all_supported_exts = [".3mf", ".fbx", ".stl", ".obj", ".glb", ".gltf", ".ply", ".dxf", ".svg", ".py"]
-            if is_blender_installed():
-                all_supported_exts.insert(0, ".blend")
+            # All Supported Files filter (derived from central format registry)
+            all_specs = get_supported_formats(available_only=True)
+            all_supported_exts = get_supported_extensions(available_only=True)
             filter_exts = ",".join(all_supported_exts)
             filter_wildcards = " ".join(f"*{e}" for e in all_supported_exts)
             dpg.add_file_extension(
@@ -82,28 +92,39 @@ class FileManagerPanelMixin(PanelSection):
                 color=(120, 255, 180, 255),
             )
 
-            # 3D Mesh & Manufacturing Models filter
-            mesh_exts = [".3mf", ".fbx", ".stl", ".obj", ".glb", ".gltf", ".ply"]
-            if is_blender_installed():
-                mesh_exts.insert(0, ".blend")
-            dpg.add_file_extension(
-                f"3D Models ({' '.join(f'*{e}' for e in mesh_exts)}){{{','.join(mesh_exts)}}}",
-                color=(80, 220, 255, 255),
-            )
+            # 3D & B-rep Models filter
+            model_exts = get_supported_extensions(available_only=True, categories=("3d", "brep"))
+            if model_exts:
+                dpg.add_file_extension(
+                    f"3D & B-rep Models ({' '.join(f'*{e}' for e in model_exts)}){{{','.join(model_exts)}}}",
+                    color=(80, 220, 255, 255),
+                )
 
-            # Individual formats with human-readable labels
-            dpg.add_file_extension(".3mf", color=(255, 140, 80, 255), custom_text="[3MF] 3D Manufacturing Format (.3mf)")
-            dpg.add_file_extension(".fbx", color=(180, 140, 255, 255), custom_text="[FBX] Autodesk Filmbox (.fbx)")
-            dpg.add_file_extension(".stl", color=(0, 255, 120, 255), custom_text="[STL] Stereolithography (.stl)")
-            dpg.add_file_extension(".obj", color=(200, 120, 255, 255), custom_text="[OBJ] Wavefront OBJ (.obj)")
-            dpg.add_file_extension(".glb", color=(80, 180, 255, 255), custom_text="[GLB] GL Transmission Format Binary (.glb)")
-            dpg.add_file_extension(".gltf", color=(100, 200, 255, 255), custom_text="[GLTF] GL Transmission Format JSON (.gltf)")
-            dpg.add_file_extension(".ply", color=(80, 230, 220, 255), custom_text="[PLY] Polygon File Format (.ply)")
-            if is_blender_installed():
-                dpg.add_file_extension(".blend", color=(255, 160, 40, 255), custom_text="[BLEND] Blender Scene (.blend)")
-            dpg.add_file_extension(".dxf", color=(255, 220, 80, 255), custom_text="[DXF] AutoCAD Drawing Exchange (.dxf)")
-            dpg.add_file_extension(".svg", color=(255, 120, 180, 255), custom_text="[SVG] Scalable Vector Graphics (.svg)")
-            dpg.add_file_extension(".py", color=(120, 255, 120, 255), custom_text="[PY] Parametric Python Scene (.py)")
+            # 3D Mesh / Triangle Files filter
+            mesh_exts = get_supported_extensions(available_only=True, categories=("3d",))
+            if mesh_exts:
+                dpg.add_file_extension(
+                    f"3D Mesh Files ({' '.join(f'*{e}' for e in mesh_exts)}){{{','.join(mesh_exts)}}}",
+                    color=(0, 255, 160, 255),
+                )
+
+            # B-rep CAD Solids filter (when OCP is installed)
+            brep_exts = get_supported_extensions(available_only=True, categories=("brep",))
+            if brep_exts:
+                dpg.add_file_extension(
+                    f"B-rep CAD Files ({' '.join(f'*{e}' for e in brep_exts)}){{{','.join(brep_exts)}}}",
+                    color=(100, 240, 200, 255),
+                )
+
+            # Individual formats in "Description (*ext1 *ext2){ext1,ext2}" format
+            for spec in all_specs:
+                ext_wildcards = " ".join(f"*{e}" for e in spec.extensions)
+                ext_list = ",".join(spec.extensions)
+                dpg.add_file_extension(
+                    f"{spec.description} ({ext_wildcards}){{{ext_list}}}",
+                    color=spec.color,
+                    custom_text=f"[{spec.label}]",
+                )
             dpg.add_file_extension(".*", custom_text="All Files (*.*)")
 
     def _set_file_status(self, msg: str, color: Tuple[int, int, int, int] = (120, 230, 150, 255)) -> None:
@@ -133,11 +154,12 @@ class FileManagerPanelMixin(PanelSection):
             for tag in ("input_file_path", "input_stl_path", "input_cad_export_path"):
                 if dpg.does_item_exist(tag):
                     dpg.set_value(tag, clean_path)
-            ext = Path(selected).suffix.lower().lstrip(".")
-            if ext in ("glb", "stl", "obj", "ply", "blend", "gltf", "3mf", "fbx", "dxf", "svg"):
+            ext = Path(selected).suffix.lower()
+            spec = get_format_by_extension(ext)
+            if spec is not None and spec.can_export:
                 for combo_tag in ("combo_file_format", "combo_export_format"):
                     if dpg.does_item_exist(combo_tag):
-                        dpg.set_value(combo_tag, ext.upper())
+                        dpg.set_value(combo_tag, spec.label)
             self._set_file_status(f"Selected: {Path(selected).name}", color=(180, 220, 255, 255))
 
     def _show_cad_file_dialog(self, *args: Any, **kwargs: Any) -> None:
@@ -308,7 +330,8 @@ class FileManagerPanelMixin(PanelSection):
                 return
 
             ext = p.suffix.lower()
-            if ext == ".py" or ext in (".blend", ".stl", ".obj", ".ply", ".glb", ".gltf", ".3mf", ".fbx"):
+            importable_exts = set(get_supported_extensions(available_only=True, can_import=True))
+            if ext in importable_exts:
                 entry = load_scene_from_file(p)
             else:
                 loaded_cad = CADLoader.load(p)

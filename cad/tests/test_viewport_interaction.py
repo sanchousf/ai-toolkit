@@ -17,9 +17,10 @@ CAD_DIR = Path(__file__).resolve().parent.parent
 if str(CAD_DIR) not in sys.path:
     sys.path.insert(0, str(CAD_DIR))
 
-from cad.core.geometry.object import MeshObject, ObjectGroup
+from cad.core.geometry.object import MeshObject
+from cad.core.geometry.object_group import ObjectGroup
 from cad.core.geometry.part import CADPart
-from cad.core.primitives.primitives import BoxModel
+from cad.core.primitives import BoxModel
 from cad.core.rendering.camera import FlyingCamera
 from cad.core.rendering.gizmo import TransformGizmo, GizmoMode
 from cad.core.rendering.grid import GridPlane
@@ -721,7 +722,8 @@ def test_scene_viewer_file_management(tmp_path):
              patch("cad.view.dpg.get_value", return_value=str(blend_target)):
             if not is_blender_available():
                 fake_entry = MagicMock()
-                with patch("cad.view.load_scene_from_file", return_value=fake_entry):
+                with patch("cad.core.common.capabilities.is_blender_installed", return_value=True), \
+                     patch("cad.view.load_scene_from_file", return_value=fake_entry):
                     viewer.load_stl_callback()
                     assert viewer.register_in_memory_scene.called
                     assert "Loaded BLEND" in viewer.status_message

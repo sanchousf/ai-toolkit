@@ -13,7 +13,8 @@ if TYPE_CHECKING:
 
 T = TypeVar("T")
 
-from .object import MeshObject, ObjectGroup
+from .object import MeshObject
+from .object_group import ObjectGroup
 from ..common.constants import DEFAULT_GRADIENT_EPS, DEFAULT_CAD_COLOR
 
 
@@ -201,6 +202,26 @@ class CADPart(MeshObject):
                 self._mesh_cached = True
                 self.recompute_normals()
                 self.invalidate_transform_cache()
+
+    def get_result_type(self) -> type:
+        """
+        Return the geometric representation class of this CADPart.
+        Delegates to base_object (kept up to date by rebuild()), or returns type(self) if empty.
+        """
+        if self._base_object is not None and self._base_object is not self:
+            return self._base_object.get_result_type()
+        return type(self)
+
+    def to_brep(self, sew: bool = True, tolerance: float = 1e-4) -> Any:
+        """
+        Convert this CADPart into a BRepObject by delegating to base_object when present,
+        otherwise converting the part's mesh.
+        """
+        if self._base_object is not None and self._base_object is not self:
+            brep = self._base_object.to_brep(sew=sew, tolerance=tolerance)
+            brep._transform = self._transform.copy()
+            return brep
+        return super().to_brep(sew=sew, tolerance=tolerance)
 
 
 class CADAssembly(ObjectGroup):

@@ -155,7 +155,8 @@ def test_scene_resolver_flexible_matching():
 
 def test_core_and_scene_modular_imports():
     """Verify modular imports from cad.core and scene packages."""
-    from cad.core.geometry.object import MeshObject, ObjectGroup
+    from cad.core.geometry.object import MeshObject
+    from cad.core.geometry.object_group import ObjectGroup
     from cad.core.primitives import BoxModel, SphereModel
     from cad.scene.base import BaseScene
     from cad.core.bridge import CollabBridge
@@ -394,24 +395,30 @@ def test_normalize_color_utility():
     res_rgb_f = normalize_color([0.2, 0.4, 0.8])
     assert res_rgb_f == (51, 102, 204, 255)
     res_rgba_f = normalize_color([0.2, 0.4, 0.8, 0.5])
-    assert res_rgba_f == (51, 102, 204, 127)
+    assert res_rgba_f == (51, 102, 204, 128)
 
     # 5. Integers (0 .. 255)
     assert normalize_color([255, 128, 64]) == (255, 128, 64, 255)
     assert normalize_color([255, 128, 64, 100]) == (255, 128, 64, 100)
 
     # 6. Single channel (grayscale)
-    assert normalize_color([0.5]) == (127, 127, 127, 255)
+    assert normalize_color([0.5]) == (128, 128, 128, 255)
     assert normalize_color([128]) == (128, 128, 128, 255)
 
     # 7. Two channels (grayscale + alpha)
-    assert normalize_color([0.5, 0.8]) == (127, 127, 127, 204)
+    assert normalize_color([0.5, 0.8]) == (128, 128, 128, 204)
     assert normalize_color([128, 200]) == (128, 128, 128, 200)
 
     # 8. Extra channels (5+)
     assert normalize_color([10, 20, 30, 40, 50, 60]) == (10, 20, 30, 40)
 
-    # 9. Invalid input exception fallback
+    # 9. Hex strings (#RGB, #RGBA, #RRGGBB, #RRGGBBAA)
+    assert normalize_color("#F00") == (255, 0, 0, 255)
+    assert normalize_color("#F08C") == (255, 0, 136, 204)
+    assert normalize_color("#3465A4") == (52, 101, 164, 255)
+    assert normalize_color("#12345678") == (18, 52, 86, 120)
+
+    # 10. Invalid input exception fallback
     assert normalize_color("invalid_color_string") == DEFAULT_CAD_COLOR
     assert normalize_color("invalid_color_string", default=None) is None
     assert normalize_color([object()]) == DEFAULT_CAD_COLOR
@@ -529,3 +536,77 @@ def test_cad_part_and_object_group_keyword_helpers():
     grp = ObjectGroup.from_objects([part], name="BoxGroup")
     assert grp.name == "BoxGroup"
     assert len(grp.children) == 1
+
+
+def test_exporter_and_loader_cover_all_supported_formats():
+    """Verify CADExporter and CADLoader dispatch maps cover every format and extension in SUPPORTED_FORMATS."""
+    from cad.core.io.formats import SUPPORTED_FORMATS
+    from cad.core.io.exporter import CADExporter
+    from cad.core.io.loader import CADLoader
+
+    for spec in SUPPORTED_FORMATS:
+        keys = [spec.id] + [ext.lstrip(".") for ext in spec.extensions]
+        if spec.can_export:
+            for key in keys:
+                assert key in CADExporter._EXPORT_HANDLERS, f"Missing CADExporter file handler for '{key}'"
+                assert callable(CADExporter._EXPORT_HANDLERS[key])
+                assert key in CADExporter._EXPORT_BYTES_HANDLERS, f"Missing CADExporter bytes handler for '{key}'"
+                assert callable(CADExporter._EXPORT_BYTES_HANDLERS[key])
+        if spec.can_import:
+            for key in keys:
+                assert key in CADLoader._LOAD_HANDLERS, f"Missing CADLoader file handler for '{key}'"
+                assert callable(CADLoader._LOAD_HANDLERS[key])
+                if spec.category != "scene":
+                    assert key in CADLoader._LOAD_BYTES_HANDLERS, f"Missing CADLoader bytes handler for '{key}'"
+                    assert callable(CADLoader._LOAD_BYTES_HANDLERS[key])
+
+
+def test_package_relative_imports_and_pyproject_packages():
+    """AST-verify all .py/.pyi relative imports resolve on disk and all subpackages are listed in pyproject.toml."""
+    import ast
+    from pathlib import Path
+    try:
+        import tomllib
+    except ImportError:
+        import tomli as tomllib  # type: ignore[no-redef]
+
+    cad_root = Path(__file__).resolve().parent.parent
+    skip_dirs = {".venv", "htmlcov", "__pycache__", "skills", "ci"}
+
+    broken_imports = []
+    for ext in ("*.py", "*.pyi"):
+        for file_path in sorted(cad_root.rglob(ext)):
+            if any(part in skip_dirs for part in file_path.parts):
+                continue
+            tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom) and node.level > 0 and node.module:
+                    base = file_path.parent
+                    for _ in range(node.level - 1):
+                        base = base.parent
+                    target = base.joinpath(*node.module.split("."))
+                    exists = (
+                        target.with_suffix(".py").exists()
+                        or (target / "__init__.py").exists()
+                        or (file_path.suffix == ".pyi" and target.with_suffix(".pyi").exists())
+                    )
+                    if not exists:
+                        broken_imports.append(
+                            f"{file_path.relative_to(cad_root)}:{node.lineno} -> {'.' * node.level}{node.module}"
+                        )
+    assert not broken_imports, f"Broken relative imports found:\n" + "\n".join(broken_imports)
+
+    pyproject_data = tomllib.loads((cad_root / "pyproject.toml").read_text(encoding="utf-8"))
+    declared_packages = set(pyproject_data["tool"]["setuptools"]["packages"])
+    actual_packages = set()
+    for init_file in cad_root.rglob("__init__.py"):
+        if any(part in (skip_dirs | {"tests"}) for part in init_file.parts):
+            continue
+        rel = init_file.parent.relative_to(cad_root)
+        pkg = "cad" if str(rel) == "." else "cad." + ".".join(rel.parts)
+        actual_packages.add(pkg)
+
+    missing_from_pyproject = sorted(actual_packages - declared_packages)
+    assert not missing_from_pyproject, (
+        f"Subpackages missing from cad/pyproject.toml [tool.setuptools] packages: {missing_from_pyproject}"
+    )

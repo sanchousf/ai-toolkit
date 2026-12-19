@@ -31,7 +31,7 @@ SUBPROJECTS: dict[str, Subproject] = {
         package="sanchousf-ai-toolkit-cad",
         description="Modular 3D CAD modeling, procedural synthesis, and interactive scene viewer",
         commands=("cad", "cad-view", "cad-save", "cad-bridge", "cad-check", "cad-mcp"),
-        extras=("remesh", "blender", "all"),
+        extras=("brep", "remesh", "blender", "all"),
         skill_install_args=("-m", "cad.view", "--install-skill", "{scope}", "--agent", "{agent}", "--all"),
     ),
     "video": Subproject(

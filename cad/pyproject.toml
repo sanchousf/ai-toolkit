@@ -58,6 +58,9 @@ Documentation = "https://sanchousf.github.io/ai-toolkit/cad/overview/"
 remesh = [
     "pyvista>=0.40.0",
 ]
+brep = [
+    "cadquery-ocp>=7.7.0",
+]
 blender = [
     "bpy>=4.0.0",
 ]
@@ -65,17 +68,20 @@ test = [
     "pytest>=8.0.0",
     "pytest-cov>=7.0.0",
     "pyvista>=0.40.0",
+    "cadquery-ocp>=7.7.0",
 ]
 dev = [
     "pytest>=8.0.0",
     "pytest-cov>=7.0.0",
     "pyvista>=0.40.0",
+    "cadquery-ocp>=7.7.0",
     "setuptools>=61.0",
     "wheel",
 ]
 all = [
     "pyvista>=0.40.0",
     "bpy>=4.0.0",
+    "cadquery-ocp>=7.7.0",
 ]
 
 [project.scripts]
@@ -97,6 +103,7 @@ packages = [
     "cad.check.commands",
     "cad.core",
     "cad.core.analysis",
+    "cad.core.brep",
     "cad.core.bridge",
     "cad.core.bridge.actions",
     "cad.core.bridge.commands",
@@ -104,6 +111,7 @@ packages = [
     "cad.core.common",
     "cad.core.geometry",
     "cad.core.io",
+    "cad.core.io.brep",
     "cad.core.modeling",
     "cad.core.noise_generator",
     "cad.core.presets",
@@ -112,6 +120,7 @@ packages = [
     "cad.core.rigging",
     "cad.core.scratchpad",
     "cad.core.sdf",
+    "cad.core.sdf.sdf_operations",
     "cad.core.spatial",
     "cad.mcp_server",
     "cad.save",

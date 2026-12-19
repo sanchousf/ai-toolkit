@@ -13,6 +13,7 @@ Live geometry metrics updated whenever the active model changes:
 ## Active Capabilities (`header_active_capabilities`)
 
 Shown when optional extras are installed (defaults to folded):
+- `✔ OpenCascade B-rep (OCP)` (when `cadquery-ocp` is installed, enabling `BRepObject`, exact fillets/chamfers, and STEP/IGES/BREP I/O)
 - `✔ Blender (.blend)` (when `bpy` / Blender CLI is detected)
 - `✔ Remesher - PyVista` (with detected version)
 

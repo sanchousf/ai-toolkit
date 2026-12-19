@@ -1,4 +1,4 @@
-"""Headless 3D mesh export command (STL, OBJ, 3MF, GLB, GLTF, PLY, FBX, DXF, SVG, BLEND)."""
+"""Headless 3D mesh & B-rep CAD export command (STL, OBJ, 3MF, GLB, GLTF, PLY, FBX, STEP, IGES, BREP, DXF, SVG, BLEND)."""
 
 from __future__ import annotations
 
@@ -11,16 +11,22 @@ from typing import Any
 
 from cad.core.common import CADExportError, extract_location_from_exc
 from cad.core.io import CADExporter
+from cad.core.io.formats import get_supported_formats
 
 from .base import ModelSaveCommand, SaveContext
+
+_EXPORT_IDS = tuple(spec.id for spec in get_supported_formats(available_only=False, can_export=True))
+_EXPORT_EXTS_DOT = ", ".join(f".{ext}" for ext in _EXPORT_IDS)
+_EXPORT_EXTS_QUOTED = ", ".join(f"'{ext}'" for ext in _EXPORT_IDS)
+_EXPORT_EXTS_PIPE = "|".join(_EXPORT_IDS)
 
 
 class ExportCommand(ModelSaveCommand):
     name = "export"
     aliases = ("mesh", "stl")
     category = "Export"
-    usage = "export -o <file.stl|obj|3mf|glb|fbx|dxf|svg> | --memory [--format FMT]"
-    help = "Export a CAD scene to a 3D mesh/CAD file or in-memory bytes"
+    usage = f"export -o <file.{_EXPORT_EXTS_PIPE}> | --memory [--format FMT]"
+    help = "Export a CAD scene to a 3D mesh/B-rep CAD file or in-memory bytes"
 
     @classmethod
     def register_arguments(cls, parser: Any) -> None:
@@ -34,7 +40,7 @@ class ExportCommand(ModelSaveCommand):
             default=None,
             help=(
                 "Output file path to export scene model, or '-' to stream to stdout without writing to disk. "
-                "Format is auto-detected from file extension (.stl, .obj, .glb, .gltf, .ply, .fbx, .3mf, .dxf, .svg)."
+                f"Format is auto-detected from file extension ({_EXPORT_EXTS_DOT})."
             ),
         )
         parser.add_argument(
@@ -99,7 +105,7 @@ class ExportCommand(ModelSaveCommand):
             "--format",
             type=str,
             default=None,
-            help="Target format override for export (e.g. 'obj', 'ply', 'glb', 'stl', '3mf', 'fbx', 'dxf', 'blend').",
+            help=f"Target format override for export ({_EXPORT_EXTS_QUOTED}).",
         )
 
     def execute(self, args: argparse.Namespace, ctx: SaveContext) -> Any:

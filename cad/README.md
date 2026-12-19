@@ -69,7 +69,8 @@ See the full **[3D Scratchpad Guide](https://sanchousf.github.io/ai-toolkit/cad/
   - **2D Sketches & 3D Operations**: `Sketch2D` (rectangles, circles, polygons, fillets, chamfers, offsets, 2D booleans) with `ExtrusionModel`, `RevolveModel`, `SweepModel`, `LoftModel`, linear/circular/radial patterns (`radial_frame_matrix`, `radial_tilt`, `radial_pattern`, `relax_sdf_tangential`, `snuggle_radial_layer`), and mirroring.
   - **Procedural Displacement & Edge Smoothing**: `tessellate()` / `subdivide_mesh()`, `displace()` / `displace_mesh()` (2D UV/XY or 3D local space) with modular `cad.core.noise_generator` (`PerlinNoise`, `SimplexNoise`, `ValueNoise`, `WhiteNoise`, `FBMNoise`, `VoronoiNoise` with `physical_units`/`gaussian`/`crack` modes, `RadialVoronoiNoise`, `CompositeNoise`), and selective `smooth_edges()` (`angle_deg`, `cos_ramp_width`, `keep_flat_bottom`).
   - **Exact & Fuzzy CSG Booleans + STL Cleanup**: Exact 2-manifold Boolean Union, Difference, and Intersection via [Manifold3D](https://github.com/elalish/manifold), penetrating `fuse()` / `fuzzy_union()`, and built-in post-boolean cleanup (`unpinch_vertices()`, `cleanup_for_export()`, `cad save --cleanup --min-volume`).
-  - **Universal File Asset Loading (`FileModel`)**: Polymorphic importing (`MeshFileModel`, `FileGroupModel`, `SceneFileModel`) supporting **3MF, FBX, STL, OBJ, PLY, GLB, GLTF, BLEND**, and external Python scene scripts (`.py`) with multi-part hierarchy preservation, FBX per-material face groups (`material_groups`, `get_material_vertex_mask()`, `split_by_material=True`), disconnected island decomposition (`split_islands()`, `get_islands_info()`), and exact triangle mesh SDF evaluation.
+  - **Exact OpenCascade B-rep Kernel (Optional `[brep]` / `cadquery-ocp`)**: `BRepObject`, `BRepPoint`, `BRepEdge`, `BRepPlane`, analytic `.to_brep()` on all primitives & 2D-to-3D operations, curvature-adaptive `.triangulate()`, exact edge `.fillet()` / `.chamfer()`, `EvaluationPath.BREP` booleans, dual approximate/precise `.to_sdf()`, and **STEP / IGES / BREP** export & import (XCAF assembly hierarchy, part names, rigid transforms, and exact sRGB colors).
+  - **Universal File Asset Loading (`FileModel`)**: Polymorphic importing (`MeshFileModel`, `FileGroupModel`, `SceneFileModel`) supporting **STEP, IGES, BREP, 3MF, FBX, STL, OBJ, PLY, GLB, GLTF, BLEND**, and external Python scene scripts (`.py`) with multi-part hierarchy preservation, FBX per-material face groups (`material_groups`, `get_material_vertex_mask()`, `split_by_material=True`), disconnected island decomposition (`split_islands()`, `get_islands_info()`), and exact triangle mesh SDF evaluation.
   - **Assemblies & Geometry Caching**: Hierarchical `ObjectGroup` / `CADAssembly` with mate constraints, interactive exploded views, and `@memoize_geometry()` caching.
 
 - **Collaborative Auto-Rigging, Skeletal Skinning & IK**:
@@ -89,7 +90,7 @@ See the full **[3D Scratchpad Guide](https://sanchousf.github.io/ai-toolkit/cad/
   - Automatic print orientation optimization (`--auto-orient`) to reduce support volume and improve build-plate contact.
 
 - **Multi-Format Export & Headless Rendering (`cad-save`)**:
-  - **3D Formats**: 3MF, Binary/ASCII FBX, Binary/ASCII STL, OBJ, PLY, GLB, GLTF, and BLEND (with optional `bpy`).
+  - **3D Mesh & B-rep Formats**: STEP, IGES, BREP (with optional `cadquery-ocp`), 3MF, Binary/ASCII FBX, Binary/ASCII STL, OBJ, PLY, GLB, GLTF, and BLEND (with optional `bpy`).
   - **2D Formats**: DXF and SVG.
   - **In-Memory & Stdout Streaming**: `--memory` (raw bytes / base64 JSON) and `-o -` (`--stdout`) with zero disk writes.
   - **High-Resolution Snapshots, Millimeter Rulers & X-Ray Contact Sheets**: Anti-aliased (SSAA 1x/2x/4x) headless PNG/JPEG/WebP/TIFF/BMP renders with `--show-bones`, `--xray-bones`, `--bone-labels`, `--bone-axes`, `--rulers` / `--grid-overlay` (world-space mm grid + labeled edge rulers), `--views front,side,iso`, `--focus <name>`, and `--param key=val` pose overrides.
@@ -132,12 +133,13 @@ cad/
 │
 ├── core/                    # Core engine implementation
 │   ├── analysis/            # Printability, printer presets, cavity topology, slice_center, scan_sections & verify_rig
+│   ├── brep/                # Optional OpenCascade B-rep (BRepObject, entities, analytic converters)
 │   ├── bridge/              # Modular CollabBridge server, CLI parser, actions, commands & requests
-│   ├── common/              # Global constants and progress reporting
+│   ├── common/              # Global constants, color normalization, capabilities & progress reporting
 │   ├── config.py            # Workspace configuration loader & schema (`.cadrc`, `cad.config.json`)
 │   ├── init.py              # Project scaffolder (`cad init` / `cad config`)
 │   ├── introspection.py     # Schema introspection & scene template generator (`cad info` / `cad schema`)
-│   ├── geometry/            # MeshObject, CADPart, FileModel, Bone, Skinning, transforms & vectors
+│   ├── geometry/            # MeshObject, ObjectGroup, CADPart, FileModel, Bone, Skinning, transforms & vectors
 │   ├── io/                  # Exporters & loaders (3MF, FBX, BLEND, STL, OBJ, PLY, GLB, DXF, SVG)
 │   ├── modeling/            # CSG booleans, sketches, extrude/revolve/sweep/loft, subdivide/displace, assemblies & remesh
 │   ├── noise_generator/     # Modular 2D/3D procedural noise generators (Perlin, Simplex, Value, Voronoi, RadialVoronoi, FBM, Composite)

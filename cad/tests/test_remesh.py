@@ -478,7 +478,8 @@ if __name__ == "__main__":
 # ==============================================================================
 from unittest.mock import patch, MagicMock
 import math
-from cad.core.geometry.object import ObjectGroup, MeshObject
+from cad.core.geometry.object import MeshObject
+from cad.core.geometry.object_group import ObjectGroup
 from cad.core.geometry.part import CADPart
 from cad.core.modeling.remesh_custom import CustomMeshSimplifier
 

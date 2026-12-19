@@ -635,7 +635,7 @@ def test_slice_center_single_and_multi_contour_selection():
     """slice_center projects a surface point onto its enclosing/nearest contour interior centroid."""
     import numpy as np
     from cad.core.analysis import slice_center
-    from cad.core.geometry.object import ObjectGroup
+    from cad.core.geometry.object_group import ObjectGroup
     from cad.core.primitives import CylinderModel
 
     # Two parallel cylinders (like two legs or two fingers) at X=-25 and X=+25
@@ -735,7 +735,7 @@ def test_bridge_slice_center_request_and_cli_command(capsys):
 def test_scan_sections_transitions_and_pinches():
     """scan_sections detects 2->1 leg-to-pelvis transitions, neck pinch, and islands."""
     from cad.core.analysis import scan_sections
-    from cad.core.geometry.object import ObjectGroup
+    from cad.core.geometry.object_group import ObjectGroup
     from cad.core.primitives import BoxModel, CylinderModel
 
     # Simple humanoid-like stack: two legs (Z=0..40) -> torso (Z=40..80) -> narrow neck (Z=80..90) -> head (Z=90..110)
@@ -763,7 +763,7 @@ def test_verify_rig_passes_and_flags_defects():
     import numpy as np
     from cad.core.analysis import verify_rig
     from cad.core.geometry.bone import Bone
-    from cad.core.geometry.object import ObjectGroup
+    from cad.core.geometry.object_group import ObjectGroup
     from cad.core.geometry.skinning import compute_bone_weights
     from cad.core.primitives import BoxModel
 
@@ -807,7 +807,7 @@ def test_bridge_scan_sections_and_rig_check_requests_and_cli(capsys):
     from cad.core.bridge.requests.get_rig_check import GetRigCheckRequest
     from cad.core.bridge.requests.get_scan_sections import GetScanSectionsRequest
     from cad.core.geometry.bone import Bone
-    from cad.core.geometry.object import ObjectGroup
+    from cad.core.geometry.object_group import ObjectGroup
     from cad.core.primitives import BoxModel
 
     box = BoxModel(30.0, 20.0, 40.0, name="Torso")
@@ -864,7 +864,7 @@ def test_render_xray_bones_and_multiview_contact_sheet(tmp_path):
     import numpy as np
     from PIL import Image
     from cad.core.geometry.bone import Bone
-    from cad.core.geometry.object import ObjectGroup
+    from cad.core.geometry.object_group import ObjectGroup
     from cad.core.primitives import BoxModel
     from cad.core.rendering.image_renderer import (
         render_multiview_to_file,
@@ -915,7 +915,7 @@ def test_bridge_screenshot_request_and_cli(tmp_path, capsys):
     from cad.core.bridge.requests.base import RequestContext
     from cad.core.bridge.requests.post_screenshot import PostScreenshotRequest
     from cad.core.geometry.bone import Bone
-    from cad.core.geometry.object import ObjectGroup
+    from cad.core.geometry.object_group import ObjectGroup
     from cad.core.primitives import BoxModel
 
     body = BoxModel(30.0, 20.0, 50.0, name="Body")

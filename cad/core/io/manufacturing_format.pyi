@@ -3,7 +3,8 @@ import io
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 import numpy as np
-from ..geometry.object import MeshObject, ObjectGroup
+from ..geometry.object import MeshObject
+from ..geometry.object_group import ObjectGroup
 
 def export_manufacturing_format_to_bytes(
     model: Any,

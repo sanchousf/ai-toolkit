@@ -8,28 +8,145 @@ from __future__ import annotations
 import io
 import os
 from pathlib import Path
-from typing import Union, Optional, List, Dict, Any, Sequence
+from typing import Union, Optional, List, Dict, Any, Sequence, Callable
 import numpy as np
 import trimesh
 
-from ..geometry.object import MeshObject, ObjectGroup
+from ..geometry.object import MeshObject
+from ..geometry.object_group import ObjectGroup
 from ..geometry.part import CADPart
 from ..modeling.sketch import Sketch2D
+from .formats import get_supported_extensions
+
+
+def _write_exported_data(path: Path, data: Any) -> Path:
+    if isinstance(data, str):
+        path.write_text(data, encoding="utf-8")
+    elif isinstance(data, (bytes, bytearray)):
+        path.write_bytes(bytes(data))
+    else:
+        with open(path, "wb") as f:
+            f.write(data.read() if hasattr(data, "read") else bytes(data))
+    return path
+
+
+def _to_bytes_payload(res: Any) -> bytes:
+    if isinstance(res, str):
+        return res.encode("utf-8")
+    if isinstance(res, (bytes, bytearray)):
+        return bytes(res)
+    if hasattr(res, "getvalue"):
+        return res.getvalue()
+    if hasattr(res, "read"):
+        return res.read()
+    return bytes(res)
 
 
 class CADExporter:
     """
     Universal CAD File Exporter for 3D models and 2D sketches.
-    Supported formats: STL, OBJ, PLY, GLB, GLTF, 3MF, FBX, DXF, SVG, BLEND.
+    Supported formats are driven by cad.core.io.formats.SUPPORTED_FORMATS.
     """
 
-    SUPPORTED_3D_FORMATS = ["stl", "obj", "ply", "glb", "gltf", "blend", "3mf", "fbx"]
-    SUPPORTED_2D_FORMATS = ["dxf", "svg"]
+    SUPPORTED_3D_FORMATS = get_supported_extensions(
+        available_only=False, can_export=True, categories=("3d", "brep"), include_dot=False
+    )
+    SUPPORTED_2D_FORMATS = get_supported_extensions(
+        available_only=False, can_export=True, categories=("2d",), include_dot=False
+    )
 
     @classmethod
     def supported_formats(cls) -> List[str]:
         """Return list of all supported export formats."""
         return cls.SUPPORTED_3D_FORMATS + cls.SUPPORTED_2D_FORMATS
+
+    @classmethod
+    def _export_blend(cls, model: Any, path: Path, **kwargs: Any) -> Path:
+        from .blender import export_blend
+        return export_blend(model, path, **kwargs)
+
+    @classmethod
+    def _export_blend_bytes(cls, model: Any, **kwargs: Any) -> bytes:
+        from .blender import export_blend_to_bytes
+        return export_blend_to_bytes(model, **kwargs)
+
+    @classmethod
+    def _export_3mf(cls, model: Any, path: Path, **kwargs: Any) -> Path:
+        from .manufacturing_format import export_manufacturing_format
+        return export_manufacturing_format(model, path, **kwargs)
+
+    @classmethod
+    def _export_3mf_bytes(cls, model: Any, **kwargs: Any) -> bytes:
+        from .manufacturing_format import export_manufacturing_format_to_bytes
+        return export_manufacturing_format_to_bytes(model, **kwargs)
+
+    @classmethod
+    def _export_fbx(cls, model: Any, path: Path, ascii_default: bool = False, **kwargs: Any) -> Path:
+        from .fbx import export_fbx
+        if ascii_default and "ascii" not in kwargs:
+            kwargs["ascii"] = True
+        return export_fbx(model, path, **kwargs)
+
+    @classmethod
+    def _export_fbx_bytes(cls, model: Any, ascii_default: bool = False, **kwargs: Any) -> bytes:
+        from .fbx import export_fbx_to_bytes
+        if ascii_default and "ascii" not in kwargs:
+            kwargs["ascii"] = True
+        return export_fbx_to_bytes(model, **kwargs)
+
+    @classmethod
+    def _export_step(cls, model: Any, path: Path, **kwargs: Any) -> Path:
+        from .brep.step import export_step
+        return export_step(model, path, **kwargs)
+
+    @classmethod
+    def _export_step_bytes(cls, model: Any, **kwargs: Any) -> bytes:
+        from .brep.step import export_step_to_bytes
+        return export_step_to_bytes(model, **kwargs)
+
+    @classmethod
+    def _export_iges(cls, model: Any, path: Path, **kwargs: Any) -> Path:
+        from .brep.iges import export_iges
+        return export_iges(model, path, **kwargs)
+
+    @classmethod
+    def _export_iges_bytes(cls, model: Any, **kwargs: Any) -> bytes:
+        from .brep.iges import export_iges_to_bytes
+        return export_iges_to_bytes(model, **kwargs)
+
+    @classmethod
+    def _export_brep(cls, model: Any, path: Path, **kwargs: Any) -> Path:
+        from .brep.brep import export_brep
+        return export_brep(model, path, **kwargs)
+
+    @classmethod
+    def _export_brep_bytes(cls, model: Any, **kwargs: Any) -> bytes:
+        from .brep.brep import export_brep_to_bytes
+        return export_brep_to_bytes(model, **kwargs)
+
+    @classmethod
+    def _export_2d_file(cls, model: Any, path: Path, fmt: str, **kwargs: Any) -> Path:
+        return _write_exported_data(path, cls._export_2d(model, fmt=fmt, **kwargs))
+
+    @classmethod
+    def _export_2d_bytes(cls, model: Any, fmt: str, **kwargs: Any) -> bytes:
+        data = cls._export_2d(model, fmt=fmt, **kwargs)
+        return data.encode("utf-8") if isinstance(data, str) else bytes(data)
+
+    @classmethod
+    def _export_trimesh(cls, model: Any, path: Path, fmt: str, **kwargs: Any) -> Path:
+        tm = cls._apply_export_cleanup(cls._to_trimesh(model), **kwargs)
+        file_type = "stl_ascii" if (fmt in ("stl", "stl_ascii", "stla") and (kwargs.get("ascii", False) or fmt in ("stl_ascii", "stla"))) else fmt
+        return _write_exported_data(path, tm.export(file_type=file_type))
+
+    @classmethod
+    def _export_trimesh_bytes(cls, model: Any, fmt: str, **kwargs: Any) -> bytes:
+        tm = cls._apply_export_cleanup(cls._to_trimesh(model), **kwargs)
+        file_type = "stl_ascii" if (fmt in ("stl", "stl_ascii", "stla") and (kwargs.get("ascii", False) or fmt in ("stl_ascii", "stla"))) else fmt
+        return _to_bytes_payload(tm.export(file_type=file_type))
+
+    _EXPORT_HANDLERS: Dict[str, Callable[..., Path]] = {}
+    _EXPORT_BYTES_HANDLERS: Dict[str, Callable[..., bytes]] = {}
 
     @classmethod
     def export(
@@ -41,13 +158,13 @@ class CADExporter:
     ) -> Path:
         """
         Export a 3D CAD model or 2D sketch to disk.
-        
+
         Args:
             model: MeshObject, CADPart, ObjectGroup, Sketch2D, or trimesh.Trimesh.
             file_path: Target output file path.
-            file_format: Optional format string override (e.g. 'stl', 'obj', 'glb', '3mf', 'dxf', 'blend').
+            file_format: Optional format string override (e.g. 'stl', 'obj', 'glb', '3mf', 'step', 'dxf', 'blend').
             **kwargs: Format-specific export options (e.g. ascii=True for ASCII STL).
-            
+
         Returns:
             Path to the successfully exported file.
         """
@@ -58,58 +175,13 @@ class CADExporter:
         if not fmt:
             fmt = "stl"
 
-        # 1. Blender .blend Export
-        if fmt == "blend":
-            from .blender import export_blend
-            return export_blend(model, path, **kwargs)
+        if isinstance(model, Sketch2D) and fmt not in ("dxf", "svg"):
+            return cls._export_2d_file(model, path, fmt=fmt, **kwargs)
 
-        # 2. 3D Manufacturing Format (3MF) Export
-        if fmt in ("3mf", "manufacturing_format", "manufacturing"):
-            from .manufacturing_format import export_manufacturing_format
-            return export_manufacturing_format(model, path, **kwargs)
-
-        # 3. Autodesk FBX Export
-        if fmt in ("fbx", "fbx_ascii"):
-            from .fbx import export_fbx
-            if fmt == "fbx_ascii" and "ascii" not in kwargs:
-                kwargs["ascii"] = True
-            return export_fbx(model, path, **kwargs)
-
-        # 3. 2D Sketch / DXF Export
-        if fmt in ("dxf", "svg") or isinstance(model, Sketch2D):
-            data = cls._export_2d(model, fmt=fmt, **kwargs)
-            if isinstance(data, str):
-                path.write_text(data, encoding="utf-8")
-            else:
-                path.write_bytes(data)
-            return path
-
-        # 3. 3D Model Export
-        tm = cls._to_trimesh(model)
-        tm = cls._apply_export_cleanup(tm, **kwargs)
-        if fmt in ("stl", "stl_ascii", "stla"):
-            # Handle STL ascii flag
-            is_ascii = kwargs.get("ascii", False) or fmt in ("stl_ascii", "stla")
-            data = tm.export(file_type="stl_ascii" if is_ascii else "stl")
-        elif fmt == "obj":
-            data = tm.export(file_type="obj")
-        elif fmt == "ply":
-            data = tm.export(file_type="ply")
-        elif fmt in ("glb", "gltf"):
-            data = tm.export(file_type=fmt)
-        else:
-            data = tm.export(file_type=fmt)
-
-        if isinstance(data, str):
-            path.write_text(data, encoding="utf-8")
-        elif isinstance(data, (bytes, bytearray)):
-            path.write_bytes(bytes(data))
-        else:
-            # File-like object
-            with open(path, "wb") as f:
-                f.write(data.read() if hasattr(data, "read") else bytes(data))
-
-        return path
+        handler = cls._EXPORT_HANDLERS.get(fmt)
+        if handler is not None:
+            return handler(model, path, **kwargs)
+        return cls._export_trimesh(model, path, fmt=fmt, **kwargs)
 
     @classmethod
     def export_to_bytes(
@@ -120,41 +192,13 @@ class CADExporter:
     ) -> bytes:
         """Export model directly to in-memory bytes."""
         fmt = file_format.lower().strip().lstrip(".")
-        if fmt == "blend":
-            from .blender import export_blend_to_bytes
-            return export_blend_to_bytes(model, **kwargs)
+        if isinstance(model, Sketch2D) and fmt not in ("dxf", "svg"):
+            return cls._export_2d_bytes(model, fmt=fmt, **kwargs)
 
-        if fmt in ("3mf", "manufacturing_format", "manufacturing"):
-            from .manufacturing_format import export_manufacturing_format_to_bytes
-            return export_manufacturing_format_to_bytes(model, **kwargs)
-
-        if fmt in ("fbx", "fbx_ascii"):
-            from .fbx import export_fbx_to_bytes
-            if fmt == "fbx_ascii" and "ascii" not in kwargs:
-                kwargs["ascii"] = True
-            return export_fbx_to_bytes(model, **kwargs)
-
-        if fmt in ("dxf", "svg") or isinstance(model, Sketch2D):
-            data = cls._export_2d(model, fmt=fmt, **kwargs)
-            return data.encode("utf-8") if isinstance(data, str) else bytes(data)
-
-        tm = cls._to_trimesh(model)
-        tm = cls._apply_export_cleanup(tm, **kwargs)
-        if fmt in ("stl", "stl_ascii", "stla"):
-            is_ascii = kwargs.get("ascii", False) or fmt in ("stl_ascii", "stla")
-            res = tm.export(file_type="stl_ascii" if is_ascii else "stl")
-        else:
-            res = tm.export(file_type=fmt)
-
-        if isinstance(res, str):
-            return res.encode("utf-8")
-        elif isinstance(res, (bytes, bytearray)):
-            return bytes(res)
-        elif hasattr(res, "getvalue"):
-            return res.getvalue()
-        elif hasattr(res, "read"):
-            return res.read()
-        return bytes(res)
+        handler = cls._EXPORT_BYTES_HANDLERS.get(fmt)
+        if handler is not None:
+            return handler(model, **kwargs)
+        return cls._export_trimesh_bytes(model, fmt=fmt, **kwargs)
 
     @classmethod
     def _apply_export_cleanup(cls, tm: trimesh.Trimesh, **kwargs: Any) -> trimesh.Trimesh:
@@ -318,6 +362,55 @@ class CADExporter:
         else:
             slice_2d = section
         return slice_2d.export(file_type=fmt)
+
+
+CADExporter._EXPORT_HANDLERS = {
+    "blend": CADExporter._export_blend,
+    "3mf": CADExporter._export_3mf,
+    "manufacturing_format": CADExporter._export_3mf,
+    "manufacturing": CADExporter._export_3mf,
+    "fbx": lambda model, path, **kw: CADExporter._export_fbx(model, path, ascii_default=False, **kw),
+    "fbx_ascii": lambda model, path, **kw: CADExporter._export_fbx(model, path, ascii_default=True, **kw),
+    "step": CADExporter._export_step,
+    "stp": CADExporter._export_step,
+    "iges": CADExporter._export_iges,
+    "igs": CADExporter._export_iges,
+    "brep": CADExporter._export_brep,
+    "brp": CADExporter._export_brep,
+    "dxf": lambda model, path, **kw: CADExporter._export_2d_file(model, path, fmt="dxf", **kw),
+    "svg": lambda model, path, **kw: CADExporter._export_2d_file(model, path, fmt="svg", **kw),
+    "stl": lambda model, path, **kw: CADExporter._export_trimesh(model, path, fmt="stl", **kw),
+    "stl_ascii": lambda model, path, **kw: CADExporter._export_trimesh(model, path, fmt="stl_ascii", **kw),
+    "stla": lambda model, path, **kw: CADExporter._export_trimesh(model, path, fmt="stla", **kw),
+    "obj": lambda model, path, **kw: CADExporter._export_trimesh(model, path, fmt="obj", **kw),
+    "ply": lambda model, path, **kw: CADExporter._export_trimesh(model, path, fmt="ply", **kw),
+    "glb": lambda model, path, **kw: CADExporter._export_trimesh(model, path, fmt="glb", **kw),
+    "gltf": lambda model, path, **kw: CADExporter._export_trimesh(model, path, fmt="gltf", **kw),
+}
+
+CADExporter._EXPORT_BYTES_HANDLERS = {
+    "blend": CADExporter._export_blend_bytes,
+    "3mf": CADExporter._export_3mf_bytes,
+    "manufacturing_format": CADExporter._export_3mf_bytes,
+    "manufacturing": CADExporter._export_3mf_bytes,
+    "fbx": lambda model, **kw: CADExporter._export_fbx_bytes(model, ascii_default=False, **kw),
+    "fbx_ascii": lambda model, **kw: CADExporter._export_fbx_bytes(model, ascii_default=True, **kw),
+    "step": CADExporter._export_step_bytes,
+    "stp": CADExporter._export_step_bytes,
+    "iges": CADExporter._export_iges_bytes,
+    "igs": CADExporter._export_iges_bytes,
+    "brep": CADExporter._export_brep_bytes,
+    "brp": CADExporter._export_brep_bytes,
+    "dxf": lambda model, **kw: CADExporter._export_2d_bytes(model, fmt="dxf", **kw),
+    "svg": lambda model, **kw: CADExporter._export_2d_bytes(model, fmt="svg", **kw),
+    "stl": lambda model, **kw: CADExporter._export_trimesh_bytes(model, fmt="stl", **kw),
+    "stl_ascii": lambda model, **kw: CADExporter._export_trimesh_bytes(model, fmt="stl_ascii", **kw),
+    "stla": lambda model, **kw: CADExporter._export_trimesh_bytes(model, fmt="stla", **kw),
+    "obj": lambda model, **kw: CADExporter._export_trimesh_bytes(model, fmt="obj", **kw),
+    "ply": lambda model, **kw: CADExporter._export_trimesh_bytes(model, fmt="ply", **kw),
+    "glb": lambda model, **kw: CADExporter._export_trimesh_bytes(model, fmt="glb", **kw),
+    "gltf": lambda model, **kw: CADExporter._export_trimesh_bytes(model, fmt="gltf", **kw),
+}
 
 
 __all__ = [

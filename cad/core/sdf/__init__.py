@@ -4,11 +4,14 @@ Provides Signed Distance Field models, CSG operators, smooth blending, and SDF m
 """
 
 from .sdf_mesher import SDFMesher
-from .sdf import (
-    SDFModel,
-    SDFObject,
-    SDFGroup,
-    SDFObjectsGroup,
+from .mesh_sdf import TriangleMeshSDF, compute_mesh_sdf
+from .sdf_helpers import (
+    is_sdf_object,
+    resolve_evaluation_path,
+    extract_leaf_objects,
+    merge_to_sdf_group,
+)
+from .sdf_operations import (
     SDFOperation,
     OperationBase,
     CallableOp,
@@ -38,14 +41,10 @@ from .sdf import (
     ChamferUnionOp,
     ChamferDifferenceOp,
     ChamferIntersectionOp,
-    merge_to_sdf_group,
-    extract_leaf_objects,
-    resolve_evaluation_path,
-    is_sdf_object,
-    EvaluationPath,
-    BooleanPath,
 )
-from .mesh_sdf import TriangleMeshSDF, compute_mesh_sdf
+from .sdf_model import SDFModel, SDFObject
+from .sdf_group import SDFGroup, SDFObjectsGroup
+from ..geometry.enums import EvaluationPath, BooleanPath
 
 __all__ = [
     "SDFMesher",
@@ -91,4 +90,3 @@ __all__ = [
     "EvaluationPath",
     "BooleanPath",
 ]
-
