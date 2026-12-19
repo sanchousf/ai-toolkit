@@ -283,3 +283,91 @@ def test_brep_fillet_chamfer_and_introspection():
     assert "BRepFillet" in ops_schema
     assert "BRepChamfer" in ops_schema
     assert "BRepBoolean" in ops_schema
+
+
+def test_brep_step_iges_brep_export_import_roundtrip(tmp_path):
+    from cad.core.geometry import ObjectGroup
+    from cad.core.io import CADExporter, CADLoader
+    from cad.core.common.capabilities import get_available_formats
+
+    fmts = get_available_formats()
+    assert "STEP" in fmts and "IGES" in fmts and "BREP" in fmts
+
+    # Single filleted BRepObject
+    box = BoxModel(20.0, 15.0, 10.0, origin_mode=OriginMode.GROUND).to_brep().fillet(2.0)
+    expected_vol = box.volume()
+
+    # 1. STEP file & bytes round-trip
+    step_path = tmp_path / "part.step"
+    CADExporter.export(box, step_path)
+    assert step_path.is_file() and step_path.stat().st_size > 0
+    loaded_step = CADLoader.load(step_path)
+    assert isinstance(loaded_step, BRepObject)
+    assert loaded_step.is_valid()
+    assert math.isclose(loaded_step.volume(), expected_vol, rel_tol=1e-3)
+
+    step_bytes = CADExporter.export_to_bytes(box, "step")
+    loaded_step_mem = CADLoader.load_from_bytes(step_bytes, "step", name="mem_step")
+    assert isinstance(loaded_step_mem, BRepObject)
+    assert math.isclose(loaded_step_mem.volume(), expected_vol, rel_tol=1e-3)
+
+    # 2. Native BREP file & bytes round-trip
+    brep_path = tmp_path / "part.brep"
+    CADExporter.export(box, brep_path)
+    assert brep_path.is_file() and brep_path.stat().st_size > 0
+    loaded_brep = CADLoader.load(brep_path)
+    assert isinstance(loaded_brep, BRepObject)
+    assert loaded_brep.num_faces == box.num_faces
+    assert math.isclose(loaded_brep.volume(), expected_vol, rel_tol=1e-4)
+
+    brep_bytes = CADExporter.export_to_bytes(box, "brep")
+    loaded_brep_mem = CADLoader.load_from_bytes(brep_bytes, "brep", name="mem_brep")
+    assert isinstance(loaded_brep_mem, BRepObject)
+    assert math.isclose(loaded_brep_mem.volume(), expected_vol, rel_tol=1e-4)
+
+    # 3. IGES file & bytes round-trip
+    iges_path = tmp_path / "part.iges"
+    CADExporter.export(box, iges_path)
+    assert iges_path.is_file() and iges_path.stat().st_size > 0
+    loaded_iges = CADLoader.load(iges_path)
+    assert isinstance(loaded_iges, BRepObject)
+    assert loaded_iges.num_faces > 0
+    assert math.isclose(loaded_iges.surface_area(), box.surface_area(), rel_tol=1e-2)
+
+    iges_bytes = CADExporter.export_to_bytes(box, "iges")
+    loaded_iges_mem = CADLoader.load_from_bytes(iges_bytes, "iges", name="mem_iges")
+    assert isinstance(loaded_iges_mem, BRepObject)
+    assert loaded_iges_mem.num_faces > 0
+
+    # 4. Multi-part ObjectGroup assembly export to STEP (preserves hierarchy, names, and colors via XCAF)
+    b_left = BoxModel(10.0, 10.0, 10.0, origin_mode=OriginMode.GROUND, name="LeftBox", color=(52, 101, 164, 255)).translate(-15.0, 0.0, 0.0)
+    c_right = CylinderModel(4.0, 10.0, origin_mode=OriginMode.GROUND, color=(200, 80, 60, 255)).translate(15.0, 0.0, 0.0)
+    c_right.name = "RightCyl"
+    asm = ObjectGroup("Assembly", objects=[b_left, c_right])
+    asm_path = tmp_path / "assembly.step"
+    CADExporter.export(asm, asm_path)
+    loaded_asm = CADLoader.load(asm_path)
+    assert isinstance(loaded_asm, ObjectGroup)
+    assert loaded_asm.name == "Assembly"
+    assert len(loaded_asm.children) == 2
+    by_name = {c.name: c for c in loaded_asm.children}
+    assert set(by_name.keys()) == {"LeftBox", "RightCyl"}
+    assert tuple(by_name["LeftBox"].color) == (52, 101, 164, 255)
+    assert tuple(by_name["RightCyl"].color) == (200, 80, 60, 255)
+    total_vol = sum(c.volume() for c in loaded_asm.children)
+    assert math.isclose(total_vol, 1000.0 + math.pi * 16.0 * 10.0, rel_tol=1e-3)
+
+    # 5. Multi-part ObjectGroup assembly export to IGES & BREP preserves hierarchy (and IGES preserves part names)
+    asm_iges_path = tmp_path / "assembly.iges"
+    CADExporter.export(asm, asm_iges_path)
+    loaded_iges_asm = CADLoader.load(asm_iges_path)
+    assert isinstance(loaded_iges_asm, ObjectGroup)
+    assert loaded_iges_asm.name == "Assembly"
+    assert len(loaded_iges_asm.children) == 2
+    assert {c.name for c in loaded_iges_asm.children} == {"LeftBox", "RightCyl"}
+
+    asm_brep_path = tmp_path / "assembly.brep"
+    CADExporter.export(asm, asm_brep_path)
+    loaded_brep_asm = CADLoader.load(asm_brep_path)
+    assert isinstance(loaded_brep_asm, ObjectGroup)
+    assert len(loaded_brep_asm.children) == 2

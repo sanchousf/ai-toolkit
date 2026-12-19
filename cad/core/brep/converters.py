@@ -44,28 +44,49 @@ if HAS_OCP:
     from OCP.ShapeFix import ShapeFix_Solid, ShapeFix_Face
 
 
-def mesh_to_brep(
-    vertices: np.ndarray,
-    faces: np.ndarray,
-    name: str = "MeshBRep",
-    sew: bool = True,
-    tolerance: float = 1e-4,
-    color: Tuple[int, int, int, int] = DEFAULT_CAD_COLOR,
-    mesh_resolution: Union[int, Tuple[int, int, int]] = 32,
-) -> BRepObject:
-    """
-    Convert a triangle mesh (vertices, faces) into a faceted BRepObject.
-    Builds planar TopoDS_Face elements for each triangle, sews shared edges,
-    and promotes closed shells to a TopoDS_Solid when possible.
-    """
-    require_ocp()
-    verts = np.asarray(vertices, dtype=np.float64)
-    tris = np.asarray(faces, dtype=np.int32)
-    if len(verts) == 0 or len(tris) == 0:
-        compound = TopoDS_Compound()
-        BRep_Builder().MakeCompound(compound)
-        return BRepObject(compound, name=name, color=color, mesh_resolution=mesh_resolution)
+def _split_mesh_components(faces: np.ndarray) -> List[np.ndarray]:
+    """Partition triangle indices into edge-connected components so touching shells sew cleanly."""
+    n_faces = len(faces)
+    if n_faces == 0:
+        return []
+    edge_to_faces: dict[Tuple[int, int], List[int]] = {}
+    for fi, (a, b, c) in enumerate(faces):
+        for u, v in ((int(a), int(b)), (int(b), int(c)), (int(c), int(a))):
+            key = (u, v) if u < v else (v, u)
+            edge_to_faces.setdefault(key, []).append(fi)
 
+    visited = [False] * n_faces
+    components: List[np.ndarray] = []
+    for start in range(n_faces):
+        if visited[start]:
+            continue
+        stack = [start]
+        visited[start] = True
+        comp: List[int] = []
+        while stack:
+            fi = stack.pop()
+            comp.append(fi)
+            a, b, c = faces[fi]
+            for u, v in ((int(a), int(b)), (int(b), int(c)), (int(c), int(a))):
+                key = (u, v) if u < v else (v, u)
+                nbrs = edge_to_faces.get(key, ())
+                # Only traverse manifold shared edges (2 incident faces) to keep touching shells separate
+                if len(nbrs) == 2:
+                    for nf in nbrs:
+                        if not visited[nf]:
+                            visited[nf] = True
+                            stack.append(nf)
+        components.append(faces[comp])
+    return components
+
+
+def _sew_component_triangles(
+    verts: np.ndarray,
+    tris: np.ndarray,
+    sew: bool,
+    tolerance: float,
+) -> Optional[Any]:
+    """Build planar TopoDS_Faces for a single connected component, sew, and promote closed shells to Solid."""
     sewer = BRepBuilderAPI_Sewing(float(tolerance)) if sew else None
     compound = TopoDS_Compound()
     builder = BRep_Builder()
@@ -74,7 +95,6 @@ def mesh_to_brep(
     face_count = 0
     for i0, i1, i2 in tris:
         p0, p1, p2 = verts[i0], verts[i1], verts[i2]
-        # Skip degenerate triangles
         if np.linalg.norm(np.cross(p1 - p0, p2 - p0)) < 1e-10:
             continue
         poly = BRepBuilderAPI_MakePolygon(
@@ -96,15 +116,13 @@ def mesh_to_brep(
         face_count += 1
 
     if face_count == 0:
-        return BRepObject(compound, name=name, color=color, mesh_resolution=mesh_resolution)
-
+        return None
     if sewer is None:
-        return BRepObject(compound, name=name, color=color, mesh_resolution=mesh_resolution)
+        return compound
 
     sewer.Perform()
     sewed = sewer.SewedShape()
 
-    # Promote closed shell(s) to Solid when possible
     shell_exp = TopExp_Explorer(sewed, TopAbs_SHELL)
     solids = []
     while shell_exp.More():
@@ -119,16 +137,46 @@ def mesh_to_brep(
         shell_exp.Next()
 
     if len(solids) == 1:
-        shape = solids[0]
-    elif len(solids) > 1:
-        comp = TopoDS_Compound()
-        b = BRep_Builder()
-        b.MakeCompound(comp)
-        for s in solids:
-            b.Add(comp, s)
-        shape = comp
+        return solids[0]
+    if len(solids) > 1:
+        return _combine_shapes(solids)
+    return sewed
+
+
+def mesh_to_brep(
+    vertices: np.ndarray,
+    faces: np.ndarray,
+    name: str = "MeshBRep",
+    sew: bool = True,
+    tolerance: float = 1e-4,
+    color: Tuple[int, int, int, int] = DEFAULT_CAD_COLOR,
+    mesh_resolution: Union[int, Tuple[int, int, int]] = 32,
+) -> BRepObject:
+    """
+    Convert a triangle mesh (vertices, faces) into a faceted BRepObject.
+    Splits disconnected or touching shells into independent manifold components
+    before sewing so multi-body meshes (e.g. fasteners) remain valid watertight solids.
+    """
+    require_ocp()
+    verts = np.asarray(vertices, dtype=np.float64)
+    tris = np.asarray(faces, dtype=np.int32)
+    if len(verts) == 0 or len(tris) == 0:
+        compound = TopoDS_Compound()
+        BRep_Builder().MakeCompound(compound)
+        return BRepObject(compound, name=name, color=color, mesh_resolution=mesh_resolution)
+
+    components = _split_mesh_components(tris) if sew else [tris]
+    built_shapes = []
+    for comp_tris in components:
+        s = _sew_component_triangles(verts, comp_tris, sew=sew, tolerance=tolerance)
+        if s is not None:
+            built_shapes.append(s)
+
+    if not built_shapes:
+        shape = TopoDS_Compound()
+        BRep_Builder().MakeCompound(shape)
     else:
-        shape = sewed
+        shape = _combine_shapes(built_shapes)
 
     return BRepObject(shape, name=name, color=color, mesh_resolution=mesh_resolution)
 

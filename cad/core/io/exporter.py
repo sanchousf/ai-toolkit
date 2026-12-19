@@ -16,6 +16,7 @@ from ..geometry.object import MeshObject
 from ..geometry.object_group import ObjectGroup
 from ..geometry.part import CADPart
 from ..modeling.sketch import Sketch2D
+from .formats import get_supported_extensions
 
 
 class CADExporter:
@@ -24,8 +25,12 @@ class CADExporter:
     Supported formats: STL, OBJ, PLY, GLB, GLTF, 3MF, FBX, DXF, SVG, BLEND.
     """
 
-    SUPPORTED_3D_FORMATS = ["stl", "obj", "ply", "glb", "gltf", "blend", "3mf", "fbx"]
-    SUPPORTED_2D_FORMATS = ["dxf", "svg"]
+    SUPPORTED_3D_FORMATS = get_supported_extensions(
+        available_only=False, can_export=True, categories=("3d", "brep"), include_dot=False
+    )
+    SUPPORTED_2D_FORMATS = get_supported_extensions(
+        available_only=False, can_export=True, categories=("2d",), include_dot=False
+    )
 
     @classmethod
     def supported_formats(cls) -> List[str]:
@@ -75,6 +80,17 @@ class CADExporter:
             if fmt == "fbx_ascii" and "ascii" not in kwargs:
                 kwargs["ascii"] = True
             return export_fbx(model, path, **kwargs)
+
+        # 4. OpenCascade B-rep Export (STEP, IGES, BREP)
+        if fmt in ("step", "stp"):
+            from .brep_io import export_step
+            return export_step(model, path, **kwargs)
+        if fmt in ("iges", "igs"):
+            from .brep_io import export_iges
+            return export_iges(model, path, **kwargs)
+        if fmt in ("brep", "brp"):
+            from .brep_io import export_brep
+            return export_brep(model, path, **kwargs)
 
         # 3. 2D Sketch / DXF Export
         if fmt in ("dxf", "svg") or isinstance(model, Sketch2D):
@@ -134,6 +150,16 @@ class CADExporter:
             if fmt == "fbx_ascii" and "ascii" not in kwargs:
                 kwargs["ascii"] = True
             return export_fbx_to_bytes(model, **kwargs)
+
+        if fmt in ("step", "stp"):
+            from .brep_io import export_step_to_bytes
+            return export_step_to_bytes(model, **kwargs)
+        if fmt in ("iges", "igs"):
+            from .brep_io import export_iges_to_bytes
+            return export_iges_to_bytes(model, **kwargs)
+        if fmt in ("brep", "brp"):
+            from .brep_io import export_brep_to_bytes
+            return export_brep_to_bytes(model, **kwargs)
 
         if fmt in ("dxf", "svg") or isinstance(model, Sketch2D):
             data = cls._export_2d(model, fmt=fmt, **kwargs)

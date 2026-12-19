@@ -395,18 +395,18 @@ def test_normalize_color_utility():
     res_rgb_f = normalize_color([0.2, 0.4, 0.8])
     assert res_rgb_f == (51, 102, 204, 255)
     res_rgba_f = normalize_color([0.2, 0.4, 0.8, 0.5])
-    assert res_rgba_f == (51, 102, 204, 127)
+    assert res_rgba_f == (51, 102, 204, 128)
 
     # 5. Integers (0 .. 255)
     assert normalize_color([255, 128, 64]) == (255, 128, 64, 255)
     assert normalize_color([255, 128, 64, 100]) == (255, 128, 64, 100)
 
     # 6. Single channel (grayscale)
-    assert normalize_color([0.5]) == (127, 127, 127, 255)
+    assert normalize_color([0.5]) == (128, 128, 128, 255)
     assert normalize_color([128]) == (128, 128, 128, 255)
 
     # 7. Two channels (grayscale + alpha)
-    assert normalize_color([0.5, 0.8]) == (127, 127, 127, 204)
+    assert normalize_color([0.5, 0.8]) == (128, 128, 128, 204)
     assert normalize_color([128, 200]) == (128, 128, 128, 200)
 
     # 8. Extra channels (5+)

@@ -394,8 +394,10 @@ def load_scene_from_file(file_path: Union[str, Path]) -> SceneEntry:
     stem = p.stem
     ext = p.suffix.lower()
 
-    # Direct 3D mesh / Blender / 3MF / FBX model loading into a scene
-    if ext in (".blend", ".stl", ".obj", ".ply", ".glb", ".gltf", ".3mf", ".fbx"):
+    # Direct 3D / B-rep model loading into a scene (derived from central format registry)
+    from ..core.io.formats import get_supported_extensions
+    model_exts = set(get_supported_extensions(available_only=False, can_import=True, categories=("3d", "brep")))
+    if ext in model_exts:
         from ..core.io.loader import CADLoader
 
         model = CADLoader.load(p)
@@ -627,7 +629,9 @@ def resolve_scene(
     """
     if query:
         q_path = Path(query.strip()).expanduser().resolve()
-        if q_path.is_file() or query.strip().endswith((".py", ".blend", ".stl", ".obj", ".ply", ".glb", ".gltf", ".3mf")):
+        from ..core.io.formats import get_supported_extensions
+        all_import_exts = tuple(get_supported_extensions(available_only=False, can_import=True))
+        if q_path.is_file() or query.strip().lower().endswith(all_import_exts):
             try:
                 entry = load_scene_from_file(q_path)
                 scene_entries[entry.key] = entry

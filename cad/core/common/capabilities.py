@@ -141,22 +141,14 @@ def get_all_capabilities() -> Dict[str, Dict[str, Any]]:
 
 def get_available_formats(include_auto: bool = True) -> List[str]:
     """
-    Return list of CAD file format strings available on this system.
-    Only includes 'BLEND' if Blender (bpy or CLI) is installed.
+    Return list of CAD file format labels available for export on this system,
+    derived from the central CAD format registry (`cad.core.io.formats`).
     """
-    formats: List[str] = []
-    if include_auto:
-        formats.append("AUTO")
+    from ..io.formats import get_supported_formats
 
-    # Standard formats always available
-    formats.extend(["GLB", "STL", "3MF", "OBJ", "PLY", "FBX"])
-
-    # Optional Blender format
-    if is_blender_installed():
-        formats.append("BLEND")
-
-    # Standard 2D and other 3D formats
-    formats.extend(["GLTF", "DXF", "SVG"])
+    formats: List[str] = ["AUTO"] if include_auto else []
+    for spec in get_supported_formats(available_only=True, can_export=True):
+        formats.append(spec.label)
     return formats
 
 

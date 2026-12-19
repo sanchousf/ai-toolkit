@@ -1,7 +1,7 @@
 ---
 name: cad-tool
 description: >-
-  Expert guide for using the AI-Toolkit 3D CAD modeling engine, Human-AI collaborative 3D Scratchpad spatial annotations, parametric scene authoring, CSG booleans, 2D sketch-to-extrusion pipelines, procedural synthesis, skeletal rigging/skinning, and CLI commands (cad-view, cad-save, cad-check, cad-bridge). Activate this skill whenever the user asks to create 3D models, inspect 3D Scratchpad drawings/annotations, write CAD scenes, generate 3D assets (STL, OBJ, GLB, 3MF, FBX, DXF, SVG), perform mesh decimation/analysis, or launch/control the interactive CAD viewer. CRITICAL DIRECTIVE: Unless instructed otherwise, you must do all changes in memory and then ask if you should store latest changes to the file.
+  Expert guide for using the AI-Toolkit 3D CAD modeling engine, Human-AI collaborative 3D Scratchpad spatial annotations, parametric scene authoring, exact OpenCascade B-rep modeling, CSG booleans, 2D sketch-to-extrusion pipelines, procedural synthesis, skeletal rigging/skinning, and CLI commands (cad-view, cad-save, cad-check, cad-bridge). Activate this skill whenever the user asks to create 3D models, inspect 3D Scratchpad drawings/annotations, write CAD scenes, generate 3D assets (STL, OBJ, GLB, 3MF, FBX, STEP, IGES, BREP, DXF, SVG), perform mesh decimation/analysis, or launch/control the interactive CAD viewer. CRITICAL DIRECTIVE: Unless instructed otherwise, you must do all changes in memory and then ask if you should store latest changes to the file.
 license: MIT
 metadata:
   version: v2
@@ -85,8 +85,8 @@ pip install -U sanchousf-ai-toolkit-cad
 | **Non-Blocking UI Rebuild Button** | `self.add_async_button(parent_tag, on_change, label=..., busy_label="Applying... {percent}% ({elapsed:.1f}s)")` | `cad.scene.BaseScene` |
 | **Live 60 FPS Animation** | `is_animated = True`, dynamic VBO invalidation | `cad.scene.BaseScene` |
 | **Multi-Scene Management** | `register_in_memory_scene`, `switch_scene` | `cad.view` / `CollabBridge` |
-| **File Export** | `CADExporter.export(model, path, format="stl"\|"obj"\|"glb"\|"3mf"\|"fbx"\|"blend"...)` | `cad.core.io.exporter` / `cad.core.io.fbx` |
-| **Model & Scene Loading** | `FileModel(path)`, `MeshFileModel`, `SceneFileModel`, `CADLoader.load(path)` (supports STL, OBJ, PLY, GLB, GLTF, 3MF, FBX, BLEND) | `cad.scene` / `cad.core.geometry` / `cad.core.io` |
+| **File Export** | `CADExporter.export(model, path, format="stl"\|"obj"\|"glb"\|"3mf"\|"fbx"\|"blend"\|"step"\|"iges"\|"brep"...)` | `cad.core.io.exporter` / `cad.core.io.brep_io` |
+| **Model & Scene Loading** | `FileModel(path)`, `MeshFileModel`, `SceneFileModel`, `CADLoader.load(path)` (supports STL, OBJ, PLY, GLB, GLTF, 3MF, FBX, BLEND, STEP, IGES, BREP) | `cad.scene` / `cad.core.geometry` / `cad.core.io` |
 | **In-Memory CAD Export** | `save_to_memory(scene=..., code=..., format="stl"\|"fbx"\|"blend"...)`, `cad save --memory` | `cad.save` or `cad` / `cad.scene` |
 | **Mesh Simplification** | `MeshSimplifier` (PyVista VTK & Custom fallback) | `cad.core.modeling.remesh` |
 | **Printability Inspection** | `PrintabilityAnalyzer.analyze(mesh, max_overhang=45.0)` | `cad.core.analysis.printability` |
@@ -1055,6 +1055,34 @@ Instead of running `cad save -i preview.png` (which spawns a fresh Python proces
 cat diorama_base.py | cad-bridge push-code - diorama_base
 cad-bridge snapshot preview.png
 ```
+
+### Recipe 8: Exact OpenCascade B-rep Modeling & STEP / IGES / BREP I/O
+Requires the optional `cadquery-ocp` (`OCP`) dependency (`pip install "sanchousf-ai-toolkit-cad[brep]"`).
+```python
+from cad.scene import (
+    BoxModel, CylinderModel, ObjectGroup, SDFGroup,
+    DifferenceOp, EvaluationPath, OriginMode,
+    CADExporter, CADLoader, FileModel,
+)
+
+# 1. Analytic primitives & modeling ops convert directly to exact BRepObject
+body = BoxModel(40, 30, 15, origin_mode=OriginMode.GROUND, name="Body", color=(52, 101, 164, 255)).to_brep()
+body = body.fillet(2.5)  # or body.chamfer(1.5, edges=body.edges()[:4])
+bore = CylinderModel(radius=6.0, height=20.0, origin_mode=OriginMode.GROUND, name="Bore").to_brep()
+
+# 2. Exact B-rep boolean via SDFGroup (auto-selects BREP path when inputs are BRepObjects)
+part = SDFGroup("MachinedBlock", objects=[body, bore], op=DifferenceOp(), path=EvaluationPath.BREP)
+
+# 3. Export / import exact CAD interchange formats (STEP preserves full assembly hierarchy, names & sRGB colors)
+asm = ObjectGroup("DemoAssembly", objects=[part])
+CADExporter.export(asm, "output/assembly.step")   # Full hierarchy + names + transforms + sRGB colors (XCAF)
+CADExporter.export(asm, "output/assembly.iges")   # Flat assembly + part names + colors (IGES Type 186 MSBO)
+CADExporter.export(asm, "output/assembly.brep")   # Raw OpenCascade topology (no names/colors in .brep spec)
+
+loaded = CADLoader.load("output/assembly.step")   # Returns BRepObject or hierarchical ObjectGroup
+```
+- **Format fidelity**: Prefer **STEP (`.step`/`.stp`)** for assemblies (lossless hierarchy, names, rigid transforms, and sRGB colors); **IGES (`.iges`/`.igs`)** preserves flat part names and colors; native **BREP (`.brep`)** stores raw OpenCascade topology only.
+- **Hybrid B-rep ↔ SDF**: Call `brep_obj.to_sdf(mode="approximate"|"precise")` to mix exact B-rep parts with smooth SDF blends/offsets, or `sdf_obj.to_brep()` to sew a meshed SDF back into B-rep for STEP export.
 
 ---
 

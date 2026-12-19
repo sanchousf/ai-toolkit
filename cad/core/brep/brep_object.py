@@ -462,7 +462,7 @@ class BRepObject(MeshObject):
         model._transform = self._transform.copy()
         return model
 
-    def to_brep(self, sew: bool = True) -> "BRepObject":
+    def to_brep(self, sew: bool = True, tolerance: float = 1e-4) -> "BRepObject":
         """Return this BRepObject directly."""
         return self
 

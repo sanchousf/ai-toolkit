@@ -18,6 +18,7 @@ from ..geometry.object_group import ObjectGroup
 from ..geometry.part import CADPart
 from ..common.errors import CADDomainError
 from ..common.color import normalize_color
+from .formats import get_supported_extensions
 
 
 def _trimesh_to_cad(
@@ -63,7 +64,9 @@ class CADLoader:
     Supported formats: BLEND, STL, OBJ, PLY, GLB, GLTF, 3MF, FBX.
     """
 
-    SUPPORTED_FORMATS = ["blend", "stl", "obj", "ply", "glb", "gltf", "3mf", "fbx", "py"]
+    SUPPORTED_FORMATS = get_supported_extensions(
+        available_only=False, can_import=True, include_dot=False
+    )
 
     @classmethod
     def supported_formats(cls) -> List[str]:
@@ -109,6 +112,17 @@ class CADLoader:
         if fmt in ("fbx", "fbx_ascii"):
             from .fbx import load_fbx
             return load_fbx(p, **kwargs)
+
+        # 4. OpenCascade B-rep formats (.step/.stp, .iges/.igs, .brep/.brp)
+        if fmt in ("step", "stp"):
+            from .brep_io import load_step
+            return load_step(p, **kwargs)
+        if fmt in ("iges", "igs"):
+            from .brep_io import load_iges
+            return load_iges(p, **kwargs)
+        if fmt in ("brep", "brp"):
+            from .brep_io import load_brep
+            return load_brep(p, **kwargs)
 
         # 3. Python scene (.py) format
         if fmt == "py":
@@ -199,6 +213,16 @@ class CADLoader:
         if fmt in ("fbx", "fbx_ascii"):
             from .fbx import load_fbx_from_bytes
             return load_fbx_from_bytes(data, name=name, **kwargs)
+
+        if fmt in ("step", "stp"):
+            from .brep_io import load_step_from_bytes
+            return load_step_from_bytes(data, name=name, **kwargs)
+        if fmt in ("iges", "igs"):
+            from .brep_io import load_iges_from_bytes
+            return load_iges_from_bytes(data, name=name, **kwargs)
+        if fmt in ("brep", "brp"):
+            from .brep_io import load_brep_from_bytes
+            return load_brep_from_bytes(data, name=name, **kwargs)
 
         # Standard formats
         with io.BytesIO(data) as bio:

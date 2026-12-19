@@ -244,22 +244,33 @@ assembly.solve() # Solves rigid transformations satisfying all mates
 
 ---
 
-## 7. File Exporter (`CADExporter`)
+## 7. File Exporter, Loader & Format Registry (`CADExporter`, `CADLoader`, `SUPPORTED_FORMATS`)
 
-Export meshes to standard CAD and 3D printing interchange formats.
+Export and import meshes, assemblies, and exact B-rep solids across standard CAD and 3D printing interchange formats.
 
 ```python
 from cad.core.io.exporter import CADExporter
+from cad.core.io.loader import CADLoader
+from cad.core.io.formats import SUPPORTED_FORMATS, get_supported_formats, get_supported_extensions
 
-# Supported formats: "stl", "obj", "glb", "ply", "dxf", "svg"
+# Supported formats (single source of truth in cad.core.io.formats):
+# Mesh: "stl", "stl_ascii", "obj", "glb", "gltf", "ply", "3mf", "fbx", "fbx_ascii", "blend" (optional)
+# B-rep (requires optional cadquery-ocp): "step" / "stp", "iges" / "igs", "brep"
+# 2D drawings: "dxf", "svg"
 CADExporter.export(model=my_mesh, output_path="output/part.stl")
+CADExporter.export(model=my_assembly, output_path="output/assembly.step")
 
 # Binary in-memory bytes
 stl_bytes = CADExporter.to_bytes(model=my_mesh, format="stl")
+step_bytes = CADExporter.export_to_bytes(model=my_assembly, file_format="step")
 
 # ASCII STL export (human-readable text)
 CADExporter.export(model=my_mesh, output_path="output/part.stl", ascii=True)
 stl_ascii_bytes = CADExporter.export_to_bytes(model=my_mesh, file_format="stl", ascii=True)
+
+# Unified loader (returns MeshObject, BRepObject, or hierarchical ObjectGroup)
+loaded = CADLoader.load("output/assembly.step")
+loaded_mem = CADLoader.load_from_bytes(step_bytes, "step", name="assembly")
 ```
 
 ---
@@ -695,6 +706,43 @@ root.reset_pose()
 # 5. Quantitatively verify bone containment, symmetry, and skin weights
 report = verify_rig(rig_group)
 assert report.passed
+```
+
+---
+
+## 13. OpenCascade B-rep Kernel & STEP / IGES / BREP I/O (`BRepObject`, `cad.core.brep`, `cad.core.io.brep_io`)
+
+Requires optional `cadquery-ocp` (`OCP`). Analytic primitives (`BoxModel`, `SphereModel`, `CylinderModel`, `ConeModel`, `TorusModel`, `CapsuleModel`, `WedgeModel`, `RegularPrismModel`, `RoundedBoxModel`) and modeling operations (`ExtrusionModel`, `RevolveModel`, `SweepModel`, `LoftModel`) override `.to_brep()` to emit exact analytic OpenCascade solids; generic meshes and SDFs fall back to manifold component-aware sewing (`mesh_to_brep`).
+
+```python
+from cad.core.brep import HAS_OCP, BRepObject, BRepPoint, BRepEdge, BRepPlane
+from cad.core.io.brep_io import (
+    export_step, load_step, export_step_to_bytes, load_step_from_bytes,
+    export_iges, load_iges, export_iges_to_bytes, load_iges_from_bytes,
+    export_brep, load_brep, export_brep_to_bytes, load_brep_from_bytes,
+)
+from cad.scene import BoxModel, CylinderModel, SDFGroup, DifferenceOp, EvaluationPath
+
+# 1. Exact B-rep conversion, edge fillets/chamfers, and curvature-adaptive triangulation
+box_b = BoxModel(30.0, 20.0, 15.0).to_brep()
+filleted = box_b.fillet(2.0)                             # all edges, or edges=box_b.edges()[:4]
+chamfered = box_b.chamfer(1.5, edges=box_b.edges()[:2])
+verts, faces = filleted.triangulate(resolution=32, linear_deflection=None, angular_deflection=0.2)
+
+# 2. Exact B-rep booleans (direct methods or via SDFGroup with EvaluationPath.BREP / AUTO)
+cyl_b = CylinderModel(radius=5.0, height=20.0).to_brep()
+cut_direct = filleted.boolean_difference(cyl_b)
+cut_group = SDFGroup("Cut", objects=[filleted, cyl_b], op=DifferenceOp(), path=EvaluationPath.BREP)
+
+# 3. Dual B-rep -> SDF conversion
+sdf_fast = filleted.to_sdf(mode="approximate")           # fast TriangleMeshSDF for grid evaluation
+sdf_exact = filleted.to_sdf(mode="precise")              # exact OCCT BRepExtrema + solid classifier
+
+# 4. Exact CAD interchange I/O
+export_step(cut_group, "output/part.step")               # XCAF: hierarchy, names, rigid transforms, sRGB colors
+export_iges(cut_group, "output/part.iges")               # XCAF + IGES Type 186 MSBO: flat part names & colors
+export_brep(cut_group, "output/part.brep")               # Native OCCT topology only (no names or colors)
+loaded = load_step("output/part.step")
 ```
 
 
