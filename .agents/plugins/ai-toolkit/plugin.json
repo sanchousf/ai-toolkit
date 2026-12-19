@@ -2,7 +2,7 @@
   "name": "ai-toolkit",
   "displayName": "AI Toolkit (3D CAD & Video)",
   "version": "0.11.0",
-  "description": "Human-AI collaborative 3D CAD modeling with a live 3D Scratchpad (draw directly on models), interactive viewport, printability validation, and lossless (zero-reencode) video track editing via MCP.",
+  "description": "Human-AI collaborative 3D CAD modeling (OpenCascade B-rep/STEP, SDF, CSG) with a live 3D Scratchpad (draw directly on models), interactive viewport, printability validation, and lossless (zero-reencode) video track editing via MCP.",
   "author": {
     "name": "sanchousf",
     "url": "https://github.com/sanchousf"
