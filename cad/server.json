@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.sanchousf/ai-toolkit-cad",
   "title": "AI-Toolkit 3D CAD",
-  "description": "3D CAD MCP server with live 3D Scratchpad markup, CollabBridge viewer, rigging & 3D print checks",
+  "description": "3D CAD MCP server: B-rep/STEP, SDF, 3D Scratchpad, CollabBridge viewer, rigging & print checks",
   "repository": {
     "url": "https://github.com/sanchousf/ai-toolkit",
     "source": "github",
