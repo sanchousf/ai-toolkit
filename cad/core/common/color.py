@@ -4,10 +4,13 @@ Provides centralized normalization, parsing, and conversion to standard RGBA (0.
 """
 
 from __future__ import annotations
+import logging
 from typing import Any, Optional, Tuple, TYPE_CHECKING
 import numpy as np
 
 from .constants import DEFAULT_CAD_COLOR
+
+logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from OCP.Quantity import Quantity_Color
@@ -30,6 +33,7 @@ def normalize_color(
 
     Supports:
       - None or empty sequence -> returns default
+      - Hex strings: "#RGB", "#RGBA", "#RRGGBB", "#RRGGBBAA" (with or without leading "#")
       - OpenCascade Quantity_Color -> converted from linear RGB to sRGB (R, G, B, 255)
       - 1 channel (grayscale): [lum] -> (lum, lum, lum, 255)
       - 2 channels (grayscale + alpha): [lum, a] -> (lum, lum, lum, a)
@@ -48,6 +52,8 @@ def normalize_color(
     """
     if c is None:
         return default
+    if isinstance(c, str):
+        return hex_to_rgba(c, default=default)
     if _HAS_OCP_COLOR and isinstance(c, _OCPQuantityColor):
         return quantity_color_to_rgba(c, default=default)
     try:
@@ -75,6 +81,78 @@ def normalize_color(
 
         return tuple(int(np.clip(round(x), 0, 255)) for x in vals)
     except Exception:
+        return default
+
+
+def color_to_hex(
+    color: Optional[Any],
+    default: Tuple[int, int, int, int] = DEFAULT_CAD_COLOR,
+    include_alpha: bool = True,
+) -> str:
+    """
+    Convert any supported CAD color representation into an uppercase hex string:
+    '#RRGGBBAA' (default) or '#RRGGBB' when include_alpha is False.
+    """
+    norm = normalize_color(color, default=default)
+    if norm is None:
+        norm = default
+    r, g, b, a = norm
+    if include_alpha:
+        return f"#{int(r):02X}{int(g):02X}{int(b):02X}{int(a):02X}"
+    return f"#{int(r):02X}{int(g):02X}{int(b):02X}"
+
+
+def hex_to_rgba(
+    hex_str: Optional[str],
+    default: Optional[Tuple[int, int, int, int]] = DEFAULT_CAD_COLOR,
+) -> Optional[Tuple[int, int, int, int]]:
+    """
+    Parse a '#RGB', '#RGBA', '#RRGGBB', or '#RRGGBBAA' hex string (with or without leading '#')
+    into an RGBA integer tuple (0..255). Returns default on invalid input.
+    """
+    if not isinstance(hex_str, str):
+        return default
+    clean = hex_str.strip().lstrip("#")
+    if not clean:
+        return default
+    try:
+        match len(clean):
+            case 3:
+                return (
+                    int(clean[0] * 2, 16),
+                    int(clean[1] * 2, 16),
+                    int(clean[2] * 2, 16),
+                    255,
+                )
+            case 4:
+                return (
+                    int(clean[0] * 2, 16),
+                    int(clean[1] * 2, 16),
+                    int(clean[2] * 2, 16),
+                    int(clean[3] * 2, 16),
+                )
+            case 6:
+                return (
+                    int(clean[0:2], 16),
+                    int(clean[2:4], 16),
+                    int(clean[4:6], 16),
+                    255,
+                )
+            case 8:
+                return (
+                    int(clean[0:2], 16),
+                    int(clean[2:4], 16),
+                    int(clean[4:6], 16),
+                    int(clean[6:8], 16),
+                )
+            case _:
+                logger.warning(
+                    "Invalid hex color string %r (expected '#RGB', '#RGBA', '#RRGGBB', or '#RRGGBBAA' hex string, with or without leading '#'); using default.",
+                    hex_str,
+                )
+                return default
+    except ValueError:
+        logger.warning("Invalid hex color string %r; using default.", hex_str)
         return default
 
 
@@ -115,6 +193,8 @@ def quantity_color_to_rgba(
 
 __all__ = [
     "normalize_color",
+    "color_to_hex",
+    "hex_to_rgba",
     "rgba_to_quantity_color",
     "quantity_color_to_rgba",
 ]

@@ -22,7 +22,7 @@ from ..geometry.object_group import ObjectGroup
 from ..geometry.part import CADPart
 from ..geometry.transform import combine_transforms
 from ..common.errors import CADDomainError
-from ..common.color import normalize_color
+from ..common.color import normalize_color, color_to_hex, hex_to_rgba
 
 
 # 3D Manufacturing Format (3MF) XML Namespaces
@@ -72,40 +72,6 @@ def _get_attr(elem: ET.Element, attr_name: str, default: Optional[str] = None) -
         if _strip_ns(k).lower() == target:
             return v
     return default
-
-
-def _color_to_hex(color: Any) -> str:
-    """Convert color tuple or list to #RRGGBBAA hex string."""
-    if color is None:
-        return "#4096F0FF"
-    try:
-        norm = normalize_color(color, default=(64, 150, 240, 255))
-        r, g, b, a = norm
-        return f"#{int(r):02X}{int(g):02X}{int(b):02X}{int(a):02X}"
-    except Exception:
-        return "#4096F0FF"
-
-
-def _hex_to_rgba(hex_str: str) -> Tuple[int, int, int, int]:
-    """Parse #RRGGBB or #RRGGBBAA hex string into RGBA integer tuple (0-255)."""
-    clean = hex_str.strip().lstrip("#")
-    if len(clean) == 6:
-        r = int(clean[0:2], 16)
-        g = int(clean[2:4], 16)
-        b = int(clean[4:6], 16)
-        return (r, g, b, 255)
-    elif len(clean) == 8:
-        r = int(clean[0:2], 16)
-        g = int(clean[2:4], 16)
-        b = int(clean[4:6], 16)
-        a = int(clean[6:8], 16)
-        return (r, g, b, a)
-    elif len(clean) == 3:
-        r = int(clean[0] * 2, 16)
-        g = int(clean[1] * 2, 16)
-        b = int(clean[2] * 2, 16)
-        return (r, g, b, 255)
-    return (64, 150, 240, 255)
 
 
 def _matrix_to_3mf_transform(M: np.ndarray) -> str:
@@ -317,7 +283,7 @@ def export_manufacturing_format_to_bytes(
                 cg_id = next_res_id
                 next_res_id += 1
                 colorgroups[norm_col] = (cg_id, 0)
-                hex_str = _color_to_hex(norm_col)
+                hex_str = color_to_hex(norm_col)
                 colorgroup_elements.append(
                     f'    <m:colorgroup id="{cg_id}">\n'
                     f'      <m:color color="{hex_str}"/>\n'
@@ -552,14 +518,14 @@ def load_manufacturing_format_from_bytes(
                         c_list: List[Tuple[int, int, int, int]] = []
                         for c_elem in res:
                             if _strip_ns(c_elem.tag).lower() == "color":
-                                c_list.append(_hex_to_rgba(_get_attr(c_elem, "color", "")))
+                                c_list.append(hex_to_rgba(_get_attr(c_elem, "color", "")))
                         if r_id:
                             colorgroups[r_id] = c_list
                     elif r_tag == "basematerials":
                         bm_list: List[Tuple[int, int, int, int]] = []
                         for b_elem in res:
                             if _strip_ns(b_elem.tag).lower() == "base":
-                                bm_list.append(_hex_to_rgba(_get_attr(b_elem, "displaycolor", "")))
+                                bm_list.append(hex_to_rgba(_get_attr(b_elem, "displaycolor", "")))
                         if r_id:
                             basematerials[r_id] = bm_list
                     elif r_tag == "object":

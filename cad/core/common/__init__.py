@@ -42,7 +42,13 @@ from .errors import (
     CADExportError,
     extract_location_from_exc,
 )
-from .color import normalize_color, rgba_to_quantity_color, quantity_color_to_rgba
+from .color import (
+    normalize_color,
+    color_to_hex,
+    hex_to_rgba,
+    rgba_to_quantity_color,
+    quantity_color_to_rgba,
+)
 from .capabilities import (
     is_blender_installed,
     get_blender_info,
@@ -57,6 +63,8 @@ from .capabilities import (
 
 __all__ = [
     "normalize_color",
+    "color_to_hex",
+    "hex_to_rgba",
     "rgba_to_quantity_color",
     "quantity_color_to_rgba",
     "is_blender_installed",

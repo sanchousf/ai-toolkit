@@ -412,7 +412,13 @@ def test_normalize_color_utility():
     # 8. Extra channels (5+)
     assert normalize_color([10, 20, 30, 40, 50, 60]) == (10, 20, 30, 40)
 
-    # 9. Invalid input exception fallback
+    # 9. Hex strings (#RGB, #RGBA, #RRGGBB, #RRGGBBAA)
+    assert normalize_color("#F00") == (255, 0, 0, 255)
+    assert normalize_color("#F08C") == (255, 0, 136, 204)
+    assert normalize_color("#3465A4") == (52, 101, 164, 255)
+    assert normalize_color("#12345678") == (18, 52, 86, 120)
+
+    # 10. Invalid input exception fallback
     assert normalize_color("invalid_color_string") == DEFAULT_CAD_COLOR
     assert normalize_color("invalid_color_string", default=None) is None
     assert normalize_color([object()]) == DEFAULT_CAD_COLOR

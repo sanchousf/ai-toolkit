@@ -32,10 +32,10 @@ from cad.core.io import (
 from cad.core.io.manufacturing_format import (
     _matrix_to_3mf_transform,
     _3mf_transform_to_matrix,
-    _color_to_hex,
-    _hex_to_rgba,
     UNIT_TO_MM,
 )
+from cad.core.common.color import color_to_hex, hex_to_rgba
+from cad.core.common.constants import DEFAULT_CAD_COLOR
 from cad.core.common.capabilities import get_available_formats
 from cad.core.common.errors import CADDomainError
 
@@ -64,17 +64,17 @@ def test_manufacturing_format_transform_matrix_roundtrip():
 def test_manufacturing_format_color_helpers():
     """Verify hex color conversion and RGBA extraction."""
     c_blue = (64, 150, 240, 255)
-    hex_str = _color_to_hex(c_blue)
+    hex_str = color_to_hex(c_blue)
     assert hex_str.upper() == "#4096F0FF"
-    rgba = _hex_to_rgba(hex_str)
+    rgba = hex_to_rgba(hex_str)
     assert rgba == c_blue
 
     # 6-char hex
-    rgba_6 = _hex_to_rgba("#FF8000")
+    rgba_6 = hex_to_rgba("#FF8000")
     assert rgba_6 == (255, 128, 0, 255)
 
     # 3-char hex
-    rgba_3 = _hex_to_rgba("#F00")
+    rgba_3 = hex_to_rgba("#F00")
     assert rgba_3 == (255, 0, 0, 255)
 
 
@@ -451,18 +451,17 @@ def test_trimesh_hooks_integration(tmp_path):
 def test_manufacturing_format_helpers_and_components(tmp_path):
     """Cover internal helpers, transform matrices, components resolution, and edge cases."""
     from cad.core.io.manufacturing_format import (
-        _color_to_hex,
-        _hex_to_rgba,
         _matrix_to_3mf_transform,
         _3mf_transform_to_matrix,
     )
 
     # Color helpers
-    assert _color_to_hex(None) == "#4096F0FF"
-    assert _color_to_hex("not-a-color") == "#4096F0FF"
-    assert _hex_to_rgba("#ABC") == (170, 187, 204, 255)
-    assert _hex_to_rgba("#12345678") == (18, 52, 86, 120)
-    assert _hex_to_rgba("INVALID") == (64, 150, 240, 255)
+    default_hex = color_to_hex(DEFAULT_CAD_COLOR)
+    assert color_to_hex(None) == default_hex
+    assert color_to_hex("not-a-color") == default_hex
+    assert hex_to_rgba("#ABC") == (170, 187, 204, 255)
+    assert hex_to_rgba("#12345678") == (18, 52, 86, 120)
+    assert hex_to_rgba("INVALID") == DEFAULT_CAD_COLOR
 
     # Transform helpers
     bad_mat = _matrix_to_3mf_transform(np.zeros((3, 3)))
