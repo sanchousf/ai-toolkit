@@ -11,7 +11,7 @@ import json
 import argparse
 from pathlib import Path
 from dataclasses import dataclass, field
-from typing import Dict, Any, Optional, List, Union, Sequence
+from typing import Dict, Any, Optional, List, Union, Sequence, Tuple
 
 from .config import (
     WORKSPACE_CONFIG_SCHEMA,

@@ -3,12 +3,14 @@ Base SDFOperation Class Module.
 """
 
 from __future__ import annotations
-from typing import Optional, List, Union, Any
+from typing import Optional, List, Union, Any, Sequence, Tuple
 import numpy as np
 
 from ...geometry.enums import EvaluationPath, CSGOperation
+from ...geometry.object import MeshObject
 from ...modeling.remesh import MeshSimplifier
 from ...common.progress import ProgressManager
+from ..sdf_helpers import resolve_evaluation_path
 
 class SDFOperation:
     """

@@ -6,6 +6,7 @@ from __future__ import annotations
 from typing import Tuple, Optional, List, Union, Callable, Any, Sequence
 import numpy as np
 
+from ...geometry.object import MeshObject
 from ...geometry.part import CADPart
 from ...geometry.object_group import ObjectGroup
 from ...modeling.remesh import MeshSimplifier

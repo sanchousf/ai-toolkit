@@ -10,7 +10,7 @@ import os
 import sys
 import math
 from pathlib import Path
-from typing import Tuple, Optional, Union, Callable, List, Dict
+from typing import Tuple, Optional, Union, Callable, List, Dict, Any
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from scipy.ndimage import distance_transform_edt, map_coordinates

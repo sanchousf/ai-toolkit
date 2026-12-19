@@ -9,7 +9,7 @@ import sys
 import json
 import argparse
 from pathlib import Path
-from typing import Dict, Any, Optional, List, Tuple
+from typing import Dict, Any, Optional, List, Tuple, Union
 
 
 # ==============================================================================

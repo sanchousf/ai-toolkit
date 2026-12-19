@@ -7,7 +7,7 @@ with automatic fallback to core.sdf for smooth organic fillets.
 from __future__ import annotations
 import uuid
 import copy
-from typing import List, Dict, Any, Optional, Union, Sequence, Callable
+from typing import List, Dict, Any, Optional, Union, Sequence, Callable, Tuple
 import numpy as np
 import manifold3d
 

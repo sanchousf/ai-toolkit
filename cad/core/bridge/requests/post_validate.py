@@ -19,7 +19,7 @@ class PostValidateRequest(BridgeRequest):
             target = post_data.get("scene_file") or post_data.get("scene")
             from cad.check import validate_scene
 
-            if validate_scene and target:
+            if target:
                 res = validate_scene(target, params_override=post_data.get("params"))
                 return HTTPStatus.OK, {
                     "status": "ok",

@@ -226,6 +226,7 @@ def test_custom_scene_ui_records_tweaks():
             pass
 
         def get_model(self):
+            from cad.core.primitives import BoxModel
             return BoxModel(10.0, 10.0, 10.0)
 
     captured_callbacks = {}

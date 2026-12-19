@@ -6,13 +6,14 @@ connected shells, floating debris/slivers, non-manifold edges, and internal copl
 
 from __future__ import annotations
 from dataclasses import dataclass, field, asdict
-from typing import List, Dict, Tuple, Optional, Union, Sequence, Any, Set, TYPE_CHECKING
+from typing import List, Dict, Tuple, Optional, Union, Sequence, Any, Set, Callable, TYPE_CHECKING
 import warnings
 import numpy as np
 import trimesh
 import manifold3d
 
 if TYPE_CHECKING:
+    from shapely.geometry import Polygon
     from ..geometry.part import CADPart
 
 from ..geometry.object import MeshObject

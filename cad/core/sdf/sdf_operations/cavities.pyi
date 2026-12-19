@@ -2,6 +2,7 @@ from __future__ import annotations
 from typing import Optional, List, Union, Any, Sequence
 import numpy as np
 from ...geometry.enums import CavityAlgorithm
+from ...geometry.object import MeshObject
 from ...geometry.vector import Vector3
 from .base import SDFOperation
 

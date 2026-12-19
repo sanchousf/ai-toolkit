@@ -9,6 +9,7 @@ import numpy as np
 
 from ..sdf_helpers import _is_valid_csg_child
 from ...geometry.enums import CavityAlgorithm
+from ...geometry.object import MeshObject
 from ...geometry.vector import Vector3, Axis
 from ...geometry.part import CADPart
 

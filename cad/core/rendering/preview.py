@@ -8,7 +8,7 @@ and automatic fallback to CPU Painter's algorithm.
 from __future__ import annotations
 import math
 import time
-from typing import Optional, Tuple, List, Dict, Any, Callable, Union, Sequence
+from typing import Optional, Tuple, List, Dict, Any, Callable, Union, Sequence, Set
 import numpy as np
 import dearpygui.dearpygui as dpg
 

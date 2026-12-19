@@ -31,6 +31,13 @@ runs:
         python -m pip install -r requirements-dev.txt
         python -m pip install -e .
 
+    - name: Run static analysis (Ruff & Mypy)
+      shell: bash
+      working-directory: cad
+      run: |
+        ruff check .
+        mypy core scene save check viewer mcp_server
+
     - name: Run test suite with coverage (Linux with Xvfb)
       if: runner.os == 'Linux'
       shell: bash
