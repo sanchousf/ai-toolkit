@@ -559,3 +559,54 @@ def test_exporter_and_loader_cover_all_supported_formats():
                 if spec.category != "scene":
                     assert key in CADLoader._LOAD_BYTES_HANDLERS, f"Missing CADLoader bytes handler for '{key}'"
                     assert callable(CADLoader._LOAD_BYTES_HANDLERS[key])
+
+
+def test_package_relative_imports_and_pyproject_packages():
+    """AST-verify all .py/.pyi relative imports resolve on disk and all subpackages are listed in pyproject.toml."""
+    import ast
+    from pathlib import Path
+    try:
+        import tomllib
+    except ImportError:
+        import tomli as tomllib  # type: ignore[no-redef]
+
+    cad_root = Path(__file__).resolve().parent.parent
+    skip_dirs = {".venv", "htmlcov", "__pycache__", "skills", "ci"}
+
+    broken_imports = []
+    for ext in ("*.py", "*.pyi"):
+        for file_path in sorted(cad_root.rglob(ext)):
+            if any(part in skip_dirs for part in file_path.parts):
+                continue
+            tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom) and node.level > 0 and node.module:
+                    base = file_path.parent
+                    for _ in range(node.level - 1):
+                        base = base.parent
+                    target = base.joinpath(*node.module.split("."))
+                    exists = (
+                        target.with_suffix(".py").exists()
+                        or (target / "__init__.py").exists()
+                        or (file_path.suffix == ".pyi" and target.with_suffix(".pyi").exists())
+                    )
+                    if not exists:
+                        broken_imports.append(
+                            f"{file_path.relative_to(cad_root)}:{node.lineno} -> {'.' * node.level}{node.module}"
+                        )
+    assert not broken_imports, f"Broken relative imports found:\n" + "\n".join(broken_imports)
+
+    pyproject_data = tomllib.loads((cad_root / "pyproject.toml").read_text(encoding="utf-8"))
+    declared_packages = set(pyproject_data["tool"]["setuptools"]["packages"])
+    actual_packages = set()
+    for init_file in cad_root.rglob("__init__.py"):
+        if any(part in (skip_dirs | {"tests"}) for part in init_file.parts):
+            continue
+        rel = init_file.parent.relative_to(cad_root)
+        pkg = "cad" if str(rel) == "." else "cad." + ".".join(rel.parts)
+        actual_packages.add(pkg)
+
+    missing_from_pyproject = sorted(actual_packages - declared_packages)
+    assert not missing_from_pyproject, (
+        f"Subpackages missing from cad/pyproject.toml [tool.setuptools] packages: {missing_from_pyproject}"
+    )
