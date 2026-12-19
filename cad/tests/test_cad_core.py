@@ -536,3 +536,26 @@ def test_cad_part_and_object_group_keyword_helpers():
     grp = ObjectGroup.from_objects([part], name="BoxGroup")
     assert grp.name == "BoxGroup"
     assert len(grp.children) == 1
+
+
+def test_exporter_and_loader_cover_all_supported_formats():
+    """Verify CADExporter and CADLoader dispatch maps cover every format and extension in SUPPORTED_FORMATS."""
+    from cad.core.io.formats import SUPPORTED_FORMATS
+    from cad.core.io.exporter import CADExporter
+    from cad.core.io.loader import CADLoader
+
+    for spec in SUPPORTED_FORMATS:
+        keys = [spec.id] + [ext.lstrip(".") for ext in spec.extensions]
+        if spec.can_export:
+            for key in keys:
+                assert key in CADExporter._EXPORT_HANDLERS, f"Missing CADExporter file handler for '{key}'"
+                assert callable(CADExporter._EXPORT_HANDLERS[key])
+                assert key in CADExporter._EXPORT_BYTES_HANDLERS, f"Missing CADExporter bytes handler for '{key}'"
+                assert callable(CADExporter._EXPORT_BYTES_HANDLERS[key])
+        if spec.can_import:
+            for key in keys:
+                assert key in CADLoader._LOAD_HANDLERS, f"Missing CADLoader file handler for '{key}'"
+                assert callable(CADLoader._LOAD_HANDLERS[key])
+                if spec.category != "scene":
+                    assert key in CADLoader._LOAD_BYTES_HANDLERS, f"Missing CADLoader bytes handler for '{key}'"
+                    assert callable(CADLoader._LOAD_BYTES_HANDLERS[key])
