@@ -1,4 +1,4 @@
-from typing import Optional, List, Tuple, Union, Sequence
+from typing import Any, Optional, List, Tuple, Union, Sequence
 import numpy as np
 from ..geometry.object import MeshObject
 from ..geometry.enums import OriginMode

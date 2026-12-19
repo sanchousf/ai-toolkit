@@ -440,7 +440,7 @@ def load_manufacturing_format_from_bytes(
             message=f"Failed to open 3MF archive as ZIP: {e}",
             hint="Ensure file is a valid 3MF file (ZIP container).",
             original_exc=e,
-        )
+        ) from e
 
     def _norm_path(p: str) -> str:
         return p.replace("\\", "/").strip().lstrip("/").lower()

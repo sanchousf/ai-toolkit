@@ -12,7 +12,7 @@ Demonstrates:
 from __future__ import annotations
 import math
 import sys
-from typing import Callable, Optional, Tuple, Dict, Any, List
+from typing import Callable, Optional, Tuple, Dict, Any, List, Union
 import numpy as np
 import trimesh
 

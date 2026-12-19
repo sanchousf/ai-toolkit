@@ -475,13 +475,13 @@ class MeshSimplifier:
 
             parent = list(range(n_verts))
 
-            def find(i: int) -> int:
+            def find(i: int, _parent: List[int] = parent) -> int:
                 path = []
-                while parent[i] != i:
+                while _parent[i] != i:
                     path.append(i)
-                    i = parent[i]
+                    i = _parent[i]
                 for node in path:
-                    parent[node] = i
+                    _parent[node] = i
                 return i
 
             # Independent edge set: each vertex and its incident triangles may only be modified once per pass
@@ -649,13 +649,13 @@ class MeshSimplifier:
 
             parent = list(range(len(curr_verts)))
 
-            def find(i: int) -> int:
+            def find(i: int, _parent: List[int] = parent) -> int:
                 path = []
-                while parent[i] != i:
+                while _parent[i] != i:
                     path.append(i)
-                    i = parent[i]
+                    i = _parent[i]
                 for node in path:
-                    parent[node] = i
+                    _parent[node] = i
                 return i
 
             locked_verts: Set[int] = set()

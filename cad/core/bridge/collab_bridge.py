@@ -50,11 +50,12 @@ class CollabBridge:
     ):
         self.app: Optional[Any] = app
         self.host: str = host
+        self.port: int
         if port is None:
             from ..config import get_bridge_port
-            self.port: int = get_bridge_port(None, config_dir=config_dir, config_file=config_file)
+            self.port = get_bridge_port(None, config_dir=config_dir, config_file=config_file)
         else:
-            self.port: int = int(port)
+            self.port = int(port)
         self.state_file: Optional[Path] = state_file
         self.start_time: float = time.time()
 

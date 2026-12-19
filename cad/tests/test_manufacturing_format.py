@@ -227,12 +227,10 @@ def test_manufacturing_format_corrupt_archive_handling(tmp_path):
     bad_file = tmp_path / "corrupt.3mf"
     bad_file.write_bytes(b"This is not a zip file at all")
 
+    import pytest
     from cad.core.common.errors import CADDomainError
-    try:
+    with pytest.raises(CADDomainError):
         load_manufacturing_format(bad_file)
-        assert False, "Expected CADDomainError on corrupt Manufacturing Format file"
-    except CADDomainError:
-        pass
 
 
 DATA_DIR = Path(__file__).resolve().parent / "data"

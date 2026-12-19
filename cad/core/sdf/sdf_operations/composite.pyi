@@ -1,6 +1,7 @@
 from __future__ import annotations
 from typing import Tuple, Optional, List, Union, Callable, Any, Sequence
 import numpy as np
+from ...geometry.object import MeshObject
 from ...modeling.remesh import MeshSimplifier
 from ...common.progress import ProgressManager
 from .base import SDFOperation

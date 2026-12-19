@@ -5,7 +5,7 @@ hierarchical scene geometry ray-casting, and camera-parallel plane ray intersect
 """
 
 from __future__ import annotations
-from typing import Optional, Tuple, List, Any
+from typing import Optional, Tuple, List, Any, Dict
 import numpy as np
 
 from ..geometry.object import MeshObject

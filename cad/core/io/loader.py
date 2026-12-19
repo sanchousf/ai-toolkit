@@ -86,7 +86,7 @@ class CADLoader:
                 code=401,
                 title=f"{fmt.upper()} Import Failed",
                 message=f"Failed to load CAD file '{path.name}': {e}",
-            )
+            ) from e
 
     @classmethod
     def _load_trimesh_bytes(cls, data: bytes, fmt: str, name: str = "imported_model", **kwargs: Any) -> MeshObject:

@@ -5,7 +5,7 @@ Provides inspection, evaluation path resolution, and group-merging utilities.
 
 from __future__ import annotations
 import copy
-from typing import Tuple, Optional, List, Union, Callable, Any, Sequence
+from typing import Tuple, Optional, List, Union, Callable, Any, Sequence, TYPE_CHECKING
 import numpy as np
 
 from ..geometry.object import MeshObject
@@ -13,6 +13,9 @@ from ..geometry.enums import OriginMode, CSGOperation, EvaluationPath
 from ..geometry.transform import combine_transforms
 from ..modeling.remesh import MeshSimplifier
 from ..common.progress import ProgressManager
+
+if TYPE_CHECKING:
+    from .sdf_group import SDFGroup
 
 def is_sdf_object(obj: Any) -> bool:
     """
@@ -127,13 +130,16 @@ def resolve_evaluation_path(
     op_supports_csg = False
     if hasattr(op, "supports_csg"):
         op_supports_csg = bool(op.supports_csg)
-    elif isinstance(op, CompositeOp):
-        op_supports_csg = all(
-            getattr(sub_op, "supports_csg", False)
-            for sub_op in getattr(op, "operations", [])
-        ) if getattr(op, "operations", []) else False
-    elif hasattr(op, "construct_manifold") and op.__class__.construct_manifold is not SDFOperation.construct_manifold:
-        op_supports_csg = True
+    else:
+        from .sdf_operations.base import SDFOperation
+        from .sdf_operations.composite import CompositeOp
+        if isinstance(op, CompositeOp):
+            op_supports_csg = all(
+                getattr(sub_op, "supports_csg", False)
+                for sub_op in getattr(op, "operations", [])
+            ) if getattr(op, "operations", []) else False
+        elif hasattr(op, "construct_manifold") and op.__class__.construct_manifold is not SDFOperation.construct_manifold:
+            op_supports_csg = True
 
     if not op_supports_csg:
         return EvaluationPath.SDF

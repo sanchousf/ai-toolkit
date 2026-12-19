@@ -136,13 +136,14 @@ class SceneViewerApp(
         except Exception as e:
             import traceback
             tb = traceback.format_exc()
+            err_obj = e
             err_entry = SceneEntry(
                 key="⚠️ Startup Error (broken)",
                 display_name="⚠️ Startup Error",
                 stem="error",
                 module_name="error",
                 file_path=Path(scene_file).resolve() if scene_file else None,
-                factory=lambda: ErrorScene("Startup", error=e, traceback_str=tb),
+                factory=lambda _err=err_obj, _tb=tb: ErrorScene("Startup", error=_err, traceback_str=_tb),
                 scene_cls=ErrorScene,
             )
             self.scene_entries[err_entry.key] = err_entry
