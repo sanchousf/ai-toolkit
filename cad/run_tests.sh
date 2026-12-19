@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 set -e
 
+RUN_LINT=1
 PASSTHRU_ARGS=()
 for arg in "$@"; do
     case "$arg" in
         --retest-gl|--retest-opengl)
             export CAD_RETEST_GL=1
+            ;;
+        --no-lint)
+            RUN_LINT=0
             ;;
         *)
             PASSTHRU_ARGS+=("$arg")
@@ -15,6 +19,34 @@ done
 
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/scripts/env.sh"
 cd "$CAD_ROOT_DIR"
+
+if [ "$RUN_LINT" = "1" ]; then
+    if [ -n "$VENV_DIR" ] && [ -x "$VENV_DIR/bin/ruff" ]; then
+        echo "[Static Analysis] Running ruff..."
+        "$VENV_DIR/bin/ruff" check .
+    elif [ -n "$VENV_PYTHON" ] && [ -f "$VENV_PYTHON" ] && "$VENV_PYTHON" -m ruff --version >/dev/null 2>&1; then
+        echo "[Static Analysis] Running ruff..."
+        "$VENV_PYTHON" -m ruff check .
+    elif command -v ruff >/dev/null 2>&1; then
+        echo "[Static Analysis] Running ruff..."
+        ruff check .
+    else
+        echo "[WARNING] ruff not installed. Run ./setup_dev.sh to enable static analysis."
+    fi
+
+    if [ -n "$VENV_DIR" ] && [ -x "$VENV_DIR/bin/mypy" ]; then
+        echo "[Static Analysis] Running mypy..."
+        "$VENV_DIR/bin/mypy" core scene save check viewer mcp_server
+    elif [ -n "$VENV_PYTHON" ] && [ -f "$VENV_PYTHON" ] && "$VENV_PYTHON" -m mypy --version >/dev/null 2>&1; then
+        echo "[Static Analysis] Running mypy..."
+        "$VENV_PYTHON" -m mypy core scene save check viewer mcp_server
+    elif command -v mypy >/dev/null 2>&1; then
+        echo "[Static Analysis] Running mypy..."
+        mypy core scene save check viewer mcp_server
+    else
+        echo "[WARNING] mypy not installed. Run ./setup_dev.sh to enable type checking."
+    fi
+fi
 
 if [ -n "$VENV_PYTEST" ] && [ -f "$VENV_PYTEST" ]; then
     exec "$VENV_PYTEST" "${PASSTHRU_ARGS[@]}"

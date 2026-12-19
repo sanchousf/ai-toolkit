@@ -33,7 +33,7 @@ if [ "$MODE" = "developer" ]; then
     REQ_FILE="$DEV_REQUIREMENTS_FILE"
     REQ_LABEL="development and test dependencies from requirements-dev.txt"
     VERIFY_LABEL="development and test tooling"
-    VERIFY_CODE="import dearpygui.dearpygui, numpy, manifold3d, shapely, pytest, pytest_cov; print('All runtime, test, and coverage libraries are ready.')"
+    VERIFY_CODE="import dearpygui.dearpygui, numpy, manifold3d, shapely, pytest, pytest_cov, OCP, mypy; print('All runtime, B-rep, static analysis, and test libraries are ready.')"
 else
     REQ_FILE="$REQUIREMENTS_FILE"
     REQ_LABEL="application runtime libraries from requirements.txt"
@@ -109,6 +109,16 @@ echo "[5/5] Verifying $VERIFY_LABEL..."
 if ! "$VENV_PYTHON" -c "$VERIFY_CODE"; then
     echo "ERROR: Verification failed." >&2
     failed
+fi
+if [ "$MODE" = "developer" ]; then
+    if [ -x "$VENV_DIR/bin/ruff" ]; then
+        "$VENV_DIR/bin/ruff" --version
+    elif [ -x "$VENV_DIR/Scripts/ruff.exe" ]; then
+        "$VENV_DIR/Scripts/ruff.exe" --version
+    elif ! "$VENV_PYTHON" -m ruff --version; then
+        echo "ERROR: ruff verification failed." >&2
+        failed
+    fi
 fi
 
 echo ""

@@ -10,7 +10,7 @@ if "%MODE%"=="developer" (
     set "SETUP_REQ_FILE=%DEV_REQUIREMENTS_FILE%"
     set "REQ_LABEL=development and test dependencies from requirements-dev.txt"
     set "VERIFY_LABEL=development and test tooling"
-    set "VERIFY_CMD=import dearpygui.dearpygui, numpy, manifold3d, shapely, pytest, pytest_cov; print('All runtime, test, and coverage libraries are ready.')"
+    set "VERIFY_CMD=import dearpygui.dearpygui, numpy, manifold3d, shapely, pytest, pytest_cov, OCP, mypy; print('All runtime, B-rep, static analysis, and test libraries are ready.')"
 ) else (
     set "SETUP_REQ_FILE=%REQUIREMENTS_FILE%"
     set "REQ_LABEL=application runtime libraries from requirements.txt"
@@ -109,6 +109,13 @@ echo [5/5] Verifying %VERIFY_LABEL%...
 if errorlevel 1 (
     echo ERROR: Verification failed.
     goto :failed
+)
+if "%MODE%"=="developer" (
+    "%VENV_DIR%\Scripts\ruff.exe" --version
+    if errorlevel 1 (
+        echo ERROR: ruff verification failed.
+        goto :failed
+    )
 )
 
 echo.
