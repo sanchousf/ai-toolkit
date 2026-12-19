@@ -54,7 +54,13 @@ from ..core.noise_generator import (
     WhiteNoise as WhiteNoise,
     CompositeNoise as CompositeNoise,
 )
-from ..core.modeling.sketch import Sketch2D, ExtrusionModel, RevolveModel, SweepModel, LoftModel
+from ..core.modeling.sketch import Sketch2D as Sketch2D
+from ..core.modeling.operations import (
+    ExtrusionModel as ExtrusionModel,
+    RevolveModel as RevolveModel,
+    SweepModel as SweepModel,
+    LoftModel as LoftModel,
+)
 from ..core.modeling.displacement import (
     displace_mesh as displace_mesh,
 )
