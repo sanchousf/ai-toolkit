@@ -100,6 +100,14 @@ class FileManagerPanelMixin(PanelSection):
                     color=(80, 220, 255, 255),
                 )
 
+            # 3D Mesh / Triangle Files filter
+            mesh_exts = get_supported_extensions(available_only=True, categories=("3d",))
+            if mesh_exts:
+                dpg.add_file_extension(
+                    f"3D Mesh Files ({' '.join(f'*{e}' for e in mesh_exts)}){{{','.join(mesh_exts)}}}",
+                    color=(0, 255, 160, 255),
+                )
+
             # B-rep CAD Solids filter (when OCP is installed)
             brep_exts = get_supported_extensions(available_only=True, categories=("brep",))
             if brep_exts:
@@ -108,10 +116,15 @@ class FileManagerPanelMixin(PanelSection):
                     color=(100, 240, 200, 255),
                 )
 
-            # Individual formats with human-readable labels from registry
+            # Individual formats in "Description (*ext1 *ext2){ext1,ext2}" format
             for spec in all_specs:
-                for ext in spec.extensions:
-                    dpg.add_file_extension(ext, color=spec.color, custom_text=spec.dialog_label)
+                ext_wildcards = " ".join(f"*{e}" for e in spec.extensions)
+                ext_list = ",".join(spec.extensions)
+                dpg.add_file_extension(
+                    f"{spec.description} ({ext_wildcards}){{{ext_list}}}",
+                    color=spec.color,
+                    custom_text=f"[{spec.label}]",
+                )
             dpg.add_file_extension(".*", custom_text="All Files (*.*)")
 
     def _set_file_status(self, msg: str, color: Tuple[int, int, int, int] = (120, 230, 150, 255)) -> None:
