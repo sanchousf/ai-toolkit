@@ -1,25 +1,36 @@
 """
 Centralized, project-wide sandbox limits and runtime configuration.
 
-Provides:
-- Canonical default constants for timeouts, memory/CPU/process caps, IPC framing,
-  geometry cache quotas, and ``.cadpkg`` archive safety limits.
-- ``SandboxConfig`` dataclass with layered resolution:
-  1. Built-in defaults
-  2. External workspace config (``sandbox`` section in ``.cadrc`` / ``cad.config.json`` / ``pyproject.toml``)
-  3. Environment variables (``CAD_SANDBOX_*``, ``CAD_UNSAFE_NO_SANDBOX``)
-  4. Explicit CLI arguments (``--sandbox-timeout``, ``--sandbox-max-memory``,
-     ``--sandbox-max-cpu``, ``--sandbox-strict``, ``--unsafe-no-sandbox``)
-- Shared ``add_sandbox_cli_args(parser)`` and ``apply_sandbox_cli_args(args, workspace_cfg)``
-  helpers used consistently across ``cad-view``, ``cad-save``, and ``cad-check``.
+Security rule:
+    Sandbox configuration is NEVER read from inside a project or workspace folder
+    (so untrusted projects cannot weaken or disable their own sandbox).
+
+Layered resolution order (lowest -> highest precedence):
+    1. Built-in default constants (``DEFAULT_SANDBOX_*``)
+    2. Host-owned global app-data file (``CADPaths.sandbox_config_path()``)
+    3. Explicit ``--sandbox-config <file>`` CLI parameter
+    4. Environment variables (``CAD_SANDBOX_*``, ``CAD_UNSAFE_NO_SANDBOX``)
+    5. Explicit CLI flags (``--sandbox-timeout``, ``--sandbox-max-memory``,
+       ``--sandbox-max-cpu``, ``--sandbox-strict``, ``--unsafe-no-sandbox``)
 """
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Mapping, Optional
+from typing import Any, Dict, Mapping, Optional, Union
+
+from .paths import CADPaths
+
+try:
+    import tomllib
+except ImportError:
+    try:
+        import tomli as tomllib  # type: ignore[no-redef]
+    except ImportError:
+        tomllib = None  # type: ignore[assignment]
 
 
 # ----------------------------------------------------------------------
@@ -55,6 +66,44 @@ def _parse_bool(val: Any) -> Optional[bool]:
     return None
 
 
+def load_sandbox_config_file(file_path: Union[str, Path]) -> Dict[str, Any]:
+    """
+    Load a standalone sandbox config file (JSON or TOML).
+    Accepts either a flat dict (``{"timeout_s": 60, ...}``) or a nested
+    ``{"sandbox": {...}}`` table. Returns ``{}`` if the file does not exist.
+    """
+    p = Path(file_path).expanduser().resolve()
+    if not p.is_file():
+        return {}
+    text = p.read_text(encoding="utf-8").strip()
+    if not text:
+        return {}
+
+    parsed: Optional[Dict[str, Any]] = None
+    if p.suffix.lower() == ".json" or text.startswith("{"):
+        try:
+            obj = json.loads(text)
+            if isinstance(obj, dict):
+                parsed = obj
+        except Exception:
+            pass
+
+    if parsed is None and tomllib is not None:
+        try:
+            obj = tomllib.loads(text)
+            if isinstance(obj, dict):
+                parsed = obj
+        except Exception:
+            pass
+
+    if not parsed:
+        return {}
+
+    if isinstance(parsed.get("sandbox"), dict):
+        return dict(parsed["sandbox"])
+    return dict(parsed)
+
+
 @dataclass
 class SandboxConfig:
     """Active resource limits and containment settings for CAD scene sandboxes."""
@@ -75,7 +124,7 @@ class SandboxConfig:
         return SandboxConfig(**self.__dict__)
 
     def apply_mapping(self, data: Mapping[str, Any]) -> None:
-        """Apply values from a ``sandbox`` config dict (e.g. ``cad.config.json`` or ``.cadrc``)."""
+        """Apply values from a host-owned sandbox config dict."""
         if not isinstance(data, Mapping):
             return
         if data.get("timeout_s") is not None:
@@ -137,19 +186,24 @@ def get_sandbox_config() -> SandboxConfig:
 
 def configure_sandbox(
     *,
+    config_file: Optional[Union[str, Path]] = None,
+    load_global: bool = False,
     timeout_s: Optional[float] = None,
     max_memory_mb: Optional[int] = None,
     max_cpu_s: Optional[float] = None,
     max_processes: Optional[int] = None,
     strict: Optional[bool] = None,
-    workspace_cfg: Optional[Mapping[str, Any]] = None,
 ) -> SandboxConfig:
-    """Update the project-wide ``SandboxConfig`` from workspace config and/or explicit overrides."""
+    """Update the project-wide ``SandboxConfig`` from host app-data, explicit file, and/or overrides."""
     global _ACTIVE_SANDBOX_CONFIG
-    if workspace_cfg is not None:
-        sbx_section = workspace_cfg.get("sandbox")
-        if isinstance(sbx_section, Mapping):
-            _ACTIVE_SANDBOX_CONFIG.apply_mapping(sbx_section)
+    if load_global:
+        global_data = load_sandbox_config_file(CADPaths.sandbox_config_path())
+        if global_data:
+            _ACTIVE_SANDBOX_CONFIG.apply_mapping(global_data)
+    if config_file is not None:
+        file_data = load_sandbox_config_file(config_file)
+        if file_data:
+            _ACTIVE_SANDBOX_CONFIG.apply_mapping(file_data)
     if timeout_s is not None:
         _ACTIVE_SANDBOX_CONFIG.timeout_s = max(0.5, float(timeout_s))
     if max_memory_mb is not None:
@@ -172,6 +226,13 @@ def reset_sandbox_config() -> SandboxConfig:
 
 def add_sandbox_cli_args(parser: Any) -> None:
     """Register shared sandbox containment & resource-limit CLI flags on an argparse parser."""
+    parser.add_argument(
+        "--sandbox-config",
+        dest="sandbox_config",
+        type=str,
+        default=None,
+        help=f"Path to a host-owned sandbox config file (JSON/TOML; default global: {CADPaths.sandbox_config_path()}).",
+    )
     parser.add_argument(
         "--sandbox-strict",
         dest="sandbox_strict",
@@ -212,39 +273,38 @@ def add_sandbox_cli_args(parser: Any) -> None:
 def apply_sandbox_cli_args(
     args: Any,
     *,
-    config_dir: Optional[Any] = None,
-    config_file: Optional[Any] = None,
-    workspace_cfg: Optional[Mapping[str, Any]] = None,
+    sandbox_config_file: Optional[Union[str, Path]] = None,
 ) -> SandboxConfig:
     """
-    Resolve external workspace config + env vars + CLI flags and activate sandbox mode & limits.
+    Resolve host-owned global app-data config + explicit ``--sandbox-config`` + env vars
+    + CLI flags and activate sandbox mode & limits. Never reads project/workspace configs.
     """
     from cad.scene.loader import set_sandbox_mode, set_sandbox_strict
 
-    ws_cfg = workspace_cfg
-    if ws_cfg is None:
-        try:
-            from cad.core.config import load_workspace_config
-            ws_cfg = load_workspace_config(
-                config_dir=config_dir or getattr(args, "config_dir", None),
-                config_file=config_file or getattr(args, "config", None),
-            )
-        except Exception:
-            ws_cfg = {}
+    explicit_file = sandbox_config_file or getattr(args, "sandbox_config", None)
 
     reset_sandbox_config()
     cfg = configure_sandbox(
-        workspace_cfg=ws_cfg,
+        load_global=True,
+        config_file=explicit_file,
         timeout_s=getattr(args, "sandbox_timeout", None),
         max_memory_mb=getattr(args, "sandbox_max_memory", None),
         max_cpu_s=getattr(args, "sandbox_max_cpu", None),
         strict=True if getattr(args, "sandbox_strict", False) else None,
     )
 
+    # Check if host-owned global or explicit --sandbox-config sets enabled=false
+    host_enabled: Optional[bool] = None
+    global_data = load_sandbox_config_file(CADPaths.sandbox_config_path())
+    if "enabled" in global_data:
+        host_enabled = _parse_bool(global_data["enabled"])
+    if explicit_file is not None:
+        explicit_data = load_sandbox_config_file(explicit_file)
+        if "enabled" in explicit_data:
+            host_enabled = _parse_bool(explicit_data["enabled"])
+
     unsafe_flag = bool(getattr(args, "unsafe_no_sandbox", False))
-    sbx_section = ws_cfg.get("sandbox") if isinstance(ws_cfg, Mapping) else None
-    ws_enabled = _parse_bool(sbx_section.get("enabled")) if isinstance(sbx_section, Mapping) else None
-    sandbox_on = (not unsafe_flag) if ws_enabled is None else (ws_enabled and not unsafe_flag)
+    sandbox_on = (not unsafe_flag) if host_enabled is None else (host_enabled and not unsafe_flag)
 
     set_sandbox_mode(sandbox_on)
     set_sandbox_strict(cfg.strict)
@@ -264,6 +324,7 @@ __all__ = [
     "DEFAULT_PACKAGE_MAX_FILES",
     "DEFAULT_PACKAGE_MAX_BYTES",
     "SandboxConfig",
+    "load_sandbox_config_file",
     "get_sandbox_config",
     "configure_sandbox",
     "reset_sandbox_config",

@@ -322,7 +322,7 @@ def test_sandbox_strict_isolates_under_dot_cad_tmp_and_sweeps_stale(tmp_path):
     assert not (proj / "mutated.txt").exists()
 
 
-def test_sandbox_config_defaults_external_config_env_and_cli_overrides(tmp_path, monkeypatch):
+def test_sandbox_config_global_appdata_explicit_file_env_and_cli(tmp_path, monkeypatch):
     import argparse
     import json
     from cad.core.common.sandbox_config import (
@@ -333,58 +333,79 @@ def test_sandbox_config_defaults_external_config_env_and_cli_overrides(tmp_path,
         get_sandbox_config,
         reset_sandbox_config,
     )
-    from cad.scene.loader import set_sandbox_mode, set_sandbox_strict
+    from cad.scene.loader import is_sandbox_enabled, set_sandbox_mode, set_sandbox_strict
 
     try:
+        # Isolate global sandbox.json path for this test
+        global_cfg = tmp_path / "appdata" / "sandbox.json"
+        global_cfg.parent.mkdir(parents=True)
+        monkeypatch.setenv("CAD_SANDBOX_CONFIG_PATH", str(global_cfg))
+
         reset_sandbox_config()
         base = get_sandbox_config()
         assert base.timeout_s == DEFAULT_SANDBOX_TIMEOUT_S
         assert base.max_memory_mb == DEFAULT_SANDBOX_MAX_MEMORY_MB
         assert base.max_cpu_s is None
 
-        # 1. External cad.config.json overrides defaults
-        cfg_file = tmp_path / "cad.config.json"
-        cfg_file.write_text(
+        # 1. Host-owned global app-data sandbox.json is loaded automatically
+        global_cfg.write_text(
             json.dumps({
-                "sandbox": {
-                    "timeout_s": 45.0,
-                    "max_memory_mb": 1024,
-                    "max_cpu_s": 25.0,
-                    "strict": True,
-                }
+                "timeout_s": 50.0,
+                "max_memory_mb": 1024,
+                "max_cpu_s": 25.0,
+                "strict": True,
             }),
             encoding="utf-8",
         )
+        # Even if a project directory contains cad.config.json trying to disable sandbox, it is ignored
+        proj_cfg = tmp_path / "cad.config.json"
+        proj_cfg.write_text(
+            json.dumps({"sandbox": {"enabled": False, "timeout_s": 9999.0}}),
+            encoding="utf-8",
+        )
+        monkeypatch.chdir(tmp_path)
+
         parser = argparse.ArgumentParser()
         add_sandbox_cli_args(parser)
         args_default = parser.parse_args([])
-        applied = apply_sandbox_cli_args(args_default, config_file=cfg_file)
-        assert applied.timeout_s == 45.0
+        applied = apply_sandbox_cli_args(args_default)
+        assert is_sandbox_enabled() is True
+        assert applied.timeout_s == 50.0
         assert applied.max_memory_mb == 1024
         assert applied.max_cpu_s == 25.0
         assert applied.strict is True
 
         # SandboxPolicy picks up active config automatically
         pol = SandboxPolicy()
-        assert pol.timeout_s == 45.0
+        assert pol.timeout_s == 50.0
         assert pol.max_memory_mb == 1024
         assert pol.max_cpu_s == 25.0
         assert pol.strict is True
 
-        # 2. CLI flags override external config
+        # 2. Explicit --sandbox-config overrides global sandbox.json
+        explicit_cfg = tmp_path / "custom_sandbox.json"
+        explicit_cfg.write_text(json.dumps({"timeout_s": 30.0, "max_memory_mb": 768}), encoding="utf-8")
+        args_file = parser.parse_args(["--sandbox-config", str(explicit_cfg)])
+        applied_file = apply_sandbox_cli_args(args_file)
+        assert applied_file.timeout_s == 30.0
+        assert applied_file.max_memory_mb == 768
+        assert applied_file.max_cpu_s == 25.0  # inherited from global
+
+        # 3. CLI flags override both global and --sandbox-config
         args_cli = parser.parse_args([
+            "--sandbox-config", str(explicit_cfg),
             "--sandbox-timeout", "15",
             "--sandbox-max-memory", "512",
             "--sandbox-max-cpu", "10",
         ])
-        applied2 = apply_sandbox_cli_args(args_cli, config_file=cfg_file)
-        assert applied2.timeout_s == 15.0
-        assert applied2.max_memory_mb == 512
-        assert applied2.max_cpu_s == 10.0
+        applied_cli = apply_sandbox_cli_args(args_cli)
+        assert applied_cli.timeout_s == 15.0
+        assert applied_cli.max_memory_mb == 512
+        assert applied_cli.max_cpu_s == 10.0
 
-        # 3. Env vars override on live read
-        monkeypatch.setenv("CAD_SANDBOX_MAX_MEMORY_MB", "768")
-        assert get_sandbox_config().max_memory_mb == 768
+        # 4. Env vars override on live read
+        monkeypatch.setenv("CAD_SANDBOX_MAX_MEMORY_MB", "640")
+        assert get_sandbox_config().max_memory_mb == 640
     finally:
         reset_sandbox_config()
         set_sandbox_mode(False)

@@ -44,6 +44,7 @@ class CADPaths:
     PARAMS_FILE: str = "params.json"
     PROJECT_FILE: str = "cad_project.json"
     TRUST_REGISTRY_FILE: str = "trusted_projects.json"
+    SANDBOX_CONFIG_FILE: str = "sandbox.json"
     DEFAULT_ENTRY_SCENE_FILE: str = "main.py"
 
     # ------------------------------------------------------------------
@@ -82,6 +83,14 @@ class CADPaths:
         if override:
             return Path(override).resolve()
         return cls.app_data_dir() / cls.TRUST_REGISTRY_FILE
+
+    @classmethod
+    def sandbox_config_path(cls) -> Path:
+        """Return the host-owned global sandbox config file path (never inside a project)."""
+        override = os.environ.get("CAD_SANDBOX_CONFIG_PATH")
+        if override:
+            return Path(override).resolve()
+        return cls.app_data_dir() / cls.SANDBOX_CONFIG_FILE
 
     @classmethod
     def data_dir(cls, root: Optional[Union[str, Path]] = None) -> Path:
