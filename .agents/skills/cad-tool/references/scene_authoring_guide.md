@@ -84,8 +84,8 @@ class MyCustomScene(BaseScene):
 
 ## 2. Best Practices for Scene Authors
 
-1. **Never Import `dearpygui` Inside a Scene**:
-   All scenes execute inside an OS-sandboxed worker process where `dearpygui` imports are blocked. Declare controls with `SceneUI` inside `setup_ui(self, ui: SceneUI)` so the trusted host renders native widgets and forwards parameter updates over IPC.
+1. **Use `SceneUI` — Never Direct GUI Calls Inside a Scene**:
+   All scenes execute inside an OS-sandboxed worker process (trapped on an invisible Win32 desktop on Windows, and without display server access on Linux/macOS). Declare controls with `SceneUI` inside `setup_ui(self, ui: SceneUI)` so the trusted host renders native widgets and forwards parameter updates over IPC.
 
 2. **Keep `construct_model()` Pure & Deterministic**:
    Store parameters as plain attributes on `self`. `SceneUI` controls automatically bind to `getattr(self, key)` / `setattr(self, key, val)` and trigger `construct_model()` unless `rebuild=False` is specified.

@@ -467,7 +467,7 @@ When writing scenes that inherit from `BaseScene`, adhere to the 3 distinct engi
 ### Phase 1: Instantiation (`__init__`)
 - **Responsibility**: Initialize instance attributes, assign default parameter values, and evaluate the initial model (`self.model = self.construct_model()`).
 - **Performance Warning**: **Always set `self.model = self.construct_model()` in `__init__`**. If `__init__` is omitted or `self.model` is left `None`, `BaseScene.get_model()` falls back to calling `self.construct_model()` on every viewport query/frame, causing 1–3 FPS lag for procedural or CSG meshes.
-- **Contract**: **Never import `dearpygui` inside a scene**. Sandboxed workers explicitly block `dearpygui` imports — instantiation and UI declarations must remain pure Python.
+- **Contract**: **Never use `dearpygui` inside a scene**. Scenes run inside an out-of-process OS sandbox (trapped on a hidden desktop on Windows / no display server on Linux & macOS), so GUI toolkits cannot render into the viewer — use `SceneUI` in `setup_ui(self, ui: SceneUI)` instead.
 
 ### Phase 2: Declarative UI Setup (`setup_ui(self, ui: SceneUI)`)
 - **Responsibility**: Declares interactive controls as pure JSON-serializable data via `SceneUI`. The trusted host renders native widgets and forwards parameter edits / button actions over IPC.
@@ -538,8 +538,8 @@ Unless instructed otherwise, follow these engineering conventions when authoring
 1. **Mutating `ObjectGroup.objects` during iteration**:
    * *Anti-pattern*: Iterating over `group.objects` and appending or deleting children in place.
    * *Fix*: Create a copy list `for obj in list(group.objects):` or instantiate a new `ObjectGroup`.
-2. **Importing `dearpygui` Inside a Scene**:
-   * *Anti-pattern*: `import dearpygui.dearpygui as dpg` inside a `.py` scene file. Sandboxed scene workers block `dearpygui` imports to keep the host UI isolated.
+2. **Using `dearpygui` Inside a Scene**:
+   * *Anti-pattern*: Calling `dearpygui` (`dpg.*`) inside a `.py` scene file. Because scenes run in an isolated out-of-process worker with no access to the host viewer's window or display, direct GUI calls cannot attach to the sidebar.
    * *Fix*: Use `from cad.scene import SceneUI` and declare widgets in `def setup_ui(self, ui: SceneUI) -> None:`.
 3. **Non-Manifold / Coincident CSG Booleans**:
    * *Anti-pattern*: Cutting a hole with a cylinder that has the exact same height and flush coplanar faces as the box. Coincident planar faces cause mathematical ambiguity in polygon clipping.
