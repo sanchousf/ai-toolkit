@@ -51,7 +51,10 @@ class StatsStatusPanelMixin(PanelSection):
                         dpg.add_text(f"  ✔ B-rep Kernel - OpenCascade (OCP){ver}", color=(120, 230, 150, 255))
 
         with dpg.collapsing_header(label="Status", tag="header_status", default_open=True):
-            dpg.add_text(self.status_message, tag="text_status", wrap=360, color=(120, 230, 150, 255))
+            from cad.scene import ErrorScene
+            is_err = isinstance(getattr(self, "active_scene", None), ErrorScene)
+            init_color = (255, 90, 90, 255) if is_err else (120, 230, 150, 255)
+            dpg.add_text(self.status_message, tag="text_status", wrap=360, color=init_color)
 
     def update_stats_ui(self, force: bool = False) -> None:
         """Update statistics displayed in the ImGui control panel with throttled volume/area calculation."""
@@ -91,8 +94,18 @@ class StatsStatusPanelMixin(PanelSection):
             if dpg.does_item_exist("text_tris"):
                 dpg.set_value("text_tris", f"{model.face_count} faces ({model.vertex_count} vertices)")
             if dpg.does_item_exist("text_status"):
-                scene_msg = getattr(self.active_scene, "status_message", self.status_message)
-                dpg.set_value("text_status", scene_msg)
+                from cad.scene import ErrorScene
+                if isinstance(self.active_scene, ErrorScene):
+                    err_txt = f"Error: {self.active_scene.error_message}"
+                    self.status_message = err_txt
+                    dpg.set_value("text_status", err_txt)
+                    dpg.configure_item("text_status", color=(255, 90, 90, 255))
+                else:
+                    scene_msg = getattr(self.active_scene, "status_message", None)
+                    if scene_msg and scene_msg != "Ready":
+                        dpg.set_value("text_status", scene_msg)
+                    elif self.status_message:
+                        dpg.set_value("text_status", self.status_message)
         except Exception:
             pass
 

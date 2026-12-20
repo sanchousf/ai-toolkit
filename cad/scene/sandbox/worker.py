@@ -21,11 +21,15 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 
-def _bootstrap_sys_path(cad_root: str) -> None:
-    """Insert only the trusted ``cad`` package parent directory on ``sys.path``."""
+def _bootstrap_sys_path(cad_root: str, user_site: Optional[str] = None) -> None:
+    """Insert only the trusted ``cad`` package parent (and host user-site if present) on ``sys.path``."""
     root = str(Path(cad_root).resolve())
     if root not in sys.path:
         sys.path.insert(0, root)
+    if user_site:
+        us = str(Path(user_site).resolve())
+        if us not in sys.path and Path(us).is_dir():
+            sys.path.append(us)
 
 
 class _BlockedImportFinder(importlib.abc.MetaPathFinder):
@@ -54,7 +58,11 @@ def _norm_file(p: Path) -> str:
     return os.path.normcase(os.path.abspath(str(p)))
 
 
-def _install_audit_hook(policy_dict: Dict[str, Any], cad_root: Path) -> None:
+def _install_audit_hook(
+    policy_dict: Dict[str, Any],
+    cad_root: Path,
+    user_site: Optional[Path] = None,
+) -> None:
     """
     Install a CPython ``sys.addaudithook`` defense-in-depth policy.
     Note: Real security enforcement is provided by the OS sandbox backend; this hook
@@ -76,6 +84,8 @@ def _install_audit_hook(policy_dict: Dict[str, Any], cad_root: Path) -> None:
         Path(sys.base_exec_prefix),
         cad_root / "cad",
     ]
+    if user_site is not None and user_site.exists():
+        runtime_dirs.append(user_site)
     for d in runtime_dirs:
         if d.exists():
             ro_dirs.append(_norm_prefix(d))
@@ -231,7 +241,15 @@ def _load_scene_in_worker(msg: Dict[str, Any]) -> Any:
         mod_name = "_cad_sandbox_scene"
         mod = types.ModuleType(mod_name)
         mod.__file__ = f"<sandbox:{scene_name}>"
-        exec(compile(code_str, mod.__file__, "exec"), mod.__dict__)
+        try:
+            exec(compile(code_str, mod.__file__, "exec"), mod.__dict__)
+        except ModuleNotFoundError as exc:
+            missing = getattr(exc, "name", None) or str(exc)
+            raise ImportError(
+                f"External/local import '{missing}' is blocked in Untrusted Sandbox mode. "
+                "Untrusted .py scenes cannot import sibling modules. "
+                "Trust this project folder (`cad trust add <dir>`) or package it as a .cadpkg."
+            ) from exc
         _, factory, display_name = _extract_scene_from_module(mod, scene_name)
         scene = factory()
         if not getattr(scene, "name", None) or scene.name == "Base Scene":
@@ -266,7 +284,7 @@ def _load_scene_in_worker(msg: Dict[str, Any]) -> Any:
     raise ValueError(f"Unknown sandbox scene load mode: {mode!r}")
 
 
-def _run_worker_loop(cad_root: Path) -> int:
+def _run_worker_loop(cad_root: Path, user_site: Optional[Path] = None) -> int:
     # Duplicate raw OS fd 1 for binary IPC, then redirect OS fd 1 -> fd 2 (stderr)
     # so native C/C++ libraries (e.g. Blender bpy, OpenCascade) writing directly
     # to C stdout can never corrupt the binary IPC framing.
@@ -334,7 +352,7 @@ def _run_worker_loop(cad_root: Path) -> int:
                     except Exception:
                         pass
                 if not audit_installed:
-                    _install_audit_hook(policy_dict, cad_root)
+                    _install_audit_hook(policy_dict, cad_root, user_site=user_site)
                     audit_installed = True
 
                 with bind_scene_progress_callback(_emit_progress):
@@ -434,9 +452,11 @@ def _run_worker_loop(cad_root: Path) -> int:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Isolated CAD Scene Sandbox Worker")
     parser.add_argument("--cad-root", required=True, help="Path to parent directory containing the 'cad' package.")
+    parser.add_argument("--user-site", default=None, help="Optional host user site-packages directory.")
     args = parser.parse_args(argv)
-    _bootstrap_sys_path(args.cad_root)
-    return _run_worker_loop(Path(args.cad_root).resolve())
+    _bootstrap_sys_path(args.cad_root, user_site=args.user_site)
+    user_site_path = Path(args.user_site).resolve() if args.user_site else None
+    return _run_worker_loop(Path(args.cad_root).resolve(), user_site=user_site_path)
 
 
 if __name__ == "__main__":

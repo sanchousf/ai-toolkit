@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import site
 import sys
 import tempfile
 import threading
@@ -173,6 +174,12 @@ class SceneSandboxRunner:
             "--cad-root",
             str(_CAD_ROOT_PARENT),
         ]
+        try:
+            user_site = site.getusersitepackages()
+            if user_site and Path(user_site).is_dir():
+                cmd.extend(["--user-site", str(Path(user_site).resolve())])
+        except Exception:
+            pass
         self._proc = self.backend.spawn(cmd, policy=self.policy, cwd=worker_cwd)
         self._stderr_lines.clear()
 
@@ -258,9 +265,12 @@ class SceneSandboxRunner:
                 err = exc_box[0]
                 if isinstance(err, SandboxSceneError):
                     raise err
-                stderr_tail = "\n".join(self._stderr_lines[-20:])
+                if self._stderr_thread is not None:
+                    self._stderr_thread.join(timeout=0.5)
+                stderr_tail = "\n".join(self._stderr_lines[-20:]).strip()
+                detail = f" ({stderr_tail.splitlines()[-1]})" if stderr_tail else ""
                 raise SandboxSceneError(
-                    f"Sandbox worker terminated unexpectedly: {err}",
+                    f"Sandbox worker terminated unexpectedly: {err}{detail}",
                     error_type=type(err).__name__,
                     stderr_output=stderr_tail,
                 ) from err

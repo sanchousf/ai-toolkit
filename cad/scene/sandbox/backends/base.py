@@ -149,8 +149,17 @@ class SandboxedProcess:
     def poll(self) -> Optional[int]:
         return self.popen.poll()
 
+    def _close_pipes(self) -> None:
+        for stream in (self.popen.stdin, self.popen.stdout, self.popen.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except Exception:
+                    pass
+
     def terminate(self) -> None:
         try:
+            self._close_pipes()
             if self.popen.poll() is None:
                 self.popen.terminate()
                 try:
@@ -165,6 +174,7 @@ class SandboxedProcess:
 
     def kill(self) -> None:
         try:
+            self._close_pipes()
             if self.popen.poll() is None:
                 self.popen.kill()
                 self.popen.wait(timeout=2.0)
