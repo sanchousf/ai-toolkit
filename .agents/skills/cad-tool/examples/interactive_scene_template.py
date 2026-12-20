@@ -2,8 +2,8 @@
 """
 Interactive Scene Template (`ai-toolkit`)
 
-Boilerplate template for authoring a custom, interactive 3D CAD scene
-with Dear PyGui parameter sliders for the `cad` viewer.
+Boilerplate template for authoring a custom, sandbox-safe interactive 3D CAD scene
+with declarative `SceneUI` parameter controls for the `cad` viewer.
 
 To run interactively in the viewer:
     cad -f interactive_scene_template.py
@@ -12,23 +12,16 @@ To run interactively in the viewer:
 from __future__ import annotations
 from pathlib import Path
 import sys
-from typing import Callable, Optional
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent.parent
 for p in (REPO_ROOT, REPO_ROOT / "cad"):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
-# Defensive Dear PyGui import for headless execution
-try:
-    import dearpygui.dearpygui as dpg
-except ImportError:
-    dpg = None
-
 from cad.scene import (
     BaseScene,
+    SceneUI,
     MeshObject,
-    BoxModel,
     CylinderModel,
     Sketch2D,
     ExtrusionModel,
@@ -57,19 +50,15 @@ class CustomParametricWidgetScene(BaseScene):
     def construct_model(self) -> MeshObject:
         """
         Construct 3D geometry from current parameter values.
-        Must remain pure modeling logic independent of any UI state.
+        Pure modeling logic independent of any GUI state.
         """
-        # Outer block with rounded vertical edges
-        profile = (
-            Sketch2D.rounded_rectangle(
-                width=self.block_length,
-                height=self.block_width,
-                corner_radius=4.0,
-            )
+        profile = Sketch2D.rounded_rectangle(
+            width=self.block_length,
+            height=self.block_width,
+            corner_radius=4.0,
         )
         base = ExtrusionModel(sketch=profile, height=self.block_height)
 
-        # Center bore hole
         bore = CylinderModel(
             radius=self.center_bore_dia / 2.0,
             height=self.block_height + 4.0,
@@ -83,68 +72,19 @@ class CustomParametricWidgetScene(BaseScene):
         """Return the active 3D model for viewport rendering."""
         return self.model
 
-    def setup_ui(self, parent_tag: str, on_change_callback: Callable[[], None]) -> None:
+    def setup_ui(self, ui: SceneUI) -> None:
         """
-        Construct Dear PyGui widgets inside the scene controls panel.
+        Declare sandbox-safe interactive controls using `SceneUI`.
+        Never import `dearpygui` inside a scene.
         """
-        if dpg is None:
-            return
-
-        def _on_slider_changed(sender, app_data, user_data):
-            # Update attribute via user_data dispatch
-            setattr(self, user_data, float(app_data))
-
-            # Re-evaluate geometry
-            self.model = self.construct_model()
-
-            # Trigger viewport redraw
-            on_change_callback()
-
-        dpg.add_text("Widget Dimensions", parent=parent_tag, color=(120, 200, 255, 255))
-        dpg.add_slider_float(
-            label="Length (mm)",
-            tag="widget_len",
-            default_value=self.block_length,
-            min_value=20.0,
-            max_value=120.0,
-            callback=_on_slider_changed,
-            user_data="block_length",
-            parent=parent_tag,
-        )
-        dpg.add_slider_float(
-            label="Width (mm)",
-            tag="widget_width",
-            default_value=self.block_width,
-            min_value=20.0,
-            max_value=80.0,
-            callback=_on_slider_changed,
-            user_data="block_width",
-            parent=parent_tag,
-        )
-        dpg.add_slider_float(
-            label="Height (mm)",
-            tag="widget_height",
-            default_value=self.block_height,
-            min_value=5.0,
-            max_value=60.0,
-            callback=_on_slider_changed,
-            user_data="block_height",
-            parent=parent_tag,
-        )
-        dpg.add_slider_float(
-            label="Bore Dia (mm)",
-            tag="widget_bore",
-            default_value=self.center_bore_dia,
-            min_value=4.0,
-            max_value=min(self.block_length, self.block_width) - 6.0,
-            callback=_on_slider_changed,
-            user_data="center_bore_dia",
-            parent=parent_tag,
-        )
+        with ui.section("Widget Dimensions", default_open=True):
+            ui.slider_float("block_length", label="Length (mm)", min=20.0, max=120.0)
+            ui.slider_float("block_width", label="Width (mm)", min=20.0, max=80.0)
+            ui.slider_float("block_height", label="Height (mm)", min=5.0, max=60.0)
+            ui.slider_float("center_bore_dia", label="Bore Dia (mm)", min=4.0, max=30.0)
 
 
 if __name__ == "__main__":
-    # Test constructing the scene headlessly
     scene = CustomParametricWidgetScene()
     mesh = scene.get_model()
     print(f"Scene initialized successfully: {scene.name}")

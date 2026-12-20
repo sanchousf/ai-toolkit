@@ -82,7 +82,8 @@ pip install -U sanchousf-ai-toolkit-cad
 | **Skeletal Rigging & Auto-Rigging** | `Bone`, `compute_bone_weights` (`voxel`, `heat`, `geodesic`, `distance`), `RigGuideSet` / `auto_rig_humanoid`, `solve_two_bone_ik` / `solve_fabrik_ik`, `cad-bridge rig-guides` / `auto-rig` (`cad-rigging` skill) | `cad.core.rigging` / `cad.core.geometry` |
 | **Visual X-Ray, Rulers & Multi-View QA** | `render_multiview_to_file()`, `cad save -i ... --xray-bones --rulers --views --focus --param`, `cad-bridge screenshot` | `cad.core.rendering` / `cad.save` / `cad-bridge` |
 | **In-Memory Scene Evaluation** | `load_scene_from_code(code, name)` | `cad.scene` or `cad.scene.loader` |
-| **Non-Blocking UI Rebuild Button** | `self.add_async_button(parent_tag, on_change, label=..., busy_label="Applying... {percent}% ({elapsed:.1f}s)")` | `cad.scene.BaseScene` |
+| **Declarative Sandbox-Safe Scene UI** | `SceneUI` (`ui.section`, `ui.slider_float`, `ui.checkbox`, `ui.combo`, `ui.button`, `ui.async_button`) | `cad.scene` |
+| **Scene Sandbox, Projects & Packaging** | `cad project init\|pack\|unpack`, `cad trust add\|remove\|list`, `.cadpkg`, `--sandbox-strict`, `--sandbox-config` | `cad.scene.sandbox` / `cad.scene.package` / `cad.scene.trust` |
 | **Live 60 FPS Animation** | `is_animated = True`, dynamic VBO invalidation | `cad.scene.BaseScene` |
 | **Multi-Scene Management** | `register_in_memory_scene`, `switch_scene` | `cad.view` / `CollabBridge` |
 | **File Export** | `CADExporter.export(model, path, format="stl"\|"obj"\|"glb"\|"3mf"\|"fbx"\|"blend"\|"step"\|"iges"\|"brep"...)` | `cad.core.io.exporter` / `cad.core.io.brep` |
@@ -96,9 +97,27 @@ pip install -U sanchousf-ai-toolkit-cad
 
 ## 🛠️ CLI Tools & Introspection Cheat Sheet
 
-### 1. Project Scaffolder & Configuration (`cad init`, `cad config`, `cad schema config`)
-Initialize projects atomically, inspect workspace config, or dump schema contracts:
+### 1. Project Scaffolder, Sandboxed Projects & Trust (`cad init`, `cad project`, `cad trust`, `cad config`)
+Initialize projects atomically, manage Trusted Project Folders, package `.cadpkg` bundles, or inspect workspace config:
 ```bash
+# Initialize a new isolated Trusted Project Folder (safe for users & agents on empty dirs)
+cad project init ./my_robot [--name "My Robot"] [--no-trust]
+
+# Pack a project folder into a shareable .cadpkg archive (optionally bundling .cad/cache)
+cad project pack ./my_robot -o my_robot.cadpkg [--include-cache]
+
+# Unpack a .cadpkg archive into a clean directory for code editing
+cad project unpack my_robot.cadpkg ./my_robot_edit [--trust]
+
+# Manage Trusted Project Folders (host-owned registry; never stored inside project dirs)
+cad trust list
+cad trust add ./existing_project --yes
+cad trust remove ./existing_project
+
+# Sandbox runtime controls (available on `cad`, `cad save`, and `cad check`)
+cad my_scene.py --sandbox-strict --sandbox-timeout 60 --sandbox-max-memory 1024 --sandbox-max-cpu 30
+cad my_scene.cadpkg --sandbox-config path/to/sandbox.json
+
 # Initialize a CAD project with auto-detected folders, config, and launchers
 cad init [dir] [--bed 300x300x300] [--json]
 
@@ -448,21 +467,16 @@ When writing scenes that inherit from `BaseScene`, adhere to the 3 distinct engi
 ### Phase 1: Instantiation (`__init__`)
 - **Responsibility**: Initialize instance attributes, assign default parameter values, and evaluate the initial model (`self.model = self.construct_model()`).
 - **Performance Warning**: **Always set `self.model = self.construct_model()` in `__init__`**. If `__init__` is omitted or `self.model` is left `None`, `BaseScene.get_model()` falls back to calling `self.construct_model()` on every viewport query/frame, causing 1–3 FPS lag for procedural or CSG meshes.
-- **Contract**: **Never invoke Dear PyGui functions (`dpg.*`) during `__init__`**. Instantiation must remain purely headless, safe for batch validation, CLI inspection, and automated unit testing without a display context.
+- **Contract**: **Never import `dearpygui` inside a scene**. Sandboxed workers explicitly block `dearpygui` imports — instantiation and UI declarations must remain pure Python.
 
-### Phase 2: UI Setup (`setup_ui`)
-- **Responsibility**: Invoked exclusively by the interactive viewer (or simulated in `headless_ui` during `cad check`).
+### Phase 2: Declarative UI Setup (`setup_ui(self, ui: SceneUI)`)
+- **Responsibility**: Declares interactive controls as pure JSON-serializable data via `SceneUI`. The trusted host renders native widgets and forwards parameter edits / button actions over IPC.
 - **Contract**:
-  - Always parent widgets under `parent_tag`.
-  - Use unique tags (e.g. prefixing with scene or part name) to avoid collisions when switching scenes.
-  - In widget callbacks, re-assign `self.model = self.construct_model()` and invoke `on_change_callback()` to signal the renderer to rebuild the GPU mesh buffers.
-  - **DPG callback signature is always `(sender, app_data, user_data)`** — always declare all three parameters. Pass the attribute name as `user_data=` when adding widgets and use `setattr(self, user_data, app_data)` to dispatch. This is the only pattern that works both interactively and through `cad check --param`.
-- **Left-Panel Readability & Layout Best Practices** (default sidebar width is `380 px`, resizable via splitter with horizontal scrollbar):
-  - **Set explicit `width=170..190` on sliders, inputs, and combos**: Dear PyGui renders `label` to the **right** of the widget, so omitting `width` or using long labels clips text off the right edge. Keep labels short (1–3 words, e.g. `"Crack Depth"`) and put detailed hints in `with dpg.tooltip(tag): dpg.add_text(..., wrap=260)`.
-  - **Always wrap text**: Pass `wrap=340` (or `wrap=0` for container-width wrap) on descriptive `dpg.add_text(...)` items.
-  - **Group > 6 controls with `dpg.collapsing_header`**: Keep primary controls in an open header (`default_open=True`) and advanced/fine-tuning controls in collapsed headers (`default_open=False`).
-  - **Keep horizontal rows narrow**: Use at most 2 buttons (`width=165` each) or 2 short checkboxes per `dpg.group(horizontal=True)` row.
-  - **Guard heavy rebuilds**: For expensive booleans or high-poly tessellation, provide a `"Boolean Fuse"` toggle (off by default) or an explicit `"Rebuild"` button so slider drags stay snappy.
+  - Signature is `def setup_ui(self, ui: SceneUI) -> None:`.
+  - Value controls (`ui.slider_float`, `ui.slider_int`, `ui.drag_float`, `ui.drag_int`, `ui.checkbox`, `ui.combo`, `ui.input_text`, `ui.color_edit`) automatically bind to `getattr(self, key)` / `setattr(self, key, val)` and trigger `construct_model()` unless `rebuild=False` is passed.
+  - Use `ui.button(key, label=..., action=...)` for instant actions and `ui.async_button(key, label=..., busy_label="Applying... {percent}% ({elapsed:.1f}s)", action=...)` for heavy non-blocking rebuilds.
+  - Organize > 6 controls into `with ui.section("Section Name", default_open=True):` blocks, and keep labels concise (1–3 words) with optional `tooltip="..."`.
+  - All internal CAD data lives under `.cad/` (`.cad/cache/`, `.cad/tmp/`, `.cad/settings.json`), managed via `CADPaths`.
 
 ### Scene Loading Progress Bar (`report_progress`)
 When switching or reloading scenes in the viewer, `SceneViewerApp` loads the scene asynchronously on a background thread and displays a left-panel loading spinner + progress bar so the window never freezes:
@@ -524,9 +538,9 @@ Unless instructed otherwise, follow these engineering conventions when authoring
 1. **Mutating `ObjectGroup.objects` during iteration**:
    * *Anti-pattern*: Iterating over `group.objects` and appending or deleting children in place.
    * *Fix*: Create a copy list `for obj in list(group.objects):` or instantiate a new `ObjectGroup`.
-2. **Hardcoded Global DPG Tags**:
-   * *Anti-pattern*: Using generic tags like `dpg.add_slider_float(tag="length")`. If another scene uses `"length"`, Dear PyGui will crash or duplicate tags.
-   * *Fix*: Prefix tags with scene stem or use `dpg.generate_uuid()`.
+2. **Importing `dearpygui` Inside a Scene**:
+   * *Anti-pattern*: `import dearpygui.dearpygui as dpg` inside a `.py` scene file. Sandboxed scene workers block `dearpygui` imports to keep the host UI isolated.
+   * *Fix*: Use `from cad.scene import SceneUI` and declare widgets in `def setup_ui(self, ui: SceneUI) -> None:`.
 3. **Non-Manifold / Coincident CSG Booleans**:
    * *Anti-pattern*: Cutting a hole with a cylinder that has the exact same height and flush coplanar faces as the box. Coincident planar faces cause mathematical ambiguity in polygon clipping.
    * *Fix*: Extend cutting cylinders slightly past both surfaces (e.g. `height = box_height + 2.0`, positioned at `z = -1.0`).
@@ -597,9 +611,7 @@ CADExporter.export(result, "bored_block.stl")
 ### Recipe 3: Parametric Scene for Interactive Viewer & Headless Validator
 ```python
 from __future__ import annotations
-from typing import Callable
-import dearpygui.dearpygui as dpg
-from cad.scene import BaseScene, BoxModel, CylinderModel, OriginMode, MeshObject
+from cad.scene import BaseScene, SceneUI, BoxModel, CylinderModel, OriginMode, MeshObject
 
 class ParametricHousingScene(BaseScene):
     name: str = "Parametric Housing"
@@ -621,20 +633,13 @@ class ParametricHousingScene(BaseScene):
     def get_model(self) -> MeshObject:
         return self.model
 
-    def setup_ui(self, parent_tag: str, on_change_callback: Callable[[], None]) -> None:
-        # Phase 2: GUI widgets registered exclusively under parent_tag
-        # DPG callbacks always receive (sender, app_data, user_data) — use user_data to
-        # dispatch which attribute to update. This also makes cad check --param work correctly.
-        def on_param_change(sender, app_data, user_data):
-            setattr(self, user_data, float(app_data))
-            self.model = self.construct_model()
-            on_change_callback()
-
-        dpg.add_text("Housing Parameters", parent=parent_tag)
-        dpg.add_slider_float(label="Length", tag="housing_len", default_value=self.length, min_value=20.0, max_value=120.0, callback=on_param_change, user_data="length", parent=parent_tag)
-        dpg.add_slider_float(label="Width", tag="housing_width", default_value=self.width, min_value=20.0, max_value=80.0, callback=on_param_change, user_data="width", parent=parent_tag)
-        dpg.add_slider_float(label="Height", tag="housing_height", default_value=self.height, min_value=10.0, max_value=50.0, callback=on_param_change, user_data="height", parent=parent_tag)
-        dpg.add_slider_float(label="Hole Radius", tag="housing_radius", default_value=self.hole_radius, min_value=2.0, max_value=18.0, callback=on_param_change, user_data="hole_radius", parent=parent_tag)
+    def setup_ui(self, ui: SceneUI) -> None:
+        # Phase 2: Sandbox-safe declarative UI controls
+        with ui.section("Housing Parameters", default_open=True):
+            ui.slider_float("length", label="Length", min=20.0, max=120.0)
+            ui.slider_float("width", label="Width", min=20.0, max=80.0)
+            ui.slider_float("height", label="Height", min=10.0, max=50.0)
+            ui.slider_float("hole_radius", label="Hole Radius", min=2.0, max=18.0)
 ```
 
 ### Recipe 4: Dynamic 60 FPS Animated Scene & In-Memory Bridge Control

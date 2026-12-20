@@ -17,19 +17,12 @@ Every scene is a Python module defining a class that inherits from `cad.scene.Ba
 
 ```python
 from __future__ import annotations
-from typing import Callable, Optional
 import numpy as np
-
-# Defensive DPG import for headless environments
-try:
-    import dearpygui.dearpygui as dpg
-except ImportError:
-    dpg = None
 
 from cad.scene import (
     BaseScene,
+    SceneUI,
     MeshObject,
-    BoxModel,
     CylinderModel,
     Sketch2D,
     ExtrusionModel,
@@ -55,16 +48,14 @@ class MyCustomScene(BaseScene):
     def construct_model(self) -> MeshObject:
         """
         Evaluate and return the 3D mesh based on current parameters.
-        Must be pure-Python/C-extension logic that executes safely WITHOUT any GUI dependencies.
+        Pure modeling logic independent of any GUI dependencies.
         """
-        # 2D profile with rounded corners
         profile = (
             Sketch2D.rectangle(length=self.length, width=self.width)
             .fillet(radius=4.0)
         )
         base = ExtrusionModel(sketch=profile, height=self.height)
 
-        # Bore hole cutter
         cutter = CylinderModel(
             radius=self.hole_dia / 2.0,
             height=self.height + 4.0,
@@ -77,85 +68,37 @@ class MyCustomScene(BaseScene):
         """Return the active pre-computed model for the viewport."""
         return self.model
 
-    def setup_ui(self, parent_tag: str, on_change_callback: Callable[[], None]) -> None:
+    def setup_ui(self, ui: SceneUI) -> None:
         """
-        Populate the control sidebar with Dear PyGui widgets.
-        Only called when running in interactive GUI mode.
+        Declare sandbox-safe interactive controls via `SceneUI`.
+        Never import `dearpygui` inside a scene.
         """
-        if dpg is None:
-            return
-
-        # DPG always calls callbacks as (sender, app_data, user_data).
-        # Pass the attribute name as user_data= so the callback knows which
-        # parameter to update. This also allows cad check --param to work correctly.
-        def _on_param_change(sender, app_data, user_data):
-            setattr(self, user_data, float(app_data))
-
-            # Reconstruct mesh
-            self.model = self.construct_model()
-
-            # Trigger viewport redraw
-            on_change_callback()
-
-        dpg.add_text("Part Dimensions", parent=parent_tag)
-        dpg.add_slider_float(
-            label="Length (mm)",
-            tag="param_len",
-            default_value=self.length,
-            min_value=30.0,
-            max_value=150.0,
-            callback=_on_param_change,
-            user_data="length",
-            parent=parent_tag,
-        )
-        dpg.add_slider_float(
-            label="Width (mm)",
-            tag="param_width",
-            default_value=self.width,
-            min_value=20.0,
-            max_value=100.0,
-            callback=_on_param_change,
-            user_data="width",
-            parent=parent_tag,
-        )
-        dpg.add_slider_float(
-            label="Height (mm)",
-            tag="param_height",
-            default_value=self.height,
-            min_value=5.0,
-            max_value=60.0,
-            callback=_on_param_change,
-            user_data="height",
-            parent=parent_tag,
-        )
-        dpg.add_slider_float(
-            label="Hole Diameter (mm)",
-            tag="param_hole",
-            default_value=self.hole_dia,
-            min_value=2.0,
-            max_value=min(self.width, self.length) / 2.0,
-            callback=_on_param_change,
-            user_data="hole_dia",
-            parent=parent_tag,
-        )
+        with ui.section("Part Dimensions", default_open=True):
+            ui.slider_float("length", label="Length (mm)", min=30.0, max=150.0)
+            ui.slider_float("width", label="Width (mm)", min=20.0, max=100.0)
+            ui.slider_float("height", label="Height (mm)", min=5.0, max=60.0)
+            ui.slider_float("hole_dia", label="Hole Diameter (mm)", min=2.0, max=20.0)
 ```
 
 ---
 
 ## 2. Best Practices for Scene Authors
 
-1. **Keep `construct_model()` Independent of DPG**:
-   The `construct_model()` method is called by `cad-save` in headless CLI pipelines where `dearpygui` may not even be active. Never read from `dpg.get_value()` inside `construct_model()`. Store parameters as instance attributes on `self` and update them inside the UI callback.
+1. **Never Import `dearpygui` Inside a Scene**:
+   All scenes execute inside an OS-sandboxed worker process where `dearpygui` imports are blocked. Declare controls with `SceneUI` inside `setup_ui(self, ui: SceneUI)` so the trusted host renders native widgets and forwards parameter updates over IPC.
 
-2. **Use `user_data` dispatch in callbacks — never `dpg.get_value()`**:
-   DPG invokes all widget callbacks as `(sender, app_data, user_data)`. Pass the attribute name as `user_data=` when adding the widget, and update the attribute with `setattr(self, user_data, float(app_data))`. Avoid calling `dpg.get_value(tag)` inside callbacks — this pattern breaks when running headlessly through `cad check --param` because the mock context does not maintain shared widget state.
+2. **Keep `construct_model()` Pure & Deterministic**:
+   Store parameters as plain attributes on `self`. `SceneUI` controls automatically bind to `getattr(self, key)` / `setattr(self, key, val)` and trigger `construct_model()` unless `rebuild=False` is specified.
 
-3. **Use Unique Tags for DPG Items**:
-   Dear PyGui requires item tags to be unique across the entire application context. Prefix your tag names with your scene identifier (e.g. `param_len` or `bracket_fillet_radius`).
+3. **Scene Sandbox Tiers & Multi-File Projects**:
+   - **Standalone `.py` / `push_code`:** Zero external filesystem access (cannot import sibling `.py` files or read external assets).
+   - **Packaged `.cadpkg`:** Read-only access to bundled modules/assets + prepacked `.cad/cache/` and ephemeral session cache; recipients can tweak parameters and save back to `.cadpkg` without weakening the sandbox.
+   - **Trusted Project Folder (`cad project init` / `cad trust add`):** Scoped OS sandbox to that project folder only, with persistent cache under `.cad/cache/`. Windows Mark-of-the-Web (`Zone.Identifier`) files dropped into trusted folders are automatically downgraded to zero-FS sandbox.
+   - **Static 3D Assets (`.fbx`, `.stl`, `.glb`, `.step`, …):** Opened in an isolated single-file read-only sandbox.
 
 4. **Performance on Slider Drags**:
    - For fast, interactive updates, keep triangle counts modest (< 50,000 faces) during interactive editing.
-   - For complex models, construct a lower-resolution preview during dragging, or provide a separate "Recompute" button / "Boolean Fuse" checkbox for heavy operations (like high-resolution Marching Cubes SDFs or large CSG unions).
+   - For expensive rebuilds, set `rebuild=False` on sliders and pair them with `ui.async_button("apply", label="Apply Changes", busy_label="Applying... {percent}% ({elapsed:.1f}s)")`.
 
 5. **Report Real Loading Progress for Heavy Scenes**:
    The viewer loads scenes asynchronously with a left-panel spinner and progress bar (indeterminate by default, with no fake percentages). For scenes that take > 0.5 s to build, call `self.report_progress(fraction, stage)` (where `fraction` is `0.0..1.0`, or `None` for stage-only indeterminate updates) inside `__init__()` or `construct_model()`, or call `cad.scene.report_scene_progress(fraction, stage)` from helper functions:
@@ -169,13 +112,10 @@ class MyCustomScene(BaseScene):
        return ...
    ```
 
-6. **Design Readable Custom UIs That Fit the Properties Panel**:
-   The left sidebar defaults to **380 px wide** (resizable via its right-edge splitter down to 220 px, with a horizontal scrollbar at the bottom if content overflows). Follow these layout guidelines so your scene UI looks clean at default width without horizontal scrolling:
-   - **Set explicit widget widths (`width=170..190`)** on `add_slider_float`, `add_slider_int`, `add_input_float`, and `add_combo` because Dear PyGui draws `label` to the **right** of the control.
-   - **Use concise labels (1–3 words)** like `"Crack Depth"` or `"Rock Count"`; move longer explanations into `with dpg.tooltip(tag): dpg.add_text("...", wrap=260)`.
-   - **Wrap descriptive text** using `wrap=340` (or `wrap=0` to wrap to container width) on `dpg.add_text(...)`.
-   - **Organize controls into `dpg.collapsing_header` sections** whenever a scene has more than ~6 parameters (`default_open=True` for primary controls, `default_open=False` for advanced settings).
-   - **Keep `dpg.group(horizontal=True)` rows compact** (at most 2 buttons of `width=165`, or 2 short checkboxes per row).
+6. **Organize Controls Cleanly with `SceneUI`**:
+   - Use concise labels (1–3 words) and pass `tooltip="..."` for detailed hints.
+   - Group > 6 controls into `with ui.section("...", default_open=True/False):` blocks.
+   - Keep `with ui.group(horizontal=True):` rows compact (at most 2 short buttons or checkboxes per row).
 
 7. **Watertight Manifold Meshes**:
    Always verify that booleans produce valid solid geometry. The `manifold3d` CSG engine ensures that combining solid primitives yields clean, 3D-printable meshes.
@@ -184,37 +124,23 @@ class MyCustomScene(BaseScene):
 
 ## 3. Programmatic Parameter Control & Headless Testing
 
-All `BaseScene` instances support programmatic parameter updates and dry-run execution without opening a Dear PyGui window:
+All `BaseScene` instances support programmatic parameter updates and declarative UI inspection without opening a window:
 
-### `scene.set_param(name, value, trigger_callback=True)`
-Updates a parameter attribute or registered UI control, invokes its change callback, and returns the newly reconstructed `MeshObject`:
+### `scene.build_ui_spec()` & `scene.apply_params(params, rebuild=True)`
 ```python
 scene = MyCustomScene()
-# Update length to 120mm and recompute
-mesh = scene.set_param("length", 120.0)
+spec = scene.build_ui_spec()
+assert "length" in spec["params"]
+
+# Update parameters (automatically validated & clamped against SceneUI ranges)
+mesh = scene.apply_params({"length": 120.0}, rebuild=True)
 assert mesh.is_watertight
 ```
 
-### `scene.get_params()`
-Returns a dictionary of all registered UI controls, current values, types, and min/max ranges.
-
-### Headless Mock Testing with `headless_ui`
-Use the `headless_ui` context manager to simulate `setup_ui()` and exercise Dear PyGui callbacks headlessly:
+### `scene.set_param(name, value)` & `scene.get_params()`
 ```python
-from cad.scene import headless_ui
-
-scene = MyCustomScene()
-with headless_ui(scene=scene) as mock_dpg:
-    # Safely executes setup_ui() with MockDearPyGui context
-    scene.setup_ui("test_parent", on_change_callback=lambda: None)
-
-    # Inspect registered controls (keyed by tag)
-    controls = mock_dpg.controls
-    assert "param_len" in controls
-
-    # Simulate user changing a slider (triggers the callback with user_data)
-    mock_dpg.set_value("param_len", 95.0, trigger_callback=True)
-    assert scene.length == 95.0
+mesh = scene.set_param("length", 120.0)
+params = scene.get_params()
 ```
 
 ---

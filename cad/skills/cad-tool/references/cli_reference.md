@@ -553,3 +553,42 @@ cad config schema
 cad schema config --json
 ```
 
+
+
+---
+
+## Sandboxed Projects, `.cadpkg` Packaging & Trust (`cad project`, `cad trust`)
+
+### `cad project`
+```bash
+# Scaffold a new empty CAD project and auto-register it as a Trusted Project Folder
+cad project init ./my_robot [--name "My Robot"] [--no-trust]
+
+# Bundle a project folder into a shareable .cadpkg archive
+cad project pack ./my_robot [-o my_robot.cadpkg] [--include-cache] [--entry scenes/main.py]
+
+# Safely unpack a .cadpkg archive into an empty directory for editing
+cad project unpack my_robot.cadpkg ./my_robot_edit [--trust]
+```
+
+### `cad trust`
+```bash
+# List registered Trusted Project Folders (stored in host app-data, never inside project dirs)
+cad trust list
+
+# Register an existing directory (requires confirmation / --yes if non-empty; broad/sensitive dirs rejected)
+cad trust add ./my_project [--yes]
+
+# Remove a directory from the Trusted Project Folder registry
+cad trust remove ./my_project
+```
+
+### Shared Sandbox Flags (`cad`, `cad save`, `cad check`)
+| Flag | Description |
+| :--- | :--- |
+| `--sandbox-config <file>` | Load host-owned sandbox limits from a JSON/TOML file (overrides global app-data `sandbox.json`). |
+| `--sandbox-strict` | Contain all temp/env/cache files inside `.cad/tmp/run_<pid>_*/` (auto-cleaned on exit & stale-swept on next start) and mount project folders read-only. |
+| `--sandbox-timeout <sec>` | Wall-clock timeout in seconds (default: `120`). |
+| `--sandbox-max-memory <MiB>` | Maximum worker memory in MiB (`0` = unlimited; default: `2048`). |
+| `--sandbox-max-cpu <sec>` | Maximum worker CPU time in seconds (enforced via OS limits). |
+| `--unsafe-no-sandbox` | Disable OS-level sandboxing and run scene code in-process (unsafe; off by default). |
