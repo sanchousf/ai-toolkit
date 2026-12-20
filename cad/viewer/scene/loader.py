@@ -127,9 +127,9 @@ class SceneLoaderMixin:
                 dpg.set_value("combo_render_mode", self.renderer.render_mode)
 
         # Re-populate dynamic scene controls safely
-        if dpg.does_item_exist("group_scene_controls"):
-            dpg.delete_item("group_scene_controls", children_only=True)
-            self._safe_setup_ui(self.active_scene, "group_scene_controls")
+        if dpg.does_item_exist("header_scene_controls"):
+            dpg.delete_item("header_scene_controls", children_only=True)
+            self._safe_setup_ui(self.active_scene, "header_scene_controls")
 
         # Reset camera if requested
         if model is not None and reset_camera:
@@ -402,9 +402,9 @@ class SceneLoaderMixin:
             tb = traceback.format_exc()
             print(f"[ERROR] Failed to switch to scene '{app_data}': {e}\n{tb}")
             self.active_scene = ErrorScene(scene_name=app_data, error=e, traceback_str=tb)
-            if dpg.does_item_exist("group_scene_controls"):
-                dpg.delete_item("group_scene_controls", children_only=True)
-                self._safe_setup_ui(self.active_scene, "group_scene_controls")
+            if dpg.does_item_exist("header_scene_controls"):
+                dpg.delete_item("header_scene_controls", children_only=True)
+                self._safe_setup_ui(self.active_scene, "header_scene_controls")
             self.renderer.mark_dirty(reload_geometry=True)
 
     def register_in_memory_scene(self, entry: SceneEntry, reset_camera: bool = False) -> None:

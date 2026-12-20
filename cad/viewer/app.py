@@ -207,7 +207,7 @@ class SceneViewerApp(
         self.default_file_path: str = str((current_dir / "export.glb").resolve())
         self._last_browsed_dir: str = str(current_dir)
         if isinstance(self.active_scene, ErrorScene):
-            self.status_message = f"Error in {self.active_scene_name}: {self.active_scene.error_message}"
+            self.status_message = f"Script Error in {self.active_scene_name}: {self.active_scene.error_message}"
         else:
             self.status_message = f"Loaded scene: {self.active_scene_name}"
 

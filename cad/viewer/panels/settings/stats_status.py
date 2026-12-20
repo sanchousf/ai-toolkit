@@ -96,7 +96,7 @@ class StatsStatusPanelMixin(PanelSection):
             if dpg.does_item_exist("text_status"):
                 from cad.scene import ErrorScene
                 if isinstance(self.active_scene, ErrorScene):
-                    err_txt = f"Error: {self.active_scene.error_message}"
+                    err_txt = f"Script Error: {self.active_scene.error_message}"
                     self.status_message = err_txt
                     dpg.set_value("text_status", err_txt)
                     dpg.configure_item("text_status", color=(255, 90, 90, 255))
