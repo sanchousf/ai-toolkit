@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 from typing import Optional, Sequence
 
+from cad.core.common.paths import CADPaths
 from cad.scene.package import pack_project, unpack_package
 from cad.scene.trust import (
     add_trusted_project,
@@ -85,13 +86,22 @@ def init_trusted_project(
     validate_trustable_directory(dest)
 
     proj_name = name or dest.name
-    (dest / "scenes").mkdir(exist_ok=True)
-    (dest / "assets").mkdir(exist_ok=True)
-    (dest / "cad_project.json").write_text(
-        json.dumps({"schema_version": 1, "name": proj_name, "entry_scene": "scenes/main.py"}, indent=2),
+    scenes_dir = CADPaths.scenes_dir(dest)
+    assets_dir = CADPaths.assets_dir(dest)
+    scenes_dir.mkdir(exist_ok=True)
+    assets_dir.mkdir(exist_ok=True)
+    CADPaths.project_file_path(dest).write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "name": proj_name,
+                "entry_scene": CADPaths.default_entry_scene_relpath(),
+            },
+            indent=2,
+        ),
         encoding="utf-8",
     )
-    (dest / "scenes" / "main.py").write_text(
+    (scenes_dir / CADPaths.DEFAULT_ENTRY_SCENE_FILE).write_text(
         _STARTER_SCENE_CODE.format(name=proj_name),
         encoding="utf-8",
     )
@@ -113,7 +123,11 @@ def run_project_cli(argv: Sequence[str]) -> int:
     p_pack = sub.add_parser("pack", help="Pack a project directory into a shareable .cadpkg archive")
     p_pack.add_argument("directory", help="Source project directory")
     p_pack.add_argument("-o", "--output", default=None, help="Output .cadpkg file path")
-    p_pack.add_argument("--include-cache", action="store_true", help="Bundle .cad/cache/*.npz for instant loading")
+    p_pack.add_argument(
+        "--include-cache",
+        action="store_true",
+        help=f"Bundle {CADPaths.cache_relpath().as_posix()}/{CADPaths.CACHE_GLOB} for instant loading",
+    )
     p_pack.add_argument("--entry", default=None, help="Relative path to entry scene .py inside project")
     p_pack.add_argument("--name", default=None, help="Package display name")
 

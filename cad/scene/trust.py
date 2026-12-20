@@ -15,6 +15,8 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from cad.core.common.paths import CADPaths
+
 
 SENSITIVE_DIR_NAMES = frozenset({
     "downloads",
@@ -46,16 +48,8 @@ SENSITIVE_CHILD_MARKERS = frozenset({
 
 
 def get_trust_registry_path() -> Path:
-    """Return the central, host-owned path to ``trusted_projects.json``."""
-    override = os.environ.get("CAD_TRUST_REGISTRY_PATH")
-    if override:
-        return Path(override).resolve()
-    if sys.platform == "win32":
-        base = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
-        return base / "ai-toolkit" / "cad" / "trusted_projects.json"
-    xdg = os.environ.get("XDG_CONFIG_HOME")
-    base = Path(xdg) if xdg else (Path.home() / ".config")
-    return base / "ai-toolkit" / "cad" / "trusted_projects.json"
+    """Return the central, host-owned path to the Trusted Project Folder registry."""
+    return CADPaths.trust_registry_path()
 
 
 def _norm_path(p: Path) -> str:
@@ -114,7 +108,7 @@ def _load_registry(registry_path: Optional[Path] = None) -> Dict[str, object]:
 def _save_registry(data: Dict[str, object], registry_path: Optional[Path] = None) -> None:
     reg_path = registry_path or get_trust_registry_path()
     reg_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = reg_path.with_suffix(".json.tmp")
+    tmp = CADPaths.temp_file_for(reg_path)
     tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
     tmp.replace(reg_path)
 

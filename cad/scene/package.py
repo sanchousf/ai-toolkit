@@ -23,10 +23,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
+from cad.core.common.paths import CADPaths
 from .cache import validate_npz_cache_file
 
 
-CADPKG_EXTENSION = ".cadpkg"
+CADPKG_EXTENSION = CADPaths.PACKAGE_EXT
 CADPKG_SCHEMA_VERSION = 1
 MAX_PACKAGE_FILES = 2000
 MAX_PACKAGE_UNCOMPRESSED_BYTES = 512 * 1024 * 1024  # 512 MiB
@@ -120,11 +121,11 @@ def _validate_archive_and_extract(pkg_path: Path, dest_dir: Path) -> None:
 def _discover_scene_files_in_dir(root: Path) -> List[Path]:
     """Return sorted candidate ``.py`` scene files inside ``root``."""
     candidates: List[Path] = []
-    scenes_sub = root / "scenes"
+    scenes_sub = CADPaths.scenes_dir(root)
     search_dirs = [scenes_sub, root] if scenes_sub.is_dir() else [root]
     seen: set[Path] = set()
     for d in search_dirs:
-        for p in sorted(d.glob("*.py")):
+        for p in sorted(d.glob(f"*{CADPaths.PYTHON_EXT}")):
             if p.name.startswith("_") or p in seen:
                 continue
             seen.add(p)
@@ -171,7 +172,7 @@ def pack_project(
     except Exception:
         cad_ver = "0.0.0"
 
-    has_cache = include_cache and (proj_root / ".cad" / "cache").is_dir()
+    has_cache = include_cache and CADPaths.cache_dir(proj_root).is_dir()
     manifest: Dict[str, Any] = {
         "schema_version": CADPKG_SCHEMA_VERSION,
         "name": name or proj_root.name,
@@ -181,23 +182,23 @@ def pack_project(
         "has_prepacked_cache": bool(has_cache),
     }
 
-    tmp_out = out.with_suffix(".cadpkg.tmp")
+    tmp_out = CADPaths.temp_file_for(out)
     try:
         with zipfile.ZipFile(tmp_out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            zf.writestr("manifest.json", json.dumps(manifest, indent=2))
-            has_params_file = (proj_root / "params.json").is_file()
+            zf.writestr(CADPaths.MANIFEST_FILE, json.dumps(manifest, indent=2))
+            has_params_file = CADPaths.params_path(proj_root).is_file()
             if not has_params_file:
-                zf.writestr("params.json", json.dumps({}, indent=2))
+                zf.writestr(CADPaths.PARAMS_FILE, json.dumps({}, indent=2))
 
             for dirpath, dirnames, filenames in os.walk(proj_root, followlinks=False):
                 cur_dir = Path(dirpath)
                 # Filter out ignored directories in-place (never pack .cad/tmp)
-                in_dot_cad = cur_dir.name == ".cad" and cur_dir.parent == proj_root
+                in_dot_cad = cur_dir.name == CADPaths.DIR_NAME and cur_dir.parent == proj_root
                 dirnames[:] = [
                     d for d in dirnames
                     if d not in _SKIP_PACK_DIRS
-                    and not (in_dot_cad and d == "tmp")
-                    and not (in_dot_cad and d == "cache" and not include_cache)
+                    and not (in_dot_cad and d == CADPaths.TMP_SUBDIR)
+                    and not (in_dot_cad and d == CADPaths.CACHE_SUBDIR and not include_cache)
                     and not (cur_dir / d).is_symlink()
                 ]
                 for fname in filenames:
@@ -207,7 +208,7 @@ def pack_project(
                     if fpath.resolve() == out or fpath.resolve() == tmp_out:
                         continue
                     rel = fpath.relative_to(proj_root).as_posix()
-                    if rel == "manifest.json":
+                    if rel == CADPaths.MANIFEST_FILE:
                         continue
                     if rel.endswith(".pyc"):
                         continue
@@ -242,12 +243,12 @@ def extract_package_to_session(
     try:
         _validate_archive_and_extract(resolved_pkg, extract_dir)
 
-        manifest_path = extract_dir / "manifest.json"
+        manifest_path = CADPaths.manifest_path(extract_dir)
         if not manifest_path.is_file():
-            raise ValueError(f"Invalid .cadpkg archive (missing manifest.json): {resolved_pkg.name}")
+            raise ValueError(f"Invalid {CADPaths.PACKAGE_EXT} archive (missing {CADPaths.MANIFEST_FILE}): {resolved_pkg.name}")
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         if not isinstance(manifest, dict) or manifest.get("schema_version") != CADPKG_SCHEMA_VERSION:
-            raise ValueError(f"Unsupported .cadpkg manifest schema in {resolved_pkg.name}")
+            raise ValueError(f"Unsupported {CADPaths.PACKAGE_EXT} manifest schema in {resolved_pkg.name}")
 
         entry_rel = str(manifest.get("entry_scene", "")).replace("\\", "/").lstrip("/")
         entry_path = (extract_dir / entry_rel).resolve()
@@ -263,7 +264,7 @@ def extract_package_to_session(
                 scene_files[str(sc_rel)] = sc_p
 
         saved_params: Dict[str, Dict[str, Any]] = {}
-        params_path = extract_dir / "params.json"
+        params_path = CADPaths.params_path(extract_dir)
         if params_path.is_file():
             raw_p = json.loads(params_path.read_text(encoding="utf-8"))
             if isinstance(raw_p, dict):
@@ -273,9 +274,9 @@ def extract_package_to_session(
 
         # Validate any prepacked .cad/cache/*.npz entries (drop corrupt/unsafe ones)
         prepacked_cache_dir: Optional[Path] = None
-        cand_cache = extract_dir / ".cad" / "cache"
+        cand_cache = CADPaths.cache_dir(extract_dir)
         if cand_cache.is_dir():
-            for npz in list(cand_cache.glob("*.npz")):
+            for npz in list(cand_cache.glob(CADPaths.CACHE_GLOB)):
                 try:
                     validate_npz_cache_file(npz)
                 except Exception:
@@ -350,9 +351,9 @@ def save_package_tweaks(
     # Read existing params.json if present
     existing_params: Dict[str, Dict[str, Any]] = {}
     with zipfile.ZipFile(src_pkg, "r") as zf_in:
-        if "params.json" in zf_in.namelist():
+        if CADPaths.PARAMS_FILE in zf_in.namelist():
             try:
-                raw = json.loads(zf_in.read("params.json").decode("utf-8"))
+                raw = json.loads(zf_in.read(CADPaths.PARAMS_FILE).decode("utf-8"))
                 if isinstance(raw, dict):
                     existing_params = raw
             except Exception:
@@ -363,30 +364,30 @@ def save_package_tweaks(
     # Collect validated new cache entries if requested
     new_cache_files: Dict[str, Path] = {}
     if session_cache_dir is not None and session_cache_dir.is_dir():
-        for npz in session_cache_dir.glob("*.npz"):
+        for npz in session_cache_dir.glob(CADPaths.CACHE_GLOB):
             try:
                 validate_npz_cache_file(npz)
-                new_cache_files[f".cad/cache/{npz.name}"] = npz
+                new_cache_files[CADPaths.cache_archive_path(npz.name)] = npz
             except Exception:
                 pass
 
-    tmp_out = dst_pkg.with_suffix(".cadpkg.tmp")
+    tmp_out = CADPaths.temp_file_for(dst_pkg)
     try:
         with zipfile.ZipFile(src_pkg, "r") as zf_in, zipfile.ZipFile(tmp_out, "w", compression=zipfile.ZIP_DEFLATED) as zf_out:
             for info in zf_in.infolist():
-                if info.filename == "params.json":
+                if info.filename == CADPaths.PARAMS_FILE:
                     continue
                 if info.filename in new_cache_files:
                     continue
-                if info.filename == "manifest.json" and new_cache_files:
+                if info.filename == CADPaths.MANIFEST_FILE and new_cache_files:
                     m = json.loads(zf_in.read(info).decode("utf-8"))
                     if isinstance(m, dict):
                         m["has_prepacked_cache"] = True
-                        zf_out.writestr("manifest.json", json.dumps(m, indent=2))
+                        zf_out.writestr(CADPaths.MANIFEST_FILE, json.dumps(m, indent=2))
                         continue
                 zf_out.writestr(info, zf_in.read(info))
 
-            zf_out.writestr("params.json", json.dumps(existing_params, indent=2))
+            zf_out.writestr(CADPaths.PARAMS_FILE, json.dumps(existing_params, indent=2))
             for arcname, npz_path in new_cache_files.items():
                 zf_out.write(npz_path, arcname=arcname)
 

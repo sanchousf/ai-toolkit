@@ -13,6 +13,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 
+from cad.core.common.paths import CADPaths
 from cad.core.geometry.object import MeshObject
 from cad.scene.base import report_scene_progress
 from cad.scene.ui import SceneUI
@@ -136,8 +137,7 @@ class SceneSandboxRunner:
     def _resolve_tmp_base(self) -> Path:
         """Return the base ``.cad/tmp`` directory for strict-mode ephemeral session files."""
         if self.policy.strict:
-            anchor = self.policy.project_root if self.policy.project_root is not None else Path.cwd()
-            base = Path(anchor).resolve() / ".cad" / "tmp"
+            base = CADPaths.tmp_dir(self.policy.project_root)
             base.mkdir(parents=True, exist_ok=True)
             cleanup_stale_tmp_dirs(base)
             return base
@@ -344,14 +344,25 @@ class SceneSandboxRunner:
             try:
                 if proc.poll() is None and proc.stdin is not None:
                     send_frame(proc.stdin, {"type": "shutdown"})
+                    try:
+                        proc.popen.wait(timeout=1.5)
+                    except Exception:
+                        pass
             except Exception:
                 pass
             proc.terminate()
+        import time as _time
         for d in self._ephemeral_dirs:
-            try:
-                shutil.rmtree(d, ignore_errors=True)
-            except Exception:
-                pass
+            for _attempt in range(6):
+                if not d.exists():
+                    break
+                try:
+                    shutil.rmtree(d, ignore_errors=True)
+                except Exception:
+                    pass
+                if not d.exists():
+                    break
+                _time.sleep(0.05)
         self._ephemeral_dirs.clear()
 
     def __del__(self) -> None:

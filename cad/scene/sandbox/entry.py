@@ -9,6 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 
+from cad.core.common.paths import CADPaths
 from cad.scene.package import CADPKG_EXTENSION, ExtractedPackage, extract_package_to_session
 from cad.scene.trust import find_trusted_project_root, has_mark_of_the_web
 from .backends import SandboxBackend, SandboxPolicy
@@ -17,20 +18,22 @@ from .runner import SceneSandboxRunner
 
 
 def is_package_file(path: Path) -> bool:
-    return path.suffix.lower() == CADPKG_EXTENSION
+    return path.suffix.lower() == CADPaths.PACKAGE_EXT
 
 
 def is_static_3d_asset(path: Path) -> bool:
-    """Return True if ``path`` has an importable non-Python 3D/2D/B-rep CAD extension."""
+    """Return True if ``path`` has an importable 3D/B-rep asset extension from ``cad.core.io.formats``."""
     ext = path.suffix.lower()
-    if not ext or ext in (".py", CADPKG_EXTENSION):
+    if not ext:
         return False
-    try:
-        from cad.core.io.formats import get_supported_extensions
-        supported = set(get_supported_extensions(available_only=False, can_import=True, include_dot=True))
-        return ext in supported
-    except Exception:
-        return ext in {".stl", ".obj", ".glb", ".gltf", ".3mf", ".ply", ".fbx", ".step", ".stp", ".iges", ".igs", ".brep", ".dxf", ".svg"}
+    from cad.core.io.formats import get_supported_extensions
+    supported = get_supported_extensions(
+        available_only=False,
+        can_import=True,
+        categories=("3d", "brep"),
+        include_dot=True,
+    )
+    return ext in supported
 
 
 def load_sandboxed_scene_from_code(
@@ -77,7 +80,7 @@ def load_sandboxed_scene_from_package(
     from cad.scene.loader import is_sandbox_strict
     eff_strict = is_sandbox_strict() if strict is None else bool(strict)
     owns_extracted = extracted is None
-    session_root = (Path.cwd() / ".cad" / "tmp") if eff_strict else None
+    session_root = CADPaths.tmp_dir() if eff_strict else None
     pkg = extracted if extracted is not None else extract_package_to_session(pkg_path, session_root=session_root)
 
     try:
@@ -199,7 +202,7 @@ def load_sandboxed_scene_from_file(
         )
 
     if trusted_root is not None:
-        proj_cache = trusted_root / ".cad" / "cache"
+        proj_cache = CADPaths.cache_dir(trusted_root)
         proj_cache.mkdir(parents=True, exist_ok=True)
         policy = SandboxPolicy(
             tier="trusted_project",

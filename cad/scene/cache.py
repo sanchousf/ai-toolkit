@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Callable, Any, Optional, Union, Dict, Tuple, Sequence, List
 import numpy as np
 
+from cad.core.common.paths import CADPaths
 from cad.core.geometry.object import MeshObject
 from cad.core.geometry.part import CADPart
 
@@ -129,7 +130,7 @@ class GeometryCache:
         elif GeometryCache._sandbox_ro_dirs:
             self.cache_dir = None
         else:
-            self.cache_dir = Path.home() / ".cad" / "cache"
+            self.cache_dir = CADPaths.home_cache_dir()
 
         if self.cache_dir is not None:
             self.cache_dir.mkdir(parents=True, exist_ok=True)
@@ -177,7 +178,7 @@ class GeometryCache:
 
     def _safe_filename(self, cache_key: str) -> str:
         safe_key = hashlib.sha256(cache_key.encode("utf-8")).hexdigest()
-        return f"{safe_key}.npz"
+        return CADPaths.cache_file_name(safe_key)
 
     def _get_cache_path(self, cache_key: str) -> Optional[Path]:
         if self.cache_dir is None:
@@ -191,7 +192,7 @@ class GeometryCache:
         try:
             entries = []
             total = 0
-            for f in self.cache_dir.glob("*.npz"):
+            for f in self.cache_dir.glob(CADPaths.CACHE_GLOB):
                 st = f.stat()
                 total += st.st_size
                 entries.append((st.st_mtime, st.st_size, f))
@@ -317,7 +318,7 @@ class GeometryCache:
         """Purge all in-memory and writable disk cached geometry files."""
         self._mem_store.clear()
         if self.cache_dir is not None and self.cache_dir.exists():
-            for f in self.cache_dir.glob("*.npz"):
+            for f in self.cache_dir.glob(CADPaths.CACHE_GLOB):
                 try:
                     f.unlink()
                 except Exception:

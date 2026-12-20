@@ -267,9 +267,13 @@ def _load_scene_in_worker(msg: Dict[str, Any]) -> Any:
 
 
 def _run_worker_loop(cad_root: Path) -> int:
-    # Grab raw binary IPC channels and redirect user prints to stderr
+    # Duplicate raw OS fd 1 for binary IPC, then redirect OS fd 1 -> fd 2 (stderr)
+    # so native C/C++ libraries (e.g. Blender bpy, OpenCascade) writing directly
+    # to C stdout can never corrupt the binary IPC framing.
     stdin_bin = sys.stdin.buffer
-    stdout_bin = sys.stdout.buffer
+    ipc_fd = os.dup(1)
+    os.dup2(2, 1)
+    stdout_bin = os.fdopen(ipc_fd, "wb", buffering=0)
     sys.stdout = sys.stderr
 
     from cad.scene.base import bind_scene_progress_callback

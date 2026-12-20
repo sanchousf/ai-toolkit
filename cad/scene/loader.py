@@ -15,6 +15,7 @@ from pathlib import Path
 import types
 from typing import Dict, Any, Optional, Type, Callable, List, Tuple, Sequence, Union
 
+from cad.core.common.paths import CADPaths
 from .base import BaseScene, EmptyScene, ErrorScene, ModelWrapperScene
 
 _CAD_PACKAGE_ROOT = Path(__file__).resolve().parent.parent
@@ -420,6 +421,32 @@ class SceneEntry:
         return self.factory()
 
 
+def _extract_display_name_via_ast(py_path: Path, fallback: str) -> str:
+    """Safely inspect a .py scene file with AST (zero execution) to extract ``class ...: name = '...'``."""
+    try:
+        import ast
+        tree = ast.parse(py_path.read_text(encoding="utf-8"), filename=str(py_path))
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef):
+                for item in node.body:
+                    if isinstance(item, ast.Assign):
+                        for tgt in item.targets:
+                            if isinstance(tgt, ast.Name) and tgt.id == "name":
+                                if isinstance(item.value, ast.Constant) and isinstance(item.value.value, str):
+                                    val = item.value.value.strip()
+                                    if val:
+                                        return val
+                    elif isinstance(item, ast.AnnAssign):
+                        if isinstance(item.target, ast.Name) and item.target.id == "name":
+                            if isinstance(item.value, ast.Constant) and isinstance(item.value.value, str):
+                                val = item.value.value.strip()
+                                if val:
+                                    return val
+    except Exception:
+        pass
+    return fallback
+
+
 def load_scene_from_file(
     file_path: Union[str, Path],
     sandbox: Optional[bool] = None,
@@ -440,23 +467,25 @@ def load_scene_from_file(
     stem = p.stem
     ext = p.suffix.lower()
 
-    use_sandbox = (ext == ".cadpkg") or (sandbox if sandbox is not None else is_sandbox_enabled())
+    use_sandbox = (ext == CADPaths.PACKAGE_EXT) or (sandbox if sandbox is not None else is_sandbox_enabled())
     if use_sandbox:
         from .sandbox.entry import load_sandboxed_scene_from_file
 
         display_name = stem
-        if ext == ".cadpkg":
+        if ext == CADPaths.PACKAGE_EXT:
             try:
                 import json, zipfile
                 with zipfile.ZipFile(p, "r") as zf:
-                    if "manifest.json" in zf.namelist():
-                        m = json.loads(zf.read("manifest.json").decode("utf-8"))
+                    if CADPaths.MANIFEST_FILE in zf.namelist():
+                        m = json.loads(zf.read(CADPaths.MANIFEST_FILE).decode("utf-8"))
                         if isinstance(m, dict) and m.get("name"):
                             display_name = str(m["name"])
             except Exception:
                 pass
+        elif ext == CADPaths.PYTHON_EXT:
+            display_name = _extract_display_name_via_ast(p, stem)
 
-        key = f"{display_name} ({p.name})" if ext != ".py" else f"{display_name} ({stem})"
+        key = f"{display_name} ({p.name})" if ext != CADPaths.PYTHON_EXT else f"{display_name} ({stem})"
 
         def _sandbox_factory(target: Path = p) -> BaseScene:
             return load_sandboxed_scene_from_file(target)
@@ -727,7 +756,7 @@ def resolve_scene(
     if query:
         q_path = Path(query.strip()).expanduser().resolve()
         from ..core.io.formats import get_supported_extensions
-        all_import_exts = tuple(get_supported_extensions(available_only=False, can_import=True)) + (".cadpkg",)
+        all_import_exts = tuple(get_supported_extensions(available_only=False, can_import=True))
         if q_path.is_file() or query.strip().lower().endswith(all_import_exts):
             try:
                 entry = load_scene_from_file(q_path)

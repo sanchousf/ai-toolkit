@@ -8,6 +8,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import List, Optional, Sequence, Tuple
 
+from ..common.paths import CADPaths
+
 
 @dataclass(frozen=True)
 class CADFormatSpec:
@@ -147,11 +149,21 @@ SUPPORTED_FORMATS: Tuple[CADFormatSpec, ...] = (
         id="py",
         label="PY",
         description="Parametric Python Scene",
-        extensions=(".py",),
+        extensions=(CADPaths.PYTHON_EXT,),
         category="scene",
         can_import=True,
         can_export=False,
         color=(120, 255, 120, 255),
+    ),
+    CADFormatSpec(
+        id="cadpkg",
+        label="CADPKG",
+        description="Packaged CAD Scene Bundle",
+        extensions=(CADPaths.PACKAGE_EXT,),
+        category="scene",
+        can_import=True,
+        can_export=True,
+        color=(140, 230, 180, 255),
     ),
 )
 

@@ -334,6 +334,7 @@ def handle_skill_commands(args: argparse.Namespace) -> bool:
 
 def resolve_cli_launch_options(args: argparse.Namespace) -> Dict[str, Any]:
     """Resolve parsed viewer CLI arguments into ``SceneViewerApp(...)`` keyword arguments."""
+    from cad.core.io.formats import get_supported_extensions
     from cad.scene.loader import set_sandbox_mode, set_sandbox_strict
     set_sandbox_mode(not bool(getattr(args, "unsafe_no_sandbox", False)))
     set_sandbox_strict(bool(getattr(args, "sandbox_strict", False)))
@@ -341,7 +342,8 @@ def resolve_cli_launch_options(args: argparse.Namespace) -> Dict[str, Any]:
     target_str = str(args.target).strip() if args.target else None
     if target_str:
         target_path = Path(target_str).expanduser().resolve()
-        if target_path.is_file() or target_str.lower().endswith((".py", ".cadpkg")):
+        import_exts = tuple(get_supported_extensions(available_only=False, can_import=True))
+        if target_path.is_file() or target_str.lower().endswith(import_exts):
             if not args.scene_file and not args.scene:
                 args.scene_file = str(target_path)
         elif target_path.is_dir():

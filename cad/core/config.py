@@ -527,7 +527,9 @@ def get_printer_bed(
 
 # ---------------- Layered Editor Settings (Built-in -> Global -> Workspace) ----------------
 
-WORKSPACE_SETTINGS_RELPATH = Path(".cad") / "settings.json"
+from cad.core.common.paths import CADPaths
+
+WORKSPACE_SETTINGS_RELPATH = CADPaths.settings_relpath()
 
 DEFAULT_EDITOR_SETTINGS: Dict[str, Any] = {
     # Viewport & Display
