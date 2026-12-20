@@ -120,19 +120,34 @@ class SceneParamsMixin:
                 spec = scene.get_ui_spec() if hasattr(scene, "get_ui_spec") else scene.build_ui_spec()
                 scene_key = str(getattr(scene, "name", None) or getattr(self, "active_scene_name", None) or "scene")
 
+                ui_items: Dict[str, Any] = {}
+
+                def _sync_widgets_from_scene() -> None:
+                    cur = self._snapshot_scene_params(scene)
+                    for p_key, item_id in ui_items.items():
+                        if p_key in cur and dpg.does_item_exist(item_id):
+                            try:
+                                if dpg.get_value(item_id) != cur[p_key]:
+                                    dpg.set_value(item_id, cur[p_key])
+                            except Exception:
+                                pass
+
                 def _on_param(key: str, val: Any, rebuild: bool) -> None:
+                    was_anim = bool(getattr(scene, "is_animated", False))
                     scene.apply_params({key: val}, rebuild=rebuild)
+                    _sync_widgets_from_scene()
                     b = getattr(self, "bridge", None)
                     if b is not None:
                         try:
                             b.record_tweak(scene_key, str(key), val)
                         except Exception:
                             pass
-                    if rebuild:
+                    if rebuild or bool(getattr(scene, "is_animated", False)) != was_anim:
                         self.on_model_modified()
 
                 def _on_action(key: str) -> None:
                     scene.invoke_action(key)
+                    _sync_widgets_from_scene()
                     self.on_model_modified()
 
                 def _on_async_action(key: str, progress_cb: Callable[[Optional[float], Optional[str]], None]) -> None:
@@ -140,14 +155,14 @@ class SceneParamsMixin:
                     with bind_scene_progress_callback(progress_cb):
                         scene.invoke_action(key)
 
-                render_scene_ui(
+                ui_items.update(render_scene_ui(
                     spec,
                     parent_tag,
                     on_param_change=_on_param,
                     on_action=_on_action,
                     on_async_action=_on_async_action,
                     on_async_complete=self.on_model_modified,
-                )
+                ))
                 self._scene_initial_params = self._snapshot_scene_params(scene)
             else:
                 scene.setup_ui(parent_tag, self.on_model_modified)

@@ -35,6 +35,7 @@ class SandboxSceneProxy(BaseScene):
         self.name: str = str(init_data.get("scene_name", "Sandboxed Scene"))
         self._ui_spec: Dict[str, Any] = dict(init_data.get("ui_spec") or {"version": 1, "controls": [], "params": {}, "actions": []})
         self._params: Dict[str, Any] = dict(init_data.get("params") or {})
+        self.is_animated: bool = bool(init_data.get("is_animated", False))
         self.model: Optional[MeshObject] = init_data.get("model")
         self.source_path: Optional[Path] = source_path
         self.package_path: Optional[Path] = package_path
@@ -56,8 +57,9 @@ class SandboxSceneProxy(BaseScene):
         return dict(self._params)
 
     def apply_params(self, params: Dict[str, Any], rebuild: bool = True) -> Optional[MeshObject]:
-        new_params, new_model = self._runner.set_params(params, rebuild=rebuild)
+        new_params, new_model, is_anim = self._runner.set_params(params, rebuild=rebuild)
         self._params = new_params
+        self.is_animated = is_anim
         if new_model is not None:
             self.model = new_model
         return self.model
@@ -67,20 +69,24 @@ class SandboxSceneProxy(BaseScene):
         return res if res is not None else self.get_model()
 
     def invoke_action(self, action_key: str) -> Optional[MeshObject]:
-        new_params, new_model = self._runner.invoke_action(action_key)
+        new_params, new_model, is_anim = self._runner.invoke_action(action_key)
         self._params = new_params
+        self.is_animated = is_anim
         if new_model is not None:
             self.model = new_model
         return self.model
 
     def get_model(self) -> MeshObject:
+        if self.is_animated:
+            return self.construct_model()
         if self.model is not None:
             return self.model
         return self.construct_model()
 
     def construct_model(self) -> MeshObject:
-        new_params, new_model = self._runner.build_model()
+        new_params, new_model, is_anim = self._runner.build_model()
         self._params = new_params
+        self.is_animated = is_anim
         if new_model is not None:
             self.model = new_model
         return self.model if self.model is not None else MeshObject(self.name)

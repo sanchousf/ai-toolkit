@@ -253,7 +253,7 @@ def serialize_model(model: Optional[MeshObject]) -> Tuple[Optional[Dict[str, Any
                 entry["verts_buf"] = _add_buf("v", verts, np.float32)
                 entry["faces_buf"] = _add_buf("f", faces, np.int32)
 
-                # Optional skin binding
+                # Optional skin binding (supports both per-vertex skinning and rigid accessory transform_weights)
                 binding = getattr(node, "_skin_binding", None)
                 if binding is not None and getattr(binding, "bones", None):
                     skin_info: Dict[str, Any] = {
@@ -263,12 +263,25 @@ def serialize_model(model: Optional[MeshObject]) -> Tuple[Optional[Dict[str, Any
                     weights = getattr(binding, "weights", None)
                     if weights is not None:
                         skin_info["weights_buf"] = _add_buf("w", weights, np.float32)
-                    rest_v = getattr(node, "_rest_vertices", None)
+                    tf_weights = getattr(binding, "transform_weights", None)
+                    if tf_weights is not None:
+                        skin_info["tf_weights_buf"] = _add_buf("tw", np.asarray(tf_weights, dtype=np.float32), np.float32)
+                    rest_v = getattr(binding, "rest_vertices", None)
+                    if rest_v is None or len(rest_v) == 0:
+                        rest_v = getattr(node, "_rest_vertices", None)
                     if rest_v is not None and len(rest_v) > 0:
                         skin_info["rest_verts_buf"] = _add_buf("rv", rest_v, np.float32)
-                    inv_bind = getattr(binding, "inverse_bind_matrices", None)
-                    if inv_bind is not None and len(inv_bind) > 0:
-                        skin_info["inv_bind_buf"] = _add_buf("ib", np.asarray(inv_bind), np.float32)
+                    bind_tfs = getattr(binding, "bind_transforms", None)
+                    if bind_tfs is not None and len(bind_tfs) > 0:
+                        bind_mats = np.stack([
+                            tf.to_matrix() if hasattr(tf, "to_matrix") else np.asarray(tf, dtype=np.float32)
+                            for tf in bind_tfs
+                        ], axis=0)
+                        skin_info["bind_mats_buf"] = _add_buf("bm", bind_mats, np.float32)
+                    mesh_bind_tf = getattr(binding, "mesh_bind_transform", None)
+                    if mesh_bind_tf is not None:
+                        mb_mat = mesh_bind_tf.to_matrix() if hasattr(mesh_bind_tf, "to_matrix") else np.asarray(mesh_bind_tf, dtype=np.float32)
+                        skin_info["mesh_bind_buf"] = _add_buf("mb", mb_mat, np.float32)
                     entry["skin"] = skin_info
 
         if children:
@@ -342,19 +355,33 @@ def deserialize_model(
             for mesh_obj, skin_info in pending_skins:
                 matched_bones = [bones_by_name[bn] for bn in skin_info.get("bone_names", []) if bn in bones_by_name]
                 weights = buffers.get(skin_info["weights_buf"]) if "weights_buf" in skin_info else None
-                if matched_bones and weights is not None and weights.shape[1] == len(matched_bones):
-                    method_str = str(skin_info.get("method", "dual_quaternion")).lower()
-                    method = SkinMethod.CLASSIC_LINEAR if ("linear" in method_str or "lbs" in method_str) else SkinMethod.DUAL_QUATERNION
-                    binding = SkinBinding(
-                        bones=matched_bones,
-                        target_mesh=mesh_obj,
-                        rest_vertices=buffers.get(skin_info["rest_verts_buf"]) if "rest_verts_buf" in skin_info else None,
-                        weights=weights,
-                        skin_method=method,
-                    )
-                    mesh_obj._skin_binding = binding
-                    if "rest_verts_buf" in skin_info:
-                        mesh_obj._rest_vertices = buffers[skin_info["rest_verts_buf"]].copy()
+                tf_weights = buffers.get(skin_info["tf_weights_buf"]) if "tf_weights_buf" in skin_info else None
+                if not matched_bones or (weights is None and tf_weights is None):
+                    continue
+                if weights is not None and weights.shape[1] != len(matched_bones):
+                    continue
+                method_str = str(skin_info.get("method", "dual_quaternion")).lower()
+                method = SkinMethod.CLASSIC_LINEAR if ("linear" in method_str or "lbs" in method_str) else SkinMethod.DUAL_QUATERNION
+                bind_mats = None
+                if "bind_mats_buf" in skin_info:
+                    bm_arr = buffers[skin_info["bind_mats_buf"]]
+                    if len(bm_arr) == len(matched_bones):
+                        bind_mats = [bm_arr[i] for i in range(len(bm_arr))]
+                mesh_bind_mat = buffers.get(skin_info["mesh_bind_buf"]) if "mesh_bind_buf" in skin_info else None
+                rest_v = buffers.get(skin_info["rest_verts_buf"]) if "rest_verts_buf" in skin_info else None
+                binding = SkinBinding(
+                    bones=matched_bones,
+                    target_mesh=mesh_obj,
+                    rest_vertices=rest_v,
+                    weights=weights,
+                    transform_weights=tf_weights.tolist() if tf_weights is not None else None,
+                    bind_matrices=bind_mats,
+                    mesh_bind_matrix=mesh_bind_mat,
+                    skin_method=method,
+                )
+                mesh_obj._skin_binding = binding
+                if rest_v is not None:
+                    mesh_obj._rest_vertices = rest_v.copy()
         except Exception:
             pass
 

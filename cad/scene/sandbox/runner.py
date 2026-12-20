@@ -316,6 +316,7 @@ class SceneSandboxRunner:
             "scene_name": str(msg.get("scene_name", scene_name)),
             "ui_spec": ui_spec,
             "params": dict(msg.get("params") or {}),
+            "is_animated": bool(msg.get("is_animated", False)),
             "model": model,
         }
 
@@ -324,33 +325,33 @@ class SceneSandboxRunner:
         params: Dict[str, Any],
         rebuild: bool = True,
         progress_cb: Optional[Callable[[Optional[float], Optional[str]], None]] = None,
-    ) -> Tuple[Dict[str, Any], Optional[MeshObject]]:
+    ) -> Tuple[Dict[str, Any], Optional[MeshObject], bool]:
         msg, bufs = self._request(
             {"type": "set_params", "params": dict(params), "rebuild": bool(rebuild)},
             progress_cb=progress_cb,
         )
         model = deserialize_model(msg.get("model"), bufs) if msg.get("rebuilt") else None
-        return dict(msg.get("params") or {}), model
+        return dict(msg.get("params") or {}), model, bool(msg.get("is_animated", False))
 
     def invoke_action(
         self,
         action_key: str,
         progress_cb: Optional[Callable[[Optional[float], Optional[str]], None]] = None,
-    ) -> Tuple[Dict[str, Any], Optional[MeshObject]]:
+    ) -> Tuple[Dict[str, Any], Optional[MeshObject], bool]:
         msg, bufs = self._request(
             {"type": "invoke_action", "action_key": str(action_key)},
             progress_cb=progress_cb,
         )
         model = deserialize_model(msg.get("model"), bufs)
-        return dict(msg.get("params") or {}), model
+        return dict(msg.get("params") or {}), model, bool(msg.get("is_animated", False))
 
     def build_model(
         self,
         progress_cb: Optional[Callable[[Optional[float], Optional[str]], None]] = None,
-    ) -> Tuple[Dict[str, Any], Optional[MeshObject]]:
+    ) -> Tuple[Dict[str, Any], Optional[MeshObject], bool]:
         msg, bufs = self._request({"type": "build_model"}, progress_cb=progress_cb)
         model = deserialize_model(msg.get("model"), bufs)
-        return dict(msg.get("params") or {}), model
+        return dict(msg.get("params") or {}), model, bool(msg.get("is_animated", False))
 
     def close(self) -> None:
         with self._lock:

@@ -373,6 +373,7 @@ def _run_worker_loop(cad_root: Path, user_site: Optional[Path] = None) -> int:
                         "scene_name": str(getattr(scene, "name", "Sandboxed Scene")),
                         "ui_spec": ui_spec,
                         "params": params,
+                        "is_animated": bool(getattr(scene, "is_animated", False)),
                         "model": tree,
                     },
                     buffers=buffers,
@@ -392,6 +393,7 @@ def _run_worker_loop(cad_root: Path, user_site: Optional[Path] = None) -> int:
                     {
                         "type": "model_result",
                         "params": params,
+                        "is_animated": bool(getattr(scene, "is_animated", False)),
                         "model": tree,
                         "rebuilt": rebuild,
                     },
@@ -413,6 +415,7 @@ def _run_worker_loop(cad_root: Path, user_site: Optional[Path] = None) -> int:
                     {
                         "type": "model_result",
                         "params": params,
+                        "is_animated": bool(getattr(scene, "is_animated", False)),
                         "model": tree,
                         "rebuilt": True,
                     },
@@ -431,6 +434,7 @@ def _run_worker_loop(cad_root: Path, user_site: Optional[Path] = None) -> int:
                     {
                         "type": "model_result",
                         "params": params,
+                        "is_animated": bool(getattr(scene, "is_animated", False)),
                         "model": tree,
                         "rebuilt": True,
                     },
