@@ -9,7 +9,7 @@ A scene is a Python class inheriting from `CadScene` (an alias of `BaseScene`):
 1. **`name`**: Human-readable display name shown in the viewer's **Scene Selector** dropdown.
 2. **`__init__(self)`**: Calls `super().__init__()`, initializes parametric attributes (dimensions, seeds, toggles), and sets **`self.model = self.construct_model()`**.
 3. **`construct_model(self)`**: Builds and returns the root `MeshObject`, `ObjectGroup`, or `SDFGroup` representing the 3D scene.
-4. **`setup_ui(self, parent_tag, on_change_callback=None)`** *(optional)*: Adds custom DearPyGui sliders, checkboxes, combos, or non-blocking **`self.add_async_button(...)`** controls inside the **Scene Controls** section.
+4. **`setup_ui(self, ui: SceneUI)`** *(optional)*: Declares sandbox-safe sliders, checkboxes, dropdowns, color pickers, or non-blocking **`ui.async_button(...)`** controls inside the **Scene Controls** section.
 5. **`self.report_progress(progress, stage)`** *(optional)*: Streams fractional progress (`0.0..1.0`) and stage text to the viewer's loading progress bar, bridge popup, and async buttons.
 6. **Live Auto-Reload**: Whenever you save a `.py` scene file on disk (with **Auto-reload** enabled), the viewer automatically reloads the module and updates the 3D viewport.
 
@@ -137,22 +137,18 @@ class EnclosureParentScene(CadScene):
         self.report_progress(1.0, "Assembling...")
         return ObjectGroup([base_model, cap_model], name="EnclosureAssembly")
 
-    def setup_ui(self, parent_tag: str, on_change_callback=None):
-        import dearpygui.dearpygui as dpg
-
-        dpg.add_slider_float(
-            label="Cap Gap (mm)",
-            default_value=self.gap,
-            min_value=0.0,
-            max_value=30.0,
-            width=210,
-            parent=parent_tag,
-            callback=lambda s, v: setattr(self, "gap", float(v)),
+    def setup_ui(self, ui):
+        ui.slider_float(
+            "gap",
+            "Cap Gap (mm)",
+            min=0.0,
+            max=30.0,
+            default=self.gap,
+            rebuild=False,
         )
-        self.add_async_button(
-            parent_tag,
-            on_change_callback=on_change_callback,
-            label="Rebuild Assembly",
+        ui.async_button(
+            "rebuild",
+            "Rebuild Assembly",
             busy_label="Rebuilding... {percent}% ({elapsed:.1f}s)",
         )
 ```

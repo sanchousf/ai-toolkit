@@ -9,11 +9,15 @@ A typical CAD project created with `cad init` looks like this:
 ```text
 my_cad_project/
 ├── cad.config.json        # Project configuration (shared with team / git)
+├── cad_project.json       # Project metadata (created by `cad project init`)
 ├── .cad/
-│   └── settings.json      # Workspace viewer settings (UI layout, camera, gizmo)
+│   ├── settings.json      # Workspace viewer settings (UI layout, camera, gizmo)
+│   ├── cache/             # Persistent scoped geometry cache (.npz, pickle-free)
+│   └── tmp/               # Ephemeral strict-sandbox run dirs (auto-cleaned)
 ├── scenes/                # Python scene scripts (.py)
 │   ├── simple_box.py
 │   └── assembly.py
+├── assets/                # Bundled 3D/2D assets (STL, FBX, STEP, SVG, etc.)
 └── output/                # Exported STL / 3MF / GLB / PNG files
 ```
 
@@ -63,10 +67,25 @@ cad config get selection_highlight_mode
 cad config reset --global
 ```
 
+## Scene Isolation, `.cadpkg` Packaging & Trusted Project Folders
+
+All scene execution (`cad`, `cad save`, `cad check`, `cad-bridge push-code`) and static 3D asset imports (`.fbx`, `.stl`, `.glb`, `.step`, …) run inside an **out-of-process OS sandbox** (`1 scene = 1 isolated worker`, pickle-free IPC, no network/localhost, no child processes, RAM/CPU/timeout caps, and hidden Win32 Desktop / no display server access):
+
+| Input / Tier | Filesystem Access | Cache Scope |
+| :--- | :--- | :--- |
+| **Standalone `.py` / `push_code`** | None (script sent over IPC) | Ephemeral per-session cache |
+| **Static 3D Asset (`.fbx`, `.stl`, `.step`, …)** | Single file read-only | Ephemeral per-session cache |
+| **Packaged `.cadpkg`** | Read-only isolated extracted dir | Prepacked RO `.cad/cache/` + ephemeral session cache |
+| **Trusted Project Folder** | Scoped to that project folder only | `<project>/.cad/cache/` |
+
+- **Create & pack projects:** `cad project init ./my_robot`, `cad project pack ./my_robot -o my_robot.cadpkg --include-cache`, `cad project unpack my_robot.cadpkg ./edit_dir --trust`.
+- **Manage trust registry (host-owned, never inside a project):** `cad trust list`, `cad trust add <dir> --yes`, `cad trust remove <dir>`. Broad/sensitive folders (`C:\`, `~`, `Downloads`, `.ssh`, etc.) are rejected, and Windows Mark-of-the-Web (`Zone.Identifier`) files inside trusted folders are automatically downgraded to zero-FS sandbox.
+- **Host-owned sandbox limits:** Configure defaults globally in `%LOCALAPPDATA%\ai-toolkit\cad\sandbox.json` (Windows) / `~/.config/ai-toolkit/cad/sandbox.json` (Linux/macOS), or pass `--sandbox-config <file>`, `--sandbox-strict`, `--sandbox-timeout`, `--sandbox-max-memory`, `--sandbox-max-cpu`, or `--unsafe-no-sandbox` via CLI.
+
 ## In This Section
 
 - **[Scenes & Multi-Module Composition](scenes.md)** — `CadScene` lifecycle, simple single-box example, and parent + child scenes across modules.
-- **[Custom Scene UI & Async Buttons](custom-ui.md)** — Dear PyGui controls in `Scene Controls` and `add_async_button()`.
+- **[Custom Scene UI & Async Buttons](custom-ui.md)** — Sandbox-safe declarative `SceneUI` controls in `Scene Controls` and `ui.async_button()`.
 - **[Loading Progress & Stages](progress.md)** — Scene loading progress bar, default output, `report_progress()`, and custom stages.
 - **[ObjectGroup vs. SDFGroup](groups.md)** — Choosing between hierarchical assemblies and volumetric SDF fusion.
 - **[Scene Caching & Performance](caching.md)** — Automatic `get_model()` / GPU VBO caching, `@memoize_geometry`, and good vs. bad practices.

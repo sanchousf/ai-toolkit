@@ -82,3 +82,37 @@ cad-bridge export output/model.stl
 
 !!! warning "Checking Bridge Output & Async Errors"
     Always inspect `cad-bridge` exit codes (`0` = ok, `1` = client error, `2` = connection refused or CLI usage error) and JSON `"error"` / `"status"` fields. Mutating commands (`push-code`, `push-project`, `scene`, `reload`, `solidify`, `export`, `auto-rig`) run asynchronously on the viewer's main thread — follow up with `cad-bridge last-error` to verify no Python or geometry exception occurred.
+
+
+---
+
+## Sandboxed Projects, `.cadpkg` Packaging & Trust (`cad project`, `cad trust`)
+
+Every scene execution across `cad`, `cad save`, `cad check`, and `cad-bridge` runs inside an isolated OS-sandboxed worker process by default:
+
+```bash
+# Create a new Trusted Project Folder (safe for users & AI agents on empty directories)
+cad project init ./my_robot [--name "My Robot"] [--no-trust]
+
+# Bundle a project into a shareable .cadpkg archive (optionally prepacking .cad/cache)
+cad project pack ./my_robot -o my_robot.cadpkg [--include-cache]
+
+# Unpack a .cadpkg archive into an empty folder for code editing
+cad project unpack my_robot.cadpkg ./my_robot_edit [--trust]
+
+# Manage host-owned Trusted Project Folders
+cad trust list
+cad trust add ./my_project --yes
+cad trust remove ./my_project
+```
+
+### Shared Sandbox Flags (`cad`, `cad save`, `cad check`)
+
+| Flag | Description |
+| :--- | :--- |
+| `--sandbox-config <file>` | Host-owned JSON/TOML sandbox limits file (overrides global app-data `sandbox.json`). |
+| `--sandbox-strict` | Confine all temp/env/cache files inside `.cad/tmp/run_<pid>_*/` (auto-cleaned + stale-swept) and mount project dirs read-only. |
+| `--sandbox-timeout <sec>` | Wall-clock timeout in seconds (default `120`). |
+| `--sandbox-max-memory <MiB>` | Worker memory limit in MiB (`0` = unlimited; default `2048`). |
+| `--sandbox-max-cpu <sec>` | Worker CPU time limit in seconds. |
+| `--unsafe-no-sandbox` | Explicitly opt out of OS sandboxing and run in-process (unsafe). |

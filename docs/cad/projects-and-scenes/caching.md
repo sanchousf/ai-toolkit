@@ -12,9 +12,13 @@ CAD scenes benefit from **three layers of caching** — two that happen automati
     - For stationary scenes, the viewer caches uploaded GPU vertex buffers (VBOs) and only re-uploads geometry when a UI callback or live reload marks the model dirty.
     - If your scene animates transforms continuously over time, set `is_animated = True` on your scene (see [Animated Scenes](animation.md)).
 
-3. **Explicit Two-Tier Geometry Memoization (`@memoize_geometry`, `self.memoize()`, `GeometryCache`)**:
+3. **Explicit Two-Tier Scoped Geometry Memoization (`@memoize_geometry`, `self.memoize()`, `GeometryCache`)**:
     - Heavy procedural geometry (high-poly `tessellate()` + `displace()`, dense `SDFGroup` meshing, or multi-step CSG booleans) can take several seconds to compute.
-    - `cad.scene.cache` provides an opt-in **two-tier cache** (**in-memory** + **persistent binary `.npz` files** in `~/.cad_cache/` by default) so unchanged parts load in milliseconds across reloads and viewer restarts.
+    - `cad.scene.cache` provides a **pickle-free two-tier cache** (**in-memory** + **scoped binary `.npz` files** validated with `allow_pickle=False`) with automatic LRU quota eviction:
+        - **Trusted Project Folders:** `<project>/.cad/cache/` (persists across sessions and can be bundled with `cad project pack --include-cache`).
+        - **Packaged `.cadpkg`:** Read-only prepacked `.cad/cache/` inside the package + an isolated ephemeral session cache so switching scenes or tweaking sliders never regenerates unchanged parts.
+        - **Standalone `.py` / `push_code`:** Isolated ephemeral per-session cache (never touches a global host cache).
+        - **Direct Python API (unsandboxed):** Defaults to `CADPaths.home_cache_dir()` (`~/.cad/cache/`).
 
 ## How `@memoize_geometry` Cache Keys Work
 
@@ -22,7 +26,7 @@ CAD scenes benefit from **three layers of caching** — two that happen automati
 
 - The function's qualified name, `version`, and optional `key`.
 - All **primitive arguments** (`int`, `float`, `bool`, `str`, `list`, `tuple`, `dict`, `np.ndarray`).
-- **File paths** (`Path` / existing file `str`): automatically hashes the resolved path, file size, and modification time (`mtime`), so editing an external `.stl`/`.3mf` invalidates the cache automatically.
+- **File paths** (`Path` / existing file `str`): inside a sandboxed project or `.cadpkg`, hashes **`(relative_path, file_sha256)`** so prepacked caches built on one machine hit 100% on another machine regardless of extraction path or timestamps.
 - For methods on a class: public (non-`_`) attributes on `self`.
 
 !!! warning "What Is NOT Hashed"
