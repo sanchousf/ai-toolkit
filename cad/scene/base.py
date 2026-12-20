@@ -8,8 +8,10 @@ from contextlib import contextmanager
 from pathlib import Path
 import threading
 from typing import Callable, Dict, Iterator, Optional, Tuple, Any, Union
+import inspect
 import numpy as np
 from cad.core.geometry.object import MeshObject
+from .ui import SceneUI
 
 
 SceneProgressCallback = Callable[[Optional[float], Optional[str]], None]
@@ -114,15 +116,101 @@ class BaseScene:
         """Update only the custom loading stage/status text without changing percentage mode."""
         self.report_progress(progress=None, stage=stage)
 
-    def setup_ui(self, parent_tag: str, on_change_callback: Callable[[], None]) -> None:
+    def setup_ui(self, ui: Any, on_change_callback: Optional[Callable[[], None]] = None) -> None:
         """
-        Build scene-specific DearPyGui widgets (sliders, inputs, combos) inside parent_tag.
-        
-        Args:
-            parent_tag: The DearPyGui container/group tag to populate with controls.
-            on_change_callback: Function to invoke whenever parameters change to trigger viewport redraw.
+        Declare scene-specific interactive controls using ``SceneUI``.
+
+        Preferred signature for sandbox-safe scenes::
+
+            def setup_ui(self, ui: SceneUI) -> None:
+                ui.slider_float("width", label="Width (mm)", min=10.0, max=200.0)
         """
         pass
+
+    def _uses_declarative_ui(self) -> bool:
+        """Return True if this scene's ``setup_ui`` accepts a single ``SceneUI`` argument."""
+        fn = getattr(type(self), "setup_ui", None)
+        if fn is None or fn is BaseScene.setup_ui:
+            return True
+        try:
+            sig = inspect.signature(fn)
+            params = [
+                p for p in sig.parameters.values()
+                if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+            ]
+            # Bound method has 'self' + 1 arg (ui)
+            non_self = params[1:] if params and params[0].name == "self" else params
+            if len(non_self) == 1:
+                return True
+            if len(non_self) >= 2 and non_self[0].name == "ui":
+                return True
+        except Exception:
+            pass
+        return False
+
+    def build_ui_spec(self) -> Dict[str, Any]:
+        """Build and return the JSON-serializable ``SceneUI`` specification for this scene."""
+        ui = SceneUI(scene=self)
+        if self._uses_declarative_ui():
+            self.setup_ui(ui)
+        self._scene_ui = ui
+        return ui.to_dict()
+
+    def apply_params(self, params: Dict[str, Any], rebuild: bool = True) -> Optional[MeshObject]:
+        """Apply a dictionary of validated parameter values to this scene."""
+        ui: Optional[SceneUI] = getattr(self, "_scene_ui", None)
+        param_specs = ui.params if ui is not None else {}
+        param_cbs = ui.param_callbacks if ui is not None else {}
+
+        for key, raw_val in params.items():
+            val = raw_val
+            if key in param_specs:
+                val = SceneUI.coerce_param_value(param_specs[key], raw_val)
+            elif hasattr(self, key):
+                orig = getattr(self, key)
+                if isinstance(orig, bool):
+                    val = bool(raw_val)
+                elif isinstance(orig, int):
+                    val = int(raw_val)
+                elif isinstance(orig, float):
+                    val = float(raw_val)
+            setattr(self, key, val)
+            cb = param_cbs.get(key)
+            if cb is not None:
+                cb(val)
+
+        if rebuild:
+            res = self.construct_model()
+            if res is not None:
+                self.model = res
+            return res
+        return getattr(self, "model", None)
+
+    def on_action(self, action_key: str) -> Optional[MeshObject]:
+        """Override to handle ``ui.button(...)`` or ``ui.async_button(...)`` clicks by key."""
+        return None
+
+    def invoke_action(self, action_key: str) -> Optional[MeshObject]:
+        """Invoke a registered ``SceneUI`` button/async_button action."""
+        ui: Optional[SceneUI] = getattr(self, "_scene_ui", None)
+        action_cbs = ui.action_callbacks if ui is not None else {}
+        cb = action_cbs.get(action_key)
+        if cb is not None:
+            res = cb()
+            if res is not None and hasattr(res, "vertices"):
+                self.model = res
+            return res
+        res = self.on_action(action_key)
+        if res is not None and hasattr(res, "vertices"):
+            self.model = res
+            return res
+        # Default behavior for async_button without custom callback: rebuild model
+        if action_key in action_cbs:
+            rebuilt = self.construct_model()
+            if rebuilt is not None:
+                self.model = rebuilt
+            return rebuilt
+        return getattr(self, "model", None)
 
     def add_async_button(
         self,
@@ -386,13 +474,9 @@ class EmptyScene(BaseScene):
         super().__init__()
         self.model = MeshObject("Empty")
 
-    def setup_ui(self, parent_tag: str, on_change_callback: Callable[[], None]) -> None:
-        try:
-            import dearpygui.dearpygui as dpg
-            dpg.add_text("No scene files found in current directory.", parent=parent_tag, color=(200, 200, 200, 255))
-            dpg.add_text("Create a .py scene file or use CollabBridge REST API.", parent=parent_tag, color=(140, 180, 220, 255))
-        except Exception:
-            pass
+    def setup_ui(self, ui: SceneUI) -> None:
+        ui.text("No scene files found in current directory.", color=(200, 200, 200, 255))
+        ui.text("Create a .py scene file or use CollabBridge REST API.", color=(140, 180, 220, 255))
 
     def get_model(self) -> MeshObject:
         return self.model
@@ -434,30 +518,24 @@ class ErrorScene(BaseScene):
         except Exception:
             pass
 
-    def setup_ui(self, parent_tag: str, on_change_callback: Callable[[], None]) -> None:
-        try:
-            import dearpygui.dearpygui as dpg
-        except Exception:
-            return
-
-        dpg.add_text("⚠️ Scene Script Error", parent=parent_tag, color=(255, 90, 90, 255))
-        dpg.add_separator(parent=parent_tag)
-        dpg.add_text(f"Scene: {self.target_scene_name}", parent=parent_tag, color=(240, 240, 240, 255))
+    def setup_ui(self, ui: SceneUI) -> None:
+        ui.text("⚠️ Scene Script Error", color=(255, 90, 90, 255))
+        ui.separator()
+        ui.text(f"Scene: {self.target_scene_name}", color=(240, 240, 240, 255))
         if self.target_file_path:
-            dpg.add_text(f"File: {self.target_file_path.name}", parent=parent_tag, color=(160, 200, 255, 255))
-        dpg.add_spacer(height=4, parent=parent_tag)
-        dpg.add_text("Exception:", parent=parent_tag, color=(255, 150, 150, 255))
-        dpg.add_text(self.error_message, parent=parent_tag, color=(255, 200, 200, 255), wrap=340)
+            ui.text(f"File: {self.target_file_path.name}", color=(160, 200, 255, 255))
+        ui.spacer(height=4)
+        ui.text("Exception:", color=(255, 150, 150, 255))
+        ui.text(self.error_message, color=(255, 200, 200, 255), wrap=340)
 
         if self.traceback_str:
-            dpg.add_spacer(height=4, parent=parent_tag)
-            with dpg.collapsing_header(label="Show Traceback", parent=parent_tag, default_open=True):
-                dpg.add_text(self.traceback_str, color=(210, 210, 210, 255), wrap=340)
+            ui.spacer(height=4)
+            with ui.section("Show Traceback", default_open=True):
+                ui.text(self.traceback_str, color=(210, 210, 210, 255), wrap=340)
 
-        dpg.add_spacer(height=6, parent=parent_tag)
-        dpg.add_text(
+        ui.spacer(height=6)
+        ui.text(
             "Fix the script in your editor and save — CAD will hot-reload automatically.",
-            parent=parent_tag,
             color=(160, 220, 160, 255),
             wrap=340,
         )

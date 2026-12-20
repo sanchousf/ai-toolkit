@@ -1,0 +1,265 @@
+"""
+Security containment, IPC fidelity, timeout recovery, static asset isolation,
+and portable scoped GeometryCache tests for the CAD Scene Sandbox.
+"""
+
+from __future__ import annotations
+
+import io
+import socket
+import sys
+from pathlib import Path
+import numpy as np
+import pytest
+
+from cad.core.geometry import Bone, CADPart, ObjectGroup, SkinBinding, SkinMethod
+from cad.core.primitives import BoxModel
+from cad.scene.cache import GeometryCache, _hash_argument, validate_npz_cache_file
+from cad.scene.sandbox import (
+    SandboxPolicy,
+    SandboxSceneError,
+    SandboxSceneProxy,
+    SceneSandboxRunner,
+    deserialize_model,
+    recv_frame,
+    send_frame,
+    serialize_model,
+)
+
+
+def test_ipc_framing_and_model_roundtrip_with_bones_and_skinning():
+    root = ObjectGroup("RiggedAssembly")
+    box = BoxModel(length=20.0, width=10.0, height=10.0)
+    box.name = "Body"
+    bone = Bone(name="Spine", length=15.0)
+    root.add(box)
+    root.add(bone)
+
+    weights = np.ones((len(box.get_vertices()), 1), dtype=np.float32)
+    box._skin_binding = SkinBinding(bones=[bone], target_mesh=box, weights=weights, skin_method=SkinMethod.DUAL_QUATERNION)
+
+    tree, bufs = serialize_model(root)
+    stream = io.BytesIO()
+    send_frame(stream, {"type": "test", "model": tree}, buffers=bufs)
+    stream.seek(0)
+
+    msg, rx_bufs = recv_frame(stream)
+    restored = deserialize_model(msg["model"], rx_bufs)
+
+    assert isinstance(restored, ObjectGroup)
+    assert restored.name == "RiggedAssembly"
+    assert len(restored.children) == 2
+    restored_box, restored_bone = restored.children
+    assert isinstance(restored_bone, Bone)
+    assert restored_bone.name == "Spine"
+    assert restored_box.get_vertices().shape == box.get_vertices().shape
+    assert restored_box.get_faces().shape == box.get_faces().shape
+    assert restored_box._skin_binding is not None
+    assert restored_box._skin_binding.bones[0] is restored_bone
+
+
+def test_sandbox_worker_executes_declarative_scene_and_params():
+    code = """
+from cad.scene import BaseScene, BoxModel, SceneUI
+
+class ParamBox(BaseScene):
+    name = "ParamBox"
+
+    def __init__(self):
+        super().__init__()
+        self.length = 20.0
+        self.model = self.construct_model()
+
+    def construct_model(self):
+        self.report_progress(0.5, "Building box...")
+        return BoxModel(length=self.length, width=10.0, height=10.0)
+
+    def setup_ui(self, ui: SceneUI):
+        ui.slider_float("length", label="Length", min=5.0, max=100.0)
+        ui.button("double", label="Double", action=self._double)
+
+    def _double(self):
+        self.length = min(100.0, self.length * 2.0)
+        self.model = self.construct_model()
+        return self.model
+"""
+    policy = SandboxPolicy(tier="untrusted_py", timeout_s=30.0)
+    runner = SceneSandboxRunner(policy=policy)
+    progress_events = []
+    try:
+        init_data = runner.init_scene(
+            mode="code",
+            scene_name="ParamBox",
+            code=code,
+            progress_cb=lambda p, s: progress_events.append((p, s)),
+        )
+        proxy = SandboxSceneProxy(runner, init_data)
+        assert proxy.name == "ParamBox"
+        assert "length" in proxy.get_ui_spec()["params"]
+        assert any(s == "Building box..." for _, s in progress_events)
+
+        v0 = proxy.get_model().get_vertices()
+        assert np.ptp(v0[:, 0]) == pytest.approx(20.0, abs=0.1)
+
+        proxy.apply_params({"length": 50.0}, rebuild=True)
+        v1 = proxy.get_model().get_vertices()
+        assert np.ptp(v1[:, 0]) == pytest.approx(50.0, abs=0.1)
+
+        proxy.invoke_action("double")
+        v2 = proxy.get_model().get_vertices()
+        assert np.ptp(v2[:, 0]) == pytest.approx(100.0, abs=0.1)
+    finally:
+        runner.close()
+
+
+def test_sandbox_blocks_external_file_read_network_subprocess_and_dpg(tmp_path):
+    secret = tmp_path / "secret.txt"
+    secret.write_text("TOP_SECRET_DATA", encoding="utf-8")
+
+    # 1. Reading external file blocked
+    code_read = f"""
+from cad.scene import BoxModel
+data = open({str(secret)!r}, "r").read()
+model = BoxModel(10, 10, 10)
+"""
+    runner = SceneSandboxRunner(SandboxPolicy(tier="untrusted_py", timeout_s=20.0))
+    try:
+        with pytest.raises(SandboxSceneError) as exc_info:
+            runner.init_scene(mode="code", code=code_read)
+        assert "Blocked read" in str(exc_info.value) or exc_info.value.error_type == "PermissionError"
+    finally:
+        runner.close()
+
+    # 2. Network / localhost blocked
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    port = srv.getsockname()[1]
+    srv.listen(1)
+    try:
+        code_net = f"""
+import socket
+s = socket.create_connection(("127.0.0.1", {port}), timeout=1.0)
+"""
+        runner = SceneSandboxRunner(SandboxPolicy(tier="untrusted_py", timeout_s=20.0))
+        try:
+            with pytest.raises(SandboxSceneError) as exc_info:
+                runner.init_scene(mode="code", code=code_net)
+            assert "Blocked network" in str(exc_info.value) or exc_info.value.error_type == "PermissionError"
+        finally:
+            runner.close()
+    finally:
+        srv.close()
+
+    # 3. Subprocess blocked
+    code_sub = """
+import subprocess
+subprocess.Popen(["cmd", "/c", "echo", "hi"])
+"""
+    runner = SceneSandboxRunner(SandboxPolicy(tier="untrusted_py", timeout_s=20.0))
+    try:
+        with pytest.raises(SandboxSceneError) as exc_info:
+            runner.init_scene(mode="code", code=code_sub)
+        assert "Blocked subprocess" in str(exc_info.value) or exc_info.value.error_type == "PermissionError"
+    finally:
+        runner.close()
+
+    # 4. Importing dearpygui blocked
+    code_dpg = """
+import dearpygui.dearpygui as dpg
+"""
+    runner = SceneSandboxRunner(SandboxPolicy(tier="untrusted_py", timeout_s=20.0))
+    try:
+        with pytest.raises(SandboxSceneError) as exc_info:
+            runner.init_scene(mode="code", code=code_dpg)
+        assert "dearpygui" in str(exc_info.value).lower()
+    finally:
+        runner.close()
+
+
+def test_sandbox_kills_infinite_loop_on_timeout():
+    code_loop = """
+while True:
+    pass
+"""
+    runner = SceneSandboxRunner(SandboxPolicy(tier="untrusted_py", timeout_s=2.0))
+    try:
+        with pytest.raises(SandboxSceneError) as exc_info:
+            runner.init_scene(mode="code", code=code_loop)
+        assert exc_info.value.error_type == "TimeoutError"
+    finally:
+        runner.close()
+
+
+def test_sandbox_loads_static_3d_asset_isolated(tmp_path):
+    stl_path = tmp_path / "part.stl"
+    box = BoxModel(length=15.0, width=15.0, height=15.0)
+    from cad.core.io import CADExporter
+    CADExporter.export(box, stl_path)
+
+    policy = SandboxPolicy(
+        tier="static_asset",
+        read_only_files=(stl_path,),
+        timeout_s=30.0,
+    )
+    runner = SceneSandboxRunner(policy=policy)
+    try:
+        init_data = runner.init_scene(mode="asset", scene_name=stl_path.stem, file_path=stl_path)
+        proxy = SandboxSceneProxy(runner, init_data, source_path=stl_path)
+        assert proxy.sandbox_tier == "static_asset"
+        assert len(proxy.get_model().get_faces()) > 0
+    finally:
+        runner.close()
+
+
+def test_portable_scoped_geometry_cache_ro_and_rw_layers(tmp_path):
+    dir_a = tmp_path / "author_machine"
+    dir_b = tmp_path / "recipient_machine"
+    (dir_a / "assets").mkdir(parents=True)
+    (dir_b / "assets").mkdir(parents=True)
+
+    asset_a = dir_a / "assets" / "profile.txt"
+    asset_b = dir_b / "assets" / "profile.txt"
+    asset_a.write_text("identical_content", encoding="utf-8")
+    asset_b.write_text("identical_content", encoding="utf-8")
+
+    # Portable hash matches across two completely different absolute directories
+    tok_a = _hash_argument(asset_a, root_dir=dir_a)
+    tok_b = _hash_argument(asset_b, root_dir=dir_b)
+    assert tok_a == tok_b
+    assert tok_a.startswith("file_sha256:assets/profile.txt:")
+
+    # Write into author's cache, then mount it as READ-ONLY alongside a fresh RW session cache
+    prepacked_dir = dir_a / ".cad_cache"
+    session_rw_dir = dir_b / "session_cache"
+    box = BoxModel(length=12.0, width=12.0, height=12.0)
+
+    c_author = GeometryCache(cache_dir=prepacked_dir, in_memory=False)
+    c_author.set("scene:Demo:key1", box)
+
+    npz_files = list(prepacked_dir.glob("*.npz"))
+    assert len(npz_files) == 1
+    v, f, nm, col = validate_npz_cache_file(npz_files[0])
+    assert len(v) > 0 and len(f) > 0
+
+    try:
+        c_recipient = GeometryCache.configure_sandbox(
+            write_dir=session_rw_dir,
+            read_only_dirs=[prepacked_dir],
+            root_dir=dir_b,
+        )
+        # Hits prepacked RO cache without touching compute_fn
+        calls = [0]
+        def _fail_compute():
+            calls[0] += 1
+            raise AssertionError("Should have hit prepacked RO cache!")
+
+        hit = c_recipient.get_or_compute("scene:Demo:key1", _fail_compute)
+        assert calls[0] == 0
+        assert len(hit.get_faces()) == len(box.get_faces())
+
+        # New entry writes only to ephemeral session_rw_dir, never mutates prepacked_dir
+        c_recipient.set("scene:Demo:key2", box)
+        assert len(list(prepacked_dir.glob("*.npz"))) == 1
+        assert len(list(session_rw_dir.glob("*.npz"))) == 1
+    finally:
+        GeometryCache.reset_sandbox()

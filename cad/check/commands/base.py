@@ -78,6 +78,13 @@ class CheckCommand(ABC):
             action="store_true",
             help="Alias for --debug.",
         )
+        parser.add_argument(
+            "--unsafe-no-sandbox",
+            dest="unsafe_no_sandbox",
+            action="store_true",
+            default=False,
+            help="Disable OS-level scene sandboxing (UNSAFE: runs scene code directly in-process).",
+        )
 
     @classmethod
     def register_all_arguments(cls, parser: Any) -> None:

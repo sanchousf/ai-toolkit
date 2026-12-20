@@ -152,10 +152,23 @@ class SceneLoaderMixin:
                 dpg.configure_item("text_status", color=(255, 90, 90, 255))
         else:
             timing_suffix = f" ({elapsed_s:.2f}s)" if elapsed_s >= 0.2 else ""
-            self.status_message = f"Active Scene: {self.active_scene_name}{timing_suffix}"
+            tier = getattr(new_scene, "sandbox_tier", None)
+            tier_badge = {
+                "untrusted_py": " [Sandboxed]",
+                "static_asset": " [Isolated 3D Asset]",
+                "package": " [Packaged]",
+                "trusted_project": " [Project Sandbox]",
+            }.get(tier, "")
+            warning_banner = getattr(new_scene, "warning_banner", None)
+            if warning_banner:
+                self.status_message = f"⚠️ {warning_banner}"
+                status_color = (255, 200, 90, 255)
+            else:
+                self.status_message = f"Active Scene: {self.active_scene_name}{tier_badge}{timing_suffix}"
+                status_color = (180, 220, 255, 255)
             if dpg.does_item_exist("text_status"):
                 dpg.set_value("text_status", self.status_message)
-                dpg.configure_item("text_status", color=(180, 220, 255, 255))
+                dpg.configure_item("text_status", color=status_color)
 
         self.check_scene_hierarchy_changes(model=model, force=True)
         if getattr(self, "bridge", None) is not None:

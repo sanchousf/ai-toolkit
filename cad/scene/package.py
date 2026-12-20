@@ -1,0 +1,409 @@
+"""
+``.cadpkg`` Self-Contained CAD Scene Package Manager.
+
+Provides:
+- Packing a local project folder into a shareable ``.cadpkg`` zip archive
+  (with optional prepacked ``.cad_cache/``)
+- Safe, validated extraction into an isolated ephemeral session directory
+  (zip-slip, symlink, file-count, total-size, and `.npz` cache validation)
+- Host-side tweak & save (`params.json` + optional `.cad_cache/` update)
+  without touching `.py` source code or weakening the sandbox
+- Unpacking a `.cadpkg` into a clean local project directory for code editing
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import stat
+import tempfile
+import zipfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence
+
+from .cache import validate_npz_cache_file
+
+
+CADPKG_EXTENSION = ".cadpkg"
+CADPKG_SCHEMA_VERSION = 1
+MAX_PACKAGE_FILES = 2000
+MAX_PACKAGE_UNCOMPRESSED_BYTES = 512 * 1024 * 1024  # 512 MiB
+
+_SKIP_PACK_DIRS = frozenset({
+    "__pycache__",
+    ".git",
+    ".venv",
+    "venv",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+})
+
+
+@dataclass
+class ExtractedPackage:
+    """Metadata and isolated paths for an extracted ``.cadpkg`` session."""
+
+    package_path: Path
+    extract_dir: Path
+    session_cache_dir: Path
+    prepacked_cache_dir: Optional[Path]
+    manifest: Dict[str, Any]
+    saved_params: Dict[str, Dict[str, Any]]
+    entry_scene_path: Path
+    scene_files: Dict[str, Path]
+
+    def cleanup(self) -> None:
+        shutil.rmtree(self.extract_dir, ignore_errors=True)
+        shutil.rmtree(self.session_cache_dir, ignore_errors=True)
+
+
+def _is_safe_member_name(name: str) -> bool:
+    """Reject absolute paths, drive letters, null bytes, and parent-dir traversal."""
+    if not name or "\x00" in name:
+        return False
+    norm = name.replace("\\", "/")
+    if norm.startswith("/") or (len(norm) >= 2 and norm[1] == ":"):
+        return False
+    parts = [p for p in norm.split("/") if p]
+    if any(p in ("..", ".") for p in parts):
+        return False
+    return True
+
+
+def _is_zip_symlink(info: zipfile.ZipInfo) -> bool:
+    """Detect Unix symlink entries encoded in ZipInfo.external_attr."""
+    unix_mode = (info.external_attr >> 16) & 0xFFFF
+    return stat.S_ISLNK(unix_mode)
+
+
+def _validate_archive_and_extract(pkg_path: Path, dest_dir: Path) -> None:
+    """Safely extract ``pkg_path`` into ``dest_dir`` with zip-slip, symlink, and bomb checks."""
+    dest_root = dest_dir.resolve()
+    dest_root.mkdir(parents=True, exist_ok=True)
+
+    with zipfile.ZipFile(pkg_path, "r") as zf:
+        infos = zf.infolist()
+        if len(infos) > MAX_PACKAGE_FILES:
+            raise ValueError(f"Package exceeds maximum file count ({MAX_PACKAGE_FILES}).")
+
+        total_size = 0
+        for info in infos:
+            if not _is_safe_member_name(info.filename):
+                raise ValueError(f"Unsafe path in package archive (zip-slip blocked): {info.filename!r}")
+            if _is_zip_symlink(info):
+                raise ValueError(f"Symlink entry blocked in package archive: {info.filename!r}")
+            total_size += max(0, int(info.file_size))
+            if total_size > MAX_PACKAGE_UNCOMPRESSED_BYTES:
+                raise ValueError(
+                    f"Package uncompressed size exceeds {MAX_PACKAGE_UNCOMPRESSED_BYTES} bytes limit."
+                )
+
+        for info in infos:
+            rel = info.filename.replace("\\", "/")
+            target = (dest_root / rel).resolve()
+            try:
+                target.relative_to(dest_root)
+            except ValueError as exc:
+                raise ValueError(f"Extracted path escapes destination root: {info.filename!r}") from exc
+
+            if info.is_dir() or rel.endswith("/"):
+                target.mkdir(parents=True, exist_ok=True)
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(info, "r") as src, open(target, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+
+
+def _discover_scene_files_in_dir(root: Path) -> List[Path]:
+    """Return sorted candidate ``.py`` scene files inside ``root``."""
+    candidates: List[Path] = []
+    scenes_sub = root / "scenes"
+    search_dirs = [scenes_sub, root] if scenes_sub.is_dir() else [root]
+    seen: set[Path] = set()
+    for d in search_dirs:
+        for p in sorted(d.glob("*.py")):
+            if p.name.startswith("_") or p in seen:
+                continue
+            seen.add(p)
+            candidates.append(p)
+    return candidates
+
+
+def pack_project(
+    project_dir: Path,
+    output_path: Optional[Path] = None,
+    *,
+    include_cache: bool = False,
+    entry_scene: Optional[str] = None,
+    name: Optional[str] = None,
+) -> Path:
+    """
+    Bundle a local CAD project folder into a shareable ``.cadpkg`` archive.
+    Rejects symlinks escaping ``project_dir`` and skips ``__pycache__``/``.git``/``.venv``.
+    """
+    proj_root = project_dir.resolve()
+    if not proj_root.is_dir():
+        raise ValueError(f"Project directory does not exist: {proj_root}")
+
+    out = Path(output_path).resolve() if output_path is not None else (proj_root.parent / f"{proj_root.name}{CADPKG_EXTENSION}")
+    if out.suffix.lower() != CADPKG_EXTENSION:
+        out = out.with_suffix(CADPKG_EXTENSION)
+    out.parent.mkdir(parents=True, exist_ok=True)
+
+    scene_paths = _discover_scene_files_in_dir(proj_root)
+    if not scene_paths:
+        raise ValueError(f"No .py scene files found in project directory: {proj_root}")
+
+    scene_rels = [p.relative_to(proj_root).as_posix() for p in scene_paths]
+    chosen_entry = entry_scene
+    if chosen_entry is not None:
+        chosen_entry = chosen_entry.replace("\\", "/").lstrip("/")
+        if chosen_entry not in scene_rels:
+            raise ValueError(f"Specified entry_scene {chosen_entry!r} not found in {scene_rels}")
+    else:
+        chosen_entry = scene_rels[0]
+
+    try:
+        from cad.version import __version__ as cad_ver
+    except Exception:
+        cad_ver = "0.0.0"
+
+    has_cache = include_cache and (proj_root / ".cad_cache").is_dir()
+    manifest: Dict[str, Any] = {
+        "schema_version": CADPKG_SCHEMA_VERSION,
+        "name": name or proj_root.name,
+        "entry_scene": chosen_entry,
+        "scenes": scene_rels,
+        "cad_version": cad_ver,
+        "has_prepacked_cache": bool(has_cache),
+    }
+
+    tmp_out = out.with_suffix(".cadpkg.tmp")
+    try:
+        with zipfile.ZipFile(tmp_out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("manifest.json", json.dumps(manifest, indent=2))
+            has_params_file = (proj_root / "params.json").is_file()
+            if not has_params_file:
+                zf.writestr("params.json", json.dumps({}, indent=2))
+
+            for dirpath, dirnames, filenames in os.walk(proj_root, followlinks=False):
+                cur_dir = Path(dirpath)
+                # Filter out ignored directories in-place
+                dirnames[:] = [
+                    d for d in dirnames
+                    if d not in _SKIP_PACK_DIRS
+                    and (include_cache or d != ".cad_cache")
+                    and not (cur_dir / d).is_symlink()
+                ]
+                for fname in filenames:
+                    fpath = cur_dir / fname
+                    if fpath.is_symlink():
+                        continue
+                    if fpath.resolve() == out or fpath.resolve() == tmp_out:
+                        continue
+                    rel = fpath.relative_to(proj_root).as_posix()
+                    if rel == "manifest.json":
+                        continue
+                    if rel.endswith(".pyc"):
+                        continue
+                    zf.write(fpath, arcname=rel)
+        tmp_out.replace(out)
+    finally:
+        if tmp_out.exists():
+            try:
+                tmp_out.unlink()
+            except OSError:
+                pass
+    return out
+
+
+def extract_package_to_session(
+    pkg_path: Path,
+    session_root: Optional[Path] = None,
+) -> ExtractedPackage:
+    """
+    Safely extract a ``.cadpkg`` archive into an isolated ephemeral session directory
+    and validate its manifest, params, and optional prepacked ``.cad_cache/``.
+    """
+    resolved_pkg = pkg_path.resolve()
+    if not resolved_pkg.is_file():
+        raise FileNotFoundError(f"Package file not found: {resolved_pkg}")
+
+    base = session_root or Path(tempfile.gettempdir())
+    base.mkdir(parents=True, exist_ok=True)
+    extract_dir = Path(tempfile.mkdtemp(prefix="cad_pkg_ro_", dir=str(base)))
+    session_cache_dir = Path(tempfile.mkdtemp(prefix="cad_pkg_cache_", dir=str(base)))
+
+    try:
+        _validate_archive_and_extract(resolved_pkg, extract_dir)
+
+        manifest_path = extract_dir / "manifest.json"
+        if not manifest_path.is_file():
+            raise ValueError(f"Invalid .cadpkg archive (missing manifest.json): {resolved_pkg.name}")
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if not isinstance(manifest, dict) or manifest.get("schema_version") != CADPKG_SCHEMA_VERSION:
+            raise ValueError(f"Unsupported .cadpkg manifest schema in {resolved_pkg.name}")
+
+        entry_rel = str(manifest.get("entry_scene", "")).replace("\\", "/").lstrip("/")
+        entry_path = (extract_dir / entry_rel).resolve()
+        entry_path.relative_to(extract_dir.resolve())
+        if not entry_path.is_file():
+            raise ValueError(f"Package entry_scene not found: {entry_rel!r}")
+
+        scene_files: Dict[str, Path] = {}
+        for sc_rel in manifest.get("scenes", [entry_rel]):
+            sc_p = (extract_dir / str(sc_rel)).resolve()
+            sc_p.relative_to(extract_dir.resolve())
+            if sc_p.is_file():
+                scene_files[str(sc_rel)] = sc_p
+
+        saved_params: Dict[str, Dict[str, Any]] = {}
+        params_path = extract_dir / "params.json"
+        if params_path.is_file():
+            raw_p = json.loads(params_path.read_text(encoding="utf-8"))
+            if isinstance(raw_p, dict):
+                for k, v in raw_p.items():
+                    if isinstance(v, dict):
+                        saved_params[str(k)] = v
+
+        # Validate any prepacked .cad_cache/*.npz entries (drop corrupt/unsafe ones)
+        prepacked_cache_dir: Optional[Path] = None
+        cand_cache = extract_dir / ".cad_cache"
+        if cand_cache.is_dir():
+            for npz in list(cand_cache.glob("*.npz")):
+                try:
+                    validate_npz_cache_file(npz)
+                except Exception:
+                    try:
+                        npz.unlink()
+                    except OSError:
+                        pass
+            prepacked_cache_dir = cand_cache
+
+        return ExtractedPackage(
+            package_path=resolved_pkg,
+            extract_dir=extract_dir,
+            session_cache_dir=session_cache_dir,
+            prepacked_cache_dir=prepacked_cache_dir,
+            manifest=manifest,
+            saved_params=saved_params,
+            entry_scene_path=entry_path,
+            scene_files=scene_files,
+        )
+    except Exception:
+        shutil.rmtree(extract_dir, ignore_errors=True)
+        shutil.rmtree(session_cache_dir, ignore_errors=True)
+        raise
+
+
+def unpack_package(pkg_path: Path, dest_dir: Path) -> Path:
+    """Safely unpack a ``.cadpkg`` archive into a clean local project directory."""
+    resolved_pkg = pkg_path.resolve()
+    dest = dest_dir.resolve()
+    if dest.exists() and any(dest.iterdir()):
+        raise ValueError(f"Destination directory is not empty: {dest}")
+    _validate_archive_and_extract(resolved_pkg, dest)
+    return dest
+
+
+def _sanitize_param_values(params: Dict[str, Any]) -> Dict[str, Any]:
+    """Allow only JSON primitive values (and 4-int RGBA lists) in saved ``params.json``."""
+    clean: Dict[str, Any] = {}
+    for k, v in params.items():
+        ks = str(k).strip()
+        if not ks:
+            continue
+        if isinstance(v, (bool, int, float, str)):
+            clean[ks] = v
+        elif isinstance(v, (list, tuple)) and len(v) in (3, 4) and all(isinstance(x, (int, float)) for x in v):
+            clean[ks] = [int(x) if isinstance(x, int) else float(x) for x in v]
+    return clean
+
+
+def save_package_tweaks(
+    pkg_path: Path,
+    scene_key: str,
+    params: Dict[str, Any],
+    *,
+    session_cache_dir: Optional[Path] = None,
+    output_path: Optional[Path] = None,
+) -> Path:
+    """
+    Host-side update of a ``.cadpkg`` archive's ``params.json`` (and optionally its
+    ``.cad_cache/`` from ``session_cache_dir``) without modifying any ``.py`` source files.
+    """
+    src_pkg = pkg_path.resolve()
+    if not src_pkg.is_file():
+        raise FileNotFoundError(f"Package file not found: {src_pkg}")
+    dst_pkg = Path(output_path).resolve() if output_path is not None else src_pkg
+    if dst_pkg.suffix.lower() != CADPKG_EXTENSION:
+        dst_pkg = dst_pkg.with_suffix(CADPKG_EXTENSION)
+    dst_pkg.parent.mkdir(parents=True, exist_ok=True)
+
+    clean_params = _sanitize_param_values(params)
+
+    # Read existing params.json if present
+    existing_params: Dict[str, Dict[str, Any]] = {}
+    with zipfile.ZipFile(src_pkg, "r") as zf_in:
+        if "params.json" in zf_in.namelist():
+            try:
+                raw = json.loads(zf_in.read("params.json").decode("utf-8"))
+                if isinstance(raw, dict):
+                    existing_params = raw
+            except Exception:
+                existing_params = {}
+
+    existing_params[str(scene_key)] = clean_params
+
+    # Collect validated new cache entries if requested
+    new_cache_files: Dict[str, Path] = {}
+    if session_cache_dir is not None and session_cache_dir.is_dir():
+        for npz in session_cache_dir.glob("*.npz"):
+            try:
+                validate_npz_cache_file(npz)
+                new_cache_files[f".cad_cache/{npz.name}"] = npz
+            except Exception:
+                pass
+
+    tmp_out = dst_pkg.with_suffix(".cadpkg.tmp")
+    try:
+        with zipfile.ZipFile(src_pkg, "r") as zf_in, zipfile.ZipFile(tmp_out, "w", compression=zipfile.ZIP_DEFLATED) as zf_out:
+            for info in zf_in.infolist():
+                if info.filename == "params.json":
+                    continue
+                if info.filename in new_cache_files:
+                    continue
+                if info.filename == "manifest.json" and new_cache_files:
+                    m = json.loads(zf_in.read(info).decode("utf-8"))
+                    if isinstance(m, dict):
+                        m["has_prepacked_cache"] = True
+                        zf_out.writestr("manifest.json", json.dumps(m, indent=2))
+                        continue
+                zf_out.writestr(info, zf_in.read(info))
+
+            zf_out.writestr("params.json", json.dumps(existing_params, indent=2))
+            for arcname, npz_path in new_cache_files.items():
+                zf_out.write(npz_path, arcname=arcname)
+
+        tmp_out.replace(dst_pkg)
+    finally:
+        if tmp_out.exists():
+            try:
+                tmp_out.unlink()
+            except OSError:
+                pass
+    return dst_pkg
+
+
+__all__ = [
+    "CADPKG_EXTENSION",
+    "CADPKG_SCHEMA_VERSION",
+    "ExtractedPackage",
+    "pack_project",
+    "extract_package_to_session",
+    "unpack_package",
+    "save_package_tweaks",
+]

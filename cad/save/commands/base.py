@@ -83,6 +83,13 @@ class SaveCommand(ABC):
             help="Output results, scene lists, and diagnostics in structured JSON format.",
         )
         parser.add_argument(
+            "--unsafe-no-sandbox",
+            dest="unsafe_no_sandbox",
+            action="store_true",
+            default=False,
+            help="Disable OS-level scene sandboxing (UNSAFE: runs scene code directly in-process).",
+        )
+        parser.add_argument(
             "--view",
             "--gui",
             "--start-viewer",

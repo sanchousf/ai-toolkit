@@ -1,0 +1,277 @@
+"""
+Host-side ``SceneSandboxRunner`` managing isolated worker lifecycles and IPC.
+"""
+
+from __future__ import annotations
+
+import shutil
+import sys
+import tempfile
+import threading
+from pathlib import Path
+from typing import Any, Callable, Dict, Optional, Tuple
+
+from cad.core.geometry.object import MeshObject
+from cad.scene.base import report_scene_progress
+from cad.scene.ui import SceneUI
+from .backends import SandboxBackend, SandboxPolicy, SandboxedProcess, get_default_backend
+from .protocol import deserialize_model, recv_frame, send_frame
+
+
+_CAD_ROOT_PARENT = Path(__file__).resolve().parent.parent.parent.parent
+_WORKER_SCRIPT = Path(__file__).resolve().parent / "worker.py"
+
+
+class SandboxSceneError(RuntimeError):
+    """Raised when a sandboxed scene fails, violates policy, crashes, or times out."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        error_type: str = "RuntimeError",
+        remote_traceback: str = "",
+        stderr_output: str = "",
+    ) -> None:
+        super().__init__(message)
+        self.error_type = error_type
+        self.remote_traceback = remote_traceback
+        self.stderr_output = stderr_output
+
+
+class SceneSandboxRunner:
+    """
+    Manages a single isolated OS-sandboxed worker process for one CAD scene.
+    """
+
+    def __init__(
+        self,
+        policy: SandboxPolicy,
+        backend: Optional[SandboxBackend] = None,
+        ephemeral_dirs: Optional[Tuple[Path, ...]] = None,
+    ) -> None:
+        self.policy = policy
+        self.backend = backend or get_default_backend()
+        self._proc: Optional[SandboxedProcess] = None
+        self._lock = threading.Lock()
+        self._closed = False
+        self._ephemeral_dirs: list[Path] = list(ephemeral_dirs or ())
+        self._stderr_lines: list[str] = []
+        self._stderr_thread: Optional[threading.Thread] = None
+
+    @property
+    def backend_name(self) -> str:
+        return self._proc.backend_name if self._proc is not None else self.backend.name
+
+    def _ensure_ephemeral_cache(self) -> None:
+        """Create an isolated temporary cache dir if none was provided in the policy."""
+        if self.policy.cache_rw_dir is None:
+            tmp_cache = Path(tempfile.mkdtemp(prefix="cad_sbx_cache_"))
+            self.policy.cache_rw_dir = tmp_cache
+            self._ephemeral_dirs.append(tmp_cache)
+
+    def _start_worker(self) -> None:
+        if self._proc is not None and self._proc.poll() is None:
+            return
+        self._ensure_ephemeral_cache()
+        if self.policy.tier == "trusted_project" and self.policy.project_root is not None:
+            worker_cwd = self.policy.project_root
+        else:
+            worker_cwd = Path(tempfile.mkdtemp(prefix="cad_sbx_cwd_"))
+            self._ephemeral_dirs.append(worker_cwd)
+        cmd = [
+            sys.executable,
+            "-I",
+            str(_WORKER_SCRIPT),
+            "--cad-root",
+            str(_CAD_ROOT_PARENT),
+        ]
+        self._proc = self.backend.spawn(cmd, policy=self.policy, cwd=worker_cwd)
+        self._stderr_lines.clear()
+
+        def _drain_stderr(stream) -> None:
+            try:
+                for raw in iter(stream.readline, b""):
+                    line = raw.decode("utf-8", errors="replace").rstrip()
+                    if len(self._stderr_lines) < 200:
+                        self._stderr_lines.append(line)
+            except Exception:
+                pass
+
+        if self._proc.stderr is not None:
+            self._stderr_thread = threading.Thread(
+                target=_drain_stderr,
+                args=(self._proc.stderr,),
+                name="SandboxWorkerStderr",
+                daemon=True,
+            )
+            self._stderr_thread.start()
+
+    def _request(
+        self,
+        payload: Dict[str, Any],
+        timeout_s: Optional[float] = None,
+        progress_cb: Optional[Callable[[Optional[float], Optional[str]], None]] = None,
+    ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        """Send a request frame and wait for the terminal response (forwarding progress frames)."""
+        eff_timeout = float(timeout_s if timeout_s is not None else self.policy.timeout_s)
+
+        with self._lock:
+            if self._closed:
+                raise SandboxSceneError("Sandbox runner is already closed.")
+            self._start_worker()
+            proc = self._proc
+            assert proc is not None and proc.stdin is not None and proc.stdout is not None
+
+            result_box: Dict[str, Any] = {}
+            exc_box: list[BaseException] = []
+
+            def _io_worker() -> None:
+                try:
+                    send_frame(proc.stdin, payload)
+                    while True:
+                        msg, bufs = recv_frame(proc.stdout)
+                        mtype = msg.get("type")
+                        if mtype == "progress":
+                            p = msg.get("progress")
+                            st = msg.get("stage")
+                            if progress_cb is not None:
+                                progress_cb(p, st)
+                            else:
+                                report_scene_progress(p, st)
+                            continue
+                        if mtype == "error":
+                            raise SandboxSceneError(
+                                str(msg.get("error", "Unknown sandbox error")),
+                                error_type=str(msg.get("error_type", "RuntimeError")),
+                                remote_traceback=str(msg.get("traceback", "")),
+                                stderr_output="\n".join(self._stderr_lines[-20:]),
+                            )
+                        result_box["msg"] = msg
+                        result_box["bufs"] = bufs
+                        return
+                except BaseException as exc:
+                    exc_box.append(exc)
+
+            t = threading.Thread(target=_io_worker, name="SandboxIPC", daemon=True)
+            t.start()
+            t.join(timeout=eff_timeout)
+
+            if t.is_alive():
+                # Hard kill hung/infinite-loop worker
+                proc.kill()
+                self._proc = None
+                raise SandboxSceneError(
+                    f"Scene execution timed out after {eff_timeout:.1f}s and was terminated.",
+                    error_type="TimeoutError",
+                    stderr_output="\n".join(self._stderr_lines[-20:]),
+                )
+
+            if exc_box:
+                err = exc_box[0]
+                if isinstance(err, SandboxSceneError):
+                    raise err
+                stderr_tail = "\n".join(self._stderr_lines[-20:])
+                raise SandboxSceneError(
+                    f"Sandbox worker terminated unexpectedly: {err}",
+                    error_type=type(err).__name__,
+                    stderr_output=stderr_tail,
+                ) from err
+
+            return result_box["msg"], result_box["bufs"]
+
+    def init_scene(
+        self,
+        *,
+        mode: str,
+        scene_name: str = "Sandboxed Scene",
+        code: Optional[str] = None,
+        file_path: Optional[Path] = None,
+        initial_params: Optional[Dict[str, Any]] = None,
+        progress_cb: Optional[Callable[[Optional[float], Optional[str]], None]] = None,
+    ) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {
+            "type": "init_scene",
+            "mode": mode,
+            "scene_name": scene_name,
+            "policy": self.policy.to_worker_dict(),
+        }
+        if code is not None:
+            payload["code"] = code
+        if file_path is not None:
+            payload["file_path"] = str(file_path.resolve())
+        if self.policy.project_root is not None:
+            payload["project_root"] = str(self.policy.project_root.resolve())
+        if initial_params:
+            payload["initial_params"] = dict(initial_params)
+
+        msg, bufs = self._request(payload, progress_cb=progress_cb)
+        ui_spec = SceneUI.validate_spec(msg.get("ui_spec") or {"version": 1, "controls": [], "params": {}, "actions": []})
+        model = deserialize_model(msg.get("model"), bufs)
+        return {
+            "scene_name": str(msg.get("scene_name", scene_name)),
+            "ui_spec": ui_spec,
+            "params": dict(msg.get("params") or {}),
+            "model": model,
+        }
+
+    def set_params(
+        self,
+        params: Dict[str, Any],
+        rebuild: bool = True,
+        progress_cb: Optional[Callable[[Optional[float], Optional[str]], None]] = None,
+    ) -> Tuple[Dict[str, Any], Optional[MeshObject]]:
+        msg, bufs = self._request(
+            {"type": "set_params", "params": dict(params), "rebuild": bool(rebuild)},
+            progress_cb=progress_cb,
+        )
+        model = deserialize_model(msg.get("model"), bufs) if msg.get("rebuilt") else None
+        return dict(msg.get("params") or {}), model
+
+    def invoke_action(
+        self,
+        action_key: str,
+        progress_cb: Optional[Callable[[Optional[float], Optional[str]], None]] = None,
+    ) -> Tuple[Dict[str, Any], Optional[MeshObject]]:
+        msg, bufs = self._request(
+            {"type": "invoke_action", "action_key": str(action_key)},
+            progress_cb=progress_cb,
+        )
+        model = deserialize_model(msg.get("model"), bufs)
+        return dict(msg.get("params") or {}), model
+
+    def build_model(
+        self,
+        progress_cb: Optional[Callable[[Optional[float], Optional[str]], None]] = None,
+    ) -> Tuple[Dict[str, Any], Optional[MeshObject]]:
+        msg, bufs = self._request({"type": "build_model"}, progress_cb=progress_cb)
+        model = deserialize_model(msg.get("model"), bufs)
+        return dict(msg.get("params") or {}), model
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            proc = self._proc
+            self._proc = None
+        if proc is not None:
+            try:
+                if proc.poll() is None and proc.stdin is not None:
+                    send_frame(proc.stdin, {"type": "shutdown"})
+            except Exception:
+                pass
+            proc.terminate()
+        for d in self._ephemeral_dirs:
+            try:
+                shutil.rmtree(d, ignore_errors=True)
+            except Exception:
+                pass
+        self._ephemeral_dirs.clear()
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:
+            pass
+
+
+__all__ = ["SandboxSceneError", "SceneSandboxRunner"]

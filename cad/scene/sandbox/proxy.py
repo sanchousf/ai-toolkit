@@ -1,0 +1,96 @@
+"""
+``SandboxSceneProxy`` — a ``BaseScene`` adapter backed by an isolated ``SceneSandboxRunner``.
+
+Allows ``SceneViewerApp``, ``cad-save``, ``cad-check``, and ``cad-bridge`` to interact
+with out-of-process sandboxed scenes using the standard ``BaseScene`` interface.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+from cad.core.geometry.object import MeshObject
+from cad.scene.base import BaseScene
+from .runner import SceneSandboxRunner
+
+
+class SandboxSceneProxy(BaseScene):
+    """
+    Host-side proxy for a scene executing inside an isolated OS-sandboxed worker.
+    """
+
+    def __init__(
+        self,
+        runner: SceneSandboxRunner,
+        init_data: Dict[str, Any],
+        *,
+        source_path: Optional[Path] = None,
+        package_path: Optional[Path] = None,
+        scene_key: Optional[str] = None,
+        warning_banner: Optional[str] = None,
+    ) -> None:
+        super().__init__()
+        self._runner = runner
+        self.name: str = str(init_data.get("scene_name", "Sandboxed Scene"))
+        self._ui_spec: Dict[str, Any] = dict(init_data.get("ui_spec") or {"version": 1, "controls": [], "params": {}, "actions": []})
+        self._params: Dict[str, Any] = dict(init_data.get("params") or {})
+        self.model: Optional[MeshObject] = init_data.get("model")
+        self.source_path: Optional[Path] = source_path
+        self.package_path: Optional[Path] = package_path
+        self.scene_key: str = scene_key or self.name
+        self.sandbox_tier: str = runner.policy.tier
+        self.sandbox_backend: str = runner.backend_name
+        self.warning_banner: Optional[str] = warning_banner
+
+    def _uses_declarative_ui(self) -> bool:
+        return True
+
+    def get_ui_spec(self) -> Dict[str, Any]:
+        return self._ui_spec
+
+    def build_ui_spec(self) -> Dict[str, Any]:
+        return self._ui_spec
+
+    def get_params(self) -> Dict[str, Any]:
+        return dict(self._params)
+
+    def apply_params(self, params: Dict[str, Any], rebuild: bool = True) -> Optional[MeshObject]:
+        new_params, new_model = self._runner.set_params(params, rebuild=rebuild)
+        self._params = new_params
+        if new_model is not None:
+            self.model = new_model
+        return self.model
+
+    def set_param(self, param_name: str, value: Any, trigger_callback: bool = True) -> MeshObject:
+        res = self.apply_params({param_name: value}, rebuild=True)
+        return res if res is not None else self.get_model()
+
+    def invoke_action(self, action_key: str) -> Optional[MeshObject]:
+        new_params, new_model = self._runner.invoke_action(action_key)
+        self._params = new_params
+        if new_model is not None:
+            self.model = new_model
+        return self.model
+
+    def get_model(self) -> MeshObject:
+        if self.model is not None:
+            return self.model
+        return self.construct_model()
+
+    def construct_model(self) -> MeshObject:
+        new_params, new_model = self._runner.build_model()
+        self._params = new_params
+        if new_model is not None:
+            self.model = new_model
+        return self.model if self.model is not None else MeshObject(self.name)
+
+    def cleanup_ui(self) -> None:
+        self.close()
+
+    def close(self) -> None:
+        if self._runner is not None:
+            self._runner.close()
+
+
+__all__ = ["SandboxSceneProxy"]

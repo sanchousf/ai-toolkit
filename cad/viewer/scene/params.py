@@ -109,11 +109,50 @@ class SceneParamsMixin:
                     pass
 
     def _safe_setup_ui(self, scene: BaseScene, parent_tag: str) -> None:
-        """Safely execute scene setup_ui without crashing CAD if the scene script raises."""
+        """Safely execute scene setup_ui (declarative SceneUI or legacy DPG) without crashing CAD."""
         try:
-            scene.setup_ui(parent_tag, self.on_model_modified)
-            self._scene_initial_params = self._snapshot_scene_params(scene)
-            self._instrument_scene_ui_tweaks(scene, parent_tag)
+            use_declarative = (
+                hasattr(scene, "get_ui_spec")
+                or (hasattr(scene, "_uses_declarative_ui") and scene._uses_declarative_ui())
+            )
+            if use_declarative:
+                from cad.viewer.scene.ui_renderer import render_scene_ui
+                spec = scene.get_ui_spec() if hasattr(scene, "get_ui_spec") else scene.build_ui_spec()
+                scene_key = str(getattr(scene, "name", None) or getattr(self, "active_scene_name", None) or "scene")
+
+                def _on_param(key: str, val: Any, rebuild: bool) -> None:
+                    scene.apply_params({key: val}, rebuild=rebuild)
+                    b = getattr(self, "bridge", None)
+                    if b is not None:
+                        try:
+                            b.record_tweak(scene_key, str(key), val)
+                        except Exception:
+                            pass
+                    if rebuild:
+                        self.on_model_modified()
+
+                def _on_action(key: str) -> None:
+                    scene.invoke_action(key)
+                    self.on_model_modified()
+
+                def _on_async_action(key: str, progress_cb: Callable[[Optional[float], Optional[str]], None]) -> None:
+                    from cad.scene.base import bind_scene_progress_callback
+                    with bind_scene_progress_callback(progress_cb):
+                        scene.invoke_action(key)
+
+                render_scene_ui(
+                    spec,
+                    parent_tag,
+                    on_param_change=_on_param,
+                    on_action=_on_action,
+                    on_async_action=_on_async_action,
+                    on_async_complete=self.on_model_modified,
+                )
+                self._scene_initial_params = self._snapshot_scene_params(scene)
+            else:
+                scene.setup_ui(parent_tag, self.on_model_modified)
+                self._scene_initial_params = self._snapshot_scene_params(scene)
+                self._instrument_scene_ui_tweaks(scene, parent_tag)
         except Exception as e:
             from cad.core.common.errors import CADUIError, extract_location_from_exc
             loc = extract_location_from_exc(e)

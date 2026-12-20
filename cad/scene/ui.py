@@ -1,0 +1,572 @@
+"""
+Declarative, sandbox-safe Scene UI specification builder.
+
+Scenes use ``SceneUI`` inside ``setup_ui(self, ui: SceneUI)`` instead of importing
+DearPyGui directly. The resulting control tree is pure JSON-serializable data that
+can safely cross the sandbox IPC boundary and be rendered by the trusted host viewer.
+"""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple, Union
+
+SCENE_UI_SCHEMA_VERSION = 1
+MAX_UI_CONTROLS = 512
+MAX_NESTING_DEPTH = 16
+
+VALID_WIDGET_TYPES = frozenset({
+    "section",
+    "group",
+    "slider_float",
+    "slider_int",
+    "drag_float",
+    "drag_int",
+    "checkbox",
+    "combo",
+    "input_text",
+    "color_edit",
+    "button",
+    "async_button",
+    "text",
+    "separator",
+    "spacer",
+})
+
+VALUE_WIDGET_TYPES = frozenset({
+    "slider_float",
+    "slider_int",
+    "drag_float",
+    "drag_int",
+    "checkbox",
+    "combo",
+    "input_text",
+    "color_edit",
+})
+
+ACTION_WIDGET_TYPES = frozenset({
+    "button",
+    "async_button",
+})
+
+
+def _sanitize_color(color: Optional[Sequence[Union[int, float]]]) -> Optional[List[int]]:
+    """Normalize an RGBA color sequence to 4 ints in [0, 255]."""
+    if color is None:
+        return None
+    vals = list(color)
+    if len(vals) == 3:
+        vals.append(255)
+    if len(vals) != 4:
+        raise ValueError(f"Color must have 3 or 4 components, got {len(vals)}")
+    # Support normalized 0..1 float colors if all values <= 1.0 and at least one is float
+    if any(isinstance(v, float) for v in vals) and all(0.0 <= float(v) <= 1.0 for v in vals):
+        return [int(max(0, min(255, round(float(v) * 255.0)))) for v in vals]
+    return [int(max(0, min(255, round(float(v))))) for v in vals]
+
+
+class SceneUI:
+    """
+    Pure-Python declarative UI builder for CAD scenes.
+
+    Usage inside a ``BaseScene`` subclass::
+
+        def setup_ui(self, ui: SceneUI) -> None:
+            with ui.section("Dimensions", default_open=True):
+                ui.slider_float("width", label="Width (mm)", min=10.0, max=200.0)
+                ui.checkbox("hollow", label="Hollow")
+            ui.async_button("rebuild", label="Rebuild Mesh")
+    """
+
+    def __init__(self, scene: Optional[Any] = None) -> None:
+        self._scene = scene
+        self._root_controls: List[Dict[str, Any]] = []
+        self._container_stack: List[List[Dict[str, Any]]] = [self._root_controls]
+        self._params: Dict[str, Dict[str, Any]] = {}
+        self._param_callbacks: Dict[str, Callable[[Any], Any]] = {}
+        self._action_callbacks: Dict[str, Optional[Callable[[], Any]]] = {}
+        self._control_count: int = 0
+
+    def _current_list(self) -> List[Dict[str, Any]]:
+        return self._container_stack[-1]
+
+    def _register_control(self, spec: Dict[str, Any]) -> Dict[str, Any]:
+        if self._control_count >= MAX_UI_CONTROLS:
+            raise ValueError(f"SceneUI exceeded maximum of {MAX_UI_CONTROLS} controls.")
+        self._control_count += 1
+        self._current_list().append(spec)
+        return spec
+
+    def _resolve_default(self, key: str, default: Any, fallback: Any) -> Any:
+        if default is not None:
+            return default
+        if self._scene is not None and hasattr(self._scene, key):
+            return getattr(self._scene, key)
+        return fallback
+
+    def _register_param(
+        self,
+        key: str,
+        widget_type: str,
+        spec: Dict[str, Any],
+        on_change: Optional[Callable[[Any], Any]] = None,
+    ) -> None:
+        key_s = str(key).strip()
+        if not key_s:
+            raise ValueError("Parameter key must be a non-empty string.")
+        self._params[key_s] = {
+            "key": key_s,
+            "type": widget_type,
+            "default": spec.get("default"),
+            "min": spec.get("min"),
+            "max": spec.get("max"),
+            "items": spec.get("items"),
+            "rebuild": bool(spec.get("rebuild", True)),
+        }
+        if on_change is not None:
+            self._param_callbacks[key_s] = on_change
+
+    # ------------------------------------------------------------------
+    # Containers
+    # ------------------------------------------------------------------
+
+    @contextmanager
+    def section(self, label: str, default_open: bool = True) -> Iterator[None]:
+        """Create a collapsible section container."""
+        if len(self._container_stack) >= MAX_NESTING_DEPTH:
+            raise ValueError(f"SceneUI exceeded maximum nesting depth of {MAX_NESTING_DEPTH}.")
+        children: List[Dict[str, Any]] = []
+        self._register_control({
+            "type": "section",
+            "label": str(label),
+            "default_open": bool(default_open),
+            "children": children,
+        })
+        self._container_stack.append(children)
+        try:
+            yield
+        finally:
+            self._container_stack.pop()
+
+    @contextmanager
+    def group(self, horizontal: bool = False) -> Iterator[None]:
+        """Create a vertical or horizontal layout group."""
+        if len(self._container_stack) >= MAX_NESTING_DEPTH:
+            raise ValueError(f"SceneUI exceeded maximum nesting depth of {MAX_NESTING_DEPTH}.")
+        children: List[Dict[str, Any]] = []
+        self._register_control({
+            "type": "group",
+            "horizontal": bool(horizontal),
+            "children": children,
+        })
+        self._container_stack.append(children)
+        try:
+            yield
+        finally:
+            self._container_stack.pop()
+
+    # ------------------------------------------------------------------
+    # Value Controls
+    # ------------------------------------------------------------------
+
+    def slider_float(
+        self,
+        key: str,
+        label: Optional[str] = None,
+        default: Optional[float] = None,
+        min: float = 0.0,
+        max: float = 100.0,
+        format: str = "%.2f",
+        tooltip: Optional[str] = None,
+        rebuild: bool = True,
+        on_change: Optional[Callable[[float], Any]] = None,
+    ) -> str:
+        val = float(self._resolve_default(key, default, min))
+        spec: Dict[str, Any] = {
+            "type": "slider_float",
+            "key": str(key),
+            "label": str(label if label is not None else key),
+            "default": val,
+            "min": float(min),
+            "max": float(max),
+            "format": str(format),
+            "rebuild": bool(rebuild),
+        }
+        if tooltip:
+            spec["tooltip"] = str(tooltip)
+        self._register_control(spec)
+        self._register_param(key, "slider_float", spec, on_change=on_change)
+        return str(key)
+
+    def slider_int(
+        self,
+        key: str,
+        label: Optional[str] = None,
+        default: Optional[int] = None,
+        min: int = 0,
+        max: int = 100,
+        tooltip: Optional[str] = None,
+        rebuild: bool = True,
+        on_change: Optional[Callable[[int], Any]] = None,
+    ) -> str:
+        val = int(self._resolve_default(key, default, min))
+        spec: Dict[str, Any] = {
+            "type": "slider_int",
+            "key": str(key),
+            "label": str(label if label is not None else key),
+            "default": val,
+            "min": int(min),
+            "max": int(max),
+            "rebuild": bool(rebuild),
+        }
+        if tooltip:
+            spec["tooltip"] = str(tooltip)
+        self._register_control(spec)
+        self._register_param(key, "slider_int", spec, on_change=on_change)
+        return str(key)
+
+    def drag_float(
+        self,
+        key: str,
+        label: Optional[str] = None,
+        default: Optional[float] = None,
+        min: Optional[float] = None,
+        max: Optional[float] = None,
+        speed: float = 0.5,
+        format: str = "%.2f",
+        tooltip: Optional[str] = None,
+        rebuild: bool = True,
+        on_change: Optional[Callable[[float], Any]] = None,
+    ) -> str:
+        val = float(self._resolve_default(key, default, 0.0))
+        spec: Dict[str, Any] = {
+            "type": "drag_float",
+            "key": str(key),
+            "label": str(label if label is not None else key),
+            "default": val,
+            "min": float(min) if min is not None else None,
+            "max": float(max) if max is not None else None,
+            "speed": float(speed),
+            "format": str(format),
+            "rebuild": bool(rebuild),
+        }
+        if tooltip:
+            spec["tooltip"] = str(tooltip)
+        self._register_control(spec)
+        self._register_param(key, "drag_float", spec, on_change=on_change)
+        return str(key)
+
+    def drag_int(
+        self,
+        key: str,
+        label: Optional[str] = None,
+        default: Optional[int] = None,
+        min: Optional[int] = None,
+        max: Optional[int] = None,
+        speed: float = 1.0,
+        tooltip: Optional[str] = None,
+        rebuild: bool = True,
+        on_change: Optional[Callable[[int], Any]] = None,
+    ) -> str:
+        val = int(self._resolve_default(key, default, 0))
+        spec: Dict[str, Any] = {
+            "type": "drag_int",
+            "key": str(key),
+            "label": str(label if label is not None else key),
+            "default": val,
+            "min": int(min) if min is not None else None,
+            "max": int(max) if max is not None else None,
+            "speed": float(speed),
+            "rebuild": bool(rebuild),
+        }
+        if tooltip:
+            spec["tooltip"] = str(tooltip)
+        self._register_control(spec)
+        self._register_param(key, "drag_int", spec, on_change=on_change)
+        return str(key)
+
+    def checkbox(
+        self,
+        key: str,
+        label: Optional[str] = None,
+        default: Optional[bool] = None,
+        tooltip: Optional[str] = None,
+        rebuild: bool = True,
+        on_change: Optional[Callable[[bool], Any]] = None,
+    ) -> str:
+        val = bool(self._resolve_default(key, default, False))
+        spec: Dict[str, Any] = {
+            "type": "checkbox",
+            "key": str(key),
+            "label": str(label if label is not None else key),
+            "default": val,
+            "rebuild": bool(rebuild),
+        }
+        if tooltip:
+            spec["tooltip"] = str(tooltip)
+        self._register_control(spec)
+        self._register_param(key, "checkbox", spec, on_change=on_change)
+        return str(key)
+
+    def combo(
+        self,
+        key: str,
+        items: Sequence[str],
+        label: Optional[str] = None,
+        default: Optional[str] = None,
+        tooltip: Optional[str] = None,
+        rebuild: bool = True,
+        on_change: Optional[Callable[[str], Any]] = None,
+    ) -> str:
+        item_list = [str(it) for it in items]
+        fallback = item_list[0] if item_list else ""
+        val = str(self._resolve_default(key, default, fallback))
+        spec: Dict[str, Any] = {
+            "type": "combo",
+            "key": str(key),
+            "label": str(label if label is not None else key),
+            "items": item_list,
+            "default": val,
+            "rebuild": bool(rebuild),
+        }
+        if tooltip:
+            spec["tooltip"] = str(tooltip)
+        self._register_control(spec)
+        self._register_param(key, "combo", spec, on_change=on_change)
+        return str(key)
+
+    def input_text(
+        self,
+        key: str,
+        label: Optional[str] = None,
+        default: Optional[str] = None,
+        tooltip: Optional[str] = None,
+        rebuild: bool = False,
+        on_change: Optional[Callable[[str], Any]] = None,
+    ) -> str:
+        val = str(self._resolve_default(key, default, ""))
+        spec: Dict[str, Any] = {
+            "type": "input_text",
+            "key": str(key),
+            "label": str(label if label is not None else key),
+            "default": val,
+            "rebuild": bool(rebuild),
+        }
+        if tooltip:
+            spec["tooltip"] = str(tooltip)
+        self._register_control(spec)
+        self._register_param(key, "input_text", spec, on_change=on_change)
+        return str(key)
+
+    def color_edit(
+        self,
+        key: str,
+        label: Optional[str] = None,
+        default: Optional[Sequence[Union[int, float]]] = None,
+        tooltip: Optional[str] = None,
+        rebuild: bool = True,
+        on_change: Optional[Callable[[Tuple[int, int, int, int]], Any]] = None,
+    ) -> str:
+        raw_val = self._resolve_default(key, default, (200, 200, 200, 255))
+        val = _sanitize_color(raw_val) or [200, 200, 200, 255]
+        spec: Dict[str, Any] = {
+            "type": "color_edit",
+            "key": str(key),
+            "label": str(label if label is not None else key),
+            "default": val,
+            "rebuild": bool(rebuild),
+        }
+        if tooltip:
+            spec["tooltip"] = str(tooltip)
+        self._register_control(spec)
+        self._register_param(key, "color_edit", spec, on_change=on_change)
+        return str(key)
+
+    # ------------------------------------------------------------------
+    # Actions & Static Display
+    # ------------------------------------------------------------------
+
+    def button(
+        self,
+        key: str,
+        label: Optional[str] = None,
+        tooltip: Optional[str] = None,
+        action: Optional[Callable[[], Any]] = None,
+    ) -> str:
+        key_s = str(key).strip()
+        if not key_s:
+            raise ValueError("Button key must be a non-empty string.")
+        spec: Dict[str, Any] = {
+            "type": "button",
+            "key": key_s,
+            "label": str(label if label is not None else key_s),
+        }
+        if tooltip:
+            spec["tooltip"] = str(tooltip)
+        self._register_control(spec)
+        self._action_callbacks[key_s] = action
+        return key_s
+
+    def async_button(
+        self,
+        key: str,
+        label: str = "Apply Changes",
+        busy_label: str = "Applying... {percent}%",
+        tooltip: Optional[str] = None,
+        action: Optional[Callable[[], Any]] = None,
+    ) -> str:
+        """Declarative non-blocking button for heavy rebuilds with live progress."""
+        key_s = str(key).strip()
+        if not key_s:
+            raise ValueError("Async button key must be a non-empty string.")
+        spec: Dict[str, Any] = {
+            "type": "async_button",
+            "key": key_s,
+            "label": str(label),
+            "busy_label": str(busy_label),
+        }
+        if tooltip:
+            spec["tooltip"] = str(tooltip)
+        self._register_control(spec)
+        self._action_callbacks[key_s] = action
+        return key_s
+
+    def text(
+        self,
+        content: str,
+        color: Optional[Sequence[Union[int, float]]] = None,
+        wrap: int = 340,
+    ) -> None:
+        spec: Dict[str, Any] = {
+            "type": "text",
+            "content": str(content),
+            "wrap": int(wrap),
+        }
+        if color is not None:
+            spec["color"] = _sanitize_color(color)
+        self._register_control(spec)
+
+    def separator(self) -> None:
+        self._register_control({"type": "separator"})
+
+    def spacer(self, height: int = 4) -> None:
+        self._register_control({"type": "spacer", "height": int(max(0, height))})
+
+    # ------------------------------------------------------------------
+    # Serialization & Validation
+    # ------------------------------------------------------------------
+
+    @property
+    def params(self) -> Dict[str, Dict[str, Any]]:
+        return dict(self._params)
+
+    @property
+    def param_callbacks(self) -> Dict[str, Callable[[Any], Any]]:
+        return dict(self._param_callbacks)
+
+    @property
+    def action_callbacks(self) -> Dict[str, Optional[Callable[[], Any]]]:
+        return dict(self._action_callbacks)
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Serialize the declarative UI tree to a JSON-safe dictionary."""
+        return {
+            "version": SCENE_UI_SCHEMA_VERSION,
+            "controls": self._root_controls,
+            "params": self._params,
+            "actions": list(self._action_callbacks.keys()),
+        }
+
+    @classmethod
+    def validate_spec(cls, spec: Any) -> Dict[str, Any]:
+        """
+        Validate an untrusted ``SceneUI`` dictionary (e.g. received from a sandboxed worker).
+        Returns the validated spec or raises ``ValueError``.
+        """
+        if not isinstance(spec, dict):
+            raise ValueError("SceneUI spec must be a dict.")
+        version = spec.get("version")
+        if version != SCENE_UI_SCHEMA_VERSION:
+            raise ValueError(f"Unsupported SceneUI schema version: {version!r}")
+        controls = spec.get("controls")
+        if not isinstance(controls, list):
+            raise ValueError("SceneUI spec 'controls' must be a list.")
+
+        count = [0]
+
+        def _walk(nodes: List[Any], depth: int) -> None:
+            if depth > MAX_NESTING_DEPTH:
+                raise ValueError(f"SceneUI nesting depth exceeds {MAX_NESTING_DEPTH}.")
+            for node in nodes:
+                if not isinstance(node, dict):
+                    raise ValueError("SceneUI control entry must be a dict.")
+                count[0] += 1
+                if count[0] > MAX_UI_CONTROLS:
+                    raise ValueError(f"SceneUI control count exceeds {MAX_UI_CONTROLS}.")
+                wtype = node.get("type")
+                if wtype not in VALID_WIDGET_TYPES:
+                    raise ValueError(f"Unknown SceneUI widget type: {wtype!r}")
+                if wtype in ("section", "group"):
+                    children = node.get("children", [])
+                    if not isinstance(children, list):
+                        raise ValueError(f"Container '{wtype}' children must be a list.")
+                    _walk(children, depth + 1)
+                elif wtype in VALUE_WIDGET_TYPES or wtype in ACTION_WIDGET_TYPES:
+                    key = node.get("key")
+                    if not isinstance(key, str) or not key.strip():
+                        raise ValueError(f"Widget '{wtype}' requires a non-empty string 'key'.")
+
+        _walk(controls, 0)
+        return spec
+
+    @classmethod
+    def coerce_param_value(cls, param_spec: Dict[str, Any], value: Any) -> Any:
+        """Validate, coerce, and clamp a parameter value against its ``SceneUI`` parameter spec."""
+        ptype = param_spec.get("type")
+        if ptype in ("slider_float", "drag_float"):
+            v = float(value)
+            lo = param_spec.get("min")
+            hi = param_spec.get("max")
+            if lo is not None:
+                v = max(float(lo), v)
+            if hi is not None:
+                v = min(float(hi), v)
+            return v
+        if ptype in ("slider_int", "drag_int"):
+            v_i = int(round(float(value)))
+            lo = param_spec.get("min")
+            hi = param_spec.get("max")
+            if lo is not None:
+                v_i = max(int(lo), v_i)
+            if hi is not None:
+                v_i = min(int(hi), v_i)
+            return v_i
+        if ptype == "checkbox":
+            if isinstance(value, str):
+                return value.strip().lower() in ("1", "true", "yes", "on")
+            return bool(value)
+        if ptype == "combo":
+            v_s = str(value)
+            items = param_spec.get("items") or []
+            if items and v_s not in items:
+                raise ValueError(f"Value {v_s!r} not in allowed combo items {items!r}")
+            return v_s
+        if ptype == "input_text":
+            return str(value)
+        if ptype == "color_edit":
+            col = _sanitize_color(value)
+            if col is None:
+                raise ValueError("Color value cannot be None.")
+            return tuple(col)
+        return value
+
+
+__all__ = [
+    "SCENE_UI_SCHEMA_VERSION",
+    "MAX_UI_CONTROLS",
+    "MAX_NESTING_DEPTH",
+    "VALID_WIDGET_TYPES",
+    "VALUE_WIDGET_TYPES",
+    "ACTION_WIDGET_TYPES",
+    "SceneUI",
+]

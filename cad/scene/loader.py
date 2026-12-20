@@ -21,6 +21,25 @@ _CAD_PACKAGE_ROOT = Path(__file__).resolve().parent.parent
 _CAD_CORE_PREFIX = os.path.normcase(str((_CAD_PACKAGE_ROOT / "core").resolve())) + os.sep
 _CAD_SCENE_PREFIX = os.path.normcase(str((_CAD_PACKAGE_ROOT / "scene").resolve())) + os.sep
 
+_SANDBOX_MODE_ENABLED: bool = False
+
+
+def set_sandbox_mode(enabled: bool) -> None:
+    """Enable or disable out-of-process OS sandboxing for scene/asset loading."""
+    global _SANDBOX_MODE_ENABLED
+    _SANDBOX_MODE_ENABLED = bool(enabled)
+
+
+def is_sandbox_enabled() -> bool:
+    """Return True if sandboxed scene loading is currently active."""
+    env_unsafe = os.environ.get("CAD_UNSAFE_NO_SANDBOX", "").strip().lower()
+    if env_unsafe in ("1", "true", "yes"):
+        return False
+    env_force = os.environ.get("CAD_SANDBOX", "").strip().lower()
+    if env_force in ("1", "true", "yes"):
+        return True
+    return _SANDBOX_MODE_ENABLED
+
 
 def _normalize_dir_prefixes(directories: Sequence[Path]) -> Tuple[str, ...]:
     """Pre-compute normalized directory prefixes for fast in-memory module filtering."""
@@ -215,6 +234,7 @@ class SceneEntry:
         factory: Callable[[], BaseScene],
         scene_cls: Optional[Type[BaseScene]] = None,
         code: Optional[str] = None,
+        sandboxed: bool = False,
     ):
         self.key: str = key
         self.display_name: str = display_name
@@ -224,6 +244,7 @@ class SceneEntry:
         self.factory: Callable[[], BaseScene] = factory
         self.scene_cls: Optional[Type[BaseScene]] = scene_cls
         self.code: Optional[str] = code
+        self.sandboxed: bool = bool(sandboxed)
         self.last_mtime: float = (
             file_path.stat().st_mtime
             if (file_path and file_path.exists())
@@ -296,6 +317,13 @@ class SceneEntry:
 
     def reload(self) -> BaseScene:
         """Reload underlying python module from disk or in-memory code and return a fresh scene instance."""
+        if getattr(self, "sandboxed", False):
+            self.mark_file_seen()
+            if self.code is not None:
+                from .sandbox.entry import load_sandboxed_scene_from_code
+                return load_sandboxed_scene_from_code(self.code, name=self.stem)
+            return self.factory()
+
         if self.code is not None:
             mod = sys.modules.get(self.module_name)
             if mod is None:
@@ -377,7 +405,10 @@ class SceneEntry:
         return self.factory()
 
 
-def load_scene_from_file(file_path: Union[str, Path]) -> SceneEntry:
+def load_scene_from_file(
+    file_path: Union[str, Path],
+    sandbox: Optional[bool] = None,
+) -> SceneEntry:
     """
     Load an arbitrary standalone scene Python file from anywhere on disk.
     
@@ -393,6 +424,37 @@ def load_scene_from_file(file_path: Union[str, Path]) -> SceneEntry:
 
     stem = p.stem
     ext = p.suffix.lower()
+
+    use_sandbox = (ext == ".cadpkg") or (sandbox if sandbox is not None else is_sandbox_enabled())
+    if use_sandbox:
+        from .sandbox.entry import load_sandboxed_scene_from_file
+
+        display_name = stem
+        if ext == ".cadpkg":
+            try:
+                import json, zipfile
+                with zipfile.ZipFile(p, "r") as zf:
+                    if "manifest.json" in zf.namelist():
+                        m = json.loads(zf.read("manifest.json").decode("utf-8"))
+                        if isinstance(m, dict) and m.get("name"):
+                            display_name = str(m["name"])
+            except Exception:
+                pass
+
+        key = f"{display_name} ({p.name})" if ext != ".py" else f"{display_name} ({stem})"
+
+        def _sandbox_factory(target: Path = p) -> BaseScene:
+            return load_sandboxed_scene_from_file(target)
+
+        return SceneEntry(
+            key=key,
+            display_name=display_name,
+            stem=stem,
+            module_name=f"sandbox_{stem}_{abs(hash(str(p))) % 100000}",
+            file_path=p,
+            factory=_sandbox_factory,
+            sandboxed=True,
+        )
 
     # Direct 3D / B-rep model loading into a scene (derived from central format registry)
     from ..core.io.formats import get_supported_extensions
@@ -494,6 +556,7 @@ def load_scene_from_code(
     code: str,
     name: str = "in_memory_scene",
     module_name: Optional[str] = None,
+    sandbox: Optional[bool] = None,
 ) -> SceneEntry:
     """
     Compile and load a standalone scene from an in-memory Python script string.
@@ -503,10 +566,29 @@ def load_scene_from_code(
               or a model object.
         name: Logical name/stem for the in-memory scene.
         module_name: Optional custom module name in sys.modules.
+        sandbox: Override whether to run inside an isolated OS-sandboxed worker.
         
     Returns:
         SceneEntry wrapping the in-memory scene with live reload capability.
     """
+    use_sandbox = sandbox if sandbox is not None else is_sandbox_enabled()
+    if use_sandbox:
+        from .sandbox.entry import load_sandboxed_scene_from_code
+
+        stem = name
+        mod_name = module_name or f"sandbox_mem_{stem}_{abs(hash(code + stem)) % 1000000}"
+        key = f"{stem} ({stem})"
+        return SceneEntry(
+            key=key,
+            display_name=stem,
+            stem=stem,
+            module_name=mod_name,
+            file_path=None,
+            factory=lambda c=code, n=stem: load_sandboxed_scene_from_code(c, name=n),
+            code=code,
+            sandboxed=True,
+        )
+
     stem = name
     mod_name = module_name or f"in_memory_{stem}_{abs(hash(code + stem)) % 1000000}"
     mod = types.ModuleType(mod_name)
@@ -630,7 +712,7 @@ def resolve_scene(
     if query:
         q_path = Path(query.strip()).expanduser().resolve()
         from ..core.io.formats import get_supported_extensions
-        all_import_exts = tuple(get_supported_extensions(available_only=False, can_import=True))
+        all_import_exts = tuple(get_supported_extensions(available_only=False, can_import=True)) + (".cadpkg",)
         if q_path.is_file() or query.strip().lower().endswith(all_import_exts):
             try:
                 entry = load_scene_from_file(q_path)

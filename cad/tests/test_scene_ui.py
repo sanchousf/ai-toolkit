@@ -1,0 +1,149 @@
+"""Unit tests for the declarative, sandbox-safe SceneUI wrapper and host renderer."""
+
+from __future__ import annotations
+
+import json
+from unittest.mock import MagicMock, patch
+import pytest
+
+from cad.scene import BaseScene, BoxModel, EmptyScene, ErrorScene, SceneUI
+from cad.viewer.scene.ui_renderer import render_scene_ui
+
+
+class DemoDeclarativeScene(BaseScene):
+    name = "Demo Declarative"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.width = 40.0
+        self.segments = 16
+        self.hollow = False
+        self.style = "Round"
+        self.label_text = "Part"
+        self.tint = (100, 150, 200, 255)
+        self.action_log: list[str] = []
+        self.model = self.construct_model()
+
+    def construct_model(self):
+        return BoxModel(length=self.width, width=20.0, height=10.0)
+
+    def setup_ui(self, ui: SceneUI) -> None:
+        with ui.section("Dimensions", default_open=True):
+            ui.slider_float("width", label="Width (mm)", min=10.0, max=200.0, tooltip="Main width")
+            ui.slider_int("segments", label="Segments", min=4, max=64)
+            ui.drag_float("offset", label="Offset", default=1.5, min=-10.0, max=10.0)
+            ui.drag_int("count", label="Count", default=2, min=1, max=10)
+            with ui.group(horizontal=True):
+                ui.checkbox("hollow", label="Hollow")
+                ui.combo("style", items=["Round", "Hex", "Square"], label="Style")
+            ui.input_text("label_text", label="Label")
+            ui.color_edit("tint", label="Tint")
+        ui.separator()
+        ui.spacer(height=6)
+        ui.text("Actions:", color=(200, 220, 255, 255))
+        ui.button("reset", label="Reset", action=lambda: self.action_log.append("reset"))
+        ui.async_button("rebuild", label="Rebuild", busy_label="Building {percent}%")
+
+    def on_action(self, action_key: str):
+        self.action_log.append(action_key)
+        return self.construct_model()
+
+
+def test_scene_ui_json_serialization_and_validation():
+    scene = DemoDeclarativeScene()
+    spec = scene.build_ui_spec()
+
+    # Must be 100% JSON serializable (no callables, no DPG objects)
+    raw = json.dumps(spec)
+    parsed = json.loads(raw)
+
+    validated = SceneUI.validate_spec(parsed)
+    assert validated["version"] == 1
+    assert "width" in validated["params"]
+    assert validated["params"]["width"]["default"] == 40.0
+    assert validated["params"]["hollow"]["default"] is False
+    assert validated["params"]["style"]["default"] == "Round"
+    assert "reset" in validated["actions"]
+    assert "rebuild" in validated["actions"]
+
+
+def test_scene_ui_validation_rejects_invalid_specs():
+    with pytest.raises(ValueError):
+        SceneUI.validate_spec("not a dict")
+    with pytest.raises(ValueError):
+        SceneUI.validate_spec({"version": 999, "controls": []})
+    with pytest.raises(ValueError):
+        SceneUI.validate_spec({"version": 1, "controls": [{"type": "exec_shell", "key": "x"}]})
+    with pytest.raises(ValueError):
+        SceneUI.validate_spec({"version": 1, "controls": [{"type": "slider_float", "key": ""}]})
+
+
+def test_scene_ui_param_coercion_and_apply_params():
+    scene = DemoDeclarativeScene()
+    scene.build_ui_spec()
+
+    # Clamping float beyond max
+    scene.apply_params({"width": 999.0, "segments": 2, "hollow": "true", "style": "Hex"}, rebuild=True)
+    assert scene.width == 200.0
+    assert scene.segments == 4
+    assert scene.hollow is True
+    assert scene.style == "Hex"
+
+    # Invalid combo option raises
+    with pytest.raises(ValueError):
+        scene.apply_params({"style": "Triangle"})
+
+    # Actions
+    scene.invoke_action("reset")
+    assert "reset" in scene.action_log
+
+
+def test_empty_and_error_scene_use_declarative_ui():
+    empty = EmptyScene()
+    assert empty._uses_declarative_ui() is True
+    spec_e = empty.build_ui_spec()
+    assert len(spec_e["controls"]) >= 1
+
+    err = ErrorScene(scene_name="Broken", error=RuntimeError("Boom"), traceback_str="Traceback...")
+    assert err._uses_declarative_ui() is True
+    spec_err = err.build_ui_spec()
+    assert any(c.get("type") == "section" for c in spec_err["controls"])
+
+
+def test_render_scene_ui_host_widgets_and_callbacks():
+    scene = DemoDeclarativeScene()
+    spec = scene.build_ui_spec()
+
+    param_events = []
+    action_events = []
+
+    mock_dpg = MagicMock()
+    mock_dpg.does_item_exist.return_value = True
+    mock_dpg.add_slider_float.return_value = 101
+    mock_dpg.add_button.return_value = 202
+
+    with patch("cad.viewer.scene.ui_renderer.dpg", mock_dpg):
+        items = render_scene_ui(
+            spec,
+            "group_scene_controls",
+            on_param_change=lambda k, v, r: param_events.append((k, v, r)),
+            on_action=lambda k: action_events.append(k),
+        )
+
+    assert "width" in items
+    assert "reset" in items
+    assert "rebuild" in items
+    mock_dpg.add_collapsing_header.assert_called()
+    mock_dpg.add_slider_float.assert_called()
+    mock_dpg.add_checkbox.assert_called()
+    mock_dpg.add_combo.assert_called()
+
+    # Trigger slider callback and verify coercion + forwarding
+    slider_cb = mock_dpg.add_slider_float.call_args.kwargs["callback"]
+    slider_cb(101, 500.0, "width")
+    assert param_events[-1] == ("width", 200.0, True)
+
+    # Trigger button callback
+    btn_cb = mock_dpg.add_button.call_args_list[0].kwargs["callback"]
+    btn_cb(202, None, "reset")
+    assert action_events == ["reset"]
