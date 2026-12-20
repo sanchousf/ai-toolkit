@@ -160,7 +160,6 @@ class SandboxedProcess:
 
     def terminate(self) -> None:
         try:
-            self._close_pipes()
             if self.popen.poll() is None:
                 self.popen.terminate()
                 try:
@@ -172,17 +171,21 @@ class SandboxedProcess:
             pass
         finally:
             self.cleanup()
+            self._close_pipes()
 
     def kill(self) -> None:
         try:
-            self._close_pipes()
             if self.popen.poll() is None:
                 self.popen.kill()
-                self.popen.wait(timeout=2.0)
+                try:
+                    self.popen.wait(timeout=2.0)
+                except Exception:
+                    pass
         except Exception:
             pass
         finally:
             self.cleanup()
+            self._close_pipes()
 
     def cleanup(self) -> None:
         fn = self._cleanup_fn

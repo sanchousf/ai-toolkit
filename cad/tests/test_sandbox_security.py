@@ -163,17 +163,29 @@ subprocess.Popen(["cmd", "/c", "echo", "hi"])
     finally:
         runner.close()
 
-    # 4. Importing dearpygui blocked
-    code_dpg = """
-import dearpygui.dearpygui as dpg
+    # 4. On Windows, worker runs trapped on an isolated hidden Win32 Desktop (cannot draw on user's desktop)
+    if sys.platform == "win32":
+        code_desk = """
+import ctypes, ctypes.wintypes as wt
+from cad.scene import BoxModel
+u = ctypes.windll.user32
+k = ctypes.windll.kernel32
+u.GetThreadDesktop.restype = wt.HANDLE
+h = u.GetThreadDesktop(k.GetCurrentThreadId())
+buf = ctypes.create_unicode_buffer(256)
+needed = wt.DWORD()
+u.GetUserObjectInformationW(h, 2, buf, ctypes.sizeof(buf), ctypes.byref(needed))
+desk_name = buf.value
+assert desk_name.startswith("cad_sbx_"), f"Expected hidden desktop, got {desk_name!r}"
+model = BoxModel(10, 10, 10)
 """
-    runner = SceneSandboxRunner(SandboxPolicy(tier="untrusted_py", timeout_s=20.0))
-    try:
-        with pytest.raises(SandboxSceneError) as exc_info:
-            runner.init_scene(mode="code", code=code_dpg)
-        assert "dearpygui" in str(exc_info.value).lower()
-    finally:
-        runner.close()
+        runner = SceneSandboxRunner(SandboxPolicy(tier="untrusted_py", timeout_s=20.0))
+        try:
+            init_data = runner.init_scene(mode="code", code=code_desk)
+            assert runner.backend_name == "windows_desktop_job"
+            assert init_data["model"] is not None
+        finally:
+            runner.close()
 
 
 def test_sandbox_kills_infinite_loop_on_timeout():

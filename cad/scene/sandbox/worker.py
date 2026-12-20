@@ -11,7 +11,6 @@ pickle-free binary IPC protocol.
 from __future__ import annotations
 
 import argparse
-import importlib.abc
 import importlib.util
 import os
 import sys
@@ -30,21 +29,6 @@ def _bootstrap_sys_path(cad_root: str, user_site: Optional[str] = None) -> None:
         us = str(Path(user_site).resolve())
         if us not in sys.path and Path(us).is_dir():
             sys.path.append(us)
-
-
-class _BlockedImportFinder(importlib.abc.MetaPathFinder):
-    """Block importing DearPyGui inside sandboxed scenes (scenes must use SceneUI)."""
-
-    BLOCKED_PREFIXES = ("dearpygui",)
-
-    def find_spec(self, fullname: str, path: Any = None, target: Any = None):
-        for prefix in self.BLOCKED_PREFIXES:
-            if fullname == prefix or fullname.startswith(prefix + "."):
-                raise ImportError(
-                    f"[Sandbox] Direct import of '{fullname}' is blocked inside CAD scenes. "
-                    "Use the declarative 'SceneUI' object passed to setup_ui(self, ui) instead."
-                )
-        return None
 
 
 def _norm_prefix(p: Path) -> str:
@@ -302,11 +286,6 @@ def _run_worker_loop(cad_root: Path, user_site: Optional[Path] = None) -> int:
     import numpy  # noqa: F401
     import cad.scene  # noqa: F401
     import cad.core.io.loader  # noqa: F401
-
-    # Purge any accidentally imported dearpygui modules and block future imports in user scenes
-    for k in [m for m in list(sys.modules) if m == "dearpygui" or m.startswith("dearpygui.")]:
-        sys.modules.pop(k, None)
-    sys.meta_path.insert(0, _BlockedImportFinder())
 
     scene: Any = None
     audit_installed = False
