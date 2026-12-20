@@ -289,6 +289,13 @@ examples:
         help="Automatically detect and plug internal cavities/hollow spaces on launch.",
     )
     parser.add_argument(
+        "--sandbox-strict",
+        dest="sandbox_strict",
+        action="store_true",
+        default=False,
+        help="Strict sandbox isolation: contain all temp/env/cache files inside .cad/tmp and mount project dirs read-only.",
+    )
+    parser.add_argument(
         "--unsafe-no-sandbox",
         dest="unsafe_no_sandbox",
         action="store_true",
@@ -327,8 +334,9 @@ def handle_skill_commands(args: argparse.Namespace) -> bool:
 
 def resolve_cli_launch_options(args: argparse.Namespace) -> Dict[str, Any]:
     """Resolve parsed viewer CLI arguments into ``SceneViewerApp(...)`` keyword arguments."""
-    from cad.scene.loader import set_sandbox_mode
+    from cad.scene.loader import set_sandbox_mode, set_sandbox_strict
     set_sandbox_mode(not bool(getattr(args, "unsafe_no_sandbox", False)))
+    set_sandbox_strict(bool(getattr(args, "sandbox_strict", False)))
 
     target_str = str(args.target).strip() if args.target else None
     if target_str:

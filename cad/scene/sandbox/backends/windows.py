@@ -168,7 +168,7 @@ class WindowsSandboxBackend(SandboxBackend):
         cwd: Optional[Path] = None,
         env: Optional[Dict[str, str]] = None,
     ) -> SandboxedProcess:
-        worker_env = build_minimal_env(env)
+        worker_env = build_minimal_env(env, strict=policy.strict, scratch_dir=policy.scratch_dir)
         job_handle = _create_restricted_job(policy)
 
         popen = subprocess.Popen(

@@ -39,11 +39,14 @@ def load_sandboxed_scene_from_code(
     name: str = "in_memory_scene",
     initial_params: Optional[Dict[str, Any]] = None,
     timeout_s: float = 120.0,
+    strict: Optional[bool] = None,
     backend: Optional[SandboxBackend] = None,
     progress_cb: Optional[Callable[[Optional[float], Optional[str]], None]] = None,
 ) -> SandboxSceneProxy:
     """Execute standalone Python scene code in a zero-FS OS-sandboxed worker."""
-    policy = SandboxPolicy(tier="untrusted_py", timeout_s=timeout_s)
+    from cad.scene.loader import is_sandbox_strict
+    eff_strict = is_sandbox_strict() if strict is None else bool(strict)
+    policy = SandboxPolicy(tier="untrusted_py", timeout_s=timeout_s, strict=eff_strict)
     runner = SceneSandboxRunner(policy=policy, backend=backend)
     try:
         init_data = runner.init_scene(
@@ -66,12 +69,16 @@ def load_sandboxed_scene_from_package(
     initial_params: Optional[Dict[str, Any]] = None,
     extracted: Optional[ExtractedPackage] = None,
     timeout_s: float = 120.0,
+    strict: Optional[bool] = None,
     backend: Optional[SandboxBackend] = None,
     progress_cb: Optional[Callable[[Optional[float], Optional[str]], None]] = None,
 ) -> SandboxSceneProxy:
     """Load a scene from a ``.cadpkg`` archive inside an isolated package sandbox."""
+    from cad.scene.loader import is_sandbox_strict
+    eff_strict = is_sandbox_strict() if strict is None else bool(strict)
     owns_extracted = extracted is None
-    pkg = extracted if extracted is not None else extract_package_to_session(pkg_path)
+    session_root = (Path.cwd() / ".cad" / "tmp") if eff_strict else None
+    pkg = extracted if extracted is not None else extract_package_to_session(pkg_path, session_root=session_root)
 
     try:
         if scene_rel is not None and scene_rel in pkg.scene_files:
@@ -95,6 +102,7 @@ def load_sandboxed_scene_from_package(
             cache_ro_dirs=cache_ro,
             cache_rw_dir=pkg.session_cache_dir,
             timeout_s=timeout_s,
+            strict=eff_strict,
         )
         ephemeral = (pkg.extract_dir, pkg.session_cache_dir) if owns_extracted else ()
         runner = SceneSandboxRunner(policy=policy, backend=backend, ephemeral_dirs=ephemeral)
@@ -131,6 +139,7 @@ def load_sandboxed_scene_from_file(
     initial_params: Optional[Dict[str, Any]] = None,
     registry_path: Optional[Path] = None,
     timeout_s: float = 120.0,
+    strict: Optional[bool] = None,
     backend: Optional[SandboxBackend] = None,
     progress_cb: Optional[Callable[[Optional[float], Optional[str]], None]] = None,
 ) -> SandboxSceneProxy:
@@ -141,6 +150,8 @@ def load_sandboxed_scene_from_file(
     - ``.py`` inside Trusted Project Folder -> Project-scoped sandbox (unless Mark-of-the-Web downgrades it)
     - ``.py`` outside Trusted Project Folder -> Zero-FS untrusted sandbox
     """
+    from cad.scene.loader import is_sandbox_strict
+    eff_strict = is_sandbox_strict() if strict is None else bool(strict)
     resolved = Path(file_path).resolve()
     if not resolved.is_file():
         raise FileNotFoundError(f"Scene or asset file not found: {resolved}")
@@ -151,6 +162,7 @@ def load_sandboxed_scene_from_file(
             scene_rel=scene_rel,
             initial_params=initial_params,
             timeout_s=timeout_s,
+            strict=eff_strict,
             backend=backend,
             progress_cb=progress_cb,
         )
@@ -160,6 +172,7 @@ def load_sandboxed_scene_from_file(
             tier="static_asset",
             read_only_files=(resolved,),
             timeout_s=timeout_s,
+            strict=eff_strict,
         )
         runner = SceneSandboxRunner(policy=policy, backend=backend)
         try:
@@ -186,15 +199,16 @@ def load_sandboxed_scene_from_file(
         )
 
     if trusted_root is not None:
-        proj_cache = trusted_root / ".cad_cache"
+        proj_cache = trusted_root / ".cad" / "cache"
         proj_cache.mkdir(parents=True, exist_ok=True)
         policy = SandboxPolicy(
             tier="trusted_project",
             read_only_dirs=(trusted_root,),
-            read_write_dirs=(trusted_root,),
+            read_write_dirs=() if eff_strict else (trusted_root,),
             project_root=trusted_root,
             cache_rw_dir=proj_cache,
             timeout_s=timeout_s,
+            strict=eff_strict,
         )
         runner = SceneSandboxRunner(policy=policy, backend=backend)
         try:
@@ -223,6 +237,7 @@ def load_sandboxed_scene_from_file(
         name=resolved.stem,
         initial_params=initial_params,
         timeout_s=timeout_s,
+        strict=eff_strict,
         backend=backend,
         progress_cb=progress_cb,
     )

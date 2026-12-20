@@ -95,6 +95,10 @@ def _install_audit_hook(policy_dict: Dict[str, Any], cad_root: Path) -> None:
         p = _norm_prefix(Path(policy_dict["cache_rw_dir"]))
         rw_dirs.append(p)
         ro_dirs.append(p)
+    if policy_dict.get("scratch_dir"):
+        p = _norm_prefix(Path(policy_dict["scratch_dir"]))
+        rw_dirs.append(p)
+        ro_dirs.append(p)
 
     ro_prefixes = tuple(dict.fromkeys(ro_dirs))
     rw_prefixes = tuple(dict.fromkeys(rw_dirs))

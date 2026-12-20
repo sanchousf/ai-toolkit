@@ -263,3 +263,61 @@ def test_portable_scoped_geometry_cache_ro_and_rw_layers(tmp_path):
         assert len(list(session_rw_dir.glob("*.npz"))) == 1
     finally:
         GeometryCache.reset_sandbox()
+
+
+def test_sandbox_strict_isolates_under_dot_cad_tmp_and_sweeps_stale(tmp_path):
+    from cad.scene.sandbox.runner import cleanup_stale_tmp_dirs
+    from cad.scene.sandbox import load_sandboxed_scene_from_file
+    from cad.scene.trust import add_trusted_project
+    import os
+
+    reg = tmp_path / "strict_trusted.json"
+    proj = tmp_path / "strict_proj"
+    proj.mkdir()
+    add_trusted_project(proj, registry_path=reg)
+
+    # Plant a stale leftover directory from a dead PID + an active directory for our own PID
+    tmp_root = proj / ".cad" / "tmp"
+    stale_dir = tmp_root / "run_99999999_deadbeef"
+    alive_dir = tmp_root / f"run_{os.getpid()}_keepme"
+    stale_dir.mkdir(parents=True)
+    alive_dir.mkdir(parents=True)
+    (stale_dir / "leftover.txt").write_text("old", encoding="utf-8")
+
+    # 1. Strict mode sweeps stale dead-PID dir on startup, keeps alive PID dir,
+    #    isolates TEMP/PROGRAMDATA/cwd under .cad/tmp/run_<pid>_*, and cleans up on close()
+    scene_ok = proj / "ok_scene.py"
+    scene_ok.write_text(
+        "import os\n"
+        "from cad.scene import BoxModel\n"
+        "assert '.cad' in os.getcwd() and 'tmp' in os.getcwd()\n"
+        "assert '.cad' in os.environ.get('TEMP', '')\n"
+        "assert '.cad' in os.environ.get('PROGRAMDATA', '')\n"
+        "model = BoxModel(10, 10, 10)\n",
+        encoding="utf-8",
+    )
+    proxy = load_sandboxed_scene_from_file(scene_ok, registry_path=reg, strict=True, timeout_s=30.0)
+    try:
+        assert not stale_dir.exists(), "Stale dead-PID dir should be swept on session start"
+        assert alive_dir.exists(), "Live PID dir must not be deleted"
+        assert len(proxy.get_model().get_faces()) > 0
+    finally:
+        proxy.close()
+
+    # Only our manually planted alive_dir should remain inside .cad/tmp
+    remaining = [p.name for p in tmp_root.iterdir()]
+    assert remaining == [alive_dir.name]
+
+    # 2. In strict mode, even a Trusted Project Folder is read-only (cannot write to project root)
+    scene_write = proj / "try_write.py"
+    scene_write.write_text(
+        f"from cad.scene import BoxModel\n"
+        f"open({str(proj / 'mutated.txt')!r}, 'w').write('nope')\n"
+        f"model = BoxModel(10, 10, 10)\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(SandboxSceneError) as exc_info:
+        load_sandboxed_scene_from_file(scene_write, registry_path=reg, strict=True, timeout_s=20.0)
+    assert "Blocked write" in str(exc_info.value) or exc_info.value.error_type == "PermissionError"
+    assert not (proj / "mutated.txt").exists()
+

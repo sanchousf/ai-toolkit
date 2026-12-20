@@ -3,10 +3,10 @@
 
 Provides:
 - Packing a local project folder into a shareable ``.cadpkg`` zip archive
-  (with optional prepacked ``.cad_cache/``)
+  (with optional prepacked ``.cad/cache/``)
 - Safe, validated extraction into an isolated ephemeral session directory
   (zip-slip, symlink, file-count, total-size, and `.npz` cache validation)
-- Host-side tweak & save (`params.json` + optional `.cad_cache/` update)
+- Host-side tweak & save (`params.json` + optional `.cad/cache/` update)
   without touching `.py` source code or weakening the sandbox
 - Unpacking a `.cadpkg` into a clean local project directory for code editing
 """
@@ -171,7 +171,7 @@ def pack_project(
     except Exception:
         cad_ver = "0.0.0"
 
-    has_cache = include_cache and (proj_root / ".cad_cache").is_dir()
+    has_cache = include_cache and (proj_root / ".cad" / "cache").is_dir()
     manifest: Dict[str, Any] = {
         "schema_version": CADPKG_SCHEMA_VERSION,
         "name": name or proj_root.name,
@@ -191,11 +191,13 @@ def pack_project(
 
             for dirpath, dirnames, filenames in os.walk(proj_root, followlinks=False):
                 cur_dir = Path(dirpath)
-                # Filter out ignored directories in-place
+                # Filter out ignored directories in-place (never pack .cad/tmp)
+                in_dot_cad = cur_dir.name == ".cad" and cur_dir.parent == proj_root
                 dirnames[:] = [
                     d for d in dirnames
                     if d not in _SKIP_PACK_DIRS
-                    and (include_cache or d != ".cad_cache")
+                    and not (in_dot_cad and d == "tmp")
+                    and not (in_dot_cad and d == "cache" and not include_cache)
                     and not (cur_dir / d).is_symlink()
                 ]
                 for fname in filenames:
@@ -226,7 +228,7 @@ def extract_package_to_session(
 ) -> ExtractedPackage:
     """
     Safely extract a ``.cadpkg`` archive into an isolated ephemeral session directory
-    and validate its manifest, params, and optional prepacked ``.cad_cache/``.
+    and validate its manifest, params, and optional prepacked ``.cad/cache/``.
     """
     resolved_pkg = pkg_path.resolve()
     if not resolved_pkg.is_file():
@@ -269,9 +271,9 @@ def extract_package_to_session(
                     if isinstance(v, dict):
                         saved_params[str(k)] = v
 
-        # Validate any prepacked .cad_cache/*.npz entries (drop corrupt/unsafe ones)
+        # Validate any prepacked .cad/cache/*.npz entries (drop corrupt/unsafe ones)
         prepacked_cache_dir: Optional[Path] = None
-        cand_cache = extract_dir / ".cad_cache"
+        cand_cache = extract_dir / ".cad" / "cache"
         if cand_cache.is_dir():
             for npz in list(cand_cache.glob("*.npz")):
                 try:
@@ -333,7 +335,7 @@ def save_package_tweaks(
 ) -> Path:
     """
     Host-side update of a ``.cadpkg`` archive's ``params.json`` (and optionally its
-    ``.cad_cache/`` from ``session_cache_dir``) without modifying any ``.py`` source files.
+    ``.cad/cache/`` from ``session_cache_dir``) without modifying any ``.py`` source files.
     """
     src_pkg = pkg_path.resolve()
     if not src_pkg.is_file():
@@ -364,7 +366,7 @@ def save_package_tweaks(
         for npz in session_cache_dir.glob("*.npz"):
             try:
                 validate_npz_cache_file(npz)
-                new_cache_files[f".cad_cache/{npz.name}"] = npz
+                new_cache_files[f".cad/cache/{npz.name}"] = npz
             except Exception:
                 pass
 

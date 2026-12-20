@@ -22,12 +22,27 @@ _CAD_CORE_PREFIX = os.path.normcase(str((_CAD_PACKAGE_ROOT / "core").resolve()))
 _CAD_SCENE_PREFIX = os.path.normcase(str((_CAD_PACKAGE_ROOT / "scene").resolve())) + os.sep
 
 _SANDBOX_MODE_ENABLED: bool = False
+_SANDBOX_STRICT_ENABLED: bool = False
 
 
 def set_sandbox_mode(enabled: bool) -> None:
     """Enable or disable out-of-process OS sandboxing for scene/asset loading."""
     global _SANDBOX_MODE_ENABLED
     _SANDBOX_MODE_ENABLED = bool(enabled)
+
+
+def set_sandbox_strict(enabled: bool) -> None:
+    """Enable or disable strict sandbox containment (all temp/env isolated inside .cad/tmp)."""
+    global _SANDBOX_STRICT_ENABLED
+    _SANDBOX_STRICT_ENABLED = bool(enabled)
+
+
+def is_sandbox_strict() -> bool:
+    """Return True if strict sandbox containment is active."""
+    env_strict = os.environ.get("CAD_SANDBOX_STRICT", "").strip().lower()
+    if env_strict in ("1", "true", "yes"):
+        return True
+    return _SANDBOX_STRICT_ENABLED
 
 
 def is_sandbox_enabled() -> bool:

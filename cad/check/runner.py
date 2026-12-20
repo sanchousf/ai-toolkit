@@ -104,6 +104,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     """CLI entrypoint for `cad-check`."""
     command_map = get_command_map()
     args = parse_check_args(argv, command_map=command_map)
-    from cad.scene.loader import set_sandbox_mode
+    from cad.scene.loader import set_sandbox_mode, set_sandbox_strict
     set_sandbox_mode(not bool(getattr(args, "unsafe_no_sandbox", False)))
+    set_sandbox_strict(bool(getattr(args, "sandbox_strict", False)))
     return run_commands(args, command_map=command_map)

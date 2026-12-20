@@ -129,7 +129,7 @@ class GeometryCache:
         elif GeometryCache._sandbox_ro_dirs:
             self.cache_dir = None
         else:
-            self.cache_dir = Path.home() / ".cad_cache"
+            self.cache_dir = Path.home() / ".cad" / "cache"
 
         if self.cache_dir is not None:
             self.cache_dir.mkdir(parents=True, exist_ok=True)

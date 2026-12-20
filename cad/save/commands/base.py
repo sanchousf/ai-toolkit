@@ -83,6 +83,13 @@ class SaveCommand(ABC):
             help="Output results, scene lists, and diagnostics in structured JSON format.",
         )
         parser.add_argument(
+            "--sandbox-strict",
+            dest="sandbox_strict",
+            action="store_true",
+            default=False,
+            help="Strict sandbox isolation: contain all temp/env/cache files inside .cad/tmp and mount project dirs read-only.",
+        )
+        parser.add_argument(
             "--unsafe-no-sandbox",
             dest="unsafe_no_sandbox",
             action="store_true",

@@ -113,7 +113,7 @@ def run_project_cli(argv: Sequence[str]) -> int:
     p_pack = sub.add_parser("pack", help="Pack a project directory into a shareable .cadpkg archive")
     p_pack.add_argument("directory", help="Source project directory")
     p_pack.add_argument("-o", "--output", default=None, help="Output .cadpkg file path")
-    p_pack.add_argument("--include-cache", action="store_true", help="Bundle .cad_cache/*.npz for instant loading")
+    p_pack.add_argument("--include-cache", action="store_true", help="Bundle .cad/cache/*.npz for instant loading")
     p_pack.add_argument("--entry", default=None, help="Relative path to entry scene .py inside project")
     p_pack.add_argument("--name", default=None, help="Package display name")
 

@@ -4,10 +4,12 @@ Host-side ``SceneSandboxRunner`` managing isolated worker lifecycles and IPC.
 
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 import tempfile
 import threading
+import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 
@@ -20,6 +22,67 @@ from .protocol import deserialize_model, recv_frame, send_frame
 
 _CAD_ROOT_PARENT = Path(__file__).resolve().parent.parent.parent.parent
 _WORKER_SCRIPT = Path(__file__).resolve().parent / "worker.py"
+
+
+def _is_pid_alive(pid: int) -> bool:
+    """Return True if a process with ``pid`` is currently running on the host."""
+    if pid <= 0:
+        return False
+    if pid == os.getpid():
+        return True
+    if sys.platform == "win32":
+        import ctypes
+        import ctypes.wintypes as wt
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return False
+        try:
+            code = wt.DWORD()
+            if kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return int(code.value) == STILL_ACTIVE
+            return False
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def cleanup_stale_tmp_dirs(tmp_root: Path) -> int:
+    """
+    Sweep stale ``run_<pid>_*`` leftover directories inside ``.cad/tmp/`` whose
+    owning host PID is no longer alive. Returns the number of directories removed.
+    """
+    removed = 0
+    if not tmp_root.is_dir():
+        return 0
+    for child in list(tmp_root.iterdir()):
+        if not child.is_dir() or not child.name.startswith("run_"):
+            continue
+        parts = child.name.split("_", 2)
+        if len(parts) < 3:
+            continue
+        try:
+            owner_pid = int(parts[1])
+        except ValueError:
+            continue
+        if not _is_pid_alive(owner_pid):
+            try:
+                shutil.rmtree(child, ignore_errors=True)
+                if not child.exists():
+                    removed += 1
+            except Exception:
+                pass
+    return removed
 
 
 class SandboxSceneError(RuntimeError):
@@ -70,15 +133,39 @@ class SceneSandboxRunner:
             self.policy.cache_rw_dir = tmp_cache
             self._ephemeral_dirs.append(tmp_cache)
 
+    def _resolve_tmp_base(self) -> Path:
+        """Return the base ``.cad/tmp`` directory for strict-mode ephemeral session files."""
+        if self.policy.strict:
+            anchor = self.policy.project_root if self.policy.project_root is not None else Path.cwd()
+            base = Path(anchor).resolve() / ".cad" / "tmp"
+            base.mkdir(parents=True, exist_ok=True)
+            cleanup_stale_tmp_dirs(base)
+            return base
+        return Path(tempfile.gettempdir())
+
     def _start_worker(self) -> None:
         if self._proc is not None and self._proc.poll() is None:
             return
-        self._ensure_ephemeral_cache()
-        if self.policy.tier == "trusted_project" and self.policy.project_root is not None:
-            worker_cwd = self.policy.project_root
+        if self.policy.strict:
+            tmp_base = self._resolve_tmp_base()
+            session_root = tmp_base / f"run_{os.getpid()}_{uuid.uuid4().hex[:8]}"
+            worker_cwd = session_root / "cwd"
+            scratch_dir = session_root / "env_tmp"
+            worker_cwd.mkdir(parents=True, exist_ok=True)
+            scratch_dir.mkdir(parents=True, exist_ok=True)
+            self.policy.scratch_dir = scratch_dir
+            if self.policy.cache_rw_dir is None:
+                cache_dir = session_root / "cache"
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                self.policy.cache_rw_dir = cache_dir
+            self._ephemeral_dirs.append(session_root)
         else:
-            worker_cwd = Path(tempfile.mkdtemp(prefix="cad_sbx_cwd_"))
-            self._ephemeral_dirs.append(worker_cwd)
+            self._ensure_ephemeral_cache()
+            if self.policy.tier == "trusted_project" and self.policy.project_root is not None:
+                worker_cwd = self.policy.project_root
+            else:
+                worker_cwd = Path(tempfile.mkdtemp(prefix="cad_sbx_cwd_"))
+                self._ephemeral_dirs.append(worker_cwd)
         cmd = [
             sys.executable,
             "-I",
@@ -274,4 +361,4 @@ class SceneSandboxRunner:
             pass
 
 
-__all__ = ["SandboxSceneError", "SceneSandboxRunner"]
+__all__ = ["SandboxSceneError", "SceneSandboxRunner", "cleanup_stale_tmp_dirs"]

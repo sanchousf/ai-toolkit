@@ -29,6 +29,8 @@ class SandboxPolicy:
     project_root: Optional[Path] = None
     cache_ro_dirs: Tuple[Path, ...] = field(default_factory=tuple)
     cache_rw_dir: Optional[Path] = None
+    strict: bool = False
+    scratch_dir: Optional[Path] = None
 
     def to_worker_dict(self) -> Dict[str, object]:
         return {
@@ -41,13 +43,24 @@ class SandboxPolicy:
             "project_root": str(self.project_root.resolve()) if self.project_root else None,
             "cache_ro_dirs": [str(p.resolve()) for p in self.cache_ro_dirs],
             "cache_rw_dir": str(self.cache_rw_dir.resolve()) if self.cache_rw_dir else None,
+            "strict": bool(self.strict),
+            "scratch_dir": str(self.scratch_dir.resolve()) if self.scratch_dir else None,
         }
 
 
-def build_minimal_env(extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+def build_minimal_env(
+    extra: Optional[Dict[str, str]] = None,
+    *,
+    strict: bool = False,
+    scratch_dir: Optional[Path] = None,
+) -> Dict[str, str]:
     """
     Construct a stripped environment for the worker process.
     Excludes user tokens, cloud credentials, HOME/USERPROFILE secrets, etc.
+
+    When ``strict=True`` and ``scratch_dir`` is provided, redirects ``TEMP``, ``TMP``,
+    ``PROGRAMDATA``, ``LOCALAPPDATA``, ``APPDATA``, ``USERPROFILE``, and ``HOME``
+    inside ``scratch_dir`` so native DLLs and C++ libraries cannot touch host dirs.
     """
     env: Dict[str, str] = {
         "PYTHONDONTWRITEBYTECODE": "1",
@@ -55,21 +68,37 @@ def build_minimal_env(extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
         "PYTHONIOENCODING": "utf-8",
         "CAD_SANDBOX_WORKER": "1",
     }
-    # Preserve minimal OS/runtime variables required for Python & DLL loading on Windows/POSIX
-    for key in (
+    base_keys = (
         "SYSTEMROOT",
         "SYSTEMDRIVE",
         "WINDIR",
-        "PROGRAMDATA",
         "COMSPEC",
         "PATH",
         "PATHEXT",
         "OS",
         "NUMBER_OF_PROCESSORS",
-    ):
+    )
+    if not strict:
+        base_keys = (*base_keys, "PROGRAMDATA")
+
+    for key in base_keys:
         val = os.environ.get(key)
         if val is not None:
             env[key] = val
+
+    if strict and scratch_dir is not None:
+        sd = Path(scratch_dir).resolve()
+        sd.mkdir(parents=True, exist_ok=True)
+        sd_str = str(sd)
+        env["TEMP"] = sd_str
+        env["TMP"] = sd_str
+        env["PROGRAMDATA"] = sd_str
+        env["LOCALAPPDATA"] = sd_str
+        env["APPDATA"] = sd_str
+        env["USERPROFILE"] = sd_str
+        env["HOME"] = sd_str
+        env["CAD_SANDBOX_STRICT"] = "1"
+
     if extra:
         env.update(extra)
     return env
@@ -179,7 +208,7 @@ class ProcessFallbackBackend(SandboxBackend):
         cwd: Optional[Path] = None,
         env: Optional[Dict[str, str]] = None,
     ) -> SandboxedProcess:
-        worker_env = build_minimal_env(env)
+        worker_env = build_minimal_env(env, strict=policy.strict, scratch_dir=policy.scratch_dir)
         creationflags = 0
         if sys.platform == "win32":
             creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
