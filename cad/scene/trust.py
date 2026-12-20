@@ -13,7 +13,7 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from cad.core.common.paths import CADPaths
 
@@ -92,7 +92,7 @@ def validate_trustable_directory(directory: Path) -> Path:
     return resolved
 
 
-def _load_registry(registry_path: Optional[Path] = None) -> Dict[str, object]:
+def _load_registry(registry_path: Optional[Path] = None) -> Dict[str, Any]:
     reg_path = registry_path or get_trust_registry_path()
     if not reg_path.exists():
         return {"version": 1, "trusted_projects": []}
@@ -105,7 +105,7 @@ def _load_registry(registry_path: Optional[Path] = None) -> Dict[str, object]:
     return {"version": 1, "trusted_projects": []}
 
 
-def _save_registry(data: Dict[str, object], registry_path: Optional[Path] = None) -> None:
+def _save_registry(data: Dict[str, Any], registry_path: Optional[Path] = None) -> None:
     reg_path = registry_path or get_trust_registry_path()
     reg_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = CADPaths.temp_file_for(reg_path)

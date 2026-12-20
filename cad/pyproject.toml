@@ -130,6 +130,8 @@ packages = [
     "cad.save",
     "cad.save.commands",
     "cad.scene",
+    "cad.scene.sandbox",
+    "cad.scene.sandbox.backends",
     "cad.scenes",
     "cad.scripts",
     "cad.skills",
