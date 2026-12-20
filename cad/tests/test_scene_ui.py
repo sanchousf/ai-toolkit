@@ -98,6 +98,35 @@ def test_scene_ui_param_coercion_and_apply_params():
     assert "reset" in scene.action_log
 
 
+def test_button_without_callback_is_noop():
+    class NoOpButtonScene(BaseScene):
+        def __init__(self):
+            super().__init__()
+            self.builds = 0
+            self.model = self.construct_model()
+
+        def construct_model(self):
+            self.builds += 1
+            return BoxModel(10.0, 10.0, 10.0)
+
+        def setup_ui(self, ui: SceneUI) -> None:
+            ui.button("idle_btn", label="Idle")
+            ui.async_button("idle_async", label="Idle Async")
+            ui.async_button("explicit_rebuild", label="Rebuild", action=self.construct_model)
+
+    scene = NoOpButtonScene()
+    scene.build_ui_spec()
+    assert scene.builds == 1
+
+    assert scene.invoke_action("idle_btn") is None
+    assert scene.invoke_action("idle_async") is None
+    assert scene.builds == 1
+
+    rebuilt = scene.invoke_action("explicit_rebuild")
+    assert rebuilt is not None
+    assert scene.builds == 2
+
+
 def test_empty_and_error_scene_use_declarative_ui():
     empty = EmptyScene()
     assert empty._uses_declarative_ui() is True

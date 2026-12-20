@@ -75,7 +75,7 @@ class SceneUI:
             with ui.section("Dimensions", default_open=True):
                 ui.slider_float("width", label="Width (mm)", min=10.0, max=200.0)
                 ui.checkbox("hollow", label="Hollow")
-            ui.async_button("rebuild", label="Rebuild Mesh")
+            ui.async_button("rebuild", label="Rebuild Mesh", action=self.construct_model)
     """
 
     def __init__(self, scene: Optional[Any] = None) -> None:

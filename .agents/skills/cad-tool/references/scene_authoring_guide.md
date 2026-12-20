@@ -88,7 +88,7 @@ class MyCustomScene(BaseScene):
    All scenes execute inside an OS-sandboxed worker process (trapped on an invisible Win32 desktop on Windows, and without display server access on Linux/macOS). Declare controls with `SceneUI` inside `setup_ui(self, ui: SceneUI)` so the trusted host renders native widgets and forwards parameter updates over IPC.
 
 2. **Keep `construct_model()` Pure & Deterministic**:
-   Store parameters as plain attributes on `self`. `SceneUI` controls automatically bind to `getattr(self, key)` / `setattr(self, key, val)` and trigger `construct_model()` unless `rebuild=False` is specified.
+   Store parameters as plain attributes on `self`. `SceneUI` value controls bind their first argument `key` directly to `self.<key>` (auto-reading `default` from `getattr(self, key)`, validating/clamping edits, calling optional `on_change(val)` for nested objects/custom logic, and triggering `construct_model()` unless `rebuild=False` is specified). Always pass `label="..."` as a keyword argument so `key` and `label` stay distinct. Buttons (`ui.button` / `ui.async_button`) require an explicit `action=` callback or an `on_action(self, action_key)` override; without either, clicking them is a no-op.
 
 3. **Scene Sandbox Tiers & Multi-File Projects**:
    - **Standalone `.py` / `push_code`:** Zero external filesystem access (cannot import sibling `.py` files or read external assets).
@@ -98,7 +98,7 @@ class MyCustomScene(BaseScene):
 
 4. **Performance on Slider Drags**:
    - For fast, interactive updates, keep triangle counts modest (< 50,000 faces) during interactive editing.
-   - For expensive rebuilds, set `rebuild=False` on sliders and pair them with `ui.async_button("apply", label="Apply Changes", busy_label="Applying... {percent}% ({elapsed:.1f}s)")`.
+   - For expensive rebuilds, set `rebuild=False` on sliders and pair them with `ui.async_button("apply", label="Apply Changes", busy_label="Applying... {percent}% ({elapsed:.1f}s)", action=self.construct_model)`.
 
 5. **Report Real Loading Progress for Heavy Scenes**:
    The viewer loads scenes asynchronously with a left-panel spinner and progress bar (indeterminate by default, with no fake percentages). For scenes that take > 0.5 s to build, call `self.report_progress(fraction, stage)` (where `fraction` is `0.0..1.0`, or `None` for stage-only indeterminate updates) inside `__init__()` or `construct_model()`, or call `cad.scene.report_scene_progress(fraction, stage)` from helper functions:

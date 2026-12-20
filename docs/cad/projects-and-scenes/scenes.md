@@ -140,16 +140,16 @@ class EnclosureParentScene(CadScene):
     def setup_ui(self, ui):
         ui.slider_float(
             "gap",
-            "Cap Gap (mm)",
+            label="Cap Gap (mm)",
             min=0.0,
             max=30.0,
-            default=self.gap,
             rebuild=False,
         )
         ui.async_button(
             "rebuild",
-            "Rebuild Assembly",
+            label="Rebuild Assembly",
             busy_label="Rebuilding... {percent}% ({elapsed:.1f}s)",
+            action=self.construct_model,
         )
 ```
 

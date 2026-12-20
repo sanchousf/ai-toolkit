@@ -5,7 +5,7 @@ CAD scenes benefit from **three layers of caching** — two that happen automati
 1. **Automatic Scene Model Caching (`BaseScene.get_model()` ↔ `self.model`)**:
     - The 3D viewport calls `scene.get_model()` on every render frame (~60 FPS).
     - `BaseScene.get_model()` automatically checks `self.model` and returns the cached evaluation in $O(1)$ time without re-running `construct_model()`.
-    - Always initialize `self.model = self.construct_model()` inside `__init__()` (after `super().__init__()`), and only update `self.model` when a parameter actually changes (e.g., inside a UI callback or `add_async_button`).
+    - Always initialize `self.model = self.construct_model()` inside `__init__()` (after `super().__init__()`), and only update `self.model` when a parameter actually changes (e.g., via `SceneUI` parameter binding or `ui.async_button(..., action=self.construct_model)`).
     - If you must override `get_model()` (for dynamic dispatch or specialized behavior), you are responsible for caching the evaluated result in `self.model` manually.
 
 2. **Automatic OpenGL VBO Caching (`is_animated`)**:

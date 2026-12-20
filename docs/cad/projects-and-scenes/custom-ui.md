@@ -24,6 +24,14 @@ Because scenes execute inside an **isolated out-of-process OS sandbox** (with no
 
 The worker sends a pure JSON-serializable control tree to the trusted host viewer, which renders native widgets, validates & clamps parameter edits, syncs dependent sliders (e.g. when a preset changes multiple angles), and forwards updates back over IPC.
 
+### How Parameter Binding & Button Actions Work
+
+- **Value widgets (`slider_float`, `checkbox`, `combo`, etc.):** The first argument `key` (e.g. `"length"`) binds directly to `self.<key>`:
+  - If `default` is omitted, `SceneUI` reads `getattr(self, key)` automatically.
+  - When edited in the UI (or via `.cadpkg` `params.json` or CollabBridge `cad-bridge tweaks`), `BaseScene.apply_params()` validates/clamps the value, sets `setattr(self, key, val)`, calls `on_change(val)` if provided (useful for nested objects or custom logic), and calls `self.construct_model()` when `rebuild=True` (the default).
+  - Pass `label="..."` as a keyword argument so the bound attribute name (`key`) and display label stay clearly separated.
+- **Buttons (`ui.button`, `ui.async_button`):** Buttons always require an explicit `action=` callback (e.g. `action=self.construct_model`) or an `on_action(self, action_key)` override. If neither is provided, clicking the button is a no-op.
+
 ### Layout Best Practices
 
 - Keep labels short (1–3 words) and pass `tooltip="..."` for detailed hints.
@@ -75,7 +83,7 @@ For heavy rebuilds (high-poly terrain, `tessellate()` + `displace()`, dense `SDF
 
 Instead:
 1. Pass `rebuild=False` on sliders/inputs so dragging only updates attributes on `self` (instant, zero lag).
-2. Add a non-blocking button with **`ui.async_button(...)`** that runs `construct_model()` (or a custom `action=`) on a background thread while showing live percentage, stage text, and elapsed time right on the button.
+2. Add a non-blocking button with **`ui.async_button(..., action=self.construct_model)`** (or override `on_action(self, action_key)`) to run the rebuild on a background thread while showing live percentage, stage text, and elapsed time right on the button.
 3. Call **`self.report_progress(progress, stage)`** inside `construct_model()` (see [Loading Progress & Stages](progress.md)) to stream real percentage updates (`0.0..1.0`) to both the async button and the viewer's scene-loading progress bar.
 
 ### `busy_label` Placeholders

@@ -50,11 +50,7 @@ class AnimatedRobotArmScene(CadScene):
         return self.model
 
     def setup_ui(self, ui):
-        ui.checkbox(
-            "is_animated",
-            "Play Animation",
-            default=self.is_animated,
-        )
+        ui.checkbox("is_animated", label="Play Animation")
 ```
 
 ![Live interactive skeletal animation and rigging in the CAD viewer](../../images/cad_viewer_rigging.png)

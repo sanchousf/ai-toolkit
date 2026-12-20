@@ -191,26 +191,25 @@ class BaseScene:
         return None
 
     def invoke_action(self, action_key: str) -> Optional[MeshObject]:
-        """Invoke a registered ``SceneUI`` button/async_button action."""
+        """Invoke a registered ``SceneUI`` button/async_button action.
+
+        Calls the button's explicit ``action`` callback if provided, otherwise
+        delegates to :meth:`on_action`. If neither handles the action, nothing
+        happens and ``None`` is returned.
+        """
         ui: Optional[SceneUI] = getattr(self, "_scene_ui", None)
         action_cbs = ui.action_callbacks if ui is not None else {}
         cb = action_cbs.get(action_key)
         if cb is not None:
             res = cb()
-            if res is not None and hasattr(res, "vertices"):
+            if res is not None and (hasattr(res, "vertices") or hasattr(res, "objects")):
                 self.model = res
             return res
         res = self.on_action(action_key)
-        if res is not None and hasattr(res, "vertices"):
+        if res is not None and (hasattr(res, "vertices") or hasattr(res, "objects")):
             self.model = res
             return res
-        # Default behavior for async_button without custom callback: rebuild model
-        if action_key in action_cbs:
-            rebuilt = self.construct_model()
-            if rebuilt is not None:
-                self.model = rebuilt
-            return rebuilt
-        return getattr(self, "model", None)
+        return None
 
     def add_async_button(
         self,

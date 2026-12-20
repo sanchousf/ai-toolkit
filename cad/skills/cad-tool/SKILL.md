@@ -473,8 +473,8 @@ When writing scenes that inherit from `BaseScene`, adhere to the 3 distinct engi
 - **Responsibility**: Declares interactive controls as pure JSON-serializable data via `SceneUI`. The trusted host renders native widgets and forwards parameter edits / button actions over IPC.
 - **Contract**:
   - Signature is `def setup_ui(self, ui: SceneUI) -> None:`.
-  - Value controls (`ui.slider_float`, `ui.slider_int`, `ui.drag_float`, `ui.drag_int`, `ui.checkbox`, `ui.combo`, `ui.input_text`, `ui.color_edit`) automatically bind to `getattr(self, key)` / `setattr(self, key, val)` and trigger `construct_model()` unless `rebuild=False` is passed.
-  - Use `ui.button(key, label=..., action=...)` for instant actions and `ui.async_button(key, label=..., busy_label="Applying... {percent}% ({elapsed:.1f}s)", action=...)` for heavy non-blocking rebuilds.
+  - Value controls (`ui.slider_float`, `ui.slider_int`, `ui.drag_float`, `ui.drag_int`, `ui.checkbox`, `ui.combo`, `ui.input_text`, `ui.color_edit`) bind their first argument `key` directly to `self.<key>`: they auto-read `default` from `getattr(self, key)`, validate/clamp values, write `setattr(self, key, val)`, call optional `on_change(val)` (useful for nested objects or custom logic), and trigger `construct_model()` unless `rebuild=False` is passed. Always pass `label="..."` as a keyword argument for readability.
+  - Buttons (`ui.button`, `ui.async_button`) require an explicit `action=` callback (e.g. `action=self.construct_model`) or an `on_action(self, action_key)` override — clicking a button with neither is a no-op. Use `ui.button(key, label=..., action=...)` for instant actions and `ui.async_button(key, label=..., busy_label="Applying... {percent}% ({elapsed:.1f}s)", action=...)` for heavy non-blocking rebuilds.
   - Organize > 6 controls into `with ui.section("Section Name", default_open=True):` blocks, and keep labels concise (1–3 words) with optional `tooltip="..."`.
   - All internal CAD data lives under `.cad/` (`.cad/cache/`, `.cad/tmp/`, `.cad/settings.json`), managed via `CADPaths`.
 
