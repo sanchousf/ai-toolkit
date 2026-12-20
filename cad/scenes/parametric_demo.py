@@ -15,13 +15,9 @@ import math
 from typing import Callable, Optional, Tuple, Dict, Any, List
 import numpy as np
 
-try:
-    import dearpygui.dearpygui as dpg
-except ImportError:
-    dpg = None
-
 from cad.scene import (
     BaseScene,
+    SceneUI,
     CADPart,
     CADAssembly,
     OriginMode,
@@ -225,209 +221,42 @@ class ParametricDemoScene(BaseScene):
 
     # ---------------- UI Setup & Live Sliders ----------------
 
-    def setup_ui(self, parent_tag: str, on_change_callback: Callable[[], None]) -> None:
-        """Populate DearPyGui controls for the active parametric scene."""
-        if dpg is None:
-            return
+    def setup_ui(self, ui: SceneUI) -> None:
+        """Declare SceneUI controls for the parametric feature explorer."""
+        ui.text("Parametric CAD Feature Explorer", color=(100, 200, 255, 255))
+        ui.separator()
+        ui.combo("current_part_type", items=self.DEMO_PARTS, label="Part Type")
 
-        self._on_change = on_change_callback
+        with ui.section("Mounting Plate", default_open=True):
+            ui.slider_float("plate_length", label="Length (X)", min=30.0, max=150.0)
+            ui.slider_float("plate_width", label="Width (Y)", min=20.0, max=120.0)
+            ui.slider_float("plate_thickness", label="Thickness (Z)", min=2.0, max=30.0)
+            ui.slider_float("plate_corner_radius", label="Corner Fillet", min=0.0, max=20.0)
+            ui.slider_float("hole_radius", label="Hole Radius", min=1.5, max=12.0)
+            ui.slider_int("pattern_nx", label="Pattern Count X", min=1, max=6)
+            ui.slider_int("pattern_ny", label="Pattern Count Y", min=1, max=6)
 
-        with dpg.group(parent=parent_tag):
-            dpg.add_text("Parametric CAD Feature Explorer", color=(100, 200, 255, 255))
-            dpg.add_separator()
+        with ui.section("Turned Pulley", default_open=False):
+            ui.slider_float("pulley_outer_radius", label="Outer Radius", min=15.0, max=60.0)
+            ui.slider_float("pulley_bore_radius", label="Bore Radius", min=3.0, max=20.0)
+            ui.slider_float("pulley_height", label="Height", min=10.0, max=50.0)
+            ui.slider_float("pulley_angle", label="Revolve Angle", min=30.0, max=360.0)
 
-            dpg.add_combo(
-                items=self.DEMO_PARTS,
-                default_value=self.current_part_type,
-                callback=self._on_type_changed,
-                label="Part Type",
-            )
-            dpg.add_separator()
+        with ui.section("Swept Pipe", default_open=False):
+            ui.slider_float("pipe_radius", label="Pipe Radius", min=2.0, max=15.0)
 
-            with dpg.group(tag="group_part_specific_controls"):
-                self._build_part_controls()
+        with ui.section("Hex Standoff", default_open=False):
+            ui.slider_int("standoff_sides", label="Standoff Sides (N-Gon)", min=3, max=12)
+            ui.slider_float("standoff_radius", label="Standoff Radius", min=3.0, max=15.0)
+            ui.slider_float("standoff_height", label="Standoff Height", min=10.0, max=60.0)
+            ui.slider_int("standoff_pattern_count", label="Radial Count", min=2, max=12)
+            ui.slider_float("standoff_circle_radius", label="Bolt Circle Radius", min=15.0, max=70.0)
 
-    def _build_part_controls(self) -> None:
-        """Construct controls specific to the currently selected demo part."""
-        if dpg is None or not dpg.does_item_exist("group_part_specific_controls"):
-            return
-
-        dpg.delete_item("group_part_specific_controls", children_only=True)
-        ptype = self.current_part_type
-
-        with dpg.group(parent="group_part_specific_controls"):
-            if "Mounting Plate" in ptype:
-                dpg.add_slider_float(
-                    label="Length (X)",
-                    default_value=self.plate_length,
-                    min_value=30.0,
-                    max_value=150.0,
-                    callback=self._make_slider_cb("plate_length"),
-                )
-                dpg.add_slider_float(
-                    label="Width (Y)",
-                    default_value=self.plate_width,
-                    min_value=20.0,
-                    max_value=120.0,
-                    callback=self._make_slider_cb("plate_width"),
-                )
-                dpg.add_slider_float(
-                    label="Thickness (Z)",
-                    default_value=self.plate_thickness,
-                    min_value=2.0,
-                    max_value=30.0,
-                    callback=self._make_slider_cb("plate_thickness"),
-                )
-                dpg.add_slider_float(
-                    label="Corner Fillet",
-                    default_value=self.plate_corner_radius,
-                    min_value=0.0,
-                    max_value=20.0,
-                    callback=self._make_slider_cb("plate_corner_radius"),
-                )
-                dpg.add_slider_float(
-                    label="Hole Radius",
-                    default_value=self.hole_radius,
-                    min_value=1.5,
-                    max_value=12.0,
-                    callback=self._make_slider_cb("hole_radius"),
-                )
-                dpg.add_slider_int(
-                    label="Pattern Count X",
-                    default_value=self.pattern_nx,
-                    min_value=1,
-                    max_value=6,
-                    callback=self._make_slider_cb("pattern_nx", is_int=True),
-                )
-                dpg.add_slider_int(
-                    label="Pattern Count Y",
-                    default_value=self.pattern_ny,
-                    min_value=1,
-                    max_value=6,
-                    callback=self._make_slider_cb("pattern_ny", is_int=True),
-                )
-
-            elif "Turned Pulley" in ptype:
-                dpg.add_slider_float(
-                    label="Outer Radius",
-                    default_value=self.pulley_outer_radius,
-                    min_value=15.0,
-                    max_value=60.0,
-                    callback=self._make_slider_cb("pulley_outer_radius"),
-                )
-                dpg.add_slider_float(
-                    label="Bore Radius",
-                    default_value=self.pulley_bore_radius,
-                    min_value=3.0,
-                    max_value=20.0,
-                    callback=self._make_slider_cb("pulley_bore_radius"),
-                )
-                dpg.add_slider_float(
-                    label="Height",
-                    default_value=self.pulley_height,
-                    min_value=10.0,
-                    max_value=50.0,
-                    callback=self._make_slider_cb("pulley_height"),
-                )
-                dpg.add_slider_float(
-                    label="Revolve Angle",
-                    default_value=self.pulley_angle,
-                    min_value=30.0,
-                    max_value=360.0,
-                    callback=self._make_slider_cb("pulley_angle"),
-                )
-
-            elif "Swept Pipe" in ptype:
-                dpg.add_slider_float(
-                    label="Pipe Radius",
-                    default_value=self.pipe_radius,
-                    min_value=2.0,
-                    max_value=15.0,
-                    callback=self._make_slider_cb("pipe_radius"),
-                )
-
-            elif "Hex Standoff" in ptype:
-                dpg.add_slider_int(
-                    label="Standoff Sides (N-Gon)",
-                    default_value=self.standoff_sides,
-                    min_value=3,
-                    max_value=12,
-                    callback=self._make_slider_cb("standoff_sides", is_int=True),
-                )
-                dpg.add_slider_float(
-                    label="Standoff Radius",
-                    default_value=self.standoff_radius,
-                    min_value=3.0,
-                    max_value=15.0,
-                    callback=self._make_slider_cb("standoff_radius"),
-                )
-                dpg.add_slider_float(
-                    label="Standoff Height",
-                    default_value=self.standoff_height,
-                    min_value=10.0,
-                    max_value=60.0,
-                    callback=self._make_slider_cb("standoff_height"),
-                )
-                dpg.add_slider_int(
-                    label="Radial Count",
-                    default_value=self.standoff_pattern_count,
-                    min_value=2,
-                    max_value=12,
-                    callback=self._make_slider_cb("standoff_pattern_count", is_int=True),
-                )
-                dpg.add_slider_float(
-                    label="Bolt Circle Radius",
-                    default_value=self.standoff_circle_radius,
-                    min_value=15.0,
-                    max_value=70.0,
-                    callback=self._make_slider_cb("standoff_circle_radius"),
-                )
-
-            else:  # "Machined Wedge Stop"
-                dpg.add_slider_float(
-                    label="Base Length (dx)",
-                    default_value=self.wedge_dx,
-                    min_value=20.0,
-                    max_value=100.0,
-                    callback=self._make_slider_cb("wedge_dx"),
-                )
-                dpg.add_slider_float(
-                    label="Width (dy)",
-                    default_value=self.wedge_dy,
-                    min_value=10.0,
-                    max_value=80.0,
-                    callback=self._make_slider_cb("wedge_dy"),
-                )
-                dpg.add_slider_float(
-                    label="Height (dz)",
-                    default_value=self.wedge_dz,
-                    min_value=10.0,
-                    max_value=60.0,
-                    callback=self._make_slider_cb("wedge_dz"),
-                )
-                dpg.add_slider_float(
-                    label="Top Plateau (ltx)",
-                    default_value=self.wedge_ltx,
-                    min_value=0.0,
-                    max_value=40.0,
-                    callback=self._make_slider_cb("wedge_ltx"),
-                )
-
-    def _make_slider_cb(self, attr_name: str, is_int: bool = False):
-        def _cb(sender, app_data, user_data):
-            val = int(app_data) if is_int else float(app_data)
-            setattr(self, attr_name, val)
-            self.construct_model()
-            if hasattr(self, "_on_change") and callable(self._on_change):
-                self._on_change()
-        return _cb
-
-    def _on_type_changed(self, sender, app_data, user_data):
-        self.current_part_type = app_data
-        self._build_part_controls()
-        self.construct_model()
-        if hasattr(self, "_on_change") and callable(self._on_change):
-            self._on_change()
+        with ui.section("Machined Wedge Stop", default_open=False):
+            ui.slider_float("wedge_dx", label="Base Length (dx)", min=20.0, max=100.0)
+            ui.slider_float("wedge_dy", label="Width (dy)", min=10.0, max=80.0)
+            ui.slider_float("wedge_dz", label="Height (dz)", min=10.0, max=60.0)
+            ui.slider_float("wedge_ltx", label="Top Plateau (ltx)", min=0.0, max=40.0)
 
 
 def create_scene() -> ParametricDemoScene:
