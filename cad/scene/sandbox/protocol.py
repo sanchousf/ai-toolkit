@@ -16,12 +16,13 @@ import struct
 from typing import Any, BinaryIO, Dict, List, Optional, Tuple
 import numpy as np
 
+from cad.core.common.sandbox_config import (
+    DEFAULT_IPC_MAX_HEADER_BYTES as MAX_HEADER_BYTES,
+    DEFAULT_IPC_MAX_PAYLOAD_BYTES as MAX_PAYLOAD_BYTES,
+)
 from cad.core.geometry.object import MeshObject
 from cad.core.geometry.object_group import ObjectGroup
 from cad.core.geometry.part import CADPart
-
-MAX_HEADER_BYTES = 16 * 1024 * 1024  # 16 MiB
-MAX_PAYLOAD_BYTES = 512 * 1024 * 1024  # 512 MiB
 
 ALLOWED_DTYPES = frozenset({
     "float32",

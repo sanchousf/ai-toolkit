@@ -24,13 +24,15 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
 from cad.core.common.paths import CADPaths
+from cad.core.common.sandbox_config import (
+    DEFAULT_PACKAGE_MAX_BYTES as MAX_PACKAGE_UNCOMPRESSED_BYTES,
+    DEFAULT_PACKAGE_MAX_FILES as MAX_PACKAGE_FILES,
+)
 from .cache import validate_npz_cache_file
 
 
 CADPKG_EXTENSION = CADPaths.PACKAGE_EXT
 CADPKG_SCHEMA_VERSION = 1
-MAX_PACKAGE_FILES = 2000
-MAX_PACKAGE_UNCOMPRESSED_BYTES = 512 * 1024 * 1024  # 512 MiB
 
 _SKIP_PACK_DIRS = frozenset({
     "__pycache__",

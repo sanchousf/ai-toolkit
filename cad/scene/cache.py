@@ -15,11 +15,12 @@ from typing import Callable, Any, Optional, Union, Dict, Tuple, Sequence, List
 import numpy as np
 
 from cad.core.common.paths import CADPaths
+from cad.core.common.sandbox_config import (
+    DEFAULT_CACHE_ENTRY_MAX_BYTES as MAX_CACHE_ENTRY_BYTES,
+    DEFAULT_CACHE_QUOTA_BYTES,
+)
 from cad.core.geometry.object import MeshObject
 from cad.core.geometry.part import CADPart
-
-MAX_CACHE_ENTRY_BYTES = 128 * 1024 * 1024  # 128 MiB per .npz entry
-DEFAULT_CACHE_QUOTA_BYTES = 512 * 1024 * 1024  # 512 MiB per scoped cache dir
 
 
 def _hash_file_portable(p: Path, root_dir: Optional[Path] = None) -> str:

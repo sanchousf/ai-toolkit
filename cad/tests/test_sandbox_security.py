@@ -321,3 +321,73 @@ def test_sandbox_strict_isolates_under_dot_cad_tmp_and_sweeps_stale(tmp_path):
     assert "Blocked write" in str(exc_info.value) or exc_info.value.error_type == "PermissionError"
     assert not (proj / "mutated.txt").exists()
 
+
+def test_sandbox_config_defaults_external_config_env_and_cli_overrides(tmp_path, monkeypatch):
+    import argparse
+    import json
+    from cad.core.common.sandbox_config import (
+        DEFAULT_SANDBOX_MAX_MEMORY_MB,
+        DEFAULT_SANDBOX_TIMEOUT_S,
+        add_sandbox_cli_args,
+        apply_sandbox_cli_args,
+        get_sandbox_config,
+        reset_sandbox_config,
+    )
+    from cad.scene.loader import set_sandbox_mode, set_sandbox_strict
+
+    try:
+        reset_sandbox_config()
+        base = get_sandbox_config()
+        assert base.timeout_s == DEFAULT_SANDBOX_TIMEOUT_S
+        assert base.max_memory_mb == DEFAULT_SANDBOX_MAX_MEMORY_MB
+        assert base.max_cpu_s is None
+
+        # 1. External cad.config.json overrides defaults
+        cfg_file = tmp_path / "cad.config.json"
+        cfg_file.write_text(
+            json.dumps({
+                "sandbox": {
+                    "timeout_s": 45.0,
+                    "max_memory_mb": 1024,
+                    "max_cpu_s": 25.0,
+                    "strict": True,
+                }
+            }),
+            encoding="utf-8",
+        )
+        parser = argparse.ArgumentParser()
+        add_sandbox_cli_args(parser)
+        args_default = parser.parse_args([])
+        applied = apply_sandbox_cli_args(args_default, config_file=cfg_file)
+        assert applied.timeout_s == 45.0
+        assert applied.max_memory_mb == 1024
+        assert applied.max_cpu_s == 25.0
+        assert applied.strict is True
+
+        # SandboxPolicy picks up active config automatically
+        pol = SandboxPolicy()
+        assert pol.timeout_s == 45.0
+        assert pol.max_memory_mb == 1024
+        assert pol.max_cpu_s == 25.0
+        assert pol.strict is True
+
+        # 2. CLI flags override external config
+        args_cli = parser.parse_args([
+            "--sandbox-timeout", "15",
+            "--sandbox-max-memory", "512",
+            "--sandbox-max-cpu", "10",
+        ])
+        applied2 = apply_sandbox_cli_args(args_cli, config_file=cfg_file)
+        assert applied2.timeout_s == 15.0
+        assert applied2.max_memory_mb == 512
+        assert applied2.max_cpu_s == 10.0
+
+        # 3. Env vars override on live read
+        monkeypatch.setenv("CAD_SANDBOX_MAX_MEMORY_MB", "768")
+        assert get_sandbox_config().max_memory_mb == 768
+    finally:
+        reset_sandbox_config()
+        set_sandbox_mode(False)
+        set_sandbox_strict(False)
+
+

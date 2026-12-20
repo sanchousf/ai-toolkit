@@ -325,6 +325,14 @@ def _run_worker_loop(cad_root: Path) -> int:
             if msg_type == "init_scene":
                 policy_dict = msg.get("policy") or {}
                 _configure_scoped_cache(policy_dict)
+                max_cpu_s = policy_dict.get("max_cpu_s")
+                if max_cpu_s is not None and float(max_cpu_s) > 0 and sys.platform != "win32":
+                    try:
+                        import resource
+                        cpu_sec = max(1, int(round(float(max_cpu_s))))
+                        resource.setrlimit(resource.RLIMIT_CPU, (cpu_sec, cpu_sec))
+                    except Exception:
+                        pass
                 if not audit_installed:
                     _install_audit_hook(policy_dict, cad_root)
                     audit_installed = True

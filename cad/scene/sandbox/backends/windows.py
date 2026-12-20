@@ -26,6 +26,7 @@ from .base import SandboxBackend, SandboxPolicy, SandboxedProcess, build_minimal
 JobObjectBasicUIRestrictions = 4
 JobObjectExtendedLimitInformation = 9
 
+JOB_OBJECT_LIMIT_PROCESS_TIME = 0x00000002
 JOB_OBJECT_LIMIT_ACTIVE_PROCESS = 0x00000008
 JOB_OBJECT_LIMIT_PROCESS_MEMORY = 0x00000100
 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
@@ -129,6 +130,11 @@ def _create_restricted_job(policy: SandboxPolicy) -> Optional[int]:
     if policy.max_memory_mb and policy.max_memory_mb > 0:
         flags |= JOB_OBJECT_LIMIT_PROCESS_MEMORY
         ext.ProcessMemoryLimit = int(policy.max_memory_mb) * 1024 * 1024
+
+    if policy.max_cpu_s is not None and policy.max_cpu_s > 0:
+        flags |= JOB_OBJECT_LIMIT_PROCESS_TIME
+        # Windows PerProcessUserTimeLimit uses 100-nanosecond ticks
+        ext.BasicLimitInformation.PerProcessUserTimeLimit = int(float(policy.max_cpu_s) * 10_000_000)
 
     ext.BasicLimitInformation.LimitFlags = flags
     ok = kernel32.SetInformationJobObject(

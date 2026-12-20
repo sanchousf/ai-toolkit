@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from cad.core.common.sandbox_config import get_sandbox_config
+
 
 @dataclass
 class SandboxPolicy:
@@ -23,14 +25,28 @@ class SandboxPolicy:
     read_write_dirs: Tuple[Path, ...] = field(default_factory=tuple)
     allow_network: bool = False
     allow_subprocesses: bool = False
-    max_memory_mb: int = 2048
-    timeout_s: float = 120.0
-    max_processes: int = 1
+    max_memory_mb: Optional[int] = None
+    timeout_s: Optional[float] = None
+    max_cpu_s: Optional[float] = None
+    max_processes: Optional[int] = None
     project_root: Optional[Path] = None
     cache_ro_dirs: Tuple[Path, ...] = field(default_factory=tuple)
     cache_rw_dir: Optional[Path] = None
-    strict: bool = False
+    strict: Optional[bool] = None
     scratch_dir: Optional[Path] = None
+
+    def __post_init__(self) -> None:
+        cfg = get_sandbox_config()
+        if self.max_memory_mb is None:
+            self.max_memory_mb = cfg.max_memory_mb
+        if self.timeout_s is None:
+            self.timeout_s = cfg.timeout_s
+        if self.max_cpu_s is None:
+            self.max_cpu_s = cfg.max_cpu_s
+        if self.max_processes is None:
+            self.max_processes = cfg.max_processes
+        if self.strict is None:
+            self.strict = cfg.strict
 
     def to_worker_dict(self) -> Dict[str, object]:
         return {
@@ -40,6 +56,7 @@ class SandboxPolicy:
             "read_write_dirs": [str(p.resolve()) for p in self.read_write_dirs],
             "allow_network": bool(self.allow_network),
             "allow_subprocesses": bool(self.allow_subprocesses),
+            "max_cpu_s": self.max_cpu_s,
             "project_root": str(self.project_root.resolve()) if self.project_root else None,
             "cache_ro_dirs": [str(p.resolve()) for p in self.cache_ro_dirs],
             "cache_rw_dir": str(self.cache_rw_dir.resolve()) if self.cache_rw_dir else None,

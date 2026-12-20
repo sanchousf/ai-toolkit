@@ -82,20 +82,8 @@ class SaveCommand(ABC):
             action="store_true",
             help="Output results, scene lists, and diagnostics in structured JSON format.",
         )
-        parser.add_argument(
-            "--sandbox-strict",
-            dest="sandbox_strict",
-            action="store_true",
-            default=False,
-            help="Strict sandbox isolation: contain all temp/env/cache files inside .cad/tmp and mount project dirs read-only.",
-        )
-        parser.add_argument(
-            "--unsafe-no-sandbox",
-            dest="unsafe_no_sandbox",
-            action="store_true",
-            default=False,
-            help="Disable OS-level scene sandboxing (UNSAFE: runs scene code directly in-process).",
-        )
+        from cad.core.common.sandbox_config import add_sandbox_cli_args
+        add_sandbox_cli_args(parser)
         parser.add_argument(
             "--view",
             "--gui",

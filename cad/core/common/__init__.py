@@ -5,6 +5,14 @@ Provides progress tracking and shared utilities.
 
 from .progress import ProgressManager, NullProgress, ProgressCallback
 from .paths import CADPaths
+from .sandbox_config import (
+    SandboxConfig,
+    get_sandbox_config,
+    configure_sandbox,
+    reset_sandbox_config,
+    add_sandbox_cli_args,
+    apply_sandbox_cli_args,
+)
 from .undo import UndoEntry, UndoManager
 from .constants import (
     GEOMETRIC_TOLERANCE,
@@ -81,6 +89,12 @@ __all__ = [
     "NullProgress",
     "ProgressCallback",
     "CADPaths",
+    "SandboxConfig",
+    "get_sandbox_config",
+    "configure_sandbox",
+    "reset_sandbox_config",
+    "add_sandbox_cli_args",
+    "apply_sandbox_cli_args",
     "UndoEntry",
     "UndoManager",
     "GEOMETRIC_TOLERANCE",

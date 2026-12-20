@@ -288,20 +288,8 @@ examples:
         default=False,
         help="Automatically detect and plug internal cavities/hollow spaces on launch.",
     )
-    parser.add_argument(
-        "--sandbox-strict",
-        dest="sandbox_strict",
-        action="store_true",
-        default=False,
-        help="Strict sandbox isolation: contain all temp/env/cache files inside .cad/tmp and mount project dirs read-only.",
-    )
-    parser.add_argument(
-        "--unsafe-no-sandbox",
-        dest="unsafe_no_sandbox",
-        action="store_true",
-        default=False,
-        help="Disable OS-level scene sandboxing (UNSAFE: runs scene code directly in-process).",
-    )
+    from cad.core.common.sandbox_config import add_sandbox_cli_args
+    add_sandbox_cli_args(parser)
     return parser
 
 
@@ -334,10 +322,9 @@ def handle_skill_commands(args: argparse.Namespace) -> bool:
 
 def resolve_cli_launch_options(args: argparse.Namespace) -> Dict[str, Any]:
     """Resolve parsed viewer CLI arguments into ``SceneViewerApp(...)`` keyword arguments."""
+    from cad.core.common.sandbox_config import apply_sandbox_cli_args
     from cad.core.io.formats import get_supported_extensions
-    from cad.scene.loader import set_sandbox_mode, set_sandbox_strict
-    set_sandbox_mode(not bool(getattr(args, "unsafe_no_sandbox", False)))
-    set_sandbox_strict(bool(getattr(args, "sandbox_strict", False)))
+    apply_sandbox_cli_args(args)
 
     target_str = str(args.target).strip() if args.target else None
     if target_str:
