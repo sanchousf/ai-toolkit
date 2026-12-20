@@ -68,7 +68,7 @@ def cleanup_stale_tmp_dirs(tmp_root: Path) -> int:
     if not tmp_root.is_dir():
         return 0
     for child in list(tmp_root.iterdir()):
-        if not child.is_dir() or not child.name.startswith("run_"):
+        if not child.is_dir() or not child.name.startswith(CADPaths.SANDBOX_RUN_PREFIX):
             continue
         parts = child.name.split("_", 2)
         if len(parts) < 3:
@@ -131,7 +131,7 @@ class SceneSandboxRunner:
     def _ensure_ephemeral_cache(self) -> None:
         """Create an isolated temporary cache dir if none was provided in the policy."""
         if self.policy.cache_rw_dir is None:
-            tmp_cache = Path(tempfile.mkdtemp(prefix="cad_sbx_cache_"))
+            tmp_cache = Path(tempfile.mkdtemp(prefix=CADPaths.SANDBOX_CACHE_PREFIX))
             self.policy.cache_rw_dir = tmp_cache
             self._ephemeral_dirs.append(tmp_cache)
 
@@ -149,23 +149,27 @@ class SceneSandboxRunner:
             return
         if self.policy.strict:
             tmp_base = self._resolve_tmp_base()
-            session_root = tmp_base / f"run_{os.getpid()}_{uuid.uuid4().hex[:8]}"
-            worker_cwd = session_root / "cwd"
-            scratch_dir = session_root / "env_tmp"
+            session_root = tmp_base / CADPaths.sandbox_run_dir_name(os.getpid(), uuid.uuid4().hex[:8])
+            worker_cwd = session_root / CADPaths.SANDBOX_RUN_CWD_SUBDIR
+            scratch_dir = session_root / CADPaths.SANDBOX_RUN_ENV_TMP_SUBDIR
             worker_cwd.mkdir(parents=True, exist_ok=True)
             scratch_dir.mkdir(parents=True, exist_ok=True)
             self.policy.scratch_dir = scratch_dir
             if self.policy.cache_rw_dir is None:
-                cache_dir = session_root / "cache"
+                cache_dir = session_root / CADPaths.CACHE_SUBDIR
                 cache_dir.mkdir(parents=True, exist_ok=True)
                 self.policy.cache_rw_dir = cache_dir
             self._ephemeral_dirs.append(session_root)
         else:
             self._ensure_ephemeral_cache()
+            if self.policy.scratch_dir is None:
+                scratch_dir = Path(tempfile.mkdtemp(prefix=CADPaths.SANDBOX_TMP_PREFIX))
+                self.policy.scratch_dir = scratch_dir
+                self._ephemeral_dirs.append(scratch_dir)
             if self.policy.tier == "trusted_project" and self.policy.project_root is not None:
                 worker_cwd = self.policy.project_root
             else:
-                worker_cwd = Path(tempfile.mkdtemp(prefix="cad_sbx_cwd_"))
+                worker_cwd = Path(tempfile.mkdtemp(prefix=CADPaths.SANDBOX_CWD_PREFIX))
                 self._ephemeral_dirs.append(worker_cwd)
         cmd = [
             sys.executable,
@@ -287,6 +291,9 @@ class SceneSandboxRunner:
         initial_params: Optional[Dict[str, Any]] = None,
         progress_cb: Optional[Callable[[Optional[float], Optional[str]], None]] = None,
     ) -> Dict[str, Any]:
+        # Ensure worker & ephemeral scratch/cache dirs are created before serializing policy
+        with self._lock:
+            self._start_worker()
         payload: Dict[str, Any] = {
             "type": "init_scene",
             "mode": mode,

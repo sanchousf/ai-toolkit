@@ -47,6 +47,16 @@ class CADPaths:
     SANDBOX_CONFIG_FILE: str = "sandbox.json"
     DEFAULT_ENTRY_SCENE_FILE: str = "main.py"
 
+    # Ephemeral sandbox & package session prefixes / subdirs
+    SANDBOX_CACHE_PREFIX: str = "cad_sbx_cache_"
+    SANDBOX_TMP_PREFIX: str = "cad_sbx_tmp_"
+    SANDBOX_CWD_PREFIX: str = "cad_sbx_cwd_"
+    SANDBOX_RUN_PREFIX: str = "run_"
+    SANDBOX_RUN_CWD_SUBDIR: str = "cwd"
+    SANDBOX_RUN_ENV_TMP_SUBDIR: str = "env_tmp"
+    PACKAGE_EXTRACT_PREFIX: str = "cad_pkg_ro_"
+    PACKAGE_CACHE_PREFIX: str = "cad_pkg_cache_"
+
     # ------------------------------------------------------------------
     # Directory helpers
     # ------------------------------------------------------------------
@@ -167,6 +177,11 @@ class CADPaths:
         """Return an atomic-write sibling temporary path (e.g. ``foo.cadpkg.tmp``)."""
         p = Path(path)
         return p.with_name(f"{p.name}{cls.TEMP_SUFFIX}")
+
+    @classmethod
+    def sandbox_run_dir_name(cls, pid: int, nonce: str) -> str:
+        """Return strict-mode session directory name (``run_<pid>_<nonce>``)."""
+        return f"{cls.SANDBOX_RUN_PREFIX}{pid}_{nonce}"
 
 
 __all__ = ["CADPaths"]

@@ -239,8 +239,8 @@ def extract_package_to_session(
 
     base = session_root or Path(tempfile.gettempdir())
     base.mkdir(parents=True, exist_ok=True)
-    extract_dir = Path(tempfile.mkdtemp(prefix="cad_pkg_ro_", dir=str(base)))
-    session_cache_dir = Path(tempfile.mkdtemp(prefix="cad_pkg_cache_", dir=str(base)))
+    extract_dir = Path(tempfile.mkdtemp(prefix=CADPaths.PACKAGE_EXTRACT_PREFIX, dir=str(base)))
+    session_cache_dir = Path(tempfile.mkdtemp(prefix=CADPaths.PACKAGE_CACHE_PREFIX, dir=str(base)))
 
     try:
         _validate_archive_and_extract(resolved_pkg, extract_dir)

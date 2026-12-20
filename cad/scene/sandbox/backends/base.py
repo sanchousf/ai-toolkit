@@ -103,18 +103,19 @@ def build_minimal_env(
         if val is not None:
             env[key] = val
 
-    if strict and scratch_dir is not None:
+    if scratch_dir is not None:
         sd = Path(scratch_dir).resolve()
         sd.mkdir(parents=True, exist_ok=True)
         sd_str = str(sd)
         env["TEMP"] = sd_str
         env["TMP"] = sd_str
-        env["PROGRAMDATA"] = sd_str
-        env["LOCALAPPDATA"] = sd_str
-        env["APPDATA"] = sd_str
-        env["USERPROFILE"] = sd_str
-        env["HOME"] = sd_str
-        env["CAD_SANDBOX_STRICT"] = "1"
+        if strict:
+            env["PROGRAMDATA"] = sd_str
+            env["LOCALAPPDATA"] = sd_str
+            env["APPDATA"] = sd_str
+            env["USERPROFILE"] = sd_str
+            env["HOME"] = sd_str
+            env["CAD_SANDBOX_STRICT"] = "1"
 
     if extra:
         env.update(extra)
