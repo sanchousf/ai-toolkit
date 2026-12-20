@@ -153,6 +153,12 @@ class SceneParamsMixin:
                 scene.setup_ui(parent_tag, self.on_model_modified)
                 self._scene_initial_params = self._snapshot_scene_params(scene)
                 self._instrument_scene_ui_tweaks(scene, parent_tag)
+
+            # Prevent Dear ImGui empty-group horizontal scrollbar feedback loop when a scene defines no controls
+            if dpg.does_item_exist(parent_tag):
+                children = dpg.get_item_children(parent_tag, 1) or []
+                if not children:
+                    dpg.add_text("(No scene controls)", parent=parent_tag, color=(140, 150, 170, 255))
         except Exception as e:
             from cad.core.common.errors import CADUIError, extract_location_from_exc
             loc = extract_location_from_exc(e)

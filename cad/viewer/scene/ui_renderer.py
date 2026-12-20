@@ -165,7 +165,12 @@ def render_scene_ui(
                     horizontal=bool(node.get("horizontal", False)),
                     parent=container,
                 )
-                _render_nodes(node.get("children", []), grp_id)
+                grp_children = node.get("children", [])
+                if grp_children:
+                    _render_nodes(grp_children, grp_id)
+                else:
+                    # Avoid Dear ImGui empty-group horizontal scrollbar runaway
+                    dpg.add_spacer(height=1, parent=grp_id)
 
             elif wtype == "slider_float":
                 key = node["key"]
