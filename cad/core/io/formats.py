@@ -162,7 +162,7 @@ SUPPORTED_FORMATS: Tuple[CADFormatSpec, ...] = (
         extensions=(CADPaths.PACKAGE_EXT,),
         category="scene",
         can_import=True,
-        can_export=True,
+        can_export=False,
         color=(140, 230, 180, 255),
     ),
 )

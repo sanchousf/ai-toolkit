@@ -300,7 +300,7 @@ class Scene(BaseScene):
     def get_model(self):
         return self.model
 """
-        entry = load_scene_from_code(code, "SceneWithFileModel")
+        entry = load_scene_from_code(code, "SceneWithFileModel", sandbox=False)
         res = validate_scene(entry)
         assert res.success, f"Validation failed: {res.errors}"
         assert res.geometry is not None

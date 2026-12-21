@@ -176,3 +176,74 @@ def test_render_scene_ui_host_widgets_and_callbacks():
     btn_cb = mock_dpg.add_button.call_args_list[0].kwargs["callback"]
     btn_cb(202, None, "reset")
     assert action_events == ["reset"]
+
+
+def test_interactive_slider_modifications():
+    """Test SceneUI slider/param modifications, transforms, and scene switching headlessly."""
+    import dearpygui.dearpygui as dpg
+    import numpy as np
+    from cad.scenes.test import TestScene
+    from cad.view import SceneViewerApp
+
+    with patch("dearpygui.dearpygui.create_viewport"), \
+         patch("dearpygui.dearpygui.setup_dearpygui"), \
+         patch("dearpygui.dearpygui.show_viewport"), \
+         patch("dearpygui.dearpygui.render_dearpygui_frame"):
+
+        app = SceneViewerApp(window_width=1000, window_height=700)
+        try:
+            app.setup_ui()
+
+            test_scene_key = next(
+                (k for k in app.scene_names if "test" in k.lower() or "primitives" in k.lower()),
+                app.scene_names[0],
+            )
+            app.on_scene_changed("combo_scene_select", test_scene_key, None)
+
+            scene = app.active_scene
+            assert scene is not None
+
+            # Switch to sphere via declarative SceneUI params
+            scene.apply_params({"current_type": "Sphere"}, rebuild=True)
+            assert scene.get_params()["current_type"] == "Sphere"
+
+            # Simulate slider drag events via apply_params
+            scene.apply_params({"sphere_rad": 30.0}, rebuild=True)
+            assert abs(scene.get_model().bounding_box[2][0] - 60.0) < 1e-2
+
+            scene.apply_params({"sphere_rings": 24, "sphere_sectors": 32}, rebuild=True)
+
+            # Test Transform Sliders (Position, Rotation, Scale)
+            scene.apply_params({"trans_pos_x": 15.0}, rebuild=True)
+            assert np.allclose(scene.get_model().position, [15.0, 0.0, 0.0])
+
+            scene.apply_params({"trans_rot_z": 45.0}, rebuild=True)
+            assert np.allclose(scene.get_model().euler_angles[2], 45.0, atol=1e-2)
+
+            scene.apply_params({"trans_scale_x": 2.0}, rebuild=True)
+            assert np.allclose(scene.get_model().scale, [2.0, 2.0, 2.0])
+
+            scene.invoke_action("reset_transform")
+            assert np.allclose(scene.get_model().position, [0.0, 0.0, 0.0])
+            assert np.allclose(scene.get_model().scale, [1.0, 1.0, 1.0])
+
+            # Render a few frames
+            for _ in range(5):
+                app.renderer.update_and_render(scene.get_model())
+                dpg.render_dearpygui_frame()
+
+            # Switch through all other primitives and modify their parameters
+            for ptype in TestScene.PRIMITIVE_TYPES:
+                scene.apply_params({"current_type": ptype}, rebuild=True)
+                app.renderer.update_and_render(scene.get_model())
+                dpg.render_dearpygui_frame()
+
+            # Switch scenes in viewer
+            for scene_name in app.scene_names:
+                app.on_scene_changed("combo_scene_select", scene_name, None)
+                app.renderer.update_and_render(app.active_scene.get_model())
+                dpg.render_dearpygui_frame()
+        finally:
+            if hasattr(app, "bridge"):
+                app.bridge.stop()
+            dpg.destroy_context()

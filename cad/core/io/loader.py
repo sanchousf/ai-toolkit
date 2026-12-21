@@ -251,6 +251,7 @@ CADLoader._LOAD_HANDLERS = {
     "brep": CADLoader._load_brep,
     "brp": CADLoader._load_brep,
     "py": CADLoader.load_scene,
+    "cadpkg": CADLoader.load_scene,
     "stl": lambda path, **kw: CADLoader._load_trimesh(path, fmt="stl", **kw),
     "obj": lambda path, **kw: CADLoader._load_trimesh(path, fmt="obj", **kw),
     "ply": lambda path, **kw: CADLoader._load_trimesh(path, fmt="ply", **kw),
