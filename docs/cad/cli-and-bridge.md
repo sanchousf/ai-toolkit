@@ -106,6 +106,23 @@ cad trust add ./my_project --yes
 cad trust remove ./my_project
 ```
 
+#### `cad project` & `cad trust` Arguments
+
+| Command | Argument | What it does | If omitted |
+| :--- | :--- | :--- | :--- |
+| `project init` | `directory` *(required)* | New or empty project directory (`cad_project.json`, `scenes/main.py`, `assets/`). | Error. |
+| `project init` | `--name NAME` | Sets `"name"` in `cad_project.json` and `MainScene.name`. | Uses the folder name. |
+| `project init` | `--no-trust` | Skips registering `<directory>` in the host trust registry. | Auto-registers as trusted. |
+| `project pack` | `directory` *(required)* | Source project folder to bundle (skips `__pycache__`, `.git`, `.venv`, `.cad/tmp`). | Error. |
+| `project pack` | `-o` / `--output PATH` | Destination `.cadpkg` path (`.cadpkg` appended if missing). | Creates `<parent>/<folder_name>.cadpkg`. |
+| `project pack` | `--include-cache` | Bundles `.cad/cache/*.npz` for instant loading on other machines. | Cache is excluded. |
+| `project pack` | `--entry REL_PATH` | Default entry scene `.py` recorded in `manifest.json`. | Picks the first `.py` scene alphabetically (`scenes/` first, then root). |
+| `project pack` | `--name NAME` | Package display name stored in `manifest.json`. | Uses the source folder name. |
+| `project unpack` | `package`, `directory` *(required)* | Source `.cadpkg` file and empty destination directory. | Error. |
+| `project unpack` | `--trust` | Registers `<directory>` as a Trusted Project Folder after extraction. | Extracted folder remains untrusted. |
+| `trust add` | `directory` *(required)*, `-y` / `--yes` | Registers an existing folder (rejects broad/sensitive dirs). `--yes` skips confirmation on non-empty folders. | Prompts `[y/N]` interactively; errors in non-interactive shells. |
+| `trust remove` | `directory` *(required)* | Removes `<directory>` from the host trust registry. | Error. |
+
 ### Shared Sandbox Flags (`cad`, `cad save`, `cad check`)
 
 | Flag | Description |

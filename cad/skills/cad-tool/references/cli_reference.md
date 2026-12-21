@@ -567,11 +567,21 @@ cad schema config --json
 cad project init ./my_robot [--name "My Robot"] [--no-trust]
 
 # Bundle a project folder into a shareable .cadpkg archive
-cad project pack ./my_robot [-o my_robot.cadpkg] [--include-cache] [--entry scenes/main.py]
+cad project pack ./my_robot [-o my_robot.cadpkg] [--include-cache] [--entry scenes/main.py] [--name "My Robot"]
 
 # Safely unpack a .cadpkg archive into an empty directory for editing
 cad project unpack my_robot.cadpkg ./my_robot_edit [--trust]
 ```
+
+| Command | Option | Behavior | Default if omitted |
+| :--- | :--- | :--- | :--- |
+| `init` | `--name NAME` | Sets `"name"` in `cad_project.json` and `MainScene.name`. | Folder name |
+| `init` | `--no-trust` | Skips registering the new folder as trusted. | Auto-registered as trusted |
+| `pack` | `-o` / `--output PATH` | Destination `.cadpkg` file path. | `<parent>/<folder_name>.cadpkg` |
+| `pack` | `--include-cache` | Bundles `.cad/cache/*.npz` for instant loading. | Cache excluded |
+| `pack` | `--entry REL_PATH` | Default entry scene `.py` in `manifest.json`. | First `.py` scene alphabetically (`scenes/` first) |
+| `pack` | `--name NAME` | Package display name in `manifest.json`. | Folder name |
+| `unpack` | `--trust` | Registers unpacked folder as trusted. | Remains untrusted |
 
 ### `cad trust`
 ```bash
@@ -585,6 +595,12 @@ cad trust add ./my_project [--yes]
 cad trust remove ./my_project
 ```
 
+| Command | Option | Behavior | Default if omitted |
+| :--- | :--- | :--- | :--- |
+| `add` | `directory` *(required)* | Folder to register (rejects home, root, Downloads, Desktop, `.ssh`, etc.). | Error |
+| `add` | `-y` / `--yes` | Confirms trusting an existing non-empty folder without prompting. | Prompts `[y/N]` interactively; errors in non-interactive shells |
+| `remove` | `directory` *(required)* | Folder to remove from the host trust registry. | Error |
+
 ### Shared Sandbox Flags (`cad`, `cad save`, `cad check`)
 | Flag | Description |
 | :--- | :--- |
@@ -596,3 +612,15 @@ cad trust remove ./my_project
 | `--sandbox-max-cpu-count <n>` | Maximum worker logical CPU / thread count (`0` = unlimited; takes priority over `--sandbox-max-cpu-percent`). |
 | `--sandbox-max-cpu-time <sec>` | Maximum worker CPU time in seconds (`0` = unlimited; enforced via OS limits). |
 | `--unsafe-no-sandbox` | Disable OS-level sandboxing and run scene code in-process (unsafe; off by default). |
+
+#### Per-Profile `sandbox.json` Example (Host App-Data or `--sandbox-config`)
+```json
+{
+  "profiles": {
+    "trusted":   { "max_memory_percent": 100,  "max_cpu_percent": 100, "timeout_s": null },
+    "untrusted": { "max_memory_percent": 25,   "max_cpu_percent": 50,  "timeout_s": 1800 },
+    "strict":    { "max_memory_percent": 12.5, "max_cpu_percent": 25,  "timeout_s": 300 }
+  }
+}
+```
+*(Per-profile sections also accept `max_memory_mb`, `max_cpu_count`, and `max_cpu_time_s`; `max_cpu_count` takes priority over `max_cpu_percent`.)*

@@ -770,7 +770,11 @@ def test_all_cad_cli_help_renders_without_error():
             parser.parse_args(["--help"])
         assert exc_info.value.code == 0
 
-    for cli_fn in (run_project_cli, run_trust_cli):
-        with pytest.raises(SystemExit) as exc_info:
-            cli_fn(["--help"])
-        assert exc_info.value.code == 0
+    for cli_fn, subcmds in (
+        (run_project_cli, ([], ["init"], ["pack"], ["unpack"])),
+        (run_trust_cli, ([], ["list"], ["add"], ["remove"])),
+    ):
+        for sub in subcmds:
+            with pytest.raises(SystemExit) as exc_info:
+                cli_fn([*sub, "--help"])
+            assert exc_info.value.code == 0

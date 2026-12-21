@@ -112,29 +112,93 @@ def init_trusted_project(
 
 
 def run_project_cli(argv: Sequence[str]) -> int:
-    parser = argparse.ArgumentParser(prog="cad project", description="Manage CAD projects and .cadpkg packages")
-    sub = parser.add_subparsers(dest="action", required=True)
+    parser = argparse.ArgumentParser(
+        prog="cad project",
+        description=(
+            "Create, package, and unpack isolated CAD projects (.cadpkg).\n"
+            "\n"
+            "Run `cad project <command> --help` for full options on any subcommand."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Commands & Arguments:\n"
+            "  init <directory> [--name NAME] [--no-trust]\n"
+            "      Create a new empty project skeleton (cad_project.json, scenes/main.py, assets/).\n"
+            "      --name NAME       Display name in cad_project.json & scene selector (default: folder name).\n"
+            "      --no-trust        Skip registering the folder as trusted (default: auto-trusted).\n"
+            "\n"
+            "  pack <directory> [-o OUTPUT] [--include-cache] [--entry REL_PATH] [--name NAME]\n"
+            "      Bundle a project directory into a shareable, self-contained .cadpkg archive.\n"
+            "      -o, --output PATH Destination .cadpkg path (default: <parent>/<folder_name>.cadpkg).\n"
+            "      --include-cache   Bundle .cad/cache/*.npz for instant loading (default: excluded).\n"
+            "      --entry REL_PATH  Default scene opened in viewer (default: first .py scene alphabetically).\n"
+            "      --name NAME       Package display name in manifest.json (default: folder name).\n"
+            "\n"
+            "  unpack <package> <directory> [--trust]\n"
+            "      Safely extract a .cadpkg archive into an empty directory for editing.\n"
+            "      --trust           Also register unpacked folder as trusted (default: untrusted).\n"
+            "\n"
+            "Examples:\n"
+            "  cad project init ./my_robot --name \"My Robot\"\n"
+            "  cad project pack ./my_robot -o my_robot.cadpkg --include-cache\n"
+            "  cad project pack ./my_robot --entry scenes/assembly.py\n"
+            "  cad project unpack my_robot.cadpkg ./my_robot_edit --trust\n"
+        ),
+    )
+    sub = parser.add_subparsers(dest="action", metavar="<command>", required=True)
 
-    p_init = sub.add_parser("init", help="Create a new empty CAD project and register it as trusted")
-    p_init.add_argument("directory", help="Path to new project directory")
-    p_init.add_argument("--name", default=None, help="Project display name")
-    p_init.add_argument("--no-trust", action="store_true", help="Do not auto-register as a Trusted Project Folder")
+    p_init = sub.add_parser(
+        "init",
+        help="Create a new empty CAD project and register it as trusted",
+        description="Scaffold a new empty CAD project (cad_project.json, scenes/main.py, assets/) and register it as trusted.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Examples:\n"
+            "  cad project init ./my_robot\n"
+            "  cad project init ./my_robot --name \"My Robot\"\n"
+            "  cad project init ./scratch_proj --no-trust\n"
+        ),
+    )
+    p_init.add_argument("directory", help="Path to a new or empty project directory (required; fails if non-empty)")
+    p_init.add_argument("--name", default=None, help="Display name in cad_project.json & scenes/main.py (if omitted: uses folder name)")
+    p_init.add_argument("--no-trust", action="store_true", help="Do not register as a Trusted Project Folder (if omitted: auto-registers as trusted)")
 
-    p_pack = sub.add_parser("pack", help="Pack a project directory into a shareable .cadpkg archive")
-    p_pack.add_argument("directory", help="Source project directory")
-    p_pack.add_argument("-o", "--output", default=None, help="Output .cadpkg file path")
+    p_pack = sub.add_parser(
+        "pack",
+        help="Pack a project directory into a shareable .cadpkg archive",
+        description="Bundle a CAD project folder into a shareable .cadpkg archive (skips __pycache__, .git, .venv, .cad/tmp).",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Examples:\n"
+            "  cad project pack ./my_robot\n"
+            "  cad project pack ./my_robot -o dist/my_robot.cadpkg --include-cache\n"
+            "  cad project pack ./my_robot --entry scenes/enclosure.py --name \"Enclosure v2\"\n"
+        ),
+    )
+    p_pack.add_argument("directory", help="Source CAD project directory containing .py scenes (required)")
+    p_pack.add_argument("-o", "--output", default=None, help="Output .cadpkg file path (if omitted: creates <parent>/<folder_name>.cadpkg)")
     p_pack.add_argument(
         "--include-cache",
         action="store_true",
-        help=f"Bundle {CADPaths.cache_relpath().as_posix()}/{CADPaths.CACHE_GLOB} for instant loading",
+        help=f"Bundle {CADPaths.cache_relpath().as_posix()}/{CADPaths.CACHE_GLOB} for instant loading (if omitted: cache is excluded)",
     )
-    p_pack.add_argument("--entry", default=None, help="Relative path to entry scene .py inside project")
-    p_pack.add_argument("--name", default=None, help="Package display name")
+    p_pack.add_argument("--entry", default=None, help="Relative path to default entry scene .py inside project (if omitted: first .py scene alphabetically)")
+    p_pack.add_argument("--name", default=None, help="Package display name stored in manifest.json (if omitted: uses folder name)")
 
-    p_unpack = sub.add_parser("unpack", help="Unpack a .cadpkg archive into a clean local directory")
-    p_unpack.add_argument("package", help="Path to .cadpkg file")
-    p_unpack.add_argument("directory", help="Destination empty directory")
-    p_unpack.add_argument("--trust", action="store_true", help="Register unpacked directory as a Trusted Project Folder")
+    p_unpack = sub.add_parser(
+        "unpack",
+        help="Unpack a .cadpkg archive into a clean local directory",
+        description="Safely extract a .cadpkg archive (with zip-slip & symlink protection) into an empty directory.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Examples:\n"
+            "  cad project unpack my_robot.cadpkg ./my_robot_edit\n"
+            "  cad project unpack my_robot.cadpkg ./my_robot_edit --trust\n"
+        ),
+    )
+    p_unpack.add_argument("package", help="Path to the .cadpkg archive file (required)")
+    p_unpack.add_argument("directory", help="Destination empty directory to extract into (required; fails if non-empty)")
+    p_unpack.add_argument("--trust", action="store_true", help="Also register the unpacked directory as trusted (if omitted: remains untrusted)")
 
     args = parser.parse_args(list(argv))
     try:
@@ -168,15 +232,33 @@ def run_project_cli(argv: Sequence[str]) -> int:
 
 
 def run_trust_cli(argv: Sequence[str]) -> int:
-    parser = argparse.ArgumentParser(prog="cad trust", description="Manage Trusted Project Folders")
-    sub = parser.add_subparsers(dest="action", required=True)
+    parser = argparse.ArgumentParser(
+        prog="cad trust",
+        description=(
+            "Manage host-owned Trusted Project Folders (stored outside project directories).\n"
+            "Trusted folders still run inside the OS sandbox, scoped strictly to that folder."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Commands & Arguments:\n"
+            "  list                       List all registered Trusted Project Folders\n"
+            "  add <directory> [-y|--yes] Trust an existing project directory\n"
+            "  remove <directory>         Remove a directory from the trust registry\n"
+            "\n"
+            "Examples:\n"
+            "  cad trust list\n"
+            "  cad trust add ./my_project --yes\n"
+            "  cad trust remove ./my_project\n"
+        ),
+    )
+    sub = parser.add_subparsers(dest="action", metavar="<command>", required=True)
 
     p_add = sub.add_parser("add", help="Trust an existing project directory (scoped sandbox)")
-    p_add.add_argument("directory", help="Project directory path")
-    p_add.add_argument("-y", "--yes", action="store_true", help="Confirm trusting an existing non-empty directory")
+    p_add.add_argument("directory", help="Path to an existing project directory (refuses home/root/Downloads/Desktop)")
+    p_add.add_argument("-y", "--yes", action="store_true", help="Confirm trusting an existing non-empty directory without prompting")
 
     p_rm = sub.add_parser("remove", help="Remove a directory from the Trusted Project Folder registry")
-    p_rm.add_argument("directory", help="Project directory path")
+    p_rm.add_argument("directory", help="Project directory path to remove")
 
     sub.add_parser("list", help="List all registered Trusted Project Folders")
 
