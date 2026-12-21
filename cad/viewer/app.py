@@ -76,9 +76,14 @@ class SceneViewerApp(
             print("[DEBUG] Initializing SceneViewerApp...")
 
         from cad.core.config import resolve_scene_and_dirs, _normalize_dir_entries
-        if scenes_dir and initial_scene:
-            self.scenes_dirs: List[Path] = _normalize_dir_entries(scenes_dir) or [WORKSPACE_ROOT]
-            self._scenes_dir: Optional[Path] = self.scenes_dirs[0]
+        if scene_file and not scenes_dir:
+            # Explicit file / .cadpkg / 3D asset launch: show only that target's scene(s),
+            # never mix in bundled repo demo scenes.
+            self.scenes_dirs = []
+            self._scenes_dir = Path(scene_file).expanduser().resolve().parent
+        elif scenes_dir and initial_scene:
+            self.scenes_dirs = _normalize_dir_entries(scenes_dir) or [WORKSPACE_ROOT]
+            self._scenes_dir = self.scenes_dirs[0]
         else:
             self.scenes_dirs, def_sc = resolve_scene_and_dirs(
                 scenes_dir=scenes_dir,

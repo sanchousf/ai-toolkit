@@ -658,6 +658,111 @@ def load_scene_from_code(
     )
 
 
+def _extract_display_name_from_source(source: str, fallback: str) -> str:
+    """Safely extract a BaseScene subclass ``name = '...'`` attribute from Python source text via AST."""
+    import ast
+    try:
+        tree = ast.parse(source)
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef):
+                for stmt in node.body:
+                    if isinstance(stmt, ast.Assign):
+                        for target in stmt.targets:
+                            if isinstance(target, ast.Name) and target.id == "name":
+                                if isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str):
+                                    val = stmt.value.value.strip()
+                                    if val:
+                                        return val
+    except Exception:
+        pass
+    return fallback
+
+
+def load_scenes_from_package(pkg_path: Union[str, Path]) -> List[SceneEntry]:
+    """
+    Inspect a ``.cadpkg`` archive and return a ``SceneEntry`` for every scene inside it,
+    with the package's ``entry_scene`` ordered first.
+    """
+    import json
+    import zipfile
+    from .package import validate_package_manifest
+    from .sandbox.entry import load_sandboxed_scene_from_package
+
+    p = Path(pkg_path).expanduser().resolve()
+    if not p.is_file():
+        raise FileNotFoundError(f"Package file not found: {p}")
+
+    entry_rel: Optional[str] = None
+    scene_rels: List[str] = []
+    source_by_rel: Dict[str, str] = {}
+
+    with zipfile.ZipFile(p, "r") as zf:
+        names = zf.namelist()
+        if CADPaths.MANIFEST_FILE not in names:
+            raise ValueError(f"Invalid {CADPaths.PACKAGE_EXT} archive (missing {CADPaths.MANIFEST_FILE}): {p.name}")
+        try:
+            raw_manifest = json.loads(zf.read(CADPaths.MANIFEST_FILE).decode("utf-8"))
+        except Exception as exc:
+            raise ValueError(f"Invalid {CADPaths.PACKAGE_EXT} archive (corrupt {CADPaths.MANIFEST_FILE}): {p.name}") from exc
+        manifest = validate_package_manifest(raw_manifest, p.name)
+
+        if isinstance(manifest.get("entry_scene"), str) and manifest["entry_scene"].strip():
+            entry_rel = manifest["entry_scene"].replace("\\", "/").lstrip("/")
+        raw_scenes = manifest.get("scenes")
+        if isinstance(raw_scenes, list):
+            for s in raw_scenes:
+                if isinstance(s, str) and s.strip():
+                    norm_s = s.replace("\\", "/").lstrip("/")
+                    if norm_s in names and norm_s not in scene_rels:
+                        scene_rels.append(norm_s)
+
+        if not scene_rels:
+            for n in sorted(names):
+                norm_n = n.replace("\\", "/")
+                if norm_n.endswith(CADPaths.PYTHON_EXT) and not Path(norm_n).name.startswith("_"):
+                    scene_rels.append(norm_n)
+
+        if entry_rel and entry_rel in names:
+            if entry_rel in scene_rels:
+                scene_rels.remove(entry_rel)
+            scene_rels.insert(0, entry_rel)
+
+        for rel in scene_rels:
+            try:
+                source_by_rel[rel] = zf.read(rel).decode("utf-8", errors="replace")
+            except Exception:
+                pass
+
+    if not scene_rels:
+        raise ValueError(f"Invalid {CADPaths.PACKAGE_EXT} archive (contains no .py scene files): {p.name}")
+
+    entries: List[SceneEntry] = []
+    used_keys: set[str] = set()
+    for idx, rel in enumerate(scene_rels):
+        sc_stem = Path(rel).stem
+        display = _extract_display_name_from_source(source_by_rel.get(rel, ""), sc_stem)
+        key = f"{display} ({sc_stem})"
+        if key in used_keys:
+            key = f"{display} ({rel})"
+        used_keys.add(key)
+
+        def _pkg_scene_factory(target: Path = p, rel_path: str = rel) -> BaseScene:
+            return load_sandboxed_scene_from_package(target, scene_rel=rel_path)
+
+        entries.append(
+            SceneEntry(
+                key=key,
+                display_name=display,
+                stem=sc_stem,
+                module_name=f"cadpkg_{p.stem}_{idx}_{abs(hash(rel)) % 100000}",
+                file_path=p,
+                factory=_pkg_scene_factory,
+                sandboxed=True,
+            )
+        )
+    return entries
+
+
 def discover_scenes(
     directories: Optional[Sequence[Union[str, Path]]] = None,
     explicit_files: Optional[Sequence[Union[str, Path]]] = None,
@@ -680,8 +785,13 @@ def discover_scenes(
     if explicit_files:
         for f in explicit_files:
             try:
-                entry = load_scene_from_file(f)
-                scenes[entry.key] = entry
+                f_resolved = Path(f).expanduser().resolve()
+                if f_resolved.suffix.lower() == CADPaths.PACKAGE_EXT:
+                    for pkg_entry in load_scenes_from_package(f_resolved):
+                        scenes[pkg_entry.key] = pkg_entry
+                else:
+                    entry = load_scene_from_file(f)
+                    scenes[entry.key] = entry
             except Exception as e:
                 import traceback
                 tb = traceback.format_exc()
@@ -758,6 +868,36 @@ def resolve_scene(
         from ..core.io.formats import get_supported_extensions
         all_import_exts = tuple(get_supported_extensions(available_only=False, can_import=True))
         if q_path.is_file() or query.strip().lower().endswith(all_import_exts):
+            if q_path.suffix.lower() == CADPaths.PACKAGE_EXT:
+                # Reuse already-discovered package scenes (entry_scene is first)
+                for k, existing in scene_entries.items():
+                    if existing.file_path is not None and existing.file_path.resolve() == q_path:
+                        return k, existing
+                try:
+                    pkg_entries = load_scenes_from_package(q_path)
+                    for pe in pkg_entries:
+                        scene_entries[pe.key] = pe
+                    return pkg_entries[0].key, pkg_entries[0]
+                except Exception as e:
+                    import traceback
+                    tb = traceback.format_exc()
+                    print(f"[WARN] Failed to load package '{q_path}': {e}")
+                    err_entry = SceneEntry(
+                        key=f"[!] {q_path.stem} (broken)",
+                        display_name=f"[!] {q_path.stem}",
+                        stem=q_path.stem,
+                        module_name=f"error_{q_path.stem}",
+                        file_path=q_path,
+                        factory=lambda p=q_path, err=e, trace=tb: ErrorScene(
+                            scene_name=p.stem,
+                            error=err,
+                            traceback_str=trace,
+                            file_path=p,
+                        ),
+                        scene_cls=ErrorScene,
+                    )
+                    scene_entries[err_entry.key] = err_entry
+                    return err_entry.key, err_entry
             try:
                 entry = load_scene_from_file(q_path)
                 scene_entries[entry.key] = entry

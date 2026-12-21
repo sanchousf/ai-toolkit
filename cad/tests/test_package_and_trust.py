@@ -212,6 +212,7 @@ def test_project_and_trust_cli_commands(tmp_path, monkeypatch):
 def test_package_validation_and_error_edge_cases(tmp_path):
     import json
     from cad.scene.package import (
+        CADPKG_FORMAT_SIGNATURE,
         _is_safe_member_name,
         _is_zip_symlink,
         _sanitize_param_values,
@@ -307,17 +308,27 @@ def test_package_validation_and_error_edge_cases(tmp_path):
     with pytest.raises(ValueError, match="missing manifest.json"):
         extract_package_to_session(no_manifest_pkg)
 
+    # Package with wrong/missing format signature in manifest.json fails
+    foreign_zip = tmp_path / "foreign.cadpkg"
+    with zipfile.ZipFile(foreign_zip, "w") as zf:
+        zf.writestr("manifest.json", json.dumps({"schema_version": 1, "name": "OtherApp"}))
+    with pytest.raises(ValueError, match="format signature"):
+        extract_package_to_session(foreign_zip)
+
     # Package with manifest.json pointing to missing entry_scene fails
     no_scenes_pkg = tmp_path / "no_scenes.cadpkg"
     with zipfile.ZipFile(no_scenes_pkg, "w") as zf:
-        zf.writestr("manifest.json", json.dumps({"schema_version": 1, "name": "Empty", "entry_scene": "scenes/main.py"}))
+        zf.writestr(
+            "manifest.json",
+            json.dumps({"format": CADPKG_FORMAT_SIGNATURE, "schema_version": 1, "name": "Empty", "entry_scene": "scenes/main.py"}),
+        )
     with pytest.raises(ValueError, match="entry_scene not found"):
         extract_package_to_session(no_scenes_pkg)
 
     # Package with manifest.json (no entry_scene) and no .py files fails
     empty_scenes_pkg = tmp_path / "empty_scenes.cadpkg"
     with zipfile.ZipFile(empty_scenes_pkg, "w") as zf:
-        zf.writestr("manifest.json", json.dumps({"schema_version": 1, "name": "Empty2"}))
+        zf.writestr("manifest.json", json.dumps({"format": CADPKG_FORMAT_SIGNATURE, "schema_version": 1, "name": "Empty2"}))
     with pytest.raises(ValueError, match="entry_scene not found"):
         extract_package_to_session(empty_scenes_pkg)
 
@@ -333,7 +344,10 @@ def test_package_validation_and_error_edge_cases(tmp_path):
     # Package with invalid params.json still extracts cleanly (ignores bad params.json)
     bad_params_pkg = tmp_path / "bad_params.cadpkg"
     with zipfile.ZipFile(bad_params_pkg, "w") as zf:
-        zf.writestr("manifest.json", json.dumps({"schema_version": 1, "name": "BadP", "entry_scene": "scenes/only.py"}))
+        zf.writestr(
+            "manifest.json",
+            json.dumps({"format": CADPKG_FORMAT_SIGNATURE, "schema_version": 1, "name": "BadP", "entry_scene": "scenes/only.py"}),
+        )
         zf.writestr("scenes/only.py", "from cad.scene import BoxModel\nmodel = BoxModel(5, 5, 5)\n")
         zf.writestr("params.json", "{not json")
     ext_bad = extract_package_to_session(bad_params_pkg)
@@ -363,6 +377,50 @@ def test_package_validation_and_error_edge_cases(tmp_path):
     (sess_cache / "broken.npz").write_bytes(b"corrupt")
     recovered = save_package_tweaks(bad_params_pkg, "scenes/only.py", {"size": 9.0}, session_cache_dir=sess_cache)
     assert recovered == bad_params_pkg.resolve()
+
+
+def test_viewer_opening_cadpkg_lists_all_package_scenes_and_no_repo_demos(tmp_path):
+    """Opening a multi-scene .cadpkg must show all package scenes (entry first) and no bundled repo demos."""
+    from cad.view import SceneViewerApp
+
+    proj = tmp_path / "multi_scene_proj"
+    init_trusted_project(proj, name="Main Part", trust=False)
+    (proj / "scenes" / "second.py").write_text(
+        "from cad.scene import BaseScene, BoxModel\n"
+        "class SecondScene(BaseScene):\n"
+        "    name = 'Second Part'\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.model = BoxModel(20, 20, 20)\n",
+        encoding="utf-8",
+    )
+    pkg = pack_project(proj, tmp_path / "multi.cadpkg", entry_scene="scenes/second.py")
+
+    app = SceneViewerApp(
+        scene_file=str(pkg),
+        start_bridge=False,
+        use_opengl=False,
+        defer_initial_load=True,
+    )
+    assert len(app.scene_names) == 2
+    # Entry scene ('Second Part') must be selected first
+    assert "Second Part" in app.scene_names[0]
+    assert any("Main Part" in k or "main" in k for k in app.scene_names)
+    # Bundled repo demo scenes must NOT appear
+    assert not any("assembly_demo" in k or "brep_demo" in k or "skinning_demo" in k for k in app.scene_names)
+
+    # Fake .cadpkg (non-zip or zip without manifest.json) is rejected immediately
+    from cad.scene.loader import load_scenes_from_package
+    fake_txt = tmp_path / "fake.cadpkg"
+    fake_txt.write_text("not a zip", encoding="utf-8")
+    with pytest.raises(zipfile.BadZipFile):
+        load_scenes_from_package(fake_txt)
+
+    fake_zip = tmp_path / "no_manifest.cadpkg"
+    with zipfile.ZipFile(fake_zip, "w") as zf:
+        zf.writestr("scenes/a.py", "x = 1")
+    with pytest.raises(ValueError, match="missing manifest.json"):
+        load_scenes_from_package(fake_zip)
 
 
 def test_cad_save_and_cad_check_run_cadpkg_and_static_asset_sandboxed(tmp_path, monkeypatch):

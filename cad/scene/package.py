@@ -33,6 +33,21 @@ from .cache import validate_npz_cache_file
 
 CADPKG_EXTENSION = CADPaths.PACKAGE_EXT
 CADPKG_SCHEMA_VERSION = 1
+CADPKG_FORMAT_SIGNATURE = "sanchousf/ai-toolkit/cad/cadpkg"
+
+
+def validate_package_manifest(manifest: Any, pkg_name: str) -> Dict[str, Any]:
+    """Validate that ``manifest`` is a dict carrying the CAD package signature and schema version."""
+    if not isinstance(manifest, dict):
+        raise ValueError(f"Invalid {CADPaths.PACKAGE_EXT} manifest in {pkg_name}")
+    if manifest.get("format") != CADPKG_FORMAT_SIGNATURE:
+        raise ValueError(
+            f"Not a valid {CADPaths.PACKAGE_EXT} archive (missing or invalid format signature "
+            f"'{CADPKG_FORMAT_SIGNATURE}' in {CADPaths.MANIFEST_FILE}): {pkg_name}"
+        )
+    if manifest.get("schema_version") != CADPKG_SCHEMA_VERSION:
+        raise ValueError(f"Unsupported {CADPaths.PACKAGE_EXT} manifest schema in {pkg_name}")
+    return manifest
 
 _SKIP_PACK_DIRS = frozenset({
     "__pycache__",
@@ -176,6 +191,7 @@ def pack_project(
 
     has_cache = include_cache and CADPaths.cache_dir(proj_root).is_dir()
     manifest: Dict[str, Any] = {
+        "format": CADPKG_FORMAT_SIGNATURE,
         "schema_version": CADPKG_SCHEMA_VERSION,
         "name": name or proj_root.name,
         "entry_scene": chosen_entry,
@@ -248,9 +264,7 @@ def extract_package_to_session(
         manifest_path = CADPaths.manifest_path(extract_dir)
         if not manifest_path.is_file():
             raise ValueError(f"Invalid {CADPaths.PACKAGE_EXT} archive (missing {CADPaths.MANIFEST_FILE}): {resolved_pkg.name}")
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        if not isinstance(manifest, dict) or manifest.get("schema_version") != CADPKG_SCHEMA_VERSION:
-            raise ValueError(f"Unsupported {CADPaths.PACKAGE_EXT} manifest schema in {resolved_pkg.name}")
+        manifest = validate_package_manifest(json.loads(manifest_path.read_text(encoding="utf-8")), resolved_pkg.name)
 
         entry_rel = str(manifest.get("entry_scene", "")).replace("\\", "/").lstrip("/")
         entry_path = (extract_dir / entry_rel).resolve()
@@ -409,6 +423,8 @@ def save_package_tweaks(
 __all__ = [
     "CADPKG_EXTENSION",
     "CADPKG_SCHEMA_VERSION",
+    "CADPKG_FORMAT_SIGNATURE",
+    "validate_package_manifest",
     "ExtractedPackage",
     "pack_project",
     "extract_package_to_session",
