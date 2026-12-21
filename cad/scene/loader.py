@@ -678,6 +678,24 @@ def _extract_display_name_from_source(source: str, fallback: str) -> str:
     return fallback
 
 
+def _read_zip_member_bounded(zf: Any, member_name: str, max_bytes: int) -> bytes:
+    """Read at most ``max_bytes`` from a ZIP member to prevent host OOM on zip bombs."""
+    chunks: List[bytes] = []
+    total = 0
+    with zf.open(member_name, "r") as src:
+        while True:
+            chunk = src.read(65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(
+                    f"Package entry {member_name!r} exceeds {max_bytes} bytes inspection limit."
+                )
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
 def load_scenes_from_package(pkg_path: Union[str, Path]) -> List[SceneEntry]:
     """
     Inspect a ``.cadpkg`` archive and return a ``SceneEntry`` for every scene inside it,
@@ -701,7 +719,9 @@ def load_scenes_from_package(pkg_path: Union[str, Path]) -> List[SceneEntry]:
         if CADPaths.MANIFEST_FILE not in names:
             raise ValueError(f"Invalid {CADPaths.PACKAGE_EXT} archive (missing {CADPaths.MANIFEST_FILE}): {p.name}")
         try:
-            raw_manifest = json.loads(zf.read(CADPaths.MANIFEST_FILE).decode("utf-8"))
+            raw_manifest = json.loads(
+                _read_zip_member_bounded(zf, CADPaths.MANIFEST_FILE, max_bytes=1024 * 1024).decode("utf-8")
+            )
         except Exception as exc:
             raise ValueError(f"Invalid {CADPaths.PACKAGE_EXT} archive (corrupt {CADPaths.MANIFEST_FILE}): {p.name}") from exc
         manifest = validate_package_manifest(raw_manifest, p.name)
@@ -729,7 +749,9 @@ def load_scenes_from_package(pkg_path: Union[str, Path]) -> List[SceneEntry]:
 
         for rel in scene_rels:
             try:
-                source_by_rel[rel] = zf.read(rel).decode("utf-8", errors="replace")
+                source_by_rel[rel] = _read_zip_member_bounded(
+                    zf, rel, max_bytes=4 * 1024 * 1024
+                ).decode("utf-8", errors="replace")
             except Exception:
                 pass
 

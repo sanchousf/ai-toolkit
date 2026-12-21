@@ -611,6 +611,7 @@ cad trust remove ./my_project
 | `--sandbox-max-cpu-percent <pct>` | Maximum worker CPU utilization percentage (`100` or `0` = unlimited; defaults: `trusted` = 100%, `untrusted` = 50%, `strict` = 25%). |
 | `--sandbox-max-cpu-count <n>` | Maximum worker logical CPU / thread count (`0` = unlimited; takes priority over `--sandbox-max-cpu-percent`). |
 | `--sandbox-max-cpu-time <sec>` | Maximum worker CPU time in seconds (`0` = unlimited; enforced via OS limits). |
+| `--sandbox-max-package-size <MiB>` | Maximum uncompressed `.cadpkg` size in MiB (`0` = unlimited; default: `4096` MiB). |
 | `--unsafe-no-sandbox` | Disable OS-level sandboxing and run scene code in-process (unsafe; off by default). |
 
 #### Per-Profile `sandbox.json` Example (Host App-Data or `--sandbox-config`)

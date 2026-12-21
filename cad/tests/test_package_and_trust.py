@@ -225,6 +225,9 @@ def test_package_validation_and_error_edge_cases(tmp_path):
     assert _is_safe_member_name("a\x00b") is False
     assert _is_safe_member_name("/etc/passwd") is False
     assert _is_safe_member_name("C:/Windows/win.ini") is False
+    assert _is_safe_member_name("scenes/main.py:Zone.Identifier") is False
+    assert _is_safe_member_name("scenes/CON.py") is False
+    assert _is_safe_member_name("scenes/NUL") is False
     assert _is_safe_member_name("a/../b") is False
     assert _is_safe_member_name("scenes/main.py") is True
 
@@ -340,6 +343,16 @@ def test_package_validation_and_error_edge_cases(tmp_path):
     with _patch("cad.scene.package.MAX_PACKAGE_UNCOMPRESSED_BYTES", 5):
         with pytest.raises(ValueError, match="uncompressed size"):
             extract_package_to_session(pkg)
+
+    # Configurable package_max_mb via SandboxConfig (0 = unlimited)
+    from cad.core.common.sandbox_config import configure_sandbox, get_sandbox_config, reset_sandbox_config
+    try:
+        configure_sandbox(package_max_mb=0)
+        assert get_sandbox_config().package_max_bytes == 0
+        configure_sandbox(package_max_mb=8192)
+        assert get_sandbox_config().package_max_bytes == 8192 * 1024 * 1024
+    finally:
+        reset_sandbox_config()
 
     # Package with invalid params.json still extracts cleanly (ignores bad params.json)
     bad_params_pkg = tmp_path / "bad_params.cadpkg"

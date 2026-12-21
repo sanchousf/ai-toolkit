@@ -27,6 +27,7 @@ from cad.core.common.paths import CADPaths
 from cad.core.common.sandbox_config import (
     DEFAULT_PACKAGE_MAX_BYTES as MAX_PACKAGE_UNCOMPRESSED_BYTES,
     DEFAULT_PACKAGE_MAX_FILES as MAX_PACKAGE_FILES,
+    get_sandbox_config,
 )
 from .cache import validate_npz_cache_file
 
@@ -78,16 +79,27 @@ class ExtractedPackage:
         shutil.rmtree(self.session_cache_dir, ignore_errors=True)
 
 
+_WINDOWS_RESERVED_NAMES = frozenset({
+    "con", "prn", "aux", "nul",
+    *(f"com{i}" for i in range(1, 10)),
+    *(f"lpt{i}" for i in range(1, 10)),
+})
+
+
 def _is_safe_member_name(name: str) -> bool:
-    """Reject absolute paths, drive letters, null bytes, and parent-dir traversal."""
+    """Reject absolute paths, drive letters, NTFS ADS colons, null bytes, reserved Windows names, and traversal."""
     if not name or "\x00" in name:
         return False
     norm = name.replace("\\", "/")
-    if norm.startswith("/") or (len(norm) >= 2 and norm[1] == ":"):
+    if norm.startswith("/") or ":" in norm:
         return False
     parts = [p for p in norm.split("/") if p]
-    if any(p in ("..", ".") for p in parts):
-        return False
+    for p in parts:
+        if p in ("..", "."):
+            return False
+        base = p.split(".", 1)[0].rstrip(" ").lower()
+        if base in _WINDOWS_RESERVED_NAMES:
+            return False
     return True
 
 
@@ -97,28 +109,47 @@ def _is_zip_symlink(info: zipfile.ZipInfo) -> bool:
     return stat.S_ISLNK(unix_mode)
 
 
+def _effective_package_limits() -> tuple[int, int]:
+    """Return active ``(max_files, max_uncompressed_bytes)`` honoring both SandboxConfig and module constants."""
+    cfg = get_sandbox_config()
+    eff_files = min(MAX_PACKAGE_FILES, cfg.package_max_files) if cfg.package_max_files > 0 else MAX_PACKAGE_FILES
+    if cfg.package_max_bytes == 0:
+        eff_bytes = 0
+    elif MAX_PACKAGE_UNCOMPRESSED_BYTES != cfg.package_max_bytes:
+        # Respect explicit SandboxConfig overrides AND test monkeypatches on MAX_PACKAGE_UNCOMPRESSED_BYTES
+        eff_bytes = min(MAX_PACKAGE_UNCOMPRESSED_BYTES, cfg.package_max_bytes) if MAX_PACKAGE_UNCOMPRESSED_BYTES < cfg.package_max_bytes else cfg.package_max_bytes
+    else:
+        eff_bytes = cfg.package_max_bytes
+    return eff_files, eff_bytes
+
+
 def _validate_archive_and_extract(pkg_path: Path, dest_dir: Path) -> None:
-    """Safely extract ``pkg_path`` into ``dest_dir`` with zip-slip, symlink, and bomb checks."""
+    """Safely extract ``pkg_path`` into ``dest_dir`` with zip-slip, symlink, and streaming bomb checks."""
     dest_root = dest_dir.resolve()
     dest_root.mkdir(parents=True, exist_ok=True)
+    max_files, max_bytes = _effective_package_limits()
 
     with zipfile.ZipFile(pkg_path, "r") as zf:
         infos = zf.infolist()
-        if len(infos) > MAX_PACKAGE_FILES:
-            raise ValueError(f"Package exceeds maximum file count ({MAX_PACKAGE_FILES}).")
+        if max_files > 0 and len(infos) > max_files:
+            raise ValueError(f"Package exceeds maximum file count ({max_files}).")
 
-        total_size = 0
+        header_total_size = 0
         for info in infos:
             if not _is_safe_member_name(info.filename):
                 raise ValueError(f"Unsafe path in package archive (zip-slip blocked): {info.filename!r}")
             if _is_zip_symlink(info):
                 raise ValueError(f"Symlink entry blocked in package archive: {info.filename!r}")
-            total_size += max(0, int(info.file_size))
-            if total_size > MAX_PACKAGE_UNCOMPRESSED_BYTES:
+            header_total_size += max(0, int(info.file_size))
+            if max_bytes > 0 and header_total_size > max_bytes:
                 raise ValueError(
-                    f"Package uncompressed size exceeds {MAX_PACKAGE_UNCOMPRESSED_BYTES} bytes limit."
+                    f"Package uncompressed size exceeds {max_bytes} bytes limit "
+                    "(increase via --sandbox-max-package-size or sandbox.json package_max_mb)."
                 )
 
+        # Stream-extract with real decompressed byte counting to defeat header-spoofed zip bombs
+        actual_total_bytes = 0
+        chunk_size = 65536
         for info in infos:
             rel = info.filename.replace("\\", "/")
             target = (dest_root / rel).resolve()
@@ -132,7 +163,17 @@ def _validate_archive_and_extract(pkg_path: Path, dest_dir: Path) -> None:
             else:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with zf.open(info, "r") as src, open(target, "wb") as dst:
-                    shutil.copyfileobj(src, dst)
+                    while True:
+                        chunk = src.read(chunk_size)
+                        if not chunk:
+                            break
+                        actual_total_bytes += len(chunk)
+                        if max_bytes > 0 and actual_total_bytes > max_bytes:
+                            raise ValueError(
+                                f"Package actual decompressed size exceeds {max_bytes} bytes limit "
+                                "(possible zip bomb; increase via --sandbox-max-package-size if legitimate)."
+                            )
+                        dst.write(chunk)
 
 
 def _discover_scene_files_in_dir(root: Path) -> List[Path]:

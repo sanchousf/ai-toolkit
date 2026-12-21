@@ -80,7 +80,7 @@ All scene execution (`cad`, `cad save`, `cad check`, `cad-bridge push-code`) and
 
 - **Create & pack projects:** `cad project init ./my_robot`, `cad project pack ./my_robot -o my_robot.cadpkg --include-cache`, `cad project unpack my_robot.cadpkg ./edit_dir --trust`.
 - **Manage trust registry (host-owned, never inside a project):** `cad trust list`, `cad trust add <dir> --yes`, `cad trust remove <dir>`. Broad/sensitive folders (`C:\`, `~`, `Downloads`, `.ssh`, etc.) are rejected, and Windows Mark-of-the-Web (`Zone.Identifier`) files inside trusted folders are automatically downgraded to zero-FS sandbox.
-- **Host-owned sandbox limits:** Configure defaults globally in `%LOCALAPPDATA%\ai-toolkit\cad\sandbox.json` (Windows) / `~/.config/ai-toolkit/cad/sandbox.json` (Linux/macOS), or pass `--sandbox-config <file>`, `--sandbox-strict`, `--sandbox-timeout`, `--sandbox-max-memory`, `--sandbox-max-cpu-percent`, `--sandbox-max-cpu-count`, `--sandbox-max-cpu-time`, or `--unsafe-no-sandbox` via CLI.
+- **Host-owned sandbox limits:** Configure defaults globally in `%LOCALAPPDATA%\ai-toolkit\cad\sandbox.json` (Windows) / `~/.config/ai-toolkit/cad/sandbox.json` (Linux/macOS), or pass `--sandbox-config <file>`, `--sandbox-strict`, `--sandbox-timeout`, `--sandbox-max-memory`, `--sandbox-max-cpu-percent`, `--sandbox-max-cpu-count`, `--sandbox-max-cpu-time`, `--sandbox-max-package-size`, or `--unsafe-no-sandbox` via CLI.
 
 ## In This Section
 

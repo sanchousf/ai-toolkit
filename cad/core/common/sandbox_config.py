@@ -74,7 +74,7 @@ DEFAULT_CACHE_ENTRY_MAX_BYTES: int = 128 * 1024 * 1024     # 128 MiB
 DEFAULT_CACHE_QUOTA_BYTES: int = 512 * 1024 * 1024         # 512 MiB
 
 DEFAULT_PACKAGE_MAX_FILES: int = 2000
-DEFAULT_PACKAGE_MAX_BYTES: int = 512 * 1024 * 1024         # 512 MiB
+DEFAULT_PACKAGE_MAX_BYTES: int = 4 * 1024 * 1024 * 1024    # 4 GiB (0 = unlimited)
 
 
 def get_total_system_memory_mb() -> Optional[int]:
@@ -557,6 +557,11 @@ class SandboxConfig:
             self.cache_quota_bytes = max(1, int(float(data["cache_quota_mb"]) * 1024 * 1024))
         elif data.get("cache_quota_bytes") is not None:
             self.cache_quota_bytes = max(1, int(data["cache_quota_bytes"]))
+        if data.get("package_max_mb") is not None:
+            mb = float(data["package_max_mb"])
+            self.package_max_bytes = 0 if mb <= 0 else int(mb * 1024 * 1024)
+        elif data.get("package_max_bytes") is not None:
+            self.package_max_bytes = max(0, int(data["package_max_bytes"]))
 
     def apply_env(self) -> None:
         """Apply ``CAD_SANDBOX_*`` environment variable overrides."""
@@ -596,6 +601,12 @@ class SandboxConfig:
             b = _parse_bool(os.environ.get("CAD_SANDBOX_STRICT"))
             if b is not None:
                 self.strict = b
+        if os.environ.get("CAD_SANDBOX_PACKAGE_MAX_MB"):
+            try:
+                mb = float(os.environ["CAD_SANDBOX_PACKAGE_MAX_MB"])
+                self.package_max_bytes = 0 if mb <= 0 else int(mb * 1024 * 1024)
+            except ValueError:
+                pass
 
 
 _ACTIVE_SANDBOX_CONFIG: SandboxConfig = SandboxConfig()
@@ -619,6 +630,7 @@ def configure_sandbox(
     max_cpu_s: Optional[float] = None,
     max_processes: Optional[int] = None,
     strict: Optional[bool] = None,
+    package_max_mb: Optional[float] = None,
 ) -> SandboxConfig:
     """Update the project-wide ``SandboxConfig`` from host app-data, explicit file, and/or overrides."""
     global _ACTIVE_SANDBOX_CONFIG
@@ -644,6 +656,9 @@ def configure_sandbox(
         _ACTIVE_SANDBOX_CONFIG.max_processes = max(1, int(max_processes))
     if strict is not None:
         _ACTIVE_SANDBOX_CONFIG.strict = bool(strict)
+    if package_max_mb is not None:
+        mb = float(package_max_mb)
+        _ACTIVE_SANDBOX_CONFIG.package_max_bytes = 0 if mb <= 0 else int(mb * 1024 * 1024)
     return get_sandbox_config()
 
 
@@ -706,6 +721,13 @@ def add_sandbox_cli_args(parser: Any) -> None:
         help="Maximum worker CPU time in seconds (0 = unlimited; default: unlimited).",
     )
     parser.add_argument(
+        "--sandbox-max-package-size",
+        dest="sandbox_max_package_size",
+        type=float,
+        default=None,
+        help="Maximum uncompressed .cadpkg size in MiB (0 = unlimited; default: 4096 MiB).",
+    )
+    parser.add_argument(
         "--unsafe-no-sandbox",
         dest="unsafe_no_sandbox",
         action="store_true",
@@ -737,6 +759,7 @@ def apply_sandbox_cli_args(
         max_cpu_count=getattr(args, "sandbox_max_cpu_count", None),
         max_cpu_s=getattr(args, "sandbox_max_cpu_time", None),
         strict=True if getattr(args, "sandbox_strict", False) else None,
+        package_max_mb=getattr(args, "sandbox_max_package_size", None),
     )
 
     # Check if host-owned global or explicit --sandbox-config sets enabled=false
