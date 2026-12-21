@@ -571,4 +571,116 @@ def test_worker_termination_diagnostics_include_exit_code_and_oom_hint():
     assert "--sandbox-max-cpu-time" in msg_mac_cpu
 
 
+def test_sandbox_config_toml_env_and_edge_cases(tmp_path, monkeypatch):
+    import argparse
+    import json
+    import os
+    import sys
+    from cad.core.common.sandbox_config import (
+        SandboxConfig,
+        _parse_bool,
+        _parse_timeout,
+        add_sandbox_cli_args,
+        apply_sandbox_cli_args,
+        configure_sandbox,
+        get_sandbox_config,
+        get_total_system_memory_mb,
+        load_sandbox_config_file,
+        reset_sandbox_config,
+    )
+    from cad.scene.loader import is_sandbox_enabled, set_sandbox_mode, set_sandbox_strict
+
+    # _parse_bool & _parse_timeout edge cases
+    assert _parse_bool(None) is None
+    assert _parse_bool(True) is True
+    assert _parse_bool("yes") is True
+    assert _parse_bool("off") is False
+    assert _parse_bool("maybe") is None
+    assert _parse_timeout(None) is None
+    assert _parse_timeout("unlimited") is None
+    assert _parse_timeout(0) is None
+    assert _parse_timeout(0.1) == 0.5
+
+    # Missing, empty, and TOML config files
+    assert load_sandbox_config_file(tmp_path / "missing.json") == {}
+    empty_file = tmp_path / "empty.toml"
+    empty_file.write_text("", encoding="utf-8")
+    assert load_sandbox_config_file(empty_file) == {}
+
+    toml_file = tmp_path / "sandbox.toml"
+    toml_file.write_text(
+        "[sandbox]\n"
+        "strict = true\n"
+        "cache_quota_mb = 64\n"
+        "max_processes = 2\n"
+        "max_cpu_time_s = 45\n"
+        "max_memory_percent = 50\n"
+        "[sandbox.trusted]\n"
+        "timeout_s = 0\n"
+        "max_cpu_count = 4\n"
+        "max_cpu_time_s = 90\n",
+        encoding="utf-8",
+    )
+    parsed = load_sandbox_config_file(toml_file)
+    assert parsed["strict"] is True
+    cfg = SandboxConfig()
+    cfg.apply_mapping(parsed)
+    assert cfg.strict is True
+    assert cfg.cache_quota_bytes == 64 * 1024 * 1024
+    assert cfg.max_processes == 2
+    assert cfg.max_cpu_s == 45.0
+    cfg.apply_mapping({"cache_quota_bytes": 123456, "max_cpu_s": 0})
+    assert cfg.cache_quota_bytes == 123456
+    assert cfg.max_cpu_s is None
+
+    # POSIX sysconf branch for get_total_system_memory_mb
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(os, "sysconf", lambda name: 4096 if name == "SC_PAGE_SIZE" else 1024 * 1024, raising=False)
+    assert get_total_system_memory_mb() == 4096
+
+    # Env vars (valid + invalid values ignored)
+    monkeypatch.setenv("CAD_SANDBOX_TIMEOUT_S", "42")
+    monkeypatch.setenv("CAD_SANDBOX_MAX_MEMORY_MB", "768")
+    monkeypatch.setenv("CAD_SANDBOX_MAX_CPU_PERCENT", "33")
+    monkeypatch.setenv("CAD_SANDBOX_MAX_CPU_COUNT", "2")
+    monkeypatch.setenv("CAD_SANDBOX_MAX_CPU_TIME_S", "12")
+    monkeypatch.setenv("CAD_SANDBOX_MAX_PROCESSES", "3")
+    monkeypatch.setenv("CAD_SANDBOX_STRICT", "true")
+    cfg_env = SandboxConfig()
+    cfg_env.apply_env()
+    assert cfg_env.timeout_s == 42.0
+    assert cfg_env.max_memory_mb == 768
+    assert cfg_env.max_cpu_percent == 33.0
+    assert cfg_env.max_cpu_count == 2
+    assert cfg_env.max_cpu_s == 12.0
+    assert cfg_env.max_processes == 3
+    assert cfg_env.strict is True
+
+    monkeypatch.setenv("CAD_SANDBOX_TIMEOUT_S", "bad")
+    monkeypatch.setenv("CAD_SANDBOX_MAX_MEMORY_MB", "bad")
+    monkeypatch.setenv("CAD_SANDBOX_MAX_CPU_PERCENT", "bad")
+    monkeypatch.setenv("CAD_SANDBOX_MAX_CPU_COUNT", "bad")
+    monkeypatch.setenv("CAD_SANDBOX_MAX_CPU_TIME_S", "bad")
+    monkeypatch.setenv("CAD_SANDBOX_MAX_PROCESSES", "bad")
+    cfg_env2 = SandboxConfig()
+    cfg_env2.apply_env()  # must not raise
+
+    # configure_sandbox + apply_sandbox_cli_args with enabled=false in explicit config
+    try:
+        reset_sandbox_config()
+        configure_sandbox(max_cpu_percent=60.0, max_cpu_count=2, max_processes=2)
+        dis_cfg = tmp_path / "disabled.json"
+        dis_cfg.write_text(json.dumps({"enabled": False}), encoding="utf-8")
+        parser = argparse.ArgumentParser()
+        add_sandbox_cli_args(parser)
+        args = parser.parse_args(["--sandbox-config", str(dis_cfg)])
+        apply_sandbox_cli_args(args)
+        assert is_sandbox_enabled() is False
+        assert get_sandbox_config().strict is True  # from env CAD_SANDBOX_STRICT=true
+    finally:
+        reset_sandbox_config()
+        set_sandbox_mode(False)
+        set_sandbox_strict(False)
+
+
 

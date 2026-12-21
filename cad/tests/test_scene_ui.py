@@ -247,3 +247,166 @@ def test_interactive_slider_modifications():
             if hasattr(app, "bridge"):
                 app.bridge.stop()
             dpg.destroy_context()
+
+
+def test_scene_ui_validation_and_coercion_edge_cases():
+    from cad.scene.ui import MAX_NESTING_DEPTH, MAX_UI_CONTROLS, _sanitize_color
+
+    # Color sanitization: None, RGB -> RGBA, 0..1 floats, invalid length
+    assert _sanitize_color(None) is None
+    assert _sanitize_color((10, 20, 30)) == [10, 20, 30, 255]
+    assert _sanitize_color((0.5, 1.0, 0.0, 1.0)) == [128, 255, 0, 255]
+    with pytest.raises(ValueError):
+        _sanitize_color((1, 2))
+
+    # Empty keys rejected on all value/action widgets
+    ui = SceneUI()
+    with pytest.raises(ValueError):
+        ui.slider_float("", min=0.0, max=1.0)
+    with pytest.raises(ValueError):
+        ui.button("   ")
+    with pytest.raises(ValueError):
+        ui.async_button("")
+
+    # Tooltips & on_change callbacks across widgets
+    changes = []
+    ui2 = SceneUI()
+    with ui2.section("Sec", default_open=True):
+        with ui2.group(horizontal=False):
+            pass  # empty group for ui_renderer spacer branch
+        ui2.slider_float("f", min=0.0, max=10.0, tooltip="f tip", on_change=lambda v: changes.append(v))
+        ui2.slider_int("i", min=0, max=10, tooltip="i tip")
+        ui2.drag_float("df", min=0.0, max=10.0, tooltip="df tip")
+        ui2.drag_int("di", min=0, max=10, tooltip="di tip")
+        ui2.checkbox("b", tooltip="b tip")
+        ui2.combo("c", items=["A", "B"], tooltip="c tip")
+        ui2.input_text("t", tooltip="t tip")
+        ui2.color_edit("col", tooltip="col tip")
+        ui2.button("btn", tooltip="btn tip")
+        ui2.async_button("abtn", tooltip="abtn tip")
+    assert "f" in ui2.param_callbacks
+
+    # Nesting depth limit
+    ui_deep = SceneUI()
+    stack = []
+    try:
+        for idx in range(MAX_NESTING_DEPTH - 1):
+            cm = ui_deep.section(f"S{idx}")
+            cm.__enter__()
+            stack.append(cm)
+        with pytest.raises(ValueError, match="nesting depth"):
+            with ui_deep.section("TooDeep"):
+                pass
+        with pytest.raises(ValueError, match="nesting depth"):
+            with ui_deep.group():
+                pass
+    finally:
+        for cm in reversed(stack):
+            cm.__exit__(None, None, None)
+
+    # Max controls limit
+    ui_many = SceneUI()
+    for _ in range(MAX_UI_CONTROLS):
+        ui_many.separator()
+    with pytest.raises(ValueError, match="maximum"):
+        ui_many.separator()
+
+    # validate_spec error branches
+    with pytest.raises(ValueError):
+        SceneUI.validate_spec({"version": 1, "controls": "bad"})
+    with pytest.raises(ValueError):
+        SceneUI.validate_spec({"version": 1, "controls": ["not_a_dict"]})
+    with pytest.raises(ValueError):
+        SceneUI.validate_spec({"version": 1, "controls": [{"type": "section", "children": "bad"}]})
+    nested: dict = {"type": "section", "children": []}
+    cur = nested
+    for _ in range(MAX_NESTING_DEPTH + 1):
+        child: dict = {"type": "section", "children": []}
+        cur["children"] = [child]
+        cur = child
+    with pytest.raises(ValueError, match="nesting depth"):
+        SceneUI.validate_spec({"version": 1, "controls": [nested]})
+    with pytest.raises(ValueError, match="control count"):
+        SceneUI.validate_spec({"version": 1, "controls": [{"type": "separator"}] * (MAX_UI_CONTROLS + 1)})
+
+    # coerce_param_value across all types
+    assert SceneUI.coerce_param_value({"type": "drag_float", "min": 1.0, "max": 5.0}, 0.0) == 1.0
+    assert SceneUI.coerce_param_value({"type": "drag_int", "min": 1, "max": 5}, 9.9) == 5
+    assert SceneUI.coerce_param_value({"type": "checkbox"}, "false") is False
+    assert SceneUI.coerce_param_value({"type": "checkbox"}, True) is True
+    assert SceneUI.coerce_param_value({"type": "input_text"}, 123) == "123"
+    assert SceneUI.coerce_param_value({"type": "color_edit"}, (10, 20, 30)) == (10, 20, 30, 255)
+    with pytest.raises(ValueError):
+        SceneUI.coerce_param_value({"type": "color_edit"}, None)
+    assert SceneUI.coerce_param_value({"type": "unknown"}, "raw") == "raw"
+
+
+def test_ui_renderer_async_button_tooltips_and_empty_group():
+    import threading
+    from cad.viewer.scene.ui_renderer import _attach_tooltip, _format_busy_label
+
+    assert _format_busy_label("{stage} {percent}% ({elapsed:.1f}s)", 0.5, 1.25, "Meshing") == "Meshing 50% (1.2s)"
+    assert _format_busy_label("{bad_key}", 0.4, 0.5, "") == "Applying... 40%"
+
+    ui = SceneUI()
+    with ui.group(horizontal=False):
+        pass  # triggers empty-group spacer branch
+    ui.slider_float("x", min=0.0, max=10.0, tooltip="Slider help")
+    ui.async_button("rebuild", label="Rebuild", busy_label="Work {percent}% {stage}", tooltip="Async help")
+    spec = ui.to_dict()
+
+    done_event = threading.Event()
+    completed = []
+    progress_seen = []
+
+    def _on_async_action(key, progress_cb):
+        progress_cb(0.5, "Halfway")
+        progress_seen.append(key)
+
+    def _on_async_complete():
+        completed.append(True)
+        done_event.set()
+
+    mock_dpg = MagicMock()
+    mock_dpg.does_item_exist.return_value = True
+    mock_dpg.add_button.return_value = 303
+    mock_dpg.get_frame_count.return_value = 10
+    mock_dpg.set_frame_callback.side_effect = lambda _frame, fn: fn()
+
+    with patch("cad.viewer.scene.ui_renderer.dpg", mock_dpg):
+        _attach_tooltip(1, None)
+        _attach_tooltip(1, "Hello")
+        items = render_scene_ui(
+            spec,
+            "root",
+            on_async_action=_on_async_action,
+            on_async_complete=_on_async_complete,
+        )
+        assert "rebuild" in items
+        mock_dpg.add_spacer.assert_called()
+
+        # Fire async button callback (attached via set_item_callback)
+        async_cb = mock_dpg.set_item_callback.call_args.args[1]
+        async_cb(303, None, "rebuild")
+        assert done_event.wait(timeout=3.0)
+        assert progress_seen == ["rebuild"]
+        assert completed == [True]
+
+    # Also test fallback to on_action when on_async_action is None and no set_frame_callback
+    done2 = threading.Event()
+    actions2 = []
+    mock_dpg2 = MagicMock()
+    mock_dpg2.does_item_exist.return_value = True
+    mock_dpg2.add_button.return_value = 404
+    del mock_dpg2.set_frame_callback
+    with patch("cad.viewer.scene.ui_renderer.dpg", mock_dpg2):
+        render_scene_ui(
+            spec,
+            "root",
+            on_action=lambda k: actions2.append(k),
+            on_async_complete=lambda: done2.set(),
+        )
+        async_cb2 = mock_dpg2.set_item_callback.call_args.args[1]
+        async_cb2(404, None, "rebuild")
+        assert done2.wait(timeout=3.0)
+        assert actions2 == ["rebuild"]

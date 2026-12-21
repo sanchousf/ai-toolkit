@@ -175,6 +175,194 @@ def test_project_and_trust_cli_commands(tmp_path, monkeypatch):
     assert (tmp_path / "cli_proj.cadpkg").is_file()
     assert run_project_cli(["unpack", str(tmp_path / "cli_proj.cadpkg"), str(tmp_path / "cli_unpacked")]) == 0
     assert run_trust_cli(["remove", str(proj)]) == 0
+    # Removing again prints info and returns 0
+    assert run_trust_cli(["remove", str(proj)]) == 0
+    # Empty list returns 0
+    assert run_trust_cli(["list"]) == 0
+
+    # Unpack with --trust registers unpacked dir
+    assert run_project_cli([
+        "unpack", str(tmp_path / "cli_proj.cadpkg"), str(tmp_path / "cli_unpacked_trusted"), "--trust"
+    ]) == 0
+    assert len(list_trusted_projects(registry_path=reg)) == 1
+
+    # Non-interactive `cad trust add` on non-empty dir without --yes fails; with --yes succeeds
+    existing = tmp_path / "existing_non_empty"
+    existing.mkdir()
+    (existing / "a.py").write_text("x = 1", encoding="utf-8")
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    assert run_trust_cli(["add", str(existing)]) == 1
+    assert run_trust_cli(["add", str(existing), "--yes"]) == 0
+
+    # Interactive prompt decline vs accept
+    existing2 = tmp_path / "existing_interactive"
+    existing2.mkdir()
+    (existing2 / "b.py").write_text("x = 2", encoding="utf-8")
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "n")
+    assert run_trust_cli(["add", str(existing2)]) == 1
+    monkeypatch.setattr("builtins.input", lambda _prompt: "y")
+    assert run_trust_cli(["add", str(existing2)]) == 0
+
+    # Error handling in CLIs
+    assert run_project_cli(["init", str(existing)]) == 1  # non-empty target
+    assert run_trust_cli(["add", str(Path.home())]) == 1  # broad dir rejected
+
+
+def test_package_validation_and_error_edge_cases(tmp_path):
+    import json
+    from cad.scene.package import (
+        _is_safe_member_name,
+        _is_zip_symlink,
+        _sanitize_param_values,
+        pack_project,
+        save_package_tweaks,
+        unpack_package,
+    )
+
+    assert _is_safe_member_name("") is False
+    assert _is_safe_member_name("a\x00b") is False
+    assert _is_safe_member_name("/etc/passwd") is False
+    assert _is_safe_member_name("C:/Windows/win.ini") is False
+    assert _is_safe_member_name("a/../b") is False
+    assert _is_safe_member_name("scenes/main.py") is True
+
+    # _sanitize_param_values filters non-primitive / private keys cleanly
+    san = _sanitize_param_values({
+        "w": 10.5,
+        "flag": True,
+        "name": "ok",
+        "col": (255, 0, 0, 255),
+        "bad_obj": object(),
+        "": 1,
+    })
+    assert san["w"] == 10.5 and san["flag"] is True and san["col"] == [255, 0, 0, 255]
+    assert "bad_obj" not in san and "" not in san
+
+    # Symlink entry inside zip is blocked
+    sym_pkg = tmp_path / "sym.cadpkg"
+    with zipfile.ZipFile(sym_pkg, "w") as zf:
+        zi = zipfile.ZipInfo("link.py")
+        zi.external_attr = (0o120777 << 16)
+        assert _is_zip_symlink(zi) is True
+        zf.writestr(zi, "/etc/passwd")
+    with pytest.raises(ValueError, match="Symlink"):
+        extract_package_to_session(sym_pkg)
+
+    # pack_project validation errors
+    with pytest.raises(ValueError, match="does not exist"):
+        pack_project(tmp_path / "nonexistent")
+    empty_proj = tmp_path / "empty_proj"
+    empty_proj.mkdir()
+    with pytest.raises(ValueError, match="No .py scene files"):
+        pack_project(empty_proj)
+
+    valid_proj = tmp_path / "valid_proj"
+    init_trusted_project(valid_proj, trust=False)
+    # Add a cache .npz file to exercise include_cache=True + __pycache__ skip
+    (valid_proj / "scenes" / "__pycache__").mkdir(exist_ok=True)
+    (valid_proj / "scenes" / "__pycache__" / "skip.pyc").write_bytes(b"pyc")
+    cache_dir = valid_proj / ".cad" / "cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    (cache_dir / "entry.npz").write_bytes(b"npzdata")
+
+    with pytest.raises(ValueError, match="entry_scene"):
+        pack_project(valid_proj, entry_scene="scenes/missing.py")
+
+    # Auto-appends .cadpkg extension when omitted
+    pkg = pack_project(
+        valid_proj,
+        tmp_path / "custom_out",
+        include_cache=True,
+        entry_scene="scenes/main.py",
+        name="CustomPkg",
+    )
+    assert pkg.suffix == ".cadpkg" and pkg.is_file()
+
+    # In-place save_package_tweaks + second update (merges existing params.json) + output_path + missing pkg
+    updated = save_package_tweaks(pkg, "scenes/main.py", {"width": 75.0})
+    assert updated == pkg.resolve()
+    updated2 = save_package_tweaks(pkg, "scenes/main.py", {"depth": 45.0}, output_path=tmp_path / "copy_tweaked")
+    assert updated2.suffix == ".cadpkg" and updated2.is_file()
+    with pytest.raises(FileNotFoundError):
+        save_package_tweaks(tmp_path / "nope.cadpkg", "scenes/main.py", {"w": 1})
+
+    # Unpack errors: missing package, non-empty dest
+    with pytest.raises(FileNotFoundError):
+        unpack_package(tmp_path / "missing.cadpkg", tmp_path / "out_missing")
+    non_empty_dest = tmp_path / "non_empty_dest"
+    non_empty_dest.mkdir()
+    (non_empty_dest / "file.txt").write_text("hi", encoding="utf-8")
+    with pytest.raises(ValueError, match="not empty"):
+        unpack_package(pkg, non_empty_dest)
+
+    # Missing package for extract_package_to_session
+    with pytest.raises(FileNotFoundError):
+        extract_package_to_session(tmp_path / "nope.cadpkg")
+
+    # Package without manifest.json fails
+    no_manifest_pkg = tmp_path / "no_manifest.cadpkg"
+    with zipfile.ZipFile(no_manifest_pkg, "w") as zf:
+        zf.writestr("readme.txt", "hello")
+    with pytest.raises(ValueError, match="missing manifest.json"):
+        extract_package_to_session(no_manifest_pkg)
+
+    # Package with manifest.json pointing to missing entry_scene fails
+    no_scenes_pkg = tmp_path / "no_scenes.cadpkg"
+    with zipfile.ZipFile(no_scenes_pkg, "w") as zf:
+        zf.writestr("manifest.json", json.dumps({"schema_version": 1, "name": "Empty", "entry_scene": "scenes/main.py"}))
+    with pytest.raises(ValueError, match="entry_scene not found"):
+        extract_package_to_session(no_scenes_pkg)
+
+    # Package with manifest.json (no entry_scene) and no .py files fails
+    empty_scenes_pkg = tmp_path / "empty_scenes.cadpkg"
+    with zipfile.ZipFile(empty_scenes_pkg, "w") as zf:
+        zf.writestr("manifest.json", json.dumps({"schema_version": 1, "name": "Empty2"}))
+    with pytest.raises(ValueError, match="entry_scene not found"):
+        extract_package_to_session(empty_scenes_pkg)
+
+    # Archive bomb limits: max file count & max uncompressed bytes
+    from unittest.mock import patch as _patch
+    with _patch("cad.scene.package.MAX_PACKAGE_FILES", 1):
+        with pytest.raises(ValueError, match="maximum file count"):
+            extract_package_to_session(pkg)
+    with _patch("cad.scene.package.MAX_PACKAGE_UNCOMPRESSED_BYTES", 5):
+        with pytest.raises(ValueError, match="uncompressed size"):
+            extract_package_to_session(pkg)
+
+    # Package with invalid params.json still extracts cleanly (ignores bad params.json)
+    bad_params_pkg = tmp_path / "bad_params.cadpkg"
+    with zipfile.ZipFile(bad_params_pkg, "w") as zf:
+        zf.writestr("manifest.json", json.dumps({"schema_version": 1, "name": "BadP", "entry_scene": "scenes/only.py"}))
+        zf.writestr("scenes/only.py", "from cad.scene import BoxModel\nmodel = BoxModel(5, 5, 5)\n")
+        zf.writestr("params.json", "{not json")
+    ext_bad = extract_package_to_session(bad_params_pkg)
+    try:
+        assert ext_bad.entry_scene_path.name == "only.py"
+        assert ext_bad.saved_params == {}
+    finally:
+        ext_bad.cleanup()
+
+    # Extract pkg (which has a corrupt prepacked .npz) -> corrupt entry is safely dropped
+    ext_corrupt = extract_package_to_session(pkg)
+    try:
+        assert ext_corrupt.prepacked_cache_dir is not None
+        assert not (ext_corrupt.prepacked_cache_dir / "entry.npz").exists()
+    finally:
+        ext_corrupt.cleanup()
+
+    # save_package_tweaks with invalid existing params.json + session_cache_dir (valid + corrupt .npz)
+    sess_cache = tmp_path / "sess_cache"
+    sess_cache.mkdir()
+    import numpy as np
+    np.savez(
+        sess_cache / "valid.npz",
+        vertices=np.zeros((3, 3), dtype=np.float32),
+        faces=np.array([[0, 1, 2]], dtype=np.int32),
+    )
+    (sess_cache / "broken.npz").write_bytes(b"corrupt")
+    recovered = save_package_tweaks(bad_params_pkg, "scenes/only.py", {"size": 9.0}, session_cache_dir=sess_cache)
+    assert recovered == bad_params_pkg.resolve()
 
 
 def test_cad_save_and_cad_check_run_cadpkg_and_static_asset_sandboxed(tmp_path, monkeypatch):

@@ -268,11 +268,14 @@ def extract_package_to_session(
         saved_params: Dict[str, Dict[str, Any]] = {}
         params_path = CADPaths.params_path(extract_dir)
         if params_path.is_file():
-            raw_p = json.loads(params_path.read_text(encoding="utf-8"))
-            if isinstance(raw_p, dict):
-                for k, v in raw_p.items():
-                    if isinstance(v, dict):
-                        saved_params[str(k)] = v
+            try:
+                raw_p = json.loads(params_path.read_text(encoding="utf-8"))
+                if isinstance(raw_p, dict):
+                    for k, v in raw_p.items():
+                        if isinstance(v, dict):
+                            saved_params[str(k)] = v
+            except Exception:
+                saved_params = {}
 
         # Validate any prepacked .cad/cache/*.npz entries (drop corrupt/unsafe ones)
         prepacked_cache_dir: Optional[Path] = None
