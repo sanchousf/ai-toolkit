@@ -559,6 +559,8 @@ cad schema config --json
 
 ## Sandboxed Projects, `.cadpkg` Packaging & Trust (`cad project`, `cad trust`)
 
+> **MCP First:** When connected to the `ai-toolkit-cad` MCP server, prefer `cad_project_init`, `cad_project_pack`, `cad_project_unpack`, `cad_trust_list`, `cad_trust_add`, and `cad_trust_remove` over shelling out to the CLI. They run in the host process and avoid terminal-sandbox denials on the host-owned trust registry (`~/.cad/trusted_projects.json`) or Windows Store Python paths.
+
 ### `cad project`
 ```bash
 # Scaffold a new empty CAD project and auto-register it as a Trusted Project Folder

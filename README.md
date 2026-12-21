@@ -115,7 +115,7 @@ Both toolkits ship zero-dependency stdio **MCP servers** published to the Offici
 }
 ```
 
-- **`ai-toolkit-cad`** (`cad-mcp` / `sanchousf-ai-toolkit-cad`): Exposes `cad_open_viewer`, all CollabBridge commands (`cad_bridge_*`, `cad_bridge_cli`), headless export/rendering (`cad_save_*`), headless validation (`cad_check_*`), and all bundled `cad/skills/*/SKILL.md` guides as `skill://` MCP resources.
+- **`ai-toolkit-cad`** (`cad-mcp` / `sanchousf-ai-toolkit-cad`): Exposes `cad_open_viewer`, all CollabBridge commands (`cad_bridge_*`, `cad_bridge_cli`), project/package & trust management (`cad_project_*`, `cad_trust_*`), headless export/rendering (`cad_save_*`), headless validation (`cad_check_*`), and all bundled `cad/skills/*/SKILL.md` guides as `skill://` MCP resources.
 - **`ai-toolkit-video`** (`video-mcp` / `sanchousf-ai-toolkit-video`): Exposes lossless track & backend tools (`video_check_backends`, `video_tracks_info`, `video_tracks_cli`, `video_list_skills`) and `skill://video-tool` as an MCP resource.
 
 ---

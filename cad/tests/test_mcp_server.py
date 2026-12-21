@@ -54,7 +54,17 @@ def test_tools_list_exposes_all_bridge_commands_and_flags() -> None:
         assert expected_tool in tools_by_name, f"Missing MCP tool for bridge command '{cmd_name}'"
 
     # Static companion tools must also be present
-    assert {"cad_bridge_cli", "cad_open_viewer", "cad_list_skills"}.issubset(tools_by_name)
+    assert {
+        "cad_bridge_cli",
+        "cad_open_viewer",
+        "cad_list_skills",
+        "cad_project_init",
+        "cad_project_pack",
+        "cad_project_unpack",
+        "cad_trust_list",
+        "cad_trust_add",
+        "cad_trust_remove",
+    }.issubset(tools_by_name)
 
     # Every unique headless check command from cad.check.commands.get_command_map() must be exposed
     check_map = get_check_command_map()
@@ -419,6 +429,81 @@ def test_open_viewer_already_running_and_launch() -> None:
     assert "--bridge-port" in spawned[0] and "8799" in spawned[0]
     assert "--scene" in spawned[0] and "my_scene.py" in spawned[0]
     assert "--cpu" in spawned[0]
+
+
+def test_project_and_trust_mcp_tools(tmp_path) -> None:
+    from pathlib import Path
+
+    reg_path = tmp_path / "trusted_projects.json"
+    server = CadMCPServer(trust_registry_path=reg_path)
+
+    def _call(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        resp = server.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": arguments},
+            }
+        )
+        assert resp is not None
+        result = resp["result"]
+        assert result.get("isError") is not True, f"Tool {name} failed: {result}"
+        return json.loads(result["content"][0]["text"])
+
+    # 1. Init a new trusted project
+    proj_dir = tmp_path / "demo_proj"
+    init_res = _call("cad_project_init", {"directory": str(proj_dir), "name": "DemoProj"})
+    assert init_res["status"] == "ok"
+    assert init_res["trusted"] is True
+    assert (proj_dir / "cad_project.json").exists()
+    assert (proj_dir / "scenes" / "main.py").exists()
+
+    # 2. List trusted projects
+    list_res = _call("cad_trust_list", {})
+    assert list_res["count"] == 1
+    assert str(proj_dir.resolve()) in list_res["trusted_projects"]
+
+    # 3. Remove and re-add trust
+    rm_res = _call("cad_trust_remove", {"directory": str(proj_dir)})
+    assert rm_res["removed"] is True
+    assert _call("cad_trust_list", {})["count"] == 0
+
+    add_res = _call("cad_trust_add", {"directory": str(proj_dir)})
+    assert add_res["trusted_dir"] == str(proj_dir.resolve())
+    assert _call("cad_trust_list", {})["count"] == 1
+
+    # 4. Pack into .cadpkg and unpack into a clean folder
+    pkg_path = tmp_path / "demo_proj.cadpkg"
+    pack_res = _call(
+        "cad_project_pack",
+        {"directory": str(proj_dir), "output": str(pkg_path), "include_cache": False},
+    )
+    assert pack_res["status"] == "ok"
+    assert Path(pack_res["package_path"]).exists()
+
+    unpacked_dir = tmp_path / "unpacked_proj"
+    unpack_res = _call(
+        "cad_project_unpack",
+        {"package": str(pkg_path), "directory": str(unpacked_dir), "trust": True},
+    )
+    assert unpack_res["status"] == "ok"
+    assert unpack_res["trusted"] is True
+    assert (unpacked_dir / "scenes" / "main.py").exists()
+    assert _call("cad_trust_list", {})["count"] == 2
+
+    # 5. Guardrail: refusing home directory returns isError=True
+    err_resp = server.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "cad_trust_add", "arguments": {"directory": str(Path.home())}},
+        }
+    )
+    assert err_resp is not None
+    assert err_resp["result"].get("isError") is True
+
 
 
 

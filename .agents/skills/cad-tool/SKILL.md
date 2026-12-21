@@ -113,7 +113,11 @@ cad project unpack my_robot.cadpkg ./my_robot_edit [--trust]
 cad trust list
 cad trust add ./existing_project --yes
 cad trust remove ./existing_project
+```
 
+> **Agent Execution Tip (Prefer MCP Tools):** When the `ai-toolkit-cad` MCP server is connected, **prefer the native MCP tools** (`cad_project_init`, `cad_project_pack`, `cad_project_unpack`, `cad_trust_list`, `cad_trust_add`, `cad_trust_remove`, `cad_open_viewer`, `cad_bridge_*`, `cad_save_*`, `cad_check_*`) instead of shelling out to `cad` CLI. MCP tools run in the host process and succeed on the first attempt without hitting terminal-sandbox restrictions on `~/.cad/trusted_projects.json`, localhost `127.0.0.1:8765`, nested OS sandboxes, or Windows Store Python script paths. When MCP is unavailable and you use the CLI directly, `cad`, `cad-bridge`, `cad trust`, `cad project init`, `cad check`, and `cad save` require host execution outside a terminal sandbox if sandboxed execution is denied.
+
+```bash
 # Sandbox runtime controls (available on `cad`, `cad save`, and `cad check`)
 cad my_scene.py --sandbox-strict --sandbox-timeout 60 --sandbox-max-memory 1024 --sandbox-max-cpu 30
 cad my_scene.cadpkg --sandbox-config path/to/sandbox.json

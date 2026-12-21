@@ -1,0 +1,259 @@
+"""
+MCP tools for managing CAD projects, `.cadpkg` bundles, and Trusted Project Folders.
+
+These tools run in the host-side MCP server process so AI agents can initialize,
+pack, unpack, and trust CAD project directories on the first attempt without
+hitting terminal-sandbox restrictions on the host-owned trust registry or
+Windows Store Python script paths.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from cad.core.common.paths import CADPaths
+from cad.scene.package import pack_project, unpack_package
+from cad.scene.project_cli import init_trusted_project
+from cad.scene.trust import (
+    add_trusted_project,
+    get_trust_registry_path,
+    list_trusted_projects,
+    remove_trusted_project,
+)
+
+from .schema import ToolHandler
+
+
+def build_project_tools(
+    *,
+    registry_path: Optional[Path] = None,
+) -> Tuple[List[Dict[str, Any]], Dict[str, ToolHandler]]:
+    """Build MCP tool definitions and handlers for `cad project` and `cad trust` operations."""
+
+    def _require_str(arguments: Dict[str, Any], key: str) -> str:
+        val = arguments.get(key)
+        if not isinstance(val, str) or not val.strip():
+            raise ValueError(f"Missing required string argument '{key}'.")
+        return val.strip()
+
+    def _tool_project_init(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        directory = Path(_require_str(arguments, "directory"))
+        name = arguments.get("name")
+        trust = bool(arguments.get("trust", True))
+        proj = init_trusted_project(
+            directory,
+            name=str(name) if name is not None else None,
+            trust=trust,
+            registry_path=registry_path,
+        )
+        return {
+            "status": "ok",
+            "project_dir": str(proj),
+            "trusted": trust,
+            "entry_scene": str(proj / CADPaths.default_entry_scene_relpath()),
+        }
+
+    def _tool_project_pack(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        directory = Path(_require_str(arguments, "directory"))
+        output = arguments.get("output")
+        include_cache = bool(arguments.get("include_cache", False))
+        entry = arguments.get("entry")
+        name = arguments.get("name")
+        out_path = pack_project(
+            directory,
+            Path(str(output)) if output else None,
+            include_cache=include_cache,
+            entry_scene=str(entry) if entry else None,
+            name=str(name) if name else None,
+        )
+        return {
+            "status": "ok",
+            "package_path": str(out_path),
+            "include_cache": include_cache,
+        }
+
+    def _tool_project_unpack(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        package = Path(_require_str(arguments, "package"))
+        directory = Path(_require_str(arguments, "directory"))
+        trust = bool(arguments.get("trust", False))
+        dest = unpack_package(package, directory)
+        if trust:
+            add_trusted_project(dest, registry_path=registry_path)
+        return {
+            "status": "ok",
+            "project_dir": str(dest),
+            "trusted": trust,
+        }
+
+    def _tool_trust_list(_arguments: Dict[str, Any]) -> Dict[str, Any]:
+        reg = registry_path or get_trust_registry_path()
+        projects = [str(p) for p in list_trusted_projects(registry_path=registry_path)]
+        return {
+            "status": "ok",
+            "registry_path": str(reg),
+            "trusted_projects": projects,
+            "count": len(projects),
+        }
+
+    def _tool_trust_add(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        directory = Path(_require_str(arguments, "directory"))
+        resolved = add_trusted_project(directory, registry_path=registry_path)
+        return {
+            "status": "ok",
+            "trusted_dir": str(resolved),
+            "registry_path": str(registry_path or get_trust_registry_path()),
+        }
+
+    def _tool_trust_remove(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        directory = Path(_require_str(arguments, "directory"))
+        removed = remove_trusted_project(directory, registry_path=registry_path)
+        return {
+            "status": "ok",
+            "directory": str(directory.resolve()),
+            "removed": removed,
+        }
+
+    tools: List[Dict[str, Any]] = [
+        {
+            "name": "cad_project_init",
+            "description": (
+                "Create a new empty CAD project skeleton (cad_project.json, scenes/main.py, assets/) "
+                "and optionally register it in the host Trusted Project Folder registry."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "directory": {
+                        "type": "string",
+                        "description": "Path to a new or empty project directory.",
+                    },
+                    "name": {
+                        "type": "string",
+                        "description": "Optional project display name.",
+                    },
+                    "trust": {
+                        "type": "boolean",
+                        "description": "Register as a Trusted Project Folder after creation (default: true).",
+                        "default": True,
+                    },
+                },
+                "required": ["directory"],
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "cad_project_pack",
+            "description": (
+                "Pack a CAD project directory into a shareable .cadpkg archive "
+                "(optionally bundling .cad/cache/*.npz for instant loading)."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "directory": {
+                        "type": "string",
+                        "description": "Source project directory to pack.",
+                    },
+                    "output": {
+                        "type": "string",
+                        "description": "Optional output .cadpkg file path.",
+                    },
+                    "include_cache": {
+                        "type": "boolean",
+                        "description": "Bundle .cad/cache/*.npz files inside the package (default: false).",
+                        "default": False,
+                    },
+                    "entry": {
+                        "type": "string",
+                        "description": "Optional relative path to the entry scene .py inside the project.",
+                    },
+                    "name": {
+                        "type": "string",
+                        "description": "Optional package display name.",
+                    },
+                },
+                "required": ["directory"],
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "cad_project_unpack",
+            "description": (
+                "Unpack a .cadpkg archive into a clean empty local directory, "
+                "optionally registering it as a Trusted Project Folder."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "package": {
+                        "type": "string",
+                        "description": "Path to the .cadpkg archive.",
+                    },
+                    "directory": {
+                        "type": "string",
+                        "description": "Destination empty directory.",
+                    },
+                    "trust": {
+                        "type": "boolean",
+                        "description": "Register the unpacked directory as a Trusted Project Folder (default: false).",
+                        "default": False,
+                    },
+                },
+                "required": ["package", "directory"],
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "cad_trust_list",
+            "description": "List all registered Trusted Project Folders from the host CAD trust registry.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "cad_trust_add",
+            "description": (
+                "Register an existing project directory as a Trusted Project Folder "
+                "(scoped OS sandbox to that folder; refuses home/root/Downloads/Desktop/sensitive directories)."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "directory": {
+                        "type": "string",
+                        "description": "Existing project directory to trust.",
+                    },
+                },
+                "required": ["directory"],
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "cad_trust_remove",
+            "description": "Remove a directory from the host Trusted Project Folder registry.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "directory": {
+                        "type": "string",
+                        "description": "Directory path to remove from the trust registry.",
+                    },
+                },
+                "required": ["directory"],
+                "additionalProperties": False,
+            },
+        },
+    ]
+
+    handlers: Dict[str, ToolHandler] = {
+        "cad_project_init": _tool_project_init,
+        "cad_project_pack": _tool_project_pack,
+        "cad_project_unpack": _tool_project_unpack,
+        "cad_trust_list": _tool_trust_list,
+        "cad_trust_add": _tool_trust_add,
+        "cad_trust_remove": _tool_trust_remove,
+    }
+    return tools, handlers
