@@ -408,12 +408,14 @@ def test_sandbox_config_global_appdata_explicit_file_env_and_cli(tmp_path, monke
             "--sandbox-config", str(explicit_cfg),
             "--sandbox-timeout", "15",
             "--sandbox-max-memory", "512",
-            "--sandbox-max-cpu", "10",
+            "--sandbox-max-cpu-time", "10",
+            "--sandbox-max-cpu-count", "3",
         ])
         applied_cli = apply_sandbox_cli_args(args_cli)
         assert applied_cli.timeout_s == 15.0
         assert applied_cli.max_memory_mb == 512
         assert applied_cli.max_cpu_s == 10.0
+        assert applied_cli.max_cpu_count == 3
 
         # 4. Env vars override on live read
         monkeypatch.setenv("CAD_SANDBOX_MAX_MEMORY_MB", "640")
@@ -422,5 +424,151 @@ def test_sandbox_config_global_appdata_explicit_file_env_and_cli(tmp_path, monke
         reset_sandbox_config()
         set_sandbox_mode(False)
         set_sandbox_strict(False)
+
+
+def test_dynamic_memory_default_scales_with_system_ram():
+    from cad.core.common.sandbox_config import (
+        SandboxConfig,
+        compute_memory_limit_mb,
+        get_total_system_memory_mb,
+    )
+
+    # Pure unclamped percentage math (100% / <=0 -> unlimited 0)
+    assert compute_memory_limit_mb(100.0, total_mb=16384) == 0
+    assert compute_memory_limit_mb(0.0, total_mb=16384) == 0
+    assert compute_memory_limit_mb(25.0, total_mb=1024) == 256
+    assert compute_memory_limit_mb(12.5, total_mb=1024) == 128
+    assert compute_memory_limit_mb(25.0, total_mb=16384) == 4096
+    assert compute_memory_limit_mb(25.0, total_mb=131072) == 32768
+    # Unavailable detection falls back cleanly
+    assert compute_memory_limit_mb(25.0, total_mb=0, fallback_mb=2048) == 2048
+
+    detected = get_total_system_memory_mb()
+    assert detected is None or detected > 0
+
+    # Per-profile defaults
+    cfg = SandboxConfig()
+    trusted = cfg.resolve_for(tier="trusted_project", strict=False, total_mb=16384)
+    untrusted = cfg.resolve_for(tier="untrusted_py", strict=False, total_mb=16384)
+    strict = cfg.resolve_for(tier="trusted_project", strict=True, total_mb=16384)
+
+    assert trusted.profile == "trusted"
+    assert trusted.max_memory_mb == 0
+    assert trusted.timeout_s is None
+
+    assert untrusted.profile == "untrusted"
+    assert untrusted.max_memory_mb == 4096
+    assert untrusted.timeout_s == 1800.0
+
+    assert strict.profile == "strict"
+    assert strict.max_memory_mb == 2048
+    assert strict.timeout_s == 300.0
+
+    # Single-file per-profile overrides
+    cfg.apply_mapping({
+        "profiles": {
+            "trusted": {"max_memory_percent": 50, "timeout_s": 600},
+            "untrusted": {"max_memory_mb": 1536, "timeout_s": 900},
+            "strict": {"max_memory_percent": 10, "timeout_s": 120},
+        }
+    })
+    assert cfg.resolve_for(tier="trusted_project", total_mb=16384).max_memory_mb == 8192
+    assert cfg.resolve_for(tier="trusted_project", total_mb=16384).timeout_s == 600.0
+    assert cfg.resolve_for(tier="untrusted_py", total_mb=16384).max_memory_mb == 1536
+    assert cfg.resolve_for(tier="untrusted_py", total_mb=16384).timeout_s == 900.0
+    assert cfg.resolve_for(tier="untrusted_py", strict=True, total_mb=10000).max_memory_mb == 1000
+    assert cfg.resolve_for(tier="untrusted_py", strict=True, total_mb=10000).timeout_s == 120.0
+
+    # SandboxPolicy picks the right profile automatically
+    pol_trusted = SandboxPolicy(tier="trusted_project", strict=False)
+    pol_untrusted = SandboxPolicy(tier="untrusted_py", strict=False)
+    pol_strict = SandboxPolicy(tier="trusted_project", strict=True)
+    assert pol_trusted.max_memory_mb == 0 and pol_trusted.timeout_s is None and pol_trusted.max_cpu_percent == 100.0
+    assert pol_untrusted.timeout_s == 1800.0 and pol_untrusted.max_cpu_percent == 50.0
+    assert pol_strict.timeout_s == 300.0 and pol_strict.max_cpu_percent == 25.0
+
+
+def test_per_profile_cpu_percent_and_thread_budget():
+    from cad.core.common.sandbox_config import (
+        SandboxConfig,
+        compute_cpu_thread_limit,
+        resolve_cpu_limits,
+    )
+    from cad.scene.sandbox.backends.base import build_minimal_env
+
+    # 16 logical CPUs (e.g. 8 physical + HT): 100% -> None (all), 50% -> 8, 25% -> 4
+    assert compute_cpu_thread_limit(100.0, logical_cpus=16) is None
+    assert compute_cpu_thread_limit(0.0, logical_cpus=16) is None
+    assert compute_cpu_thread_limit(50.0, logical_cpus=16) == 8
+    assert compute_cpu_thread_limit(25.0, logical_cpus=16) == 4
+    # 8 logical CPUs (non-HT): 50% -> 4, 25% -> 2
+    assert compute_cpu_thread_limit(50.0, logical_cpus=8) == 4
+    assert compute_cpu_thread_limit(25.0, logical_cpus=8) == 2
+    # Low-core machine floors at 1
+    assert compute_cpu_thread_limit(25.0, logical_cpus=2) == 1
+
+    # max_cpu_count takes priority over max_cpu_percent
+    assert resolve_cpu_limits(50.0, max_cpu_count=4, logical_cpus=16) == (4, 25.0)
+    assert resolve_cpu_limits(25.0, max_cpu_count=0, logical_cpus=16) == (None, 100.0)
+    assert resolve_cpu_limits(50.0, max_cpu_count=None, logical_cpus=16) == (8, 50.0)
+
+    cfg = SandboxConfig()
+    assert cfg.resolve_for(tier="trusted_project").max_cpu_percent == 100.0
+    assert cfg.resolve_for(tier="untrusted_py").max_cpu_percent == 50.0
+    assert cfg.resolve_for(tier="trusted_project", strict=True).max_cpu_percent == 25.0
+
+    cfg.apply_mapping({"profiles": {"untrusted": {"max_cpu_percent": 40, "max_cpu_count": 2}}})
+    resolved_u = cfg.resolve_for(tier="untrusted_py")
+    assert resolved_u.max_cpu_percent == 40.0
+    assert resolved_u.max_cpu_count == 2
+
+    env_full = build_minimal_env(max_cpu_percent=100.0)
+    assert "OMP_NUM_THREADS" not in env_full
+    env_half = build_minimal_env(max_cpu_percent=50.0)
+    assert "OMP_NUM_THREADS" in env_half
+    assert env_half["CAD_SANDBOX_MAX_THREADS"] == env_half["OMP_NUM_THREADS"]
+    # max_cpu_count overrides max_cpu_percent in env
+    env_override = build_minimal_env(max_cpu_percent=25.0, max_cpu_count=0)
+    assert "OMP_NUM_THREADS" not in env_override
+
+
+def test_worker_termination_diagnostics_include_exit_code_and_oom_hint():
+    from cad.scene.sandbox.runner import _format_worker_termination
+
+    pol = SandboxPolicy(tier="trusted_project", max_memory_mb=2048, timeout_s=120.0, max_cpu_s=30.0)
+
+    # Windows NTSTATUS OOM
+    msg_win = _format_worker_termination(
+        EOFError("IPC stream closed unexpectedly."), -1073741801, "", pol, platform_name="win32"
+    )
+    assert "0xC0000017" in msg_win
+    assert "STATUS_NO_MEMORY" in msg_win
+    assert "2048 MiB" in msg_win
+    assert "--sandbox-max-memory" in msg_win
+
+    # Linux SIGKILL (137 from bwrap wrapper) and SIGSYS (31)
+    msg_linux_oom = _format_worker_termination(
+        EOFError("IPC stream closed unexpectedly."), 137, "", pol, platform_name="linux"
+    )
+    assert "SIGKILL" in msg_linux_oom
+    assert "--sandbox-max-memory" in msg_linux_oom
+
+    msg_linux_sys = _format_worker_termination(
+        EOFError("IPC stream closed unexpectedly."), -31, "blocked", pol, platform_name="linux"
+    )
+    assert "SIGSYS" in msg_linux_sys
+
+    # macOS SIGBUS (10) and SIGXCPU (24)
+    msg_mac_bus = _format_worker_termination(
+        EOFError("IPC stream closed unexpectedly."), -10, "bus error", pol, platform_name="darwin"
+    )
+    assert "SIGBUS" in msg_mac_bus
+
+    msg_mac_cpu = _format_worker_termination(
+        EOFError("IPC stream closed unexpectedly."), -24, "", pol, platform_name="darwin"
+    )
+    assert "SIGXCPU" in msg_mac_cpu
+    assert "--sandbox-max-cpu-time" in msg_mac_cpu
+
 
 

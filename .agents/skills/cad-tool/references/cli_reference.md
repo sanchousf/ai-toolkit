@@ -588,9 +588,11 @@ cad trust remove ./my_project
 ### Shared Sandbox Flags (`cad`, `cad save`, `cad check`)
 | Flag | Description |
 | :--- | :--- |
-| `--sandbox-config <file>` | Load host-owned sandbox limits from a JSON/TOML file (overrides global app-data `sandbox.json`). |
-| `--sandbox-strict` | Contain all temp/env/cache files inside `.cad/tmp/run_<pid>_*/` (auto-cleaned on exit & stale-swept on next start) and mount project folders read-only. |
-| `--sandbox-timeout <sec>` | Wall-clock timeout in seconds (default: `120`). |
-| `--sandbox-max-memory <MiB>` | Maximum worker memory in MiB (`0` = unlimited; default: `2048`). |
-| `--sandbox-max-cpu <sec>` | Maximum worker CPU time in seconds (enforced via OS limits). |
+| `--sandbox-config <file>` | Load host-owned sandbox limits from a JSON/TOML file (overrides global app-data `sandbox.json`; supports `trusted`, `untrusted`, and `strict` profile sections). |
+| `--sandbox-strict` | Contain all temp/env/cache files inside `.cad/tmp/run_<pid>_*/` (auto-cleaned on exit & stale-swept on next start), mount project folders read-only, and apply strict limits (12.5% RAM, 5 min timeout). |
+| `--sandbox-timeout <sec>` | Wall-clock timeout in seconds (`0` = unlimited; defaults: `trusted` = unlimited, `untrusted` = `1800s`, `strict` = `300s`). |
+| `--sandbox-max-memory <MiB>` | Maximum worker memory in MiB (`0` = unlimited; defaults: `trusted` = 100% / unlimited, `untrusted` = 25% RAM, `strict` = 12.5% RAM). |
+| `--sandbox-max-cpu-percent <pct>` | Maximum worker CPU utilization percentage (`100` or `0` = unlimited; defaults: `trusted` = 100%, `untrusted` = 50%, `strict` = 25%). |
+| `--sandbox-max-cpu-count <n>` | Maximum worker logical CPU / thread count (`0` = unlimited; takes priority over `--sandbox-max-cpu-percent`). |
+| `--sandbox-max-cpu-time <sec>` | Maximum worker CPU time in seconds (`0` = unlimited; enforced via OS limits). |
 | `--unsafe-no-sandbox` | Disable OS-level sandboxing and run scene code in-process (unsafe; off by default). |

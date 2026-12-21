@@ -330,6 +330,20 @@ def _run_worker_loop(cad_root: Path, user_site: Optional[Path] = None) -> int:
                         resource.setrlimit(resource.RLIMIT_CPU, (cpu_sec, cpu_sec))
                     except Exception:
                         pass
+                max_cpu_pct = policy_dict.get("max_cpu_percent")
+                max_cpu_count = policy_dict.get("max_cpu_count")
+                if sys.platform != "win32":
+                    try:
+                        from cad.core.common.sandbox_config import resolve_cpu_limits
+                        n_cores, eff_pct = resolve_cpu_limits(max_cpu_pct, max_cpu_count)
+                        if n_cores is not None and hasattr(os, "sched_setaffinity"):
+                            avail = sorted(os.sched_getaffinity(0))
+                            if len(avail) > n_cores:
+                                os.sched_setaffinity(0, set(avail[:n_cores]))
+                        if 0.0 < eff_pct < 100.0 and hasattr(os, "nice"):
+                            os.nice(10 if eff_pct <= 25.0 else 5)
+                    except Exception:
+                        pass
                 if not audit_installed:
                     _install_audit_hook(policy_dict, cad_root, user_site=user_site)
                     audit_installed = True

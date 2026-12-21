@@ -76,7 +76,13 @@ class MacOSSandboxBackend(SandboxBackend):
     ) -> SandboxedProcess:
         profile = _build_seatbelt_profile(policy)
         full_cmd = ["sandbox-exec", "-p", profile, *list(cmd)]
-        worker_env = build_minimal_env(env, strict=policy.strict, scratch_dir=policy.scratch_dir)
+        worker_env = build_minimal_env(
+            env,
+            strict=bool(policy.strict),
+            scratch_dir=policy.scratch_dir,
+            max_cpu_percent=policy.max_cpu_percent,
+            max_cpu_count=policy.max_cpu_count,
+        )
         popen = subprocess.Popen(
             full_cmd,
             stdin=subprocess.PIPE,

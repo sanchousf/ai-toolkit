@@ -25,17 +25,24 @@ import uuid
 from pathlib import Path
 from typing import Dict, Optional, Sequence
 
+from cad.core.common.sandbox_config import resolve_cpu_limits
 from .base import SandboxBackend, SandboxPolicy, SandboxedProcess, build_minimal_env
 
 
 # Win32 Job Object constants
 JobObjectBasicUIRestrictions = 4
 JobObjectExtendedLimitInformation = 9
+JobObjectCpuRateControlInformation = 15
 
 JOB_OBJECT_LIMIT_PROCESS_TIME = 0x00000002
 JOB_OBJECT_LIMIT_ACTIVE_PROCESS = 0x00000008
+JOB_OBJECT_LIMIT_PRIORITY_CLASS = 0x00000020
 JOB_OBJECT_LIMIT_PROCESS_MEMORY = 0x00000100
 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+
+JOB_OBJECT_CPU_RATE_CONTROL_ENABLE = 0x00000001
+JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP = 0x00000004
+BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
 
 JOB_OBJECT_UILIMIT_HANDLES = 0x00000001
 JOB_OBJECT_UILIMIT_READCLIPBOARD = 0x00000002
@@ -150,6 +157,13 @@ class _JOBOBJECT_BASIC_UI_RESTRICTIONS(ctypes.Structure):
     _fields_ = [("UIRestrictionsClass", wt.DWORD)]
 
 
+class _JOBOBJECT_CPU_RATE_CONTROL_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("ControlFlags", wt.DWORD),
+        ("CpuRate", wt.DWORD),
+    ]
+
+
 def _is_venv_trampoline() -> bool:
     """Return True if ``sys.executable`` is a Windows venv launcher trampoline."""
     base_exe = getattr(sys, "_base_executable", None)
@@ -191,6 +205,11 @@ def _create_restricted_job(policy: SandboxPolicy) -> Optional[int]:
         # Windows PerProcessUserTimeLimit uses 100-nanosecond ticks
         ext.BasicLimitInformation.PerProcessUserTimeLimit = int(float(policy.max_cpu_s) * 10_000_000)
 
+    _, eff_cpu_pct = resolve_cpu_limits(policy.max_cpu_percent, policy.max_cpu_count)
+    if 0.0 < eff_cpu_pct < 100.0:
+        flags |= JOB_OBJECT_LIMIT_PRIORITY_CLASS
+        ext.BasicLimitInformation.PriorityClass = BELOW_NORMAL_PRIORITY_CLASS
+
     ext.BasicLimitInformation.LimitFlags = flags
     ok = kernel32.SetInformationJobObject(
         job,
@@ -201,6 +220,18 @@ def _create_restricted_job(policy: SandboxPolicy) -> Optional[int]:
     if not ok:
         kernel32.CloseHandle(job)
         return None
+
+    if 0.0 < eff_cpu_pct < 100.0:
+        cpu_rate = _JOBOBJECT_CPU_RATE_CONTROL_INFORMATION()
+        cpu_rate.ControlFlags = JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP
+        # Windows CpuRate is 1..10000 (in units of 0.01%)
+        cpu_rate.CpuRate = max(1, min(10000, int(round(eff_cpu_pct * 100.0))))
+        kernel32.SetInformationJobObject(
+            job,
+            JobObjectCpuRateControlInformation,
+            ctypes.byref(cpu_rate),
+            ctypes.sizeof(cpu_rate),
+        )
 
     ui_rest = _JOBOBJECT_BASIC_UI_RESTRICTIONS()
     ui_rest.UIRestrictionsClass = JOB_OBJECT_UILIMIT_ALL
@@ -403,7 +434,13 @@ class WindowsSandboxBackend(SandboxBackend):
         cwd: Optional[Path] = None,
         env: Optional[Dict[str, str]] = None,
     ) -> SandboxedProcess:
-        worker_env = build_minimal_env(env, strict=policy.strict, scratch_dir=policy.scratch_dir)
+        worker_env = build_minimal_env(
+            env,
+            strict=bool(policy.strict),
+            scratch_dir=policy.scratch_dir,
+            max_cpu_percent=policy.max_cpu_percent,
+            max_cpu_count=policy.max_cpu_count,
+        )
         job_handle = _create_restricted_job(policy)
         desktop_name = f"cad_sbx_{os.getpid()}_{uuid.uuid4().hex[:8]}"
         desktop_handle = _create_hidden_desktop(desktop_name)

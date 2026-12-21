@@ -119,7 +119,7 @@ cad trust remove ./existing_project
 
 ```bash
 # Sandbox runtime controls (available on `cad`, `cad save`, and `cad check`)
-cad my_scene.py --sandbox-strict --sandbox-timeout 60 --sandbox-max-memory 1024 --sandbox-max-cpu 30
+cad my_scene.py --sandbox-strict --sandbox-timeout 60 --sandbox-max-memory 1024 --sandbox-max-cpu-percent 50 --sandbox-max-cpu-time 30
 cad my_scene.cadpkg --sandbox-config path/to/sandbox.json
 
 # Initialize a CAD project with auto-detected folders, config, and launchers

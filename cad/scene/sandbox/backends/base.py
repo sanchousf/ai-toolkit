@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from cad.core.common.sandbox_config import get_sandbox_config
+from cad.core.common.sandbox_config import compute_cpu_thread_limit, get_sandbox_config
 
 
 @dataclass
@@ -27,6 +27,8 @@ class SandboxPolicy:
     allow_subprocesses: bool = False
     max_memory_mb: Optional[int] = None
     timeout_s: Optional[float] = None
+    max_cpu_percent: Optional[float] = None
+    max_cpu_count: Optional[int] = None
     max_cpu_s: Optional[float] = None
     max_processes: Optional[int] = None
     project_root: Optional[Path] = None
@@ -37,16 +39,23 @@ class SandboxPolicy:
 
     def __post_init__(self) -> None:
         cfg = get_sandbox_config()
-        if self.max_memory_mb is None:
-            self.max_memory_mb = cfg.max_memory_mb
-        if self.timeout_s is None:
-            self.timeout_s = cfg.timeout_s
-        if self.max_cpu_s is None:
-            self.max_cpu_s = cfg.max_cpu_s
-        if self.max_processes is None:
-            self.max_processes = cfg.max_processes
         if self.strict is None:
             self.strict = cfg.strict
+        resolved = cfg.resolve_for(tier=self.tier, strict=self.strict)
+        if self.max_memory_mb is None:
+            self.max_memory_mb = resolved.max_memory_mb
+        if self.timeout_s is None:
+            self.timeout_s = resolved.timeout_s
+        elif self.timeout_s <= 0:
+            self.timeout_s = None
+        if self.max_cpu_percent is None:
+            self.max_cpu_percent = resolved.max_cpu_percent
+        if self.max_cpu_count is None:
+            self.max_cpu_count = resolved.max_cpu_count
+        if self.max_cpu_s is None:
+            self.max_cpu_s = resolved.max_cpu_s
+        if self.max_processes is None:
+            self.max_processes = resolved.max_processes
 
     def to_worker_dict(self) -> Dict[str, object]:
         return {
@@ -56,6 +65,8 @@ class SandboxPolicy:
             "read_write_dirs": [str(p.resolve()) for p in self.read_write_dirs],
             "allow_network": bool(self.allow_network),
             "allow_subprocesses": bool(self.allow_subprocesses),
+            "max_cpu_percent": self.max_cpu_percent,
+            "max_cpu_count": self.max_cpu_count,
             "max_cpu_s": self.max_cpu_s,
             "project_root": str(self.project_root.resolve()) if self.project_root else None,
             "cache_ro_dirs": [str(p.resolve()) for p in self.cache_ro_dirs],
@@ -70,6 +81,8 @@ def build_minimal_env(
     *,
     strict: bool = False,
     scratch_dir: Optional[Path] = None,
+    max_cpu_percent: Optional[float] = None,
+    max_cpu_count: Optional[int] = None,
 ) -> Dict[str, str]:
     """
     Construct a stripped environment for the worker process.
@@ -116,6 +129,16 @@ def build_minimal_env(
             env["USERPROFILE"] = sd_str
             env["HOME"] = sd_str
             env["CAD_SANDBOX_STRICT"] = "1"
+
+    thread_limit = compute_cpu_thread_limit(max_cpu_percent, max_cpu_count=max_cpu_count)
+    if thread_limit is not None:
+        t_str = str(thread_limit)
+        env["OMP_NUM_THREADS"] = t_str
+        env["OPENBLAS_NUM_THREADS"] = t_str
+        env["MKL_NUM_THREADS"] = t_str
+        env["VECLIB_MAXIMUM_THREADS"] = t_str
+        env["NUMEXPR_NUM_THREADS"] = t_str
+        env["CAD_SANDBOX_MAX_THREADS"] = t_str
 
     if extra:
         env.update(extra)
@@ -239,7 +262,13 @@ class ProcessFallbackBackend(SandboxBackend):
         cwd: Optional[Path] = None,
         env: Optional[Dict[str, str]] = None,
     ) -> SandboxedProcess:
-        worker_env = build_minimal_env(env, strict=policy.strict, scratch_dir=policy.scratch_dir)
+        worker_env = build_minimal_env(
+            env,
+            strict=bool(policy.strict),
+            scratch_dir=policy.scratch_dir,
+            max_cpu_percent=policy.max_cpu_percent,
+            max_cpu_count=policy.max_cpu_count,
+        )
         creationflags = 0
         if sys.platform == "win32":
             creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)

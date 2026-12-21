@@ -87,6 +87,113 @@ def cleanup_stale_tmp_dirs(tmp_root: Path) -> int:
     return removed
 
 
+_WINDOWS_EXIT_HINTS: Dict[int, str] = {
+    0xC0000017: "STATUS_NO_MEMORY (out of memory)",
+    0xC0000005: "STATUS_ACCESS_VIOLATION (native crash or out-of-memory inside C/C++ extension)",
+    0xC0000409: "STATUS_STACK_BUFFER_OVERRUN (native abort / std::bad_alloc)",
+    0xC00000FD: "STATUS_STACK_OVERFLOW (native stack overflow)",
+    0xC0000142: "STATUS_DLL_INIT_FAILED (DLL/environment initialization failed)",
+    0xC0000135: "STATUS_DLL_NOT_FOUND (missing native DLL dependency)",
+    0x00000003: "native abort()",
+}
+
+_POSIX_COMMON_SIGNAL_HINTS: Dict[int, str] = {
+    4: "SIGILL (illegal instruction)",
+    6: "SIGABRT (native abort / std::bad_alloc)",
+    8: "SIGFPE (floating-point / arithmetic error in native code)",
+    9: "SIGKILL (killed by OS — often out-of-memory or sandbox limit)",
+    11: "SIGSEGV (segmentation fault — native crash or out-of-memory)",
+    13: "SIGPIPE (broken pipe)",
+    15: "SIGTERM (terminated externally)",
+    24: "SIGXCPU (CPU time limit exceeded)",
+    25: "SIGXFSZ (file size limit exceeded)",
+}
+
+_LINUX_SIGNAL_HINTS: Dict[int, str] = {
+    **_POSIX_COMMON_SIGNAL_HINTS,
+    7: "SIGBUS (bus error / invalid memory access)",
+    31: "SIGSYS (disallowed system call blocked by sandbox)",
+}
+
+_MACOS_SIGNAL_HINTS: Dict[int, str] = {
+    **_POSIX_COMMON_SIGNAL_HINTS,
+    10: "SIGBUS (bus error / invalid memory access)",
+    12: "SIGSYS (disallowed system call blocked by macOS sandbox)",
+}
+
+_POSIX_WRAPPER_EXIT_HINTS: Dict[int, str] = {
+    126: "command invoked cannot execute inside sandbox",
+    127: "command not found inside sandbox",
+}
+
+_WINDOWS_OOM_CODES = frozenset({0xC0000017, 0xC0000005, 0xC0000409, 0x00000003})
+_POSIX_OOM_SIGNALS = frozenset({6, 9, 11})
+_POSIX_CPU_SIGNALS = frozenset({24})
+
+
+def _extract_posix_signal(returncode: int) -> Optional[int]:
+    """Extract POSIX signal number from a negative ``returncode`` or ``128 + sig`` wrapper code."""
+    if returncode < 0:
+        return -returncode
+    if 128 < returncode <= 192:
+        return returncode - 128
+    return None
+
+
+def _format_worker_termination(
+    err: BaseException,
+    returncode: Optional[int],
+    stderr_tail: str,
+    policy: SandboxPolicy,
+    *,
+    platform_name: Optional[str] = None,
+) -> str:
+    """Build a human-readable diagnostic message when the sandbox worker dies unexpectedly."""
+    plat = platform_name or sys.platform
+    parts = [f"Sandbox worker terminated unexpectedly: {err}"]
+
+    unsigned_rc: Optional[int] = None
+    posix_sig: Optional[int] = None
+
+    if returncode is not None:
+        if plat == "win32":
+            unsigned_rc = (returncode & 0xFFFFFFFF) if returncode < 0 else returncode
+            rc_str = f"0x{unsigned_rc:08X}" if unsigned_rc >= 0x80000000 else str(returncode)
+            hint = _WINDOWS_EXIT_HINTS.get(unsigned_rc)
+        else:
+            posix_sig = _extract_posix_signal(returncode)
+            rc_str = str(returncode)
+            sig_table = _MACOS_SIGNAL_HINTS if plat == "darwin" else _LINUX_SIGNAL_HINTS
+            hint = sig_table.get(posix_sig) if posix_sig is not None else _POSIX_WRAPPER_EXIT_HINTS.get(returncode)
+
+        if hint:
+            parts.append(f"[exit code {rc_str}: {hint}]")
+        else:
+            parts.append(f"[exit code {rc_str}]")
+
+    if stderr_tail:
+        parts.append(f"({stderr_tail.splitlines()[-1]})")
+
+    if posix_sig in _POSIX_CPU_SIGNALS:
+        cpu_desc = f"{policy.max_cpu_s:g}s" if policy.max_cpu_s else "default"
+        parts.append(
+            f"The scene exceeded the sandbox CPU time limit ({cpu_desc}). "
+            f"Try increasing --sandbox-max-cpu-time."
+        )
+    elif (
+        (plat == "win32" and unsigned_rc in _WINDOWS_OOM_CODES)
+        or (plat != "win32" and posix_sig in _POSIX_OOM_SIGNALS)
+        or (not stderr_tail and isinstance(err, EOFError))
+    ):
+        mem_desc = f"{policy.max_memory_mb} MiB" if policy.max_memory_mb else "unlimited"
+        parts.append(
+            f"This often indicates the scene hit the sandbox memory limit ({mem_desc}) or crashed in native code. "
+            f"Try increasing --sandbox-max-memory or --sandbox-timeout."
+        )
+
+    return " ".join(parts)
+
+
 class SandboxSceneError(RuntimeError):
     """Raised when a sandboxed scene fails, violates policy, crashes, or times out."""
 
@@ -212,7 +319,10 @@ class SceneSandboxRunner:
         progress_cb: Optional[Callable[[Optional[float], Optional[str]], None]] = None,
     ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         """Send a request frame and wait for the terminal response (forwarding progress frames)."""
-        eff_timeout = float(timeout_s if timeout_s is not None else self.policy.timeout_s)
+        raw_timeout = timeout_s if timeout_s is not None else self.policy.timeout_s
+        eff_timeout: Optional[float] = (
+            None if (raw_timeout is None or float(raw_timeout) <= 0.0) else float(raw_timeout)
+        )
 
         with self._lock:
             if self._closed:
@@ -255,12 +365,13 @@ class SceneSandboxRunner:
             t.start()
             t.join(timeout=eff_timeout)
 
-            if t.is_alive():
+            if eff_timeout is not None and t.is_alive():
                 # Hard kill hung/infinite-loop worker
                 proc.kill()
                 self._proc = None
                 raise SandboxSceneError(
-                    f"Scene execution timed out after {eff_timeout:.1f}s and was terminated.",
+                    f"Scene execution timed out after {eff_timeout:.1f}s and was terminated. "
+                    f"Try increasing --sandbox-timeout (or cache heavy parts with @memoize_geometry).",
                     error_type="TimeoutError",
                     stderr_output="\n".join(self._stderr_lines[-20:]),
                 )
@@ -269,12 +380,19 @@ class SceneSandboxRunner:
                 err = exc_box[0]
                 if isinstance(err, SandboxSceneError):
                     raise err
+                rc: Optional[int] = None
+                try:
+                    rc = proc.poll()
+                    if rc is None:
+                        rc = proc.wait(timeout=0.3)
+                except Exception:
+                    pass
                 if self._stderr_thread is not None:
                     self._stderr_thread.join(timeout=0.5)
                 stderr_tail = "\n".join(self._stderr_lines[-20:]).strip()
-                detail = f" ({stderr_tail.splitlines()[-1]})" if stderr_tail else ""
+                msg_text = _format_worker_termination(err, rc, stderr_tail, self.policy)
                 raise SandboxSceneError(
-                    f"Sandbox worker terminated unexpectedly: {err}{detail}",
+                    msg_text,
                     error_type=type(err).__name__,
                     stderr_output=stderr_tail,
                 ) from err

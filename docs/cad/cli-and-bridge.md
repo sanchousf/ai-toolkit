@@ -110,9 +110,11 @@ cad trust remove ./my_project
 
 | Flag | Description |
 | :--- | :--- |
-| `--sandbox-config <file>` | Host-owned JSON/TOML sandbox limits file (overrides global app-data `sandbox.json`). |
-| `--sandbox-strict` | Confine all temp/env/cache files inside `.cad/tmp/run_<pid>_*/` (auto-cleaned + stale-swept) and mount project dirs read-only. |
-| `--sandbox-timeout <sec>` | Wall-clock timeout in seconds (default `120`). |
-| `--sandbox-max-memory <MiB>` | Worker memory limit in MiB (`0` = unlimited; default `2048`). |
-| `--sandbox-max-cpu <sec>` | Worker CPU time limit in seconds. |
+| `--sandbox-config <file>` | Host-owned JSON/TOML sandbox limits file (overrides global app-data `sandbox.json`; supports per-profile `trusted`, `untrusted`, and `strict` sections). |
+| `--sandbox-strict` | Confine all temp/env/cache files inside `.cad/tmp/run_<pid>_*/` (auto-cleaned + stale-swept), mount project dirs read-only, and apply strict limits (12.5% RAM, 5 min timeout). |
+| `--sandbox-timeout <sec>` | Wall-clock timeout in seconds (`0` = unlimited; defaults: `trusted` = unlimited, `untrusted` = `1800s`, `strict` = `300s`). |
+| `--sandbox-max-memory <MiB>` | Worker memory limit in MiB (`0` = unlimited; defaults: `trusted` = 100% / unlimited, `untrusted` = 25% RAM, `strict` = 12.5% RAM). |
+| `--sandbox-max-cpu-percent <pct>` | Worker CPU utilization cap (`100` or `0` = unlimited; defaults: `trusted` = 100%, `untrusted` = 50%, `strict` = 25%). |
+| `--sandbox-max-cpu-count <n>` | Worker logical CPU / thread count cap (`0` = unlimited; takes priority over `--sandbox-max-cpu-percent`). |
+| `--sandbox-max-cpu-time <sec>` | Worker CPU time limit in seconds (`0` = unlimited). |
 | `--unsafe-no-sandbox` | Explicitly opt out of OS sandboxing and run in-process (unsafe). |
