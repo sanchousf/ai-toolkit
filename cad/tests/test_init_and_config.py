@@ -748,5 +748,29 @@ def test_panel_sections_auto_discovery_and_defaults():
 
 
 # ==============================================================================
-# 7. core.rendering.preview
+# 7. CLI Help Rendering Regression Tests
 # ==============================================================================
+
+
+def test_all_cad_cli_help_renders_without_error():
+    """Ensure `--help` / `format_help()` renders cleanly across all CAD CLIs (catches unescaped '%' in argparse)."""
+    from cad.check.cli_parser import build_arg_parser as build_check_parser
+    from cad.save.cli_parser import build_arg_parser as build_save_parser
+    from cad.scene.project_cli import run_project_cli, run_trust_cli
+    from cad.viewer.cli import build_arg_parser as build_viewer_parser
+
+    for parser in (build_viewer_parser(), build_save_parser(), build_check_parser()):
+        text = parser.format_help()
+        assert "--sandbox-strict" in text
+        assert "--sandbox-max-memory" in text
+        assert "--sandbox-max-cpu-percent" in text
+        assert "--sandbox-max-cpu-count" in text
+        assert "--sandbox-max-cpu-time" in text
+        with pytest.raises(SystemExit) as exc_info:
+            parser.parse_args(["--help"])
+        assert exc_info.value.code == 0
+
+    for cli_fn in (run_project_cli, run_trust_cli):
+        with pytest.raises(SystemExit) as exc_info:
+            cli_fn(["--help"])
+        assert exc_info.value.code == 0

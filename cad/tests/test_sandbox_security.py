@@ -673,6 +673,8 @@ def test_sandbox_config_toml_env_and_edge_cases(tmp_path, monkeypatch):
         dis_cfg.write_text(json.dumps({"enabled": False}), encoding="utf-8")
         parser = argparse.ArgumentParser()
         add_sandbox_cli_args(parser)
+        help_text = parser.format_help()
+        assert "--sandbox-strict" in help_text and "--sandbox-max-memory" in help_text
         args = parser.parse_args(["--sandbox-config", str(dis_cfg)])
         apply_sandbox_cli_args(args)
         assert is_sandbox_enabled() is False

@@ -661,14 +661,14 @@ def add_sandbox_cli_args(parser: Any) -> None:
         dest="sandbox_config",
         type=str,
         default=None,
-        help=f"Path to a host-owned sandbox config file (JSON/TOML; default global: {CADPaths.sandbox_config_path()}).",
+        help=f"Path to a host-owned sandbox config file (JSON/TOML; default global: {str(CADPaths.sandbox_config_path()).replace('%', '%%')}).",
     )
     parser.add_argument(
         "--sandbox-strict",
         dest="sandbox_strict",
         action="store_true",
         default=False,
-        help="Strict sandbox isolation: contain all temp/env/cache files inside .cad/tmp, mount project dirs read-only, and apply strict resource limits (12.5% RAM, 5 min timeout).",
+        help="Strict sandbox isolation: contain all temp/env/cache files inside .cad/tmp, mount project dirs read-only, and apply strict resource limits (12.5%% RAM, 5 min timeout).",
     )
     parser.add_argument(
         "--sandbox-timeout",
@@ -682,7 +682,7 @@ def add_sandbox_cli_args(parser: Any) -> None:
         dest="sandbox_max_memory",
         type=int,
         default=None,
-        help="Maximum worker memory in MiB (0 = unlimited; defaults: trusted=100%, untrusted=25%, strict=12.5% of RAM).",
+        help="Maximum worker memory in MiB (0 = unlimited; defaults: trusted=100%%, untrusted=25%%, strict=12.5%% of RAM).",
     )
     parser.add_argument(
         "--sandbox-max-cpu-percent",
