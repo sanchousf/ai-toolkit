@@ -45,9 +45,9 @@ from cad.scene.sandbox.protocol import (
 
 
 def test_get_default_backend_platform_dispatch(monkeypatch):
+    import types
     from cad.scene.sandbox.backends.linux import LinuxBubblewrapBackend
     from cad.scene.sandbox.backends.macos import MacOSSandboxBackend
-    from cad.scene.sandbox.backends.windows import WindowsSandboxBackend
 
     # Linux with bwrap available -> LinuxBubblewrapBackend; without -> fallback
     monkeypatch.setattr(sys, "platform", "linux")
@@ -64,10 +64,25 @@ def test_get_default_backend_platform_dispatch(monkeypatch):
     assert isinstance(get_default_backend(), ProcessFallbackBackend)
 
     # Windows with WindowsSandboxBackend unavailable or raising -> fallback
+    # (Use a stub module on non-Windows so `msvcrt` is never imported on Linux/macOS)
+    fake_win_mod = types.ModuleType("cad.scene.sandbox.backends.windows")
+
+    class _FakeWinBackend:
+        @classmethod
+        def is_available(cls) -> bool:
+            return False
+
+    fake_win_mod.WindowsSandboxBackend = _FakeWinBackend  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "cad.scene.sandbox.backends.windows", fake_win_mod)
     monkeypatch.setattr(sys, "platform", "win32")
-    monkeypatch.setattr(WindowsSandboxBackend, "is_available", classmethod(lambda cls: False))
     assert isinstance(get_default_backend(), ProcessFallbackBackend)
-    monkeypatch.setattr(WindowsSandboxBackend, "is_available", classmethod(lambda cls: (_ for _ in ()).throw(RuntimeError("boom"))))
+
+    class _RaisingWinBackend:
+        @classmethod
+        def is_available(cls) -> bool:
+            raise RuntimeError("boom")
+
+    fake_win_mod.WindowsSandboxBackend = _RaisingWinBackend  # type: ignore[attr-defined]
     assert isinstance(get_default_backend(), ProcessFallbackBackend)
 
     monkeypatch.setattr(sys, "platform", "linux")
@@ -638,8 +653,11 @@ def test_worker_load_scene_and_loop_in_process(tmp_path):
     fake_stdin.buffer = in_buf
 
     cad_root = Path(__file__).resolve().parent.parent.parent
+    fake_resource = MagicMock()
+    fake_resource.RLIMIT_CPU = 0
     with (
         patch.object(sys, "stdin", fake_stdin),
+        patch.dict(sys.modules, {"resource": fake_resource}),
         patch("cad.scene.sandbox.worker.os.dup", return_value=99),
         patch("cad.scene.sandbox.worker.os.dup2"),
         patch("cad.scene.sandbox.worker.os.fdopen", return_value=out_buf),
@@ -650,6 +668,8 @@ def test_worker_load_scene_and_loop_in_process(tmp_path):
         patch("cad.scene.sandbox.worker.os.nice", create=True),
     ):
         rc = worker._run_worker_loop(cad_root)
+
+    fake_resource.setrlimit.assert_called_once_with(fake_resource.RLIMIT_CPU, (30, 30))
 
     assert rc == 0
     out_buf.seek(0)
