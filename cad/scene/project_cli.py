@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 from cad.core.common.paths import CADPaths
+from cad.scene.inspect import inspect_package
 from cad.scene.package import pack_project, unpack_package
 from cad.scene.trust import (
     add_trusted_project,
@@ -138,10 +139,17 @@ def run_project_cli(argv: Sequence[str]) -> int:
             "      Safely extract a .cadpkg archive into an empty directory for editing.\n"
             "      --trust           Also register unpacked folder as trusted (default: untrusted).\n"
             "\n"
+            "  inspect <package> [--json] [--no-files]\n"
+            "      Pre-flight inspect a .cadpkg without running any code (lists files, asset/cache\n"
+            "      sizes, and flags suspicious Python AST imports/calls).\n"
+            "      --json            Print machine-readable JSON inspection report.\n"
+            "      --no-files        Omit individual file listing from text output.\n"
+            "\n"
             "Examples:\n"
             "  cad project init ./my_robot --name \"My Robot\"\n"
             "  cad project pack ./my_robot -o my_robot.cadpkg --include-cache\n"
             "  cad project pack ./my_robot --entry scenes/assembly.py\n"
+            "  cad project inspect my_robot.cadpkg\n"
             "  cad project unpack my_robot.cadpkg ./my_robot_edit --trust\n"
         ),
     )
@@ -200,6 +208,25 @@ def run_project_cli(argv: Sequence[str]) -> int:
     p_unpack.add_argument("directory", help="Destination empty directory to extract into (required; fails if non-empty)")
     p_unpack.add_argument("--trust", action="store_true", help="Also register the unpacked directory as trusted (if omitted: remains untrusted)")
 
+    p_inspect = sub.add_parser(
+        "inspect",
+        help="Safely inspect a .cadpkg archive without executing any code",
+        description=(
+            "Pre-flight inspect a .cadpkg archive without extracting files or running scene code. "
+            "Lists every file, scene/asset/cache sizes, and flags suspicious Python AST imports/calls."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Examples:\n"
+            "  cad project inspect my_robot.cadpkg\n"
+            "  cad project inspect my_robot.cadpkg --json\n"
+            "  cad project inspect my_robot.cadpkg --no-files\n"
+        ),
+    )
+    p_inspect.add_argument("package", help="Path to the .cadpkg archive file to inspect (required)")
+    p_inspect.add_argument("--json", dest="as_json", action="store_true", help="Output inspection report as JSON")
+    p_inspect.add_argument("--no-files", action="store_true", help="Hide individual file list in text output")
+
     args = parser.parse_args(list(argv))
     try:
         if args.action == "init":
@@ -224,6 +251,13 @@ def run_project_cli(argv: Sequence[str]) -> int:
                 print(f"[OK] Unpacked package to {dest} and registered as Trusted Project Folder")
             else:
                 print(f"[OK] Unpacked package to {dest}")
+            return 0
+        if args.action == "inspect":
+            report = inspect_package(Path(args.package))
+            if args.as_json:
+                print(json.dumps(report.to_dict(), indent=2))
+            else:
+                print(report.format_text(show_files=not args.no_files))
             return 0
     except Exception as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)

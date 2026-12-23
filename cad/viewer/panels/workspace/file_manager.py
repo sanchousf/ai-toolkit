@@ -330,32 +330,98 @@ class FileManagerPanelMixin(PanelSection):
                 return
 
             ext = p.suffix.lower()
-            importable_exts = set(get_supported_extensions(available_only=True, can_import=True))
-            if ext in importable_exts:
-                entry = load_scene_from_file(p)
-            else:
-                loaded_cad = CADLoader.load(p)
-                display_name = getattr(loaded_cad, "name", p.stem) or p.stem
-                key = f"{display_name} ({p.name})"
-                entry = SceneEntry(
-                    key=key,
-                    display_name=display_name,
-                    stem=p.stem,
-                    module_name=f"mesh_{p.stem}_{abs(hash(str(p))) % 100000}",
-                    file_path=p,
-                    factory=lambda p=p, dn=display_name: ModelWrapperScene(CADLoader.load(p), name=dn),
-                )
-            self.register_in_memory_scene(entry)
-            model = self.get_model_safe()
-            tri_count = getattr(model, "face_count", 0) if model is not None else 0
-            fmt_label = ext.upper().lstrip(".") if ext else "FILE"
-            msg = f"Loaded {fmt_label}: {p.name} ({tri_count} tris)"
-            self._set_file_status(msg, color=(120, 230, 150, 255))
-            self.update_stats_ui(force=True)
+            from cad.core.common.paths import CADPaths
+            if ext == CADPaths.PACKAGE_EXT and getattr(self, "_viewport_ready", False):
+                self._show_package_inspect_modal(p)
+                return
+
+            self._load_resolved_file(p)
         except Exception as e:
             import traceback
             traceback.print_exc()
             self._set_file_status(f"Error loading file: {e}", color=(255, 90, 90, 255))
+
+    def _show_package_inspect_modal(self, pkg_path: Path) -> None:
+        """Show a zero-execution pre-flight inspection modal before opening a .cadpkg in the viewer."""
+        from cad.scene.inspect import inspect_package
+
+        report = inspect_package(pkg_path)
+        tag = "modal_package_inspect"
+        if dpg.does_item_exist(tag):
+            dpg.delete_item(tag)
+
+        risk = report.risk_level
+        risk_colors = {
+            "clean": (110, 230, 140, 255),
+            "low": (180, 220, 255, 255),
+            "medium": (255, 200, 90, 255),
+            "high": (255, 105, 95, 255),
+        }
+        risk_color = risk_colors.get(risk, (220, 220, 220, 255))
+
+        def _confirm_open() -> None:
+            if dpg.does_item_exist(tag):
+                dpg.delete_item(tag)
+            try:
+                self._load_resolved_file(pkg_path)
+            except Exception as exc:
+                self._set_file_status(f"Error loading package: {exc}", color=(255, 90, 90, 255))
+
+        def _cancel() -> None:
+            if dpg.does_item_exist(tag):
+                dpg.delete_item(tag)
+
+        with dpg.window(
+            tag=tag,
+            label=f"Pre-Flight Package Inspection: {pkg_path.name}",
+            modal=True,
+            width=560,
+            height=420,
+            no_collapse=True,
+        ):
+            dpg.add_text(
+                f"Risk Assessment: {risk.upper()}"
+                + (" (Downloaded from Internet)" if report.has_mark_of_the_web else ""),
+                color=risk_color,
+            )
+            dpg.add_text(
+                f"Package: {report.name} | Entry: {report.entry_scene} | "
+                f"Scenes: {report.scene_count}, Assets: {report.asset_count}, Cache: {report.cache_count}",
+                wrap=530,
+            )
+            dpg.add_separator()
+            with dpg.child_window(width=-1, height=290, border=True):
+                dpg.add_text(report.format_text(show_files=True), wrap=515)
+            dpg.add_spacer(height=6)
+            with dpg.group(horizontal=True):
+                dpg.add_button(label="Open in Sandbox", width=160, callback=_confirm_open)
+                dpg.add_button(label="Cancel", width=100, callback=_cancel)
+
+    def _load_resolved_file(self, p: Path) -> None:
+        """Load a resolved CAD file or scene path directly into the viewer."""
+        ext = p.suffix.lower()
+        importable_exts = set(get_supported_extensions(available_only=True, can_import=True))
+        if ext in importable_exts:
+            entry = load_scene_from_file(p)
+        else:
+            loaded_cad = CADLoader.load(p)
+            display_name = getattr(loaded_cad, "name", p.stem) or p.stem
+            key = f"{display_name} ({p.name})"
+            entry = SceneEntry(
+                key=key,
+                display_name=display_name,
+                stem=p.stem,
+                module_name=f"mesh_{p.stem}_{abs(hash(str(p))) % 100000}",
+                file_path=p,
+                factory=lambda p=p, dn=display_name: ModelWrapperScene(CADLoader.load(p), name=dn),
+            )
+        self.register_in_memory_scene(entry)
+        model = self.get_model_safe()
+        tri_count = getattr(model, "face_count", 0) if model is not None else 0
+        fmt_label = ext.upper().lstrip(".") if ext else "FILE"
+        msg = f"Loaded {fmt_label}: {p.name} ({tri_count} tris)"
+        self._set_file_status(msg, color=(120, 230, 150, 255))
+        self.update_stats_ui(force=True)
 
     # Backwards-compatible legacy aliases
     _set_stl_status = _set_file_status

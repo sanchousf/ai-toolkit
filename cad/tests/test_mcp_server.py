@@ -473,7 +473,7 @@ def test_project_and_trust_mcp_tools(tmp_path) -> None:
     assert add_res["trusted_dir"] == str(proj_dir.resolve())
     assert _call("cad_trust_list", {})["count"] == 1
 
-    # 4. Pack into .cadpkg and unpack into a clean folder
+    # 4. Pack into .cadpkg, inspect without executing code, and unpack into a clean folder
     pkg_path = tmp_path / "demo_proj.cadpkg"
     pack_res = _call(
         "cad_project_pack",
@@ -481,6 +481,12 @@ def test_project_and_trust_mcp_tools(tmp_path) -> None:
     )
     assert pack_res["status"] == "ok"
     assert Path(pack_res["package_path"]).exists()
+
+    inspect_res = _call("cad_project_inspect", {"package": str(pkg_path)})
+    assert inspect_res["status"] == "ok"
+    assert inspect_res["risk_level"] == "clean"
+    assert inspect_res["summary"]["scenes"]["count"] == 1
+    assert inspect_res["findings"] == []
 
     unpacked_dir = tmp_path / "unpacked_proj"
     unpack_res = _call(

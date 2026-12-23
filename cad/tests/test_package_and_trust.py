@@ -470,3 +470,114 @@ def test_cad_save_and_cad_check_run_cadpkg_and_static_asset_sandboxed(tmp_path, 
     # Reset sandbox mode so in-process tests are unaffected
     set_sandbox_mode(False)
 
+
+def test_cad_project_inspect_clean_and_suspicious_packages(tmp_path, capsys):
+    """Verify zero-execution `inspect_package` and `cad project inspect` CLI (text & JSON)."""
+    import json
+    import numpy as np
+    import zipfile
+    from cad.core.common.paths import CADPaths
+    from cad.scene.inspect import inspect_package, scan_python_source_ast
+    from cad.scene.project_cli import run_project_cli
+
+    # 1. Clean package with asset + prepacked .cad/cache/*.npz
+    clean_proj = tmp_path / "clean_proj"
+    init_trusted_project(clean_proj, name="CleanInspect", trust=False)
+    (clean_proj / "assets" / "ref.stl").write_bytes(b"solid ref\nendsolid ref\n")
+    cache_dir = CADPaths.cache_dir(clean_proj)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    np.savez(cache_dir / "part_a.npz", vertices=np.zeros((3, 3), dtype=np.float32))
+    clean_pkg = pack_project(clean_proj, tmp_path / "clean.cadpkg", include_cache=True, name="CleanInspect")
+
+    rep = inspect_package(clean_pkg)
+    assert rep.name == "CleanInspect"
+    assert rep.risk_level == "clean"
+    assert rep.findings == []
+    assert rep.scene_count == 1
+    assert rep.asset_count == 1
+    assert rep.asset_bytes > 0
+    assert rep.cache_count == 1
+    assert rep.cache_bytes > 0
+    txt = rep.format_text(show_files=True)
+    assert "No suspicious imports or calls detected" in txt
+    assert "assets/ref.stl" in txt
+    assert "part_a.npz" in txt
+
+    # CLI text & --json output
+    capsys.readouterr()
+    assert run_project_cli(["inspect", str(clean_pkg)]) == 0
+    out_txt = capsys.readouterr().out
+    assert "CleanInspect" in out_txt
+    assert "CLEAN" in out_txt
+
+    assert run_project_cli(["inspect", str(clean_pkg), "--json"]) == 0
+    out_json = json.loads(capsys.readouterr().out)
+    assert out_json["risk_level"] == "clean"
+    assert out_json["summary"]["cache"]["count"] == 1
+    assert out_json["summary"]["assets"]["count"] == 1
+
+    # 2. Suspicious package with ctypes, subprocess, socket, requests, urllib, eval/exec, os.system, pickle.loads
+    # Must NEVER execute any code during inspection (prove via sentinel file!)
+    sentinel = tmp_path / "MUST_NOT_EXIST.txt"
+    bad_proj = tmp_path / "bad_proj"
+    init_trusted_project(bad_proj, name="SuspectPkg", trust=False)
+    (bad_proj / "scenes" / "main.py").write_text(
+        f"""
+import ctypes
+import subprocess as sp
+import socket
+import urllib.request
+import requests
+import pickle
+import os
+from os import system
+
+open({str(sentinel)!r}, "w").write("EXECUTED!")
+eval("1+1")
+exec("x=1")
+os.system("echo hi")
+system("echo hi2")
+pickle.loads(b"")
+""",
+        encoding="utf-8",
+    )
+    bad_pkg = pack_project(bad_proj, tmp_path / "suspect.cadpkg")
+    bad_rep = inspect_package(bad_pkg)
+    assert not sentinel.exists()  # Zero execution guarantee!
+    assert bad_rep.risk_level == "high"
+    symbols = {f.symbol for f in bad_rep.findings}
+    assert "import ctypes" in symbols
+    assert "import subprocess" in symbols
+    assert "import socket" in symbols
+    assert "import urllib.request" in symbols
+    assert "import requests" in symbols
+    assert "eval()" in symbols
+    assert "exec()" in symbols
+    assert "os.system()" in symbols
+    assert "pickle.loads()" in symbols
+    assert "open()" in symbols
+    assert "[HIGH]" in bad_rep.format_text(show_files=False)
+
+    # 3. SyntaxError in .py file is reported cleanly without crashing
+    syn_findings = scan_python_source_ast("def broken(:\n", "broken.py")
+    assert len(syn_findings) == 1
+    assert syn_findings[0].category == "syntax_error"
+
+    # 4. Unsafe zip-slip path inside archive is flagged as high risk
+    slip_pkg = tmp_path / "slip.cadpkg"
+    with zipfile.ZipFile(slip_pkg, "w") as zf:
+        zf.writestr(
+            CADPaths.MANIFEST_FILE,
+            json.dumps({
+                "format": "sanchousf/ai-toolkit/cad/cadpkg",
+                "schema_version": 1,
+                "name": "Slip",
+                "entry_scene": "scenes/main.py",
+            }),
+        )
+        zf.writestr("../escape.py", "print(1)\n")
+    slip_rep = inspect_package(slip_pkg)
+    assert slip_rep.risk_level == "high"
+    assert any(f.symbol == "zip_slip" for f in slip_rep.findings)
+
+

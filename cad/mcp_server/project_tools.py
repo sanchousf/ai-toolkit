@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from cad.core.common.paths import CADPaths
+from cad.scene.inspect import inspect_package
 from cad.scene.package import pack_project, unpack_package
 from cad.scene.project_cli import init_trusted_project
 from cad.scene.trust import (
@@ -85,6 +86,11 @@ def build_project_tools(
             "project_dir": str(dest),
             "trusted": trust,
         }
+
+    def _tool_project_inspect(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        package = Path(_require_str(arguments, "package"))
+        report = inspect_package(package)
+        return {"status": "ok", **report.to_dict()}
 
     def _tool_trust_list(_arguments: Dict[str, Any]) -> Dict[str, Any]:
         reg = registry_path or get_trust_registry_path()
@@ -205,6 +211,25 @@ def build_project_tools(
             },
         },
         {
+            "name": "cad_project_inspect",
+            "description": (
+                "Zero-execution pre-flight inspection of a .cadpkg archive: lists every file, "
+                "scene/asset/cache sizes, manifest metadata, and static Python AST security findings "
+                "(ctypes, subprocess, socket, eval/exec, urllib, requests, etc.) without running code."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "package": {
+                        "type": "string",
+                        "description": "Path to the .cadpkg archive to inspect.",
+                    },
+                },
+                "required": ["package"],
+                "additionalProperties": False,
+            },
+        },
+        {
             "name": "cad_trust_list",
             "description": "List all registered Trusted Project Folders from the host CAD trust registry.",
             "inputSchema": {
@@ -252,6 +277,7 @@ def build_project_tools(
         "cad_project_init": _tool_project_init,
         "cad_project_pack": _tool_project_pack,
         "cad_project_unpack": _tool_project_unpack,
+        "cad_project_inspect": _tool_project_inspect,
         "cad_trust_list": _tool_trust_list,
         "cad_trust_add": _tool_trust_add,
         "cad_trust_remove": _tool_trust_remove,
