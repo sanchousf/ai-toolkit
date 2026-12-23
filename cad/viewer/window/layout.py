@@ -33,6 +33,7 @@ class WindowLayoutMixin:
             except Exception:
                 pass
         dpg.show_viewport()
+        self._viewport_ready = True
         dpg.set_primary_window("main_window", True)
         try:
             dpg.render_dearpygui_frame()

@@ -562,10 +562,13 @@ class InMemScene(CadScene):
 
     def _set_viewport_unsafe_title(self, is_unsafe: bool) -> None:
         """Update the native window title bar to include '[UNSAFE MODE]' when isolation is weakened or off."""
+        if not getattr(self, "_viewport_ready", False):
+            return
         base_title = "3D CAD & Scene Viewer"
         title = f"{base_title} [UNSAFE MODE]" if is_unsafe else base_title
         try:
-            dpg.set_viewport_title(title)
+            if dpg.is_dearpygui_running():
+                dpg.set_viewport_title(title)
         except Exception:
             pass
 
@@ -573,7 +576,8 @@ class InMemScene(CadScene):
         """Show or hide the pinned top-of-sidebar sandbox isolation warning banner and title bar tag."""
         target = scene if scene is not None else getattr(self, "active_scene", None)
         if target is None or isinstance(target, ErrorScene):
-            if dpg.does_item_exist("group_sandbox_warning"):
+            self._sandbox_warning_text = ""
+            if getattr(self, "_viewport_ready", False) and dpg.does_item_exist("group_sandbox_warning"):
                 dpg.configure_item("group_sandbox_warning", show=False)
             self._set_viewport_unsafe_title(False)
             return
@@ -584,8 +588,6 @@ class InMemScene(CadScene):
         is_unsafe = (tier is None) or bool(isolation_warning)
         self._set_viewport_unsafe_title(is_unsafe)
 
-        if not dpg.does_item_exist("group_sandbox_warning"):
-            return
         if warning_banner:
             msg = warning_banner
             color = (255, 205, 95, 255)
@@ -597,25 +599,32 @@ class InMemScene(CadScene):
             )
             color = (255, 145, 75, 255)
         else:
-            dpg.configure_item("group_sandbox_warning", show=False)
+            self._sandbox_warning_text = ""
+            if getattr(self, "_viewport_ready", False) and dpg.does_item_exist("group_sandbox_warning"):
+                dpg.configure_item("group_sandbox_warning", show=False)
             return
 
+        self._sandbox_warning_text = msg
+        self.status_message = msg
+        if not getattr(self, "_viewport_ready", False):
+            return
+        if not dpg.does_item_exist("group_sandbox_warning"):
+            return
         if dpg.does_item_exist("text_sandbox_warning"):
             dpg.set_value("text_sandbox_warning", msg)
             dpg.configure_item("text_sandbox_warning", color=color)
         dpg.configure_item("group_sandbox_warning", show=True)
         self._resize_sandbox_warning_box()
-        self.status_message = msg
         if dpg.does_item_exist("text_status"):
             dpg.set_value("text_status", msg)
             dpg.configure_item("text_status", color=color)
 
     def _resize_sandbox_warning_box(self) -> None:
         """Fit the pinned sandbox warning box width, word-wrap, and height snugly to its text."""
-        if not dpg.does_item_exist("box_sandbox_warning") or not dpg.does_item_exist("text_sandbox_warning"):
+        msg = str(getattr(self, "_sandbox_warning_text", "") or "")
+        if not msg or not getattr(self, "_viewport_ready", False):
             return
-        msg = str(dpg.get_value("text_sandbox_warning") or "")
-        if not msg:
+        if not dpg.does_item_exist("box_sandbox_warning") or not dpg.does_item_exist("text_sandbox_warning"):
             return
         box_w = self._get_properties_panel_inner_width(margin=28, min_width=160)
         inner_w = max(120, box_w - 20)
