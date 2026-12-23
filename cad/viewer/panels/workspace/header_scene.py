@@ -15,14 +15,8 @@ class HeaderScenePanelMixin(PanelSection):
         self._setup_ui_header_and_scene_selector()
 
     def _setup_ui_top_toolbar(self) -> None:
-        """Build pinned title header, Undo/Redo buttons, and scene loading progress indicator."""
-        with dpg.group(horizontal=True):
-            dpg.add_text("3D CAD & Scene Viewer", color=(80, 190, 255, 255))
-        with dpg.group(horizontal=True):
-            dpg.add_button(label="Undo (Ctrl+Z)", tag="btn_global_undo", width=170, callback=self._on_undo_clicked)
-            dpg.add_button(label="Redo (Ctrl+Y)", tag="btn_global_redo", width=170, callback=self._on_redo_clicked)
+        """Build pinned warning banner, title header, Undo/Redo buttons, and scene loading indicator."""
         with dpg.group(tag="group_sandbox_warning", show=False):
-            dpg.add_spacer(height=4)
             warn_box_w = self._register_responsive_width("box_sandbox_warning", margin=28, min_width=160)
             with dpg.child_window(
                 tag="box_sandbox_warning",
@@ -45,6 +39,12 @@ class HeaderScenePanelMixin(PanelSection):
                     dpg.add_theme_style(dpg.mvStyleVar_ChildRounding, 4)
                     dpg.add_theme_style(dpg.mvStyleVar_WindowPadding, 8, 6)
             dpg.bind_item_theme("box_sandbox_warning", _sbx_warn_theme)
+            dpg.add_spacer(height=4)
+        with dpg.group(horizontal=True):
+            dpg.add_text("3D CAD & Scene Viewer", color=(80, 190, 255, 255))
+        with dpg.group(horizontal=True):
+            dpg.add_button(label="Undo (Ctrl+Z)", tag="btn_global_undo", width=170, callback=self._on_undo_clicked)
+            dpg.add_button(label="Redo (Ctrl+Y)", tag="btn_global_redo", width=170, callback=self._on_redo_clicked)
         with dpg.group(tag="group_scene_loading", show=False):
             dpg.add_spacer(height=4)
             with dpg.group(horizontal=True):
