@@ -90,7 +90,13 @@ class LinuxBubblewrapBackend(SandboxBackend):
             cwd=str(cwd) if cwd else None,
             env=worker_env,
         )
-        return SandboxedProcess(popen, backend_name=self.name)
+        warn = (
+            "Reduced Safety Mode: Internet access was enabled for this scene. "
+            "Avoid opening untrusted scenes in this mode."
+            if policy.allow_network
+            else None
+        )
+        return SandboxedProcess(popen, backend_name=self.name, isolation_warning=warn)
 
 
 __all__ = ["LinuxBubblewrapBackend"]

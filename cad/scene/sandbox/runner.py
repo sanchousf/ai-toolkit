@@ -18,7 +18,13 @@ from cad.core.common.paths import CADPaths
 from cad.core.geometry.object import MeshObject
 from cad.scene.base import report_scene_progress
 from cad.scene.ui import SceneUI
-from .backends import SandboxBackend, SandboxPolicy, SandboxedProcess, get_default_backend
+from .backends import (
+    SandboxBackend,
+    SandboxPolicy,
+    SandboxedProcess,
+    emit_sandbox_warning,
+    get_default_backend,
+)
 from .protocol import deserialize_model, recv_frame, send_frame
 
 
@@ -235,6 +241,10 @@ class SceneSandboxRunner:
     def backend_name(self) -> str:
         return self._proc.backend_name if self._proc is not None else self.backend.name
 
+    @property
+    def isolation_warning(self) -> Optional[str]:
+        return self._proc.isolation_warning if self._proc is not None else None
+
     def _ensure_ephemeral_cache(self) -> None:
         """Create an isolated temporary cache dir if none was provided in the policy."""
         if self.policy.cache_rw_dir is None:
@@ -301,6 +311,8 @@ class SceneSandboxRunner:
         except Exception:
             pass
         self._proc = self.backend.spawn(cmd, policy=self.policy, cwd=worker_cwd)
+        if self._proc.isolation_warning:
+            emit_sandbox_warning(self._proc.isolation_warning)
         self._stderr_lines.clear()
 
         def _drain_stderr(stream) -> None:

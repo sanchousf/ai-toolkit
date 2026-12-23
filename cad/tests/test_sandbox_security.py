@@ -722,9 +722,86 @@ class ProbeScene(BaseScene):
         init_data = runner.init_scene(mode="code", scene_name="AppContainerProbe", code=code)
         assert runner._proc is not None
         assert runner._proc.backend_name == "windows_appcontainer"
+        assert runner.isolation_warning is None
         assert init_data["model"] is not None
     finally:
         runner.close()
+
+
+def test_visible_warnings_on_weakened_or_disabled_sandbox(tmp_path, monkeypatch, capsys):
+    """Verify visible stderr & proxy banner warnings whenever container isolation is weakened or disabled."""
+    import argparse
+    from cad.core.common.sandbox_config import add_sandbox_cli_args, apply_sandbox_cli_args, reset_sandbox_config
+    from cad.scene.loader import load_scene_from_code, set_sandbox_mode, set_sandbox_strict
+    from cad.scene.sandbox.backends.base import ProcessFallbackBackend
+    from cad.scene.sandbox.entry import load_sandboxed_scene_from_code
+
+    simple_code = """
+from cad.scene import BaseScene, BoxModel
+class WarnProbe(BaseScene):
+    name = "WarnProbe"
+    def __init__(self):
+        super().__init__()
+        self.model = BoxModel(5.0, 5.0, 5.0)
+"""
+    # 1. ProcessFallbackBackend always warns on stderr AND surfaces warning_banner on proxy
+    capsys.readouterr()
+    proxy = load_sandboxed_scene_from_code(
+        simple_code,
+        name="WarnProbe",
+        timeout_s=30.0,
+        backend=ProcessFallbackBackend(),
+    )
+    try:
+        err = capsys.readouterr().err
+        assert "[WARN] [Sandbox]" in err
+        assert "reduced safety mode" in err.lower()
+        assert proxy.isolation_warning is not None
+        assert proxy.warning_banner is not None
+        assert "reduced safety mode" in proxy.warning_banner.lower()
+    finally:
+        proxy.close()
+
+    # 2. On Windows, intentionally disabling AppContainer via env var emits visible warning
+    if sys.platform == "win32":
+        monkeypatch.setenv("CAD_SANDBOX_DISABLE_APPCONTAINER", "1")
+        capsys.readouterr()
+        proxy_win = load_sandboxed_scene_from_code(simple_code, name="WarnProbeWin", timeout_s=30.0)
+        try:
+            err = capsys.readouterr().err
+            assert proxy_win.sandbox_backend == "windows_desktop_job"
+            assert "[WARN] [Sandbox]" in err
+            assert "CAD_SANDBOX_DISABLE_APPCONTAINER" in err
+            assert proxy_win.isolation_warning is not None
+            assert proxy_win.warning_banner is not None
+            assert "reduced safety mode" in proxy_win.warning_banner.lower()
+        finally:
+            proxy_win.close()
+        monkeypatch.delenv("CAD_SANDBOX_DISABLE_APPCONTAINER", raising=False)
+
+    # 3. Intentionally disabling sandbox via --unsafe-no-sandbox emits visible warning
+    try:
+        reset_sandbox_config()
+        parser = argparse.ArgumentParser()
+        add_sandbox_cli_args(parser)
+        args = parser.parse_args(["--unsafe-no-sandbox"])
+        capsys.readouterr()
+        apply_sandbox_cli_args(args)
+        err = capsys.readouterr().err
+        assert "[WARN] [Sandbox]" in err
+        assert "safety sandbox is off" in err.lower()
+
+        # 4. Loading scene unsandboxed emits visible warning
+        capsys.readouterr()
+        load_scene_from_code(simple_code, name="UnsandboxedProbe", sandbox=False)
+        err2 = capsys.readouterr().err
+        assert "[WARN] [Sandbox]" in err2
+        assert "safety sandbox off" in err2.lower()
+    finally:
+        reset_sandbox_config()
+        set_sandbox_mode(True)
+        set_sandbox_strict(False)
+
 
 
 

@@ -42,7 +42,21 @@ class SandboxSceneProxy(BaseScene):
         self.scene_key: str = scene_key or self.name
         self.sandbox_tier: str = runner.policy.tier
         self.sandbox_backend: str = runner.backend_name
-        self.warning_banner: Optional[str] = warning_banner
+        self.isolation_warning: Optional[str] = runner.isolation_warning
+        self.warning_banner: Optional[str] = None
+        if warning_banner:
+            self.add_warning(warning_banner)
+        if self.isolation_warning:
+            self.add_warning(self.isolation_warning)
+
+    def add_warning(self, message: Optional[str]) -> None:
+        """Append a visible warning banner message without overwriting existing warnings."""
+        if not message:
+            return
+        if not self.warning_banner:
+            self.warning_banner = message
+        elif message not in self.warning_banner:
+            self.warning_banner = f"{self.warning_banner} | {message}"
 
     def _uses_declarative_ui(self) -> bool:
         return True

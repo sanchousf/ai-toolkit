@@ -11,6 +11,7 @@ from .base import (
     SandboxPolicy,
     SandboxedProcess,
     build_minimal_env,
+    emit_sandbox_warning,
 )
 
 
@@ -46,5 +47,6 @@ __all__ = [
     "SandboxBackend",
     "ProcessFallbackBackend",
     "build_minimal_env",
+    "emit_sandbox_warning",
     "get_default_backend",
 ]

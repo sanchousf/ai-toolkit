@@ -827,8 +827,10 @@ class WindowsSandboxBackend(SandboxBackend):
 
         proc_adapter: Optional[_Win32ProcessAdapter] = None
         active_backend_name = "windows_desktop_job"
+        isolation_warning: Optional[str] = None
         if desktop_handle is not None:
             # 1. Try strongest isolation: AppContainer + Hidden Desktop + Job Object
+            ac_disabled_env = os.environ.get("CAD_SANDBOX_DISABLE_APPCONTAINER", "").strip().lower() in ("1", "true", "yes", "on")
             ac_prep = _prepare_appcontainer(cmd, policy, cwd)
             if ac_prep is not None:
                 ac_cmd, ac_sid = ac_prep
@@ -865,6 +867,23 @@ class WindowsSandboxBackend(SandboxBackend):
                         appcontainer_sid=None,
                     )
                     active_backend_name = "windows_desktop_job"
+                    if ac_disabled_env:
+                        isolation_warning = (
+                            "Reduced Safety Mode: Full Windows isolation was turned off "
+                            "(CAD_SANDBOX_DISABLE_APPCONTAINER). Avoid opening untrusted scenes. "
+                            "To fix: remove the CAD_SANDBOX_DISABLE_APPCONTAINER setting and restart."
+                        )
+                    elif policy.allow_network:
+                        isolation_warning = (
+                            "Reduced Safety Mode: Internet access was enabled for this scene, which weakens "
+                            "Windows isolation. Avoid opening untrusted scenes in this mode."
+                        )
+                    else:
+                        isolation_warning = (
+                            "Reduced Safety Mode: Full Windows isolation isn't supported for this folder "
+                            "(e.g. a cloud or network drive like Google Drive). Avoid opening untrusted scenes "
+                            "from here. To fix: copy the project to a local drive (like C:\\) and reopen it."
+                        )
                 except Exception:
                     user32.CloseDesktop(wt.HANDLE(desktop_handle))
                     desktop_handle = None
@@ -884,7 +903,12 @@ class WindowsSandboxBackend(SandboxBackend):
                     except Exception:
                         pass
 
-            return SandboxedProcess(proc_adapter, backend_name=active_backend_name, cleanup_fn=_cleanup)  # type: ignore[arg-type]
+            return SandboxedProcess(
+                proc_adapter,  # type: ignore[arg-type]
+                backend_name=active_backend_name,
+                cleanup_fn=_cleanup,
+                isolation_warning=isolation_warning,
+            )
 
         # Fallback if hidden desktop creation is unavailable (e.g. non-interactive Windows service)
         popen = subprocess.Popen(
@@ -915,7 +939,15 @@ class WindowsSandboxBackend(SandboxBackend):
                 except Exception:
                     pass
 
-        return SandboxedProcess(popen, backend_name="windows_job_object", cleanup_fn=_cleanup_fallback)
+        return SandboxedProcess(
+            popen,
+            backend_name="windows_job_object",
+            cleanup_fn=_cleanup_fallback,
+            isolation_warning=(
+                "Reduced Safety Mode: Full Windows isolation could not start in this session. "
+                "Avoid opening untrusted scenes. To fix: run the app from a normal Windows desktop session."
+            ),
+        )
 
 
 __all__ = ["WindowsSandboxBackend"]

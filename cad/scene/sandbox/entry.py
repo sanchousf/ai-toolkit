@@ -197,8 +197,8 @@ def load_sandboxed_scene_from_file(
     if trusted_root is not None and has_mark_of_the_web(resolved):
         trusted_root = None
         warning_banner = (
-            f"'{resolved.name}' carries a Windows internet download marker (Mark of the Web) "
-            "and was automatically downgraded to Zero-FS Untrusted Sandbox."
+            f"'{resolved.name}' was downloaded from the internet, so it was opened in extra-safe mode "
+            "without folder access. If you trust this file, right-click it in Explorer -> Properties -> Unblock."
         )
 
     if trusted_root is not None:
@@ -245,7 +245,8 @@ def load_sandboxed_scene_from_file(
         progress_cb=progress_cb,
     )
     proxy.source_path = resolved
-    proxy.warning_banner = warning_banner
+    if warning_banner:
+        proxy.add_warning(warning_banner)
     return proxy
 
 

@@ -145,6 +145,15 @@ def build_minimal_env(
     return env
 
 
+def emit_sandbox_warning(message: str) -> None:
+    """Emit a visible sandbox isolation warning to stderr."""
+    try:
+        sys.stderr.write(f"[WARN] [Sandbox] {message}\n")
+        sys.stderr.flush()
+    except Exception:
+        pass
+
+
 class SandboxedProcess:
     """Wrapper around a launched worker ``subprocess.Popen`` plus OS cleanup hooks."""
 
@@ -153,10 +162,12 @@ class SandboxedProcess:
         popen: subprocess.Popen,
         backend_name: str = "process",
         cleanup_fn: Optional[object] = None,
+        isolation_warning: Optional[str] = None,
     ) -> None:
         self.popen = popen
         self.backend_name = backend_name
         self._cleanup_fn = cleanup_fn
+        self.isolation_warning = isolation_warning
 
     @property
     def stdin(self):
@@ -281,7 +292,23 @@ class ProcessFallbackBackend(SandboxBackend):
             env=worker_env,
             creationflags=creationflags,
         )
-        return SandboxedProcess(popen, backend_name=self.name)
+        if sys.platform.startswith("linux"):
+            warn = (
+                "Reduced Safety Mode: Full system isolation isn't installed on this computer. "
+                "Avoid opening downloaded or untrusted scenes. "
+                "To fix: install 'bubblewrap' (bwrap) using your package manager and restart."
+            )
+        elif sys.platform == "darwin":
+            warn = (
+                "Reduced Safety Mode: Full macOS isolation ('sandbox-exec') was not found. "
+                "Avoid opening downloaded or untrusted scenes."
+            )
+        else:
+            warn = (
+                "Reduced Safety Mode: Full system isolation isn't supported on this operating system. "
+                "Avoid opening downloaded or untrusted scenes."
+            )
+        return SandboxedProcess(popen, backend_name=self.name, isolation_warning=warn)
 
 
 __all__ = [

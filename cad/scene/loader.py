@@ -505,7 +505,11 @@ def load_scene_from_file(
     model_exts = set(get_supported_extensions(available_only=False, can_import=True, categories=("3d", "brep")))
     if ext in model_exts:
         from ..core.io.loader import CADLoader
+        from .sandbox.backends.base import emit_sandbox_warning
 
+        emit_sandbox_warning(
+            f"Opening 3D model '{p.name}' with safety sandbox OFF. Avoid opening untrusted files in this mode."
+        )
         model = CADLoader.load(p)
         display_name = getattr(model, "name", stem) or stem
         key = f"{display_name} ({p.name})"
@@ -517,6 +521,12 @@ def load_scene_from_file(
             file_path=p,
             factory=lambda: ModelWrapperScene(CADLoader.load(p), name=display_name),
         )
+
+    from .sandbox.backends.base import emit_sandbox_warning
+    emit_sandbox_warning(
+        f"Opening scene '{p.name}' with safety sandbox OFF — it has full access to your files and internet. "
+        "Avoid opening untrusted scenes."
+    )
 
     parent_dir = str(p.parent)
     if parent_dir not in sys.path:
@@ -632,6 +642,12 @@ def load_scene_from_code(
             code=code,
             sandboxed=True,
         )
+
+    from .sandbox.backends.base import emit_sandbox_warning
+    emit_sandbox_warning(
+        f"Running scene '{name}' with safety sandbox OFF — it has full access to your files and internet. "
+        "Avoid running untrusted scenes."
+    )
 
     stem = name
     mod_name = module_name or f"in_memory_{stem}_{abs(hash(code + stem)) % 1000000}"

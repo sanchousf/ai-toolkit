@@ -53,6 +53,11 @@ class PanelSplitterMixin:
                     dpg.configure_item(tag, width=target_w)
             except Exception:
                 pass
+        if hasattr(self, "_resize_sandbox_warning_box"):
+            try:
+                self._resize_sandbox_warning_box()
+            except Exception:
+                pass
 
     def set_properties_panel_width(self, width: int) -> int:
         """Clamp and apply a new width (in pixels) to the resizable properties panel."""

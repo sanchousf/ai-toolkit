@@ -21,6 +21,30 @@ class HeaderScenePanelMixin(PanelSection):
         with dpg.group(horizontal=True):
             dpg.add_button(label="Undo (Ctrl+Z)", tag="btn_global_undo", width=170, callback=self._on_undo_clicked)
             dpg.add_button(label="Redo (Ctrl+Y)", tag="btn_global_redo", width=170, callback=self._on_redo_clicked)
+        with dpg.group(tag="group_sandbox_warning", show=False):
+            dpg.add_spacer(height=4)
+            warn_box_w = self._register_responsive_width("box_sandbox_warning", margin=28, min_width=160)
+            with dpg.child_window(
+                tag="box_sandbox_warning",
+                width=warn_box_w,
+                height=40,
+                border=True,
+                no_scrollbar=True,
+                no_scroll_with_mouse=True,
+            ):
+                dpg.add_text(
+                    "",
+                    tag="text_sandbox_warning",
+                    color=(255, 195, 80, 255),
+                    wrap=max(120, warn_box_w - 20),
+                )
+            with dpg.theme() as _sbx_warn_theme:
+                with dpg.theme_component(dpg.mvChildWindow):
+                    dpg.add_theme_color(dpg.mvThemeCol_ChildBg, (62, 34, 18, 235))
+                    dpg.add_theme_color(dpg.mvThemeCol_Border, (235, 145, 45, 255))
+                    dpg.add_theme_style(dpg.mvStyleVar_ChildRounding, 4)
+                    dpg.add_theme_style(dpg.mvStyleVar_WindowPadding, 8, 6)
+            dpg.bind_item_theme("box_sandbox_warning", _sbx_warn_theme)
         with dpg.group(tag="group_scene_loading", show=False):
             dpg.add_spacer(height=4)
             with dpg.group(horizontal=True):

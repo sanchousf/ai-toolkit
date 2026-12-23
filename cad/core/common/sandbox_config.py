@@ -777,6 +777,13 @@ def apply_sandbox_cli_args(
 
     set_sandbox_mode(sandbox_on)
     set_sandbox_strict(cfg.strict)
+    if not sandbox_on:
+        from cad.scene.sandbox.backends.base import emit_sandbox_warning
+        emit_sandbox_warning(
+            "Safety sandbox is OFF (--unsafe-no-sandbox / config). Scenes have full access to your files "
+            "and internet. Avoid opening downloaded or untrusted scenes. "
+            "To fix: restart without --unsafe-no-sandbox (or re-enable sandbox in your settings)."
+        )
     return cfg
 
 

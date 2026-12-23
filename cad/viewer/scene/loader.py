@@ -161,14 +161,20 @@ class SceneLoaderMixin:
             }.get(tier, "")
             warning_banner = getattr(new_scene, "warning_banner", None)
             if warning_banner:
-                self.status_message = f"⚠️ {warning_banner}"
+                self.status_message = warning_banner
                 status_color = (255, 200, 90, 255)
+            elif tier is None:
+                self.status_message = (
+                    "Security Warning: Safety sandbox is OFF. Scenes have full access to your files and internet."
+                )
+                status_color = (255, 150, 75, 255)
             else:
                 self.status_message = f"Active Scene: {self.active_scene_name}{tier_badge}{timing_suffix}"
                 status_color = (180, 220, 255, 255)
             if dpg.does_item_exist("text_status"):
                 dpg.set_value("text_status", self.status_message)
                 dpg.configure_item("text_status", color=status_color)
+        self._update_sandbox_warning_banner(new_scene)
 
         self.check_scene_hierarchy_changes(model=model, force=True)
         if getattr(self, "bridge", None) is not None:
@@ -554,8 +560,98 @@ class InMemScene(CadScene):
         entry = load_scene_from_code(code, name=f"memory_{idx}")
         self.register_in_memory_scene(entry)
 
+    def _set_viewport_unsafe_title(self, is_unsafe: bool) -> None:
+        """Update the native window title bar to include '[UNSAFE MODE]' when isolation is weakened or off."""
+        base_title = "3D CAD & Scene Viewer"
+        title = f"{base_title} [UNSAFE MODE]" if is_unsafe else base_title
+        try:
+            dpg.set_viewport_title(title)
+        except Exception:
+            pass
+
+    def _update_sandbox_warning_banner(self, scene: Optional[BaseScene] = None) -> None:
+        """Show or hide the pinned top-of-sidebar sandbox isolation warning banner and title bar tag."""
+        target = scene if scene is not None else getattr(self, "active_scene", None)
+        if target is None or isinstance(target, ErrorScene):
+            if dpg.does_item_exist("group_sandbox_warning"):
+                dpg.configure_item("group_sandbox_warning", show=False)
+            self._set_viewport_unsafe_title(False)
+            return
+
+        tier = getattr(target, "sandbox_tier", None)
+        isolation_warning = getattr(target, "isolation_warning", None)
+        warning_banner = getattr(target, "warning_banner", None)
+        is_unsafe = (tier is None) or bool(isolation_warning)
+        self._set_viewport_unsafe_title(is_unsafe)
+
+        if not dpg.does_item_exist("group_sandbox_warning"):
+            return
+        if warning_banner:
+            msg = warning_banner
+            color = (255, 205, 95, 255)
+        elif tier is None:
+            msg = (
+                "Security Warning: Safety sandbox is OFF. Scenes have full access to your files "
+                "and internet. Avoid opening downloaded or untrusted scenes. "
+                "To fix: restart without --unsafe-no-sandbox (or re-enable sandbox in settings)."
+            )
+            color = (255, 145, 75, 255)
+        else:
+            dpg.configure_item("group_sandbox_warning", show=False)
+            return
+
+        if dpg.does_item_exist("text_sandbox_warning"):
+            dpg.set_value("text_sandbox_warning", msg)
+            dpg.configure_item("text_sandbox_warning", color=color)
+        dpg.configure_item("group_sandbox_warning", show=True)
+        self._resize_sandbox_warning_box()
+        self.status_message = msg
+        if dpg.does_item_exist("text_status"):
+            dpg.set_value("text_status", msg)
+            dpg.configure_item("text_status", color=color)
+
+    def _resize_sandbox_warning_box(self) -> None:
+        """Fit the pinned sandbox warning box width, word-wrap, and height snugly to its text."""
+        if not dpg.does_item_exist("box_sandbox_warning") or not dpg.does_item_exist("text_sandbox_warning"):
+            return
+        msg = str(dpg.get_value("text_sandbox_warning") or "")
+        if not msg:
+            return
+        box_w = self._get_properties_panel_inner_width(margin=28, min_width=160)
+        inner_w = max(120, box_w - 20)
+        line_h = 18.0
+        lines = 0
+        for para in (msg.splitlines() or [""]):
+            words = para.split()
+            if not words:
+                lines += 1
+                continue
+            cur = words[0]
+            for word in words[1:]:
+                cand = f"{cur} {word}"
+                try:
+                    sz = dpg.get_text_size(cand)
+                    cand_w = float(sz[0]) if sz and sz[0] > 0 else len(cand) * 7.5
+                    if sz and sz[1] > 0:
+                        line_h = max(line_h, float(sz[1]) + 3.0)
+                except Exception:
+                    cand_w = len(cand) * 7.5
+                if cand_w <= inner_w:
+                    cur = cand
+                else:
+                    lines += 1
+                    cur = word
+            lines += 1
+        target_h = int(round(max(1, lines) * line_h + 16))
+        try:
+            dpg.configure_item("text_sandbox_warning", wrap=inner_w)
+            dpg.configure_item("box_sandbox_warning", width=box_w, height=target_h)
+        except Exception:
+            pass
+
     def _apply_initial_scene_state(self) -> None:
         """Frame initial camera, populate scene tree/stats, and apply CLI startup overrides."""
+        self._update_sandbox_warning_banner(getattr(self, "active_scene", None))
         model = self.get_model_safe()
         if model is not None:
             try:

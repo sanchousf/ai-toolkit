@@ -218,6 +218,9 @@ def validate_scene(
 
         # 2. Dry-run UI Setup (declarative SceneUI or legacy headless_ui context)
         if scene is not None:
+            iso_warn = getattr(scene, "isolation_warning", None)
+            if iso_warn:
+                warnings.append(f"Sandbox isolation weakened: {iso_warn}")
             uses_declarative = hasattr(scene, "build_ui_spec") and (
                 not hasattr(scene, "_uses_declarative_ui") or bool(scene._uses_declarative_ui())
             )
