@@ -69,7 +69,7 @@ cad config reset --global
 
 ## Scene Isolation, `.cadpkg` Packaging & Trusted Project Folders
 
-All scene execution (`cad`, `cad save`, `cad check`, `cad-bridge push-code`) and static 3D asset imports (`.fbx`, `.stl`, `.glb`, `.step`, …) run inside an **out-of-process OS sandbox** (`1 scene = 1 isolated worker`, pickle-free IPC, no network/localhost, no child processes, RAM/CPU/timeout caps, and hidden Win32 Desktop / no display server access):
+All scene execution (`cad`, `cad save`, `cad check`, `cad-bridge push-code`) and static 3D asset imports (`.fbx`, `.stl`, `.glb`, `.step`, …) run inside an **out-of-process OS sandbox** (`1 scene = 1 isolated worker`, pickle-free IPC, OS-enforced kernel isolation via **Windows AppContainer** + Hidden Win32 Desktop + Job Object, **Linux `bwrap`**, and **macOS Seatbelt** — blocking network/localhost, child processes, unauthorized files, and display/desktop access even from native DLLs / `ctypes` — plus RAM/CPU/timeout caps):
 
 | Input / Tier | Filesystem Access | Cache Scope |
 | :--- | :--- | :--- |

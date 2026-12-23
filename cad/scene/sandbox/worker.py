@@ -20,11 +20,20 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 
-def _bootstrap_sys_path(cad_root: str, user_site: Optional[str] = None) -> None:
-    """Insert only the trusted ``cad`` package parent (and host user-site if present) on ``sys.path``."""
+def _bootstrap_sys_path(
+    cad_root: str,
+    user_site: Optional[str] = None,
+    extra_sites: Optional[Sequence[str]] = None,
+) -> None:
+    """Insert only the trusted ``cad`` package parent (and host site-packages if present) on ``sys.path``."""
     root = str(Path(cad_root).resolve())
     if root not in sys.path:
         sys.path.insert(0, root)
+    if extra_sites:
+        for site_dir in extra_sites:
+            sd = str(Path(site_dir).resolve())
+            if sd not in sys.path and Path(sd).is_dir():
+                sys.path.insert(1, sd)
     if user_site:
         us = str(Path(user_site).resolve())
         if us not in sys.path and Path(us).is_dir():
@@ -46,6 +55,7 @@ def _install_audit_hook(
     policy_dict: Dict[str, Any],
     cad_root: Path,
     user_site: Optional[Path] = None,
+    extra_sites: Optional[Sequence[Path]] = None,
 ) -> None:
     """
     Install a CPython ``sys.addaudithook`` defense-in-depth policy.
@@ -70,6 +80,10 @@ def _install_audit_hook(
     ]
     if user_site is not None and user_site.exists():
         runtime_dirs.append(user_site)
+    if extra_sites:
+        for sd in extra_sites:
+            if sd.exists():
+                runtime_dirs.append(sd)
     for d in runtime_dirs:
         if d.exists():
             ro_dirs.append(_norm_prefix(d))
@@ -268,7 +282,11 @@ def _load_scene_in_worker(msg: Dict[str, Any]) -> Any:
     raise ValueError(f"Unknown sandbox scene load mode: {mode!r}")
 
 
-def _run_worker_loop(cad_root: Path, user_site: Optional[Path] = None) -> int:
+def _run_worker_loop(
+    cad_root: Path,
+    user_site: Optional[Path] = None,
+    extra_sites: Optional[Sequence[Path]] = None,
+) -> int:
     # Duplicate raw OS fd 1 for binary IPC, then redirect OS fd 1 -> fd 2 (stderr)
     # so native C/C++ libraries (e.g. Blender bpy, OpenCascade) writing directly
     # to C stdout can never corrupt the binary IPC framing.
@@ -345,7 +363,7 @@ def _run_worker_loop(cad_root: Path, user_site: Optional[Path] = None) -> int:
                     except Exception:
                         pass
                 if not audit_installed:
-                    _install_audit_hook(policy_dict, cad_root, user_site=user_site)
+                    _install_audit_hook(policy_dict, cad_root, user_site=user_site, extra_sites=extra_sites)
                     audit_installed = True
 
                 with bind_scene_progress_callback(_emit_progress):
@@ -450,10 +468,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Isolated CAD Scene Sandbox Worker")
     parser.add_argument("--cad-root", required=True, help="Path to parent directory containing the 'cad' package.")
     parser.add_argument("--user-site", default=None, help="Optional host user site-packages directory.")
+    parser.add_argument("--extra-site", action="append", default=[], help="Optional extra site-packages directory (e.g. host venv).")
     args = parser.parse_args(argv)
-    _bootstrap_sys_path(args.cad_root, user_site=args.user_site)
+    _bootstrap_sys_path(args.cad_root, user_site=args.user_site, extra_sites=args.extra_site)
     user_site_path = Path(args.user_site).resolve() if args.user_site else None
-    return _run_worker_loop(Path(args.cad_root).resolve(), user_site=user_site_path)
+    extra_site_paths = [Path(s).resolve() for s in (args.extra_site or []) if s]
+    return _run_worker_loop(Path(args.cad_root).resolve(), user_site=user_site_path, extra_sites=extra_site_paths)
 
 
 if __name__ == "__main__":

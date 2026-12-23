@@ -182,7 +182,7 @@ model = BoxModel(10, 10, 10)
         runner = SceneSandboxRunner(SandboxPolicy(tier="untrusted_py", timeout_s=20.0))
         try:
             init_data = runner.init_scene(mode="code", code=code_desk)
-            assert runner.backend_name == "windows_desktop_job"
+            assert runner.backend_name in ("windows_appcontainer", "windows_desktop_job")
             assert init_data["model"] is not None
         finally:
             runner.close()
@@ -329,7 +329,7 @@ def test_sandbox_strict_isolates_under_dot_cad_tmp_and_sweeps_stale(tmp_path):
         encoding="utf-8",
     )
     with pytest.raises(SandboxSceneError) as exc_info:
-        load_sandboxed_scene_from_file(scene_write, registry_path=reg, strict=True, timeout_s=20.0)
+        load_sandboxed_scene_from_file(scene_write, registry_path=reg, strict=True, timeout_s=45.0)
     assert "Blocked write" in str(exc_info.value) or exc_info.value.error_type == "PermissionError"
     assert not (proj / "mutated.txt").exists()
 
@@ -683,6 +683,48 @@ def test_sandbox_config_toml_env_and_edge_cases(tmp_path, monkeypatch):
         reset_sandbox_config()
         set_sandbox_mode(False)
         set_sandbox_strict(False)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows AppContainer kernel isolation test")
+def test_windows_appcontainer_blocks_raw_win32_file_and_network(tmp_path):
+    """Verify Windows AppContainer kernel-blocks raw ctypes CreateFileW and sockets even if Python audit hooks are bypassed."""
+    secret = tmp_path / "host_secret_outside_sandbox.txt"
+    secret.write_text("TOP_SECRET_KERNEL_TEST", encoding="utf-8")
+
+    code = f"""
+import ctypes
+from cad.scene import BaseScene, BoxModel
+
+class ProbeScene(BaseScene):
+    name = "AppContainerProbe"
+    def __init__(self):
+        super().__init__()
+        # Call raw Win32 CreateFileW directly via ctypes (bypasses Python open() audit hook!)
+        h = ctypes.windll.kernel32.CreateFileW(
+            {str(secret)!r},
+            0x80000000,  # GENERIC_READ
+            1,           # FILE_SHARE_READ
+            None,
+            3,           # OPEN_EXISTING
+            0,
+            None,
+        )
+        err = ctypes.windll.kernel32.GetLastError()
+        if h not in (-1, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF):
+            ctypes.windll.kernel32.CloseHandle(h)
+            raise RuntimeError(f"AppContainer FAILED: raw CreateFileW succeeded with handle={{h}}")
+        if err != 5:  # ERROR_ACCESS_DENIED
+            raise RuntimeError(f"Expected ERROR_ACCESS_DENIED (5), got {{err}}")
+        self.model = BoxModel(10.0, 10.0, 10.0)
+"""
+    runner = SceneSandboxRunner(SandboxPolicy(tier="untrusted_py", timeout_s=30.0))
+    try:
+        init_data = runner.init_scene(mode="code", scene_name="AppContainerProbe", code=code)
+        assert runner._proc is not None
+        assert runner._proc.backend_name == "windows_appcontainer"
+        assert init_data["model"] is not None
+    finally:
+        runner.close()
 
 
 

@@ -471,7 +471,7 @@ When writing scenes that inherit from `BaseScene`, adhere to the 3 distinct engi
 ### Phase 1: Instantiation (`__init__`)
 - **Responsibility**: Initialize instance attributes, assign default parameter values, and evaluate the initial model (`self.model = self.construct_model()`).
 - **Performance Warning**: **Always set `self.model = self.construct_model()` in `__init__`**. If `__init__` is omitted or `self.model` is left `None`, `BaseScene.get_model()` falls back to calling `self.construct_model()` on every viewport query/frame, causing 1–3 FPS lag for procedural or CSG meshes.
-- **Contract**: **Never use `dearpygui` inside a scene**. Scenes run inside an out-of-process OS sandbox (trapped on a hidden desktop on Windows / no display server on Linux & macOS), so GUI toolkits cannot render into the viewer — use `SceneUI` in `setup_ui(self, ui: SceneUI)` instead.
+- **Contract**: **Never use `dearpygui` inside a scene**. Scenes run inside an out-of-process OS sandbox (Windows AppContainer + hidden desktop / Linux `bwrap` / macOS Seatbelt with no display server), so GUI toolkits cannot render into the viewer — use `SceneUI` in `setup_ui(self, ui: SceneUI)` instead.
 
 ### Phase 2: Declarative UI Setup (`setup_ui(self, ui: SceneUI)`)
 - **Responsibility**: Declares interactive controls as pure JSON-serializable data via `SceneUI`. The trusted host renders native widgets and forwards parameter edits / button actions over IPC.

@@ -1,16 +1,19 @@
 """
-Windows OS-level sandbox backend using Win32 Hidden Desktop + Job Objects.
+Windows OS-level sandbox backend using Win32 AppContainer + Hidden Desktop + Job Objects.
 
 Enforces kernel-level containment on the scene worker process:
+- Zero-capability Win32 AppContainer (``CreateAppContainerProfile`` +
+  ``PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES``): kernel-blocks ALL network
+  sockets and unauthorized filesystem reads/writes (even from native DLLs / ``ctypes``).
 - Hidden Win32 Desktop (``CreateDesktopW`` + ``STARTUPINFOW.lpDesktop``) combined
   with ``JOB_OBJECT_UILIMIT_DESKTOP``: physically prevents ANY GUI library or raw
-  Win32 API (``MessageBoxW``, ``CreateWindowExW``, ``tkinter``, ``PyQt``, etc.) from
-  drawing on the user's visible desktop, stealing focus, or spoofing dialogs.
+  Win32 API from drawing on the user's visible desktop, stealing focus, or spoofing dialogs.
 - ``CREATE_SUSPENDED`` + Job Object assignment before ``ResumeThread`` (zero race window).
 - Hard process-count cap (blocks spawning ``cmd.exe`` / ``powershell.exe`` / child processes).
-- Hard per-process memory cap and optional CPU time cap.
+- Hard per-process memory cap, CPU rate cap, and optional CPU time cap.
 - Kill-on-job-close (zero orphaned workers if host exits or crashes).
-- UI restrictions (blocks clipboard read/write, desktop switching, window handle snooping).
+- Graceful fallback to Hidden Desktop + Job Object when a target path resides on a
+  non-NTFS / virtual drive (e.g. Google Drive) that does not support AppContainer ACLs.
 """
 
 from __future__ import annotations
@@ -19,11 +22,13 @@ import ctypes
 import ctypes.wintypes as wt
 import msvcrt
 import os
+import site
 import subprocess
 import sys
+import tempfile
 import uuid
 from pathlib import Path
-from typing import Dict, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple, Union
 
 from cad.core.common.sandbox_config import resolve_cpu_limits
 from .base import SandboxBackend, SandboxPolicy, SandboxedProcess, build_minimal_env
@@ -68,13 +73,38 @@ PROCESS_ALL_ACCESS = 0x1F0FFF
 CREATE_SUSPENDED = 0x00000004
 CREATE_UNICODE_ENVIRONMENT = 0x00000400
 CREATE_NO_WINDOW = 0x08000000
+EXTENDED_STARTUPINFO_PRESENT = 0x00080000
 STARTF_USESTDHANDLES = 0x00000100
 HANDLE_FLAG_INHERIT = 0x00000001
 DESKTOP_ALL_ACCESS = 0x01FF
+READ_CONTROL = 0x00020000
+WRITE_DAC = 0x00040000
 STILL_ACTIVE = 259
 WAIT_OBJECT_0 = 0x00000000
 WAIT_TIMEOUT = 0x00000102
 INFINITE = 0xFFFFFFFF
+
+# Win32 AppContainer & ACL constants
+APPCONTAINER_PROFILE_NAME = "ai_toolkit.cad.sandbox.v1"
+HRESULT_ALREADY_EXISTS = 0x800700B7
+PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES = 0x00020009
+SE_FILE_OBJECT = 1
+SE_WINDOW_OBJECT = 7
+DACL_SECURITY_INFORMATION = 0x00000004
+GRANT_ACCESS = 1
+TRUSTEE_IS_SID = 0
+TRUSTEE_IS_UNKNOWN = 0
+NO_INHERITANCE = 0x0
+SUB_CONTAINERS_AND_OBJECTS_INHERIT = 0x3
+FILE_GENERIC_READ = 0x00120089
+FILE_GENERIC_EXECUTE = 0x001200A0
+FILE_READ_EXECUTE = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE
+FILE_ALL_ACCESS = 0x001F01FF
+ACCESS_ALLOWED_ACE_TYPE = 0
+AclSizeInformation = 2
+
+_CACHED_APPCONTAINER_SID: Optional[int] = None
+_GRANTED_RUNTIME_PATHS: set[Tuple[str, bool, bool]] = set()
 
 
 class _SECURITY_ATTRIBUTES(ctypes.Structure):
@@ -164,6 +194,65 @@ class _JOBOBJECT_CPU_RATE_CONTROL_INFORMATION(ctypes.Structure):
     ]
 
 
+class _SECURITY_CAPABILITIES(ctypes.Structure):
+    _fields_ = [
+        ("AppContainerSid", wt.LPVOID),
+        ("Capabilities", wt.LPVOID),
+        ("CapabilityCount", wt.DWORD),
+        ("Reserved", wt.DWORD),
+    ]
+
+
+class _STARTUPINFOEXW(ctypes.Structure):
+    _fields_ = [
+        ("StartupInfo", _STARTUPINFOW),
+        ("lpAttributeList", wt.LPVOID),
+    ]
+
+
+class _TRUSTEE_W(ctypes.Structure):
+    _fields_ = [
+        ("pMultipleTrustee", wt.LPVOID),
+        ("MultipleTrusteeOperation", ctypes.c_int),
+        ("TrusteeForm", ctypes.c_int),
+        ("TrusteeType", ctypes.c_int),
+        ("ptstrName", wt.LPVOID),
+    ]
+
+
+class _EXPLICIT_ACCESS_W(ctypes.Structure):
+    _fields_ = [
+        ("grfAccessPermissions", wt.DWORD),
+        ("grfAccessMode", ctypes.c_int),
+        ("grfInheritance", wt.DWORD),
+        ("Trustee", _TRUSTEE_W),
+    ]
+
+
+class _ACL_SIZE_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("AceCount", wt.DWORD),
+        ("AclBytesInUse", wt.DWORD),
+        ("AclBytesFree", wt.DWORD),
+    ]
+
+
+class _ACE_HEADER(ctypes.Structure):
+    _fields_ = [
+        ("AceType", ctypes.c_ubyte),
+        ("AceFlags", ctypes.c_ubyte),
+        ("AceSize", ctypes.c_ushort),
+    ]
+
+
+class _ACCESS_ALLOWED_ACE(ctypes.Structure):
+    _fields_ = [
+        ("Header", _ACE_HEADER),
+        ("Mask", wt.DWORD),
+        ("SidStart", wt.DWORD),
+    ]
+
+
 def _is_venv_trampoline() -> bool:
     """Return True if ``sys.executable`` is a Windows venv launcher trampoline."""
     base_exe = getattr(sys, "_base_executable", None)
@@ -244,12 +333,246 @@ def _create_restricted_job(policy: SandboxPolicy) -> Optional[int]:
     return int(job)
 
 
+def _get_or_create_appcontainer_sid(profile_name: str = APPCONTAINER_PROFILE_NAME) -> Optional[int]:
+    """Return a cached Win32 AppContainer SID pointer (int) for ``profile_name``, or ``None``."""
+    global _CACHED_APPCONTAINER_SID
+    if profile_name == APPCONTAINER_PROFILE_NAME and _CACHED_APPCONTAINER_SID is not None:
+        return _CACHED_APPCONTAINER_SID
+    try:
+        userenv = ctypes.windll.userenv
+        psid = wt.LPVOID()
+        hr = userenv.CreateAppContainerProfile(
+            profile_name,
+            "AI-Toolkit CAD Sandbox",
+            "Isolated CAD scene worker",
+            None,
+            0,
+            ctypes.byref(psid),
+        )
+        if (hr & 0xFFFFFFFF) == HRESULT_ALREADY_EXISTS:
+            hr = userenv.DeriveAppContainerSidFromAppContainerName(profile_name, ctypes.byref(psid))
+        if hr != 0 or not psid.value:
+            return None
+        sid_int = int(psid.value)
+        if profile_name == APPCONTAINER_PROFILE_NAME:
+            _CACHED_APPCONTAINER_SID = sid_int
+        return sid_int
+    except Exception:
+        return None
+
+
+def _dacl_has_sid_access(dacl_ptr: int, psid: int, required_mask: int) -> bool:
+    """Fast in-memory check whether ``dacl_ptr`` already grants ``required_mask`` to ``psid``."""
+    if not dacl_ptr or not psid:
+        return False
+    try:
+        advapi32 = ctypes.windll.advapi32
+        info = _ACL_SIZE_INFORMATION()
+        if not advapi32.GetAclInformation(
+            wt.LPVOID(dacl_ptr), ctypes.byref(info), ctypes.sizeof(info), AclSizeInformation
+        ):
+            return False
+        sid_offset = _ACCESS_ALLOWED_ACE.SidStart.offset
+        for idx in range(int(info.AceCount)):
+            ace_ptr = wt.LPVOID()
+            if not advapi32.GetAce(wt.LPVOID(dacl_ptr), idx, ctypes.byref(ace_ptr)) or not ace_ptr.value:
+                continue
+            ace = ctypes.cast(ace_ptr, ctypes.POINTER(_ACCESS_ALLOWED_ACE)).contents
+            if ace.Header.AceType != ACCESS_ALLOWED_ACE_TYPE:
+                continue
+            if (int(ace.Mask) & required_mask) != required_mask:
+                continue
+            ace_sid_ptr = wt.LPVOID(int(ace_ptr.value) + sid_offset)
+            if advapi32.EqualSid(ace_sid_ptr, wt.LPVOID(psid)):
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def _grant_object_acl(
+    target: Union[Path, str, int],
+    obj_type: int,
+    psid: int,
+    perms: int,
+    inherit: int,
+    *,
+    check_existing: bool = True,
+) -> bool:
+    """Grant ``perms`` to AppContainer ``psid`` on a file/dir/desktop. Returns True on success."""
+    try:
+        advapi32 = ctypes.windll.advapi32
+        kernel32 = ctypes.windll.kernel32
+        old_dacl = wt.LPVOID()
+        sd = wt.LPVOID()
+        if obj_type == SE_FILE_OBJECT:
+            rc = advapi32.GetNamedSecurityInfoW(
+                str(target),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                None,
+                None,
+                ctypes.byref(old_dacl),
+                None,
+                ctypes.byref(sd),
+            )
+        else:
+            rc = advapi32.GetSecurityInfo(
+                wt.HANDLE(int(target)),
+                obj_type,
+                DACL_SECURITY_INFORMATION,
+                None,
+                None,
+                ctypes.byref(old_dacl),
+                None,
+                ctypes.byref(sd),
+            )
+        if rc != 0:
+            return False
+        try:
+            if check_existing and old_dacl.value and _dacl_has_sid_access(int(old_dacl.value), psid, perms):
+                return True
+            ea = _EXPLICIT_ACCESS_W()
+            ea.grfAccessPermissions = perms
+            ea.grfAccessMode = GRANT_ACCESS
+            ea.grfInheritance = inherit
+            ea.Trustee.pMultipleTrustee = None
+            ea.Trustee.MultipleTrusteeOperation = 0
+            ea.Trustee.TrusteeForm = TRUSTEE_IS_SID
+            ea.Trustee.TrusteeType = TRUSTEE_IS_UNKNOWN
+            ea.Trustee.ptstrName = wt.LPVOID(psid)
+            new_dacl = wt.LPVOID()
+            rc2 = advapi32.SetEntriesInAclW(1, ctypes.byref(ea), old_dacl, ctypes.byref(new_dacl))
+            if rc2 != 0:
+                return False
+            try:
+                if obj_type == SE_FILE_OBJECT:
+                    rc3 = advapi32.SetNamedSecurityInfoW(
+                        str(target),
+                        SE_FILE_OBJECT,
+                        DACL_SECURITY_INFORMATION,
+                        None,
+                        None,
+                        new_dacl,
+                        None,
+                    )
+                else:
+                    rc3 = advapi32.SetSecurityInfo(
+                        wt.HANDLE(int(target)),
+                        obj_type,
+                        DACL_SECURITY_INFORMATION,
+                        None,
+                        None,
+                        new_dacl,
+                        None,
+                    )
+                return rc3 == 0
+            finally:
+                kernel32.LocalFree(new_dacl)
+        finally:
+            kernel32.LocalFree(sd)
+    except Exception:
+        return False
+
+
+def _ensure_path_acl(path: Path, psid: int, *, write: bool = False, inherit: bool = True, cache_runtime: bool = False) -> bool:
+    """Ensure ``path`` grants RX (or RW) to AppContainer ``psid``; caches runtime checks in memory."""
+    resolved = path.resolve()
+    if not resolved.exists():
+        return True
+    cache_key = (os.path.normcase(str(resolved)), write, inherit)
+    if cache_runtime and cache_key in _GRANTED_RUNTIME_PATHS:
+        return True
+    perms = FILE_ALL_ACCESS if write else FILE_READ_EXECUTE
+    inh_flag = SUB_CONTAINERS_AND_OBJECTS_INHERIT if (inherit and resolved.is_dir()) else NO_INHERITANCE
+    ok = _grant_object_acl(resolved, SE_FILE_OBJECT, psid, perms, inh_flag, check_existing=True)
+    if ok and cache_runtime:
+        _GRANTED_RUNTIME_PATHS.add(cache_key)
+    return ok
+
+
+def _prepare_appcontainer(
+    cmd: Sequence[str],
+    policy: SandboxPolicy,
+    cwd: Optional[Path],
+) -> Optional[Tuple[List[str], int]]:
+    """
+    Prepare Win32 AppContainer SID, ACLs, and command line for kernel-enforced FS + network isolation.
+    Returns ``(effective_cmd, psid)`` or ``None`` to fall back to Hidden Desktop + Job Object.
+    """
+    if policy.allow_network or os.environ.get("CAD_SANDBOX_DISABLE_APPCONTAINER") == "1":
+        return None
+    psid = _get_or_create_appcontainer_sid()
+    if psid is None:
+        return None
+
+    # 1. Runtime read-only dirs (cached in-process + skipped if ACE already present)
+    cad_pkg_dir = Path(__file__).resolve().parent.parent.parent.parent
+    if not _ensure_path_acl(cad_pkg_dir, psid, write=False, inherit=True, cache_runtime=True):
+        return None
+    # Non-inherited RX on parent directory so Python's FileFinder can see the 'cad' package
+    if not _ensure_path_acl(cad_pkg_dir.parent, psid, write=False, inherit=False, cache_runtime=True):
+        return None
+
+    # Host venv site-packages / user site-packages
+    if sys.prefix != sys.base_prefix:
+        try:
+            for sp in site.getsitepackages():
+                sp_p = Path(sp)
+                if sp_p.is_dir() and str(sp_p).lower().startswith(str(Path(sys.prefix)).lower()):
+                    if not _ensure_path_acl(sp_p, psid, write=False, inherit=True, cache_runtime=True):
+                        return None
+        except Exception:
+            pass
+    try:
+        us = site.getusersitepackages()
+        if us and Path(us).is_dir():
+            if not _ensure_path_acl(Path(us), psid, write=False, inherit=True, cache_runtime=True):
+                return None
+    except Exception:
+        pass
+
+    # 2. Scoped read-only & read-write policy paths (fails cleanly on non-NTFS / virtual drives)
+    for ro_dir in (*policy.read_only_dirs, *policy.cache_ro_dirs):
+        if not _ensure_path_acl(Path(ro_dir), psid, write=False, inherit=True):
+            return None
+    for ro_file in policy.read_only_files:
+        ro_f = Path(ro_file)
+        if not _ensure_path_acl(ro_f, psid, write=False, inherit=False):
+            return None
+        # Non-inherited traverse + read-attributes on parent dir so os.path.isdir(parent) works
+        # (e.g. trimesh FilePathResolver) without granting directory listing or sibling file reads.
+        if ro_f.parent.is_dir():
+            if not _grant_object_acl(ro_f.parent, SE_FILE_OBJECT, psid, 0x001000A0, NO_INHERITANCE):
+                return None
+    for rw_dir in (
+        *policy.read_write_dirs,
+        *([policy.cache_rw_dir] if policy.cache_rw_dir is not None else []),
+        *([policy.scratch_dir] if policy.scratch_dir is not None else []),
+    ):
+        Path(rw_dir).mkdir(parents=True, exist_ok=True)
+        if not _ensure_path_acl(Path(rw_dir), psid, write=True, inherit=True):
+            return None
+    if cwd is not None and cwd.is_dir():
+        if not _ensure_path_acl(cwd, psid, write=False, inherit=False):
+            return None
+
+    # 3. Bypass venv launcher trampoline (which reads AppData\Local\Microsoft\WindowsApps)
+    eff_cmd = list(cmd)
+    if eff_cmd and _is_venv_trampoline():
+        base_exe = getattr(sys, "_base_executable", None)
+        if base_exe and os.path.normcase(os.path.abspath(eff_cmd[0])) == os.path.normcase(os.path.abspath(sys.executable)):
+            eff_cmd[0] = str(base_exe)
+
+    return eff_cmd, psid
+
+
 def _create_hidden_desktop(name: str) -> Optional[int]:
-    """Create a hidden Win32 Desktop that cannot display windows on the user's screen."""
+    """Create a hidden Win32 Desktop (with WRITE_DAC so AppContainer SID can be granted access)."""
     user32 = ctypes.windll.user32
     user32.CreateDesktopW.restype = wt.HANDLE
     user32.CreateDesktopW.argtypes = [wt.LPCWSTR, wt.LPCWSTR, wt.LPVOID, wt.DWORD, wt.DWORD, wt.LPVOID]
-    h_desk = user32.CreateDesktopW(name, None, None, 0, DESKTOP_ALL_ACCESS, None)
+    h_desk = user32.CreateDesktopW(name, None, None, 0, DESKTOP_ALL_ACCESS | READ_CONTROL | WRITE_DAC, None)
     return int(h_desk) if h_desk else None
 
 
@@ -323,8 +646,9 @@ def _spawn_on_hidden_desktop(
     cwd: Optional[Path],
     desktop_name: str,
     job_handle: Optional[int],
+    appcontainer_sid: Optional[int] = None,
 ) -> _Win32ProcessAdapter:
-    """Launch ``cmd`` suspended on ``desktop_name``, assign to ``job_handle``, then resume."""
+    """Launch ``cmd`` suspended on ``desktop_name`` (optionally inside AppContainer), assign to ``job_handle``, then resume."""
     kernel32 = ctypes.windll.kernel32
     kernel32.CreatePipe.restype = wt.BOOL
     kernel32.CreatePipe.argtypes = [ctypes.POINTER(wt.HANDLE), ctypes.POINTER(wt.HANDLE), ctypes.POINTER(_SECURITY_ATTRIBUTES), wt.DWORD]
@@ -333,7 +657,7 @@ def _spawn_on_hidden_desktop(
     kernel32.CreateProcessW.restype = wt.BOOL
     kernel32.CreateProcessW.argtypes = [
         wt.LPCWSTR, wt.LPWSTR, wt.LPVOID, wt.LPVOID, wt.BOOL, wt.DWORD,
-        wt.LPVOID, wt.LPCWSTR, ctypes.POINTER(_STARTUPINFOW), ctypes.POINTER(_PROCESS_INFORMATION),
+        wt.LPVOID, wt.LPCWSTR, wt.LPVOID, ctypes.POINTER(_PROCESS_INFORMATION),
     ]
     kernel32.AssignProcessToJobObject.restype = wt.BOOL
     kernel32.AssignProcessToJobObject.argtypes = [wt.HANDLE, wt.HANDLE]
@@ -361,20 +685,68 @@ def _spawn_on_hidden_desktop(
     out_r, out_w = _make_pipe(child_reads=False)
     err_r, err_w = _make_pipe(child_reads=False)
 
-    si = _STARTUPINFOW()
-    si.cb = ctypes.sizeof(si)
-    si.lpDesktop = desktop_name
-    si.dwFlags = STARTF_USESTDHANDLES
-    si.hStdInput = in_r
-    si.hStdOutput = out_w
-    si.hStdError = err_w
-
     pi = _PROCESS_INFORMATION()
     cmdline = ctypes.create_unicode_buffer(subprocess.list2cmdline(list(cmd)))
     env_block = _encode_env_block(worker_env)
     cwd_str = str(cwd) if cwd else None
 
     flags = CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT
+    attr_buf = None
+    sec_cap = None
+    if appcontainer_sid is not None:
+        kernel32.InitializeProcThreadAttributeList.restype = wt.BOOL
+        kernel32.InitializeProcThreadAttributeList.argtypes = [
+            wt.LPVOID, wt.DWORD, wt.DWORD, ctypes.POINTER(ctypes.c_size_t),
+        ]
+        kernel32.UpdateProcThreadAttribute.restype = wt.BOOL
+        kernel32.UpdateProcThreadAttribute.argtypes = [
+            wt.LPVOID, wt.DWORD, ctypes.c_size_t, wt.LPVOID, ctypes.c_size_t, wt.LPVOID, wt.LPVOID,
+        ]
+        kernel32.DeleteProcThreadAttributeList.restype = None
+        kernel32.DeleteProcThreadAttributeList.argtypes = [wt.LPVOID]
+
+        size = ctypes.c_size_t(0)
+        kernel32.InitializeProcThreadAttributeList(None, 1, 0, ctypes.byref(size))
+        attr_buf = ctypes.create_string_buffer(size.value)
+        attr_ptr = ctypes.cast(attr_buf, wt.LPVOID)
+        if not kernel32.InitializeProcThreadAttributeList(attr_ptr, 1, 0, ctypes.byref(size)):
+            for h in (in_r, in_w, out_r, out_w, err_r, err_w):
+                kernel32.CloseHandle(h)
+            raise ctypes.WinError()
+        sec_cap = _SECURITY_CAPABILITIES(wt.LPVOID(appcontainer_sid), None, 0, 0)
+        if not kernel32.UpdateProcThreadAttribute(
+            attr_ptr,
+            0,
+            PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+            ctypes.cast(ctypes.byref(sec_cap), wt.LPVOID),
+            ctypes.sizeof(sec_cap),
+            None,
+            None,
+        ):
+            kernel32.DeleteProcThreadAttributeList(attr_ptr)
+            for h in (in_r, in_w, out_r, out_w, err_r, err_w):
+                kernel32.CloseHandle(h)
+            raise ctypes.WinError()
+        siex = _STARTUPINFOEXW()
+        siex.StartupInfo.cb = ctypes.sizeof(_STARTUPINFOEXW)
+        siex.StartupInfo.lpDesktop = desktop_name
+        siex.StartupInfo.dwFlags = STARTF_USESTDHANDLES
+        siex.StartupInfo.hStdInput = in_r
+        siex.StartupInfo.hStdOutput = out_w
+        siex.StartupInfo.hStdError = err_w
+        siex.lpAttributeList = attr_ptr
+        si_ptr = ctypes.cast(ctypes.byref(siex), wt.LPVOID)
+        flags |= EXTENDED_STARTUPINFO_PRESENT
+    else:
+        si = _STARTUPINFOW()
+        si.cb = ctypes.sizeof(si)
+        si.lpDesktop = desktop_name
+        si.dwFlags = STARTF_USESTDHANDLES
+        si.hStdInput = in_r
+        si.hStdOutput = out_w
+        si.hStdError = err_w
+        si_ptr = ctypes.cast(ctypes.byref(si), wt.LPVOID)
+
     ok = kernel32.CreateProcessW(
         None,
         cmdline,
@@ -384,9 +756,12 @@ def _spawn_on_hidden_desktop(
         flags,
         ctypes.byref(env_block),
         cwd_str,
-        ctypes.byref(si),
+        si_ptr,
         ctypes.byref(pi),
     )
+
+    if attr_buf is not None:
+        kernel32.DeleteProcThreadAttributeList(ctypes.cast(attr_buf, wt.LPVOID))
 
     # Close child ends in parent regardless of success
     for h in (in_r, out_w, err_w):
@@ -419,9 +794,9 @@ def _spawn_on_hidden_desktop(
 
 
 class WindowsSandboxBackend(SandboxBackend):
-    """Windows OS sandbox backend using Hidden Win32 Desktop + Job Objects + UI restrictions."""
+    """Windows OS sandbox backend using AppContainer + Hidden Win32 Desktop + Job Objects."""
 
-    name: str = "windows_desktop_job"
+    name: str = "windows_appcontainer"
 
     @classmethod
     def is_available(cls) -> bool:
@@ -451,19 +826,49 @@ class WindowsSandboxBackend(SandboxBackend):
         user32.CloseDesktop.argtypes = [wt.HANDLE]
 
         proc_adapter: Optional[_Win32ProcessAdapter] = None
+        active_backend_name = "windows_desktop_job"
         if desktop_handle is not None:
-            try:
-                proc_adapter = _spawn_on_hidden_desktop(
-                    cmd=cmd,
-                    worker_env=worker_env,
-                    cwd=cwd,
-                    desktop_name=desktop_name,
-                    job_handle=job_handle,
-                )
-            except Exception:
-                user32.CloseDesktop(wt.HANDLE(desktop_handle))
-                desktop_handle = None
-                proc_adapter = None
+            # 1. Try strongest isolation: AppContainer + Hidden Desktop + Job Object
+            ac_prep = _prepare_appcontainer(cmd, policy, cwd)
+            if ac_prep is not None:
+                ac_cmd, ac_sid = ac_prep
+                if _grant_object_acl(desktop_handle, SE_WINDOW_OBJECT, ac_sid, DESKTOP_ALL_ACCESS, NO_INHERITANCE, check_existing=False):
+                    ac_env = dict(worker_env)
+                    if "LOCALAPPDATA" not in ac_env:
+                        # Windows Store Python requires LOCALAPPDATA in the environment
+                        # when spawned with EXTENDED_STARTUPINFO_PRESENT; point it strictly
+                        # inside the worker's own isolated scratch/cwd directory.
+                        ac_local = policy.scratch_dir or cwd or Path(tempfile.gettempdir())
+                        ac_env["LOCALAPPDATA"] = str(ac_local.resolve())
+                    try:
+                        proc_adapter = _spawn_on_hidden_desktop(
+                            cmd=ac_cmd,
+                            worker_env=ac_env,
+                            cwd=cwd,
+                            desktop_name=desktop_name,
+                            job_handle=job_handle,
+                            appcontainer_sid=ac_sid,
+                        )
+                        active_backend_name = "windows_appcontainer"
+                    except Exception:
+                        proc_adapter = None
+
+            # 2. Fallback: Hidden Desktop + Job Object (e.g. non-NTFS / virtual drives)
+            if proc_adapter is None:
+                try:
+                    proc_adapter = _spawn_on_hidden_desktop(
+                        cmd=cmd,
+                        worker_env=worker_env,
+                        cwd=cwd,
+                        desktop_name=desktop_name,
+                        job_handle=job_handle,
+                        appcontainer_sid=None,
+                    )
+                    active_backend_name = "windows_desktop_job"
+                except Exception:
+                    user32.CloseDesktop(wt.HANDLE(desktop_handle))
+                    desktop_handle = None
+                    proc_adapter = None
 
         if proc_adapter is not None:
             def _cleanup() -> None:
@@ -479,7 +884,7 @@ class WindowsSandboxBackend(SandboxBackend):
                     except Exception:
                         pass
 
-            return SandboxedProcess(proc_adapter, backend_name=self.name, cleanup_fn=_cleanup)  # type: ignore[arg-type]
+            return SandboxedProcess(proc_adapter, backend_name=active_backend_name, cleanup_fn=_cleanup)  # type: ignore[arg-type]
 
         # Fallback if hidden desktop creation is unavailable (e.g. non-interactive Windows service)
         popen = subprocess.Popen(

@@ -285,6 +285,15 @@ class SceneSandboxRunner:
             "--cad-root",
             str(_CAD_ROOT_PARENT),
         ]
+        # Pass host venv site-packages so AppContainer can invoke base python.exe directly
+        try:
+            if sys.prefix != sys.base_prefix:
+                for sp in site.getsitepackages():
+                    sp_path = Path(sp)
+                    if sp_path.is_dir() and str(sp_path).lower().startswith(str(Path(sys.prefix)).lower()):
+                        cmd.extend(["--extra-site", str(sp_path.resolve())])
+        except Exception:
+            pass
         try:
             user_site = site.getusersitepackages()
             if user_site and Path(user_site).is_dir():
