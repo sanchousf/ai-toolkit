@@ -339,6 +339,17 @@ def _run_worker_loop(
         try:
             if msg_type == "init_scene":
                 policy_dict = msg.get("policy") or {}
+                scratch_dir_raw = policy_dict.get("scratch_dir")
+                if scratch_dir_raw:
+                    try:
+                        sd_str = str(Path(str(scratch_dir_raw)).resolve())
+                        os.makedirs(sd_str, exist_ok=True)
+                        for _tmp_key in ("TMP", "TEMP", "TMPDIR"):
+                            os.environ[_tmp_key] = sd_str
+                        import tempfile as _tempfile
+                        _tempfile.tempdir = sd_str
+                    except Exception:
+                        pass
                 _configure_scoped_cache(policy_dict)
                 max_cpu_s = policy_dict.get("max_cpu_s")
                 if max_cpu_s is not None and float(max_cpu_s) > 0 and sys.platform != "win32":
