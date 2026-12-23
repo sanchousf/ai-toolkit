@@ -663,4 +663,39 @@ def test_cadignore_exclude_negation_and_post_pack_warnings(tmp_path, capsys):
     assert ignore_file.read_text(encoding="utf-8") == "# custom\n"
 
 
+def test_sandboxed_trusted_project_watches_helper_modules_for_live_reload(tmp_path, monkeypatch):
+    """Verify SceneEntry.has_file_changed() detects helper .py edits inside sandboxed Trusted Project Folders."""
+    from cad.scene.loader import load_scene_from_file
+
+    reg = tmp_path / "watch_trusted.json"
+    monkeypatch.setenv("CAD_TRUST_REGISTRY_PATH", str(reg))
+
+    proj = tmp_path / "live_proj"
+    init_trusted_project(proj, name="LiveProj", trust=True, registry_path=reg)
+    helper = proj / "parts" / "helper.py"
+    helper.parent.mkdir(parents=True, exist_ok=True)
+    helper.write_text("SIZE = 10.0\n", encoding="utf-8")
+
+    # Ignored .agents helper should NOT be watched
+    agent_py = proj / ".agents" / "tool.py"
+    agent_py.parent.mkdir(parents=True, exist_ok=True)
+    agent_py.write_text("X = 1\n", encoding="utf-8")
+
+    entry = load_scene_from_file(proj / "scenes" / "main.py", sandbox=True)
+    assert entry.sandboxed is True
+    assert entry.has_file_changed() is False
+
+    # Editing ignored .agents/tool.py does not trigger reload
+    agent_py.write_text("X = 22222\n", encoding="utf-8")
+    assert entry.has_file_changed() is False
+
+    # Editing parts/helper.py triggers reload!
+    helper.write_text("SIZE = 42.0  # updated\n", encoding="utf-8")
+    assert entry.has_file_changed() is True
+
+    # After mark_file_seen(), it resets cleanly
+    entry.mark_file_seen()
+    assert entry.has_file_changed() is False
+
+
 

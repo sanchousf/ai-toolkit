@@ -237,6 +237,67 @@ def _extract_scene_from_module(
     return scene_cls, factory, display_name
 
 
+def _snapshot_sandbox_project_py_mtimes(
+    file_path: Path,
+    *,
+    max_files: int = 500,
+) -> Dict[str, Tuple[Path, Tuple[int, int]]]:
+    """
+    Snapshot ``rel_path -> (path, (mtime_ns, size))`` for helper ``.py`` files inside a
+    sandboxed Trusted Project Folder (respecting ``.cadignore`` / default exclusions).
+    """
+    resolved = file_path.resolve()
+    if resolved.suffix.lower() != CADPaths.PYTHON_EXT:
+        return {}
+    try:
+        from .trust import find_trusted_project_root
+        from .package import is_ignored_by_patterns, load_pack_ignore_rules
+
+        trusted_root = find_trusted_project_root(resolved)
+        if trusted_root is None or not trusted_root.is_dir():
+            return {}
+        ignore_rules, _ = load_pack_ignore_rules(trusted_root)
+        has_negations = any(neg for neg, _, _ in ignore_rules)
+    except Exception:
+        return {}
+
+    snapshot: Dict[str, Tuple[Path, Tuple[int, int]]] = {}
+    for dirpath, dirnames, filenames in os.walk(trusted_root, followlinks=False):
+        cur_dir = Path(dirpath)
+        kept_dirs: List[str] = []
+        for d in dirnames:
+            d_path = cur_dir / d
+            if d_path.is_symlink() or d == CADPaths.DIR_NAME:
+                continue
+            d_rel = d_path.relative_to(trusted_root).as_posix()
+            if not has_negations and is_ignored_by_patterns(d_rel, True, ignore_rules):
+                continue
+            kept_dirs.append(d)
+        dirnames[:] = kept_dirs
+
+        for fname in filenames:
+            if not fname.endswith(CADPaths.PYTHON_EXT):
+                continue
+            fpath = cur_dir / fname
+            if fpath.is_symlink():
+                continue
+            try:
+                f_res = fpath.resolve()
+            except OSError:
+                continue
+            if f_res == resolved:
+                continue
+            rel = f_res.relative_to(trusted_root).as_posix()
+            if is_ignored_by_patterns(rel, False, ignore_rules):
+                continue
+            sig = _file_signature(f_res)
+            if sig is not None:
+                snapshot[rel] = (f_res, sig)
+                if len(snapshot) >= max_files:
+                    return snapshot
+    return snapshot
+
+
 class SceneEntry:
     """Metadata container and dynamic module reloader for a loaded CAD scene."""
 
@@ -270,12 +331,19 @@ class SceneEntry:
             _file_signature(file_path) if (file_path and file_path.exists()) else None
         )
         self._dependency_mtimes: Dict[str, Tuple[Path, Tuple[int, int]]] = (
-            _snapshot_local_module_mtimes(
-                _scene_watch_dirs(file_path),
-                exclude_files={file_path.resolve()},
-            )
+            self._capture_dependency_mtimes()
             if (file_path and file_path.exists())
             else {}
+        )
+
+    def _capture_dependency_mtimes(self) -> Dict[str, Tuple[Path, Tuple[int, int]]]:
+        if not self.file_path or not self.file_path.exists():
+            return {}
+        if self.sandboxed:
+            return _snapshot_sandbox_project_py_mtimes(self.file_path)
+        return _snapshot_local_module_mtimes(
+            _scene_watch_dirs(self.file_path),
+            exclude_files={self.file_path.resolve()},
         )
 
     def mark_file_seen(self) -> None:
@@ -287,10 +355,7 @@ class SceneEntry:
                 self._last_file_sig = (st.st_mtime_ns, st.st_size)
             except OSError:
                 pass
-            self._dependency_mtimes = _snapshot_local_module_mtimes(
-                _scene_watch_dirs(self.file_path),
-                exclude_files={self.file_path.resolve()},
-            )
+            self._dependency_mtimes = self._capture_dependency_mtimes()
 
     def has_file_changed(self) -> bool:
         """Return True if this scene's .py file or any tracked local helper .py module changed on disk."""
