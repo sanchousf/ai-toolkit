@@ -43,6 +43,7 @@ class CADPaths:
     MANIFEST_FILE: str = "manifest.json"
     PARAMS_FILE: str = "params.json"
     PROJECT_FILE: str = "cad_project.json"
+    IGNORE_FILE: str = ".cadignore"
     TRUST_REGISTRY_FILE: str = "trusted_projects.json"
     SANDBOX_CONFIG_FILE: str = "sandbox.json"
     DEFAULT_ENTRY_SCENE_FILE: str = "main.py"
@@ -158,6 +159,10 @@ class CADPaths:
     @classmethod
     def project_file_path(cls, root: Union[str, Path]) -> Path:
         return Path(root) / cls.PROJECT_FILE
+
+    @classmethod
+    def ignore_file_path(cls, root: Union[str, Path]) -> Path:
+        return Path(root) / cls.IGNORE_FILE
 
     @classmethod
     def default_entry_scene_relpath(cls) -> str:

@@ -13,6 +13,7 @@ Provides:
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 import shutil
@@ -21,7 +22,7 @@ import tempfile
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from cad.core.common.paths import CADPaths
 from cad.core.common.sandbox_config import (
@@ -50,15 +51,121 @@ def validate_package_manifest(manifest: Any, pkg_name: str) -> Dict[str, Any]:
         raise ValueError(f"Unsupported {CADPaths.PACKAGE_EXT} manifest schema in {pkg_name}")
     return manifest
 
-_SKIP_PACK_DIRS = frozenset({
-    "__pycache__",
-    ".git",
-    ".venv",
-    "venv",
-    ".mypy_cache",
-    ".pytest_cache",
-    ".ruff_cache",
-})
+DEFAULT_CADIGNORE_CONTENT = """# .cadignore — Files and folders excluded when running `cad project pack`.
+# Uses gitignore-style glob patterns; prefix a line with `!` to re-include a path.
+# Note: .cad/tmp/ and .cad/cache/ (unless --include-cache) are always managed automatically.
+
+# AI agent & IDE tooling
+.agents/
+.claude/
+.cursor/
+.gemini/
+.codex/
+.vscode/
+.idea/
+.github/
+
+# Version control & environments
+.git/
+.venv/
+venv/
+node_modules/
+
+# Python & build artifacts
+__pycache__/
+*.pyc
+*.pyo
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+
+# Nested CAD packages & OS clutter
+*.cadpkg
+.DS_Store
+Thumbs.db
+"""
+
+
+def parse_ignore_patterns(lines: Sequence[str]) -> List[Tuple[bool, bool, str]]:
+    """Parse ``.cadignore`` / ``--exclude`` lines into ``(is_negated, dir_only, pattern)`` tuples."""
+    rules: List[Tuple[bool, bool, str]] = []
+    for raw in lines:
+        line = str(raw).strip()
+        if not line or line.startswith("#"):
+            continue
+        negated = False
+        if line.startswith("!"):
+            negated = True
+            line = line[1:].strip()
+            if not line:
+                continue
+        line = line.replace("\\", "/")
+        dir_only = line.endswith("/")
+        pat = line.strip("/")
+        if pat:
+            rules.append((negated, dir_only, pat))
+    return rules
+
+
+def _rule_matches_path(rel_posix: str, is_dir: bool, dir_only: bool, pat: str) -> bool:
+    norm = rel_posix.replace("\\", "/").strip("/")
+    if not norm:
+        return False
+    parts = norm.split("/")
+    has_slash = "/" in pat
+    if dir_only:
+        # Matches the directory itself or any descendant path inside it
+        if has_slash:
+            if is_dir and fnmatch.fnmatch(norm, pat):
+                return True
+            for i in range(1, len(parts)):
+                if fnmatch.fnmatch("/".join(parts[:i]), pat):
+                    return True
+            return False
+        search_parts = parts if is_dir else parts[:-1]
+        return any(fnmatch.fnmatch(seg, pat) for seg in search_parts)
+
+    if has_slash:
+        return fnmatch.fnmatch(norm, pat)
+    return fnmatch.fnmatch(parts[-1], pat) or any(fnmatch.fnmatch(seg, pat) for seg in parts[:-1])
+
+
+def is_ignored_by_patterns(
+    rel_posix: str,
+    is_dir: bool,
+    rules: Sequence[Tuple[bool, bool, str]],
+) -> bool:
+    """Evaluate gitignore-style rules in order (last matching rule wins, supporting ``!`` negation)."""
+    ignored = False
+    for negated, dir_only, pat in rules:
+        if _rule_matches_path(rel_posix, is_dir, dir_only, pat):
+            ignored = not negated
+    return ignored
+
+
+def load_pack_ignore_rules(
+    proj_root: Path,
+    *,
+    exclude: Optional[Sequence[str]] = None,
+    use_default_ignore: bool = True,
+) -> Tuple[List[Tuple[bool, bool, str]], bool]:
+    """
+    Load ignore rules for ``proj_root``.
+
+    Returns ``(rules, used_defaults)`` where ``used_defaults`` is True when no
+    ``.cadignore`` file existed and default exclusions were applied.
+    """
+    ignore_file = CADPaths.ignore_file_path(proj_root)
+    used_defaults = False
+    base_lines: List[str] = []
+    if ignore_file.is_file():
+        base_lines = ignore_file.read_text(encoding="utf-8", errors="replace").splitlines()
+    elif use_default_ignore:
+        base_lines = DEFAULT_CADIGNORE_CONTENT.splitlines()
+        used_defaults = True
+    if exclude:
+        base_lines.extend(str(p) for p in exclude)
+    return parse_ignore_patterns(base_lines), used_defaults
 
 
 @dataclass
@@ -198,10 +305,15 @@ def pack_project(
     include_cache: bool = False,
     entry_scene: Optional[str] = None,
     name: Optional[str] = None,
+    exclude: Optional[Sequence[str]] = None,
+    use_default_ignore: bool = True,
 ) -> Path:
     """
     Bundle a local CAD project folder into a shareable ``.cadpkg`` archive.
-    Rejects symlinks escaping ``project_dir`` and skips ``__pycache__``/``.git``/``.venv``.
+
+    Honors the project's ``.cadignore`` (or ``DEFAULT_CADIGNORE_CONTENT`` when no
+    ``.cadignore`` exists and ``use_default_ignore=True``) plus any ``exclude`` globs.
+    Always protects structural invariants (never packs symlinks or ``.cad/tmp``).
     """
     proj_root = project_dir.resolve()
     if not proj_root.is_dir():
@@ -212,7 +324,17 @@ def pack_project(
         out = out.with_suffix(CADPKG_EXTENSION)
     out.parent.mkdir(parents=True, exist_ok=True)
 
-    scene_paths = _discover_scene_files_in_dir(proj_root)
+    ignore_rules, _ = load_pack_ignore_rules(
+        proj_root,
+        exclude=exclude,
+        use_default_ignore=use_default_ignore,
+    )
+    has_negations = any(neg for neg, _, _ in ignore_rules)
+
+    scene_paths = [
+        p for p in _discover_scene_files_in_dir(proj_root)
+        if not is_ignored_by_patterns(p.relative_to(proj_root).as_posix(), False, ignore_rules)
+    ]
     if not scene_paths:
         raise ValueError(f"No .py scene files found in project directory: {proj_root}")
 
@@ -251,15 +373,24 @@ def pack_project(
 
             for dirpath, dirnames, filenames in os.walk(proj_root, followlinks=False):
                 cur_dir = Path(dirpath)
-                # Filter out ignored directories in-place (never pack .cad/tmp)
+                # Structural invariants: never follow symlinks, never pack .cad/tmp,
+                # and skip .cad/cache unless --include-cache.
                 in_dot_cad = cur_dir.name == CADPaths.DIR_NAME and cur_dir.parent == proj_root
-                dirnames[:] = [
-                    d for d in dirnames
-                    if d not in _SKIP_PACK_DIRS
-                    and not (in_dot_cad and d == CADPaths.TMP_SUBDIR)
-                    and not (in_dot_cad and d == CADPaths.CACHE_SUBDIR and not include_cache)
-                    and not (cur_dir / d).is_symlink()
-                ]
+                kept_dirs: List[str] = []
+                for d in dirnames:
+                    d_path = cur_dir / d
+                    if d_path.is_symlink():
+                        continue
+                    if in_dot_cad and d == CADPaths.TMP_SUBDIR:
+                        continue
+                    if in_dot_cad and d == CADPaths.CACHE_SUBDIR and not include_cache:
+                        continue
+                    d_rel = d_path.relative_to(proj_root).as_posix()
+                    if not has_negations and is_ignored_by_patterns(d_rel, True, ignore_rules):
+                        continue
+                    kept_dirs.append(d)
+                dirnames[:] = kept_dirs
+
                 for fname in filenames:
                     fpath = cur_dir / fname
                     if fpath.is_symlink():
@@ -269,7 +400,7 @@ def pack_project(
                     rel = fpath.relative_to(proj_root).as_posix()
                     if rel == CADPaths.MANIFEST_FILE:
                         continue
-                    if rel.endswith(".pyc"):
+                    if is_ignored_by_patterns(rel, False, ignore_rules):
                         continue
                     zf.write(fpath, arcname=rel)
         tmp_out.replace(out)
@@ -465,6 +596,10 @@ __all__ = [
     "CADPKG_EXTENSION",
     "CADPKG_SCHEMA_VERSION",
     "CADPKG_FORMAT_SIGNATURE",
+    "DEFAULT_CADIGNORE_CONTENT",
+    "parse_ignore_patterns",
+    "is_ignored_by_patterns",
+    "load_pack_ignore_rules",
     "validate_package_manifest",
     "ExtractedPackage",
     "pack_project",

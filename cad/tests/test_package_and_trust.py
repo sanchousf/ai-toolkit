@@ -581,3 +581,86 @@ pickle.loads(b"")
     assert any(f.symbol == "zip_slip" for f in slip_rep.findings)
 
 
+def test_cadignore_exclude_negation_and_post_pack_warnings(tmp_path, capsys):
+    """Verify default .cadignore creation, fallback defaults, !negation, --exclude, and post-pack security warnings."""
+    import zipfile
+    from cad.core.common.paths import CADPaths
+    from cad.scene.project_cli import run_project_cli
+
+    # 1. `init_trusted_project` writes default .cadignore; `.agents/` and `*.cadpkg` are excluded automatically
+    proj = tmp_path / "ignore_proj"
+    init_trusted_project(proj, name="IgnoreDemo", trust=False)
+    ignore_file = CADPaths.ignore_file_path(proj)
+    assert ignore_file.is_file()
+    assert ".agents/" in ignore_file.read_text(encoding="utf-8")
+
+    (proj / ".agents" / "skills").mkdir(parents=True)
+    (proj / ".agents" / "skills" / "helper.py").write_text("import subprocess\n", encoding="utf-8")
+    (proj / "old.cadpkg").write_bytes(b"not-a-real-zip")
+    (proj / "scratch").mkdir()
+    (proj / "scratch" / "debug_tool.py").write_text("import socket\n", encoding="utf-8")
+
+    pkg1 = tmp_path / "out1.cadpkg"
+    capsys.readouterr()
+    rc = run_project_cli(["pack", str(proj), "-o", str(pkg1), "--exclude", "scratch/*"])
+    assert rc == 0
+    cap1 = capsys.readouterr()
+    assert "Risk: CLEAN" in cap1.out
+    assert "[WARN]" not in cap1.err
+    with zipfile.ZipFile(pkg1, "r") as zf:
+        names = set(zf.namelist())
+        assert not any(n.startswith(".agents/") for n in names)
+        assert "old.cadpkg" not in names
+        assert not any(n.startswith("scratch/") for n in names)
+
+    # 2. Removing `--exclude scratch/*` packs scratch/debug_tool.py and triggers post-pack [WARN]
+    pkg2 = tmp_path / "out2.cadpkg"
+    capsys.readouterr()
+    rc2 = run_project_cli(["pack", str(proj), "-o", str(pkg2)])
+    assert rc2 == 0
+    cap2 = capsys.readouterr()
+    assert "Risk: HIGH" in cap2.out
+    assert "Post-pack security scan flagged" in cap2.err
+    assert "scratch/debug_tool.py" in cap2.err
+    assert ".cadignore" in cap2.err
+
+    # 3. Custom `.cadignore` with `!` negation lets users explicitly re-include a file inside an ignored dir
+    ignore_file.write_text(".agents/\n!.agents/skills/keep.txt\nscratch/\n", encoding="utf-8")
+    (proj / ".agents" / "skills" / "keep.txt").write_text("keep me", encoding="utf-8")
+    pkg3 = pack_project(proj, tmp_path / "out3.cadpkg")
+    with zipfile.ZipFile(pkg3, "r") as zf:
+        names3 = set(zf.namelist())
+        assert ".agents/skills/keep.txt" in names3
+        assert ".agents/skills/helper.py" not in names3
+        assert "scratch/debug_tool.py" not in names3
+
+    # 4. Existing folder WITHOUT `.cadignore` uses default exclusions unless `--no-default-ignore` is passed
+    ignore_file.unlink()
+    pkg4 = tmp_path / "out4.cadpkg"
+    capsys.readouterr()
+    assert run_project_cli(["pack", str(proj), "-o", str(pkg4), "--exclude", "scratch/*"]) == 0
+    cap4 = capsys.readouterr()
+    assert "No .cadignore found" in cap4.out
+    with zipfile.ZipFile(pkg4, "r") as zf:
+        assert ".agents/skills/helper.py" not in set(zf.namelist())
+
+    pkg5 = pack_project(proj, tmp_path / "out5.cadpkg", use_default_ignore=False)
+    with zipfile.ZipFile(pkg5, "r") as zf:
+        assert ".agents/skills/helper.py" in set(zf.namelist())
+
+    # 5. `cad project init-ignore` creates default .cadignore in existing project, errors if already present
+    assert not ignore_file.exists()
+    capsys.readouterr()
+    assert run_project_cli(["init-ignore", str(proj)]) == 0
+    assert ignore_file.is_file()
+    assert ".agents/" in ignore_file.read_text(encoding="utf-8")
+    assert "[OK] Created default .cadignore" in capsys.readouterr().out
+
+    # Second run must fail with an error without overwriting existing .cadignore
+    ignore_file.write_text("# custom\n", encoding="utf-8")
+    assert run_project_cli(["init-ignore", str(proj)]) == 1
+    assert "already exists" in capsys.readouterr().err
+    assert ignore_file.read_text(encoding="utf-8") == "# custom\n"
+
+
+

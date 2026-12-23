@@ -488,6 +488,22 @@ def test_project_and_trust_mcp_tools(tmp_path) -> None:
     assert inspect_res["summary"]["scenes"]["count"] == 1
     assert inspect_res["findings"] == []
 
+    # `cad_project_init_ignore` errors when .cadignore already exists, succeeds when missing
+    dup_ignore_resp = server.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "tools/call",
+            "params": {"name": "cad_project_init_ignore", "arguments": {"directory": str(proj_dir)}},
+        }
+    )
+    assert dup_ignore_resp is not None
+    assert dup_ignore_resp["result"].get("isError") is True
+    (proj_dir / ".cadignore").unlink()
+    ign_res = _call("cad_project_init_ignore", {"directory": str(proj_dir)})
+    assert ign_res["status"] == "ok"
+    assert (proj_dir / ".cadignore").is_file()
+
     unpacked_dir = tmp_path / "unpacked_proj"
     unpack_res = _call(
         "cad_project_unpack",

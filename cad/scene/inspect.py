@@ -325,7 +325,7 @@ def _classify_member(rel_path: str) -> str:
     cache_prefix = f"{CADPaths.cache_relpath().as_posix()}/"
     if norm.startswith(cache_prefix):
         return "cache"
-    if norm in (CADPaths.MANIFEST_FILE, CADPaths.PARAMS_FILE, CADPaths.PROJECT_FILE):
+    if norm in (CADPaths.MANIFEST_FILE, CADPaths.PARAMS_FILE, CADPaths.PROJECT_FILE, CADPaths.IGNORE_FILE):
         return "metadata"
     if norm.lower().endswith(CADPaths.PYTHON_EXT):
         return "scene"

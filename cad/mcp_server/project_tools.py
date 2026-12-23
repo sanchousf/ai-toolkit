@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from cad.core.common.paths import CADPaths
 from cad.scene.inspect import inspect_package
 from cad.scene.package import pack_project, unpack_package
-from cad.scene.project_cli import init_trusted_project
+from cad.scene.project_cli import init_cadignore, init_trusted_project
 from cad.scene.trust import (
     add_trusted_project,
     get_trust_registry_path,
@@ -61,17 +61,27 @@ def build_project_tools(
         include_cache = bool(arguments.get("include_cache", False))
         entry = arguments.get("entry")
         name = arguments.get("name")
+        exclude_raw = arguments.get("exclude")
+        exclude = [str(p) for p in exclude_raw] if isinstance(exclude_raw, list) else None
+        use_default_ignore = bool(arguments.get("use_default_ignore", True))
         out_path = pack_project(
             directory,
             Path(str(output)) if output else None,
             include_cache=include_cache,
             entry_scene=str(entry) if entry else None,
             name=str(name) if name else None,
+            exclude=exclude,
+            use_default_ignore=use_default_ignore,
         )
+        report = inspect_package(out_path)
         return {
             "status": "ok",
             "package_path": str(out_path),
             "include_cache": include_cache,
+            "risk_level": report.risk_level,
+            "archive_size_bytes": report.archive_size_bytes,
+            "total_files": report.total_files,
+            "findings": [f.to_dict() for f in report.findings],
         }
 
     def _tool_project_unpack(arguments: Dict[str, Any]) -> Dict[str, Any]:
@@ -91,6 +101,11 @@ def build_project_tools(
         package = Path(_require_str(arguments, "package"))
         report = inspect_package(package)
         return {"status": "ok", **report.to_dict()}
+
+    def _tool_project_init_ignore(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        directory = Path(_require_str(arguments, "directory"))
+        ignore_path = init_cadignore(directory)
+        return {"status": "ok", "ignore_file": str(ignore_path)}
 
     def _tool_trust_list(_arguments: Dict[str, Any]) -> Dict[str, Any]:
         reg = registry_path or get_trust_registry_path()
@@ -178,6 +193,16 @@ def build_project_tools(
                         "type": "string",
                         "description": "Optional package display name.",
                     },
+                    "exclude": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Optional glob patterns to exclude from the package (complements .cadignore).",
+                    },
+                    "use_default_ignore": {
+                        "type": "boolean",
+                        "description": "Apply default exclusions (.agents/, .git/, .venv/, *.cadpkg, etc.) when no .cadignore exists (default: true).",
+                        "default": True,
+                    },
                 },
                 "required": ["directory"],
                 "additionalProperties": False,
@@ -230,6 +255,24 @@ def build_project_tools(
             },
         },
         {
+            "name": "cad_project_init_ignore",
+            "description": (
+                "Create a default .cadignore file inside an existing project directory. "
+                "Returns an error if .cadignore already exists."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "directory": {
+                        "type": "string",
+                        "description": "Path to the existing project directory.",
+                    },
+                },
+                "required": ["directory"],
+                "additionalProperties": False,
+            },
+        },
+        {
             "name": "cad_trust_list",
             "description": "List all registered Trusted Project Folders from the host CAD trust registry.",
             "inputSchema": {
@@ -278,6 +321,7 @@ def build_project_tools(
         "cad_project_pack": _tool_project_pack,
         "cad_project_unpack": _tool_project_unpack,
         "cad_project_inspect": _tool_project_inspect,
+        "cad_project_init_ignore": _tool_project_init_ignore,
         "cad_trust_list": _tool_trust_list,
         "cad_trust_add": _tool_trust_add,
         "cad_trust_remove": _tool_trust_remove,

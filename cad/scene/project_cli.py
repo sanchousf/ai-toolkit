@@ -12,8 +12,8 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 from cad.core.common.paths import CADPaths
-from cad.scene.inspect import inspect_package
-from cad.scene.package import pack_project, unpack_package
+from cad.scene.inspect import _format_bytes, inspect_package
+from cad.scene.package import DEFAULT_CADIGNORE_CONTENT, pack_project, unpack_package
 from cad.scene.trust import (
     add_trusted_project,
     list_trusted_projects,
@@ -106,10 +106,35 @@ def init_trusted_project(
         _STARTER_SCENE_CODE.format(name=proj_name),
         encoding="utf-8",
     )
+    CADPaths.ignore_file_path(dest).write_text(
+        DEFAULT_CADIGNORE_CONTENT,
+        encoding="utf-8",
+    )
 
     if trust:
         add_trusted_project(dest, registry_path=registry_path)
     return dest
+
+
+def init_cadignore(project_dir: Path) -> Path:
+    """
+    Write a default ``.cadignore`` file inside an existing project directory.
+
+    Raises:
+        FileNotFoundError: If ``project_dir`` does not exist or is not a directory.
+        FileExistsError: If ``.cadignore`` already exists in ``project_dir``.
+    """
+    dest = Path(project_dir).expanduser().resolve()
+    if not dest.is_dir():
+        raise FileNotFoundError(f"Project directory does not exist: {dest}")
+    ignore_path = CADPaths.ignore_file_path(dest)
+    if ignore_path.exists():
+        raise FileExistsError(
+            f"{CADPaths.IGNORE_FILE} already exists at {ignore_path}. "
+            "Edit it directly or remove it first if you want to regenerate defaults."
+        )
+    ignore_path.write_text(DEFAULT_CADIGNORE_CONTENT, encoding="utf-8")
+    return ignore_path
 
 
 def run_project_cli(argv: Sequence[str]) -> int:
@@ -129,11 +154,14 @@ def run_project_cli(argv: Sequence[str]) -> int:
             "      --no-trust        Skip registering the folder as trusted (default: auto-trusted).\n"
             "\n"
             "  pack <directory> [-o OUTPUT] [--include-cache] [--entry REL_PATH] [--name NAME]\n"
+            "       [--exclude GLOB]... [--no-default-ignore]\n"
             "      Bundle a project directory into a shareable, self-contained .cadpkg archive.\n"
-            "      -o, --output PATH Destination .cadpkg path (default: <parent>/<folder_name>.cadpkg).\n"
-            "      --include-cache   Bundle .cad/cache/*.npz for instant loading (default: excluded).\n"
-            "      --entry REL_PATH  Default scene opened in viewer (default: first .py scene alphabetically).\n"
-            "      --name NAME       Package display name in manifest.json (default: folder name).\n"
+            "      -o, --output PATH   Destination .cadpkg path (default: <parent>/<folder_name>.cadpkg).\n"
+            "      --include-cache     Bundle .cad/cache/*.npz for instant loading (default: excluded).\n"
+            "      --entry REL_PATH    Default scene opened in viewer (default: first .py scene alphabetically).\n"
+            "      --name NAME         Package display name in manifest.json (default: folder name).\n"
+            "      -e, --exclude GLOB  Exclude matching files/folders (repeatable; complements .cadignore).\n"
+            "      --no-default-ignore Do not apply built-in exclusions when no .cadignore file exists.\n"
             "\n"
             "  unpack <package> <directory> [--trust]\n"
             "      Safely extract a .cadpkg archive into an empty directory for editing.\n"
@@ -145,8 +173,13 @@ def run_project_cli(argv: Sequence[str]) -> int:
             "      --json            Print machine-readable JSON inspection report.\n"
             "      --no-files        Omit individual file listing from text output.\n"
             "\n"
+            "  init-ignore [directory]\n"
+            "      Create a default .cadignore file inside an existing project directory\n"
+            "      (fails with an error if .cadignore already exists; defaults to '.').\n"
+            "\n"
             "Examples:\n"
             "  cad project init ./my_robot --name \"My Robot\"\n"
+            "  cad project init-ignore ./existing_project\n"
             "  cad project pack ./my_robot -o my_robot.cadpkg --include-cache\n"
             "  cad project pack ./my_robot --entry scenes/assembly.py\n"
             "  cad project inspect my_robot.cadpkg\n"
@@ -174,12 +207,17 @@ def run_project_cli(argv: Sequence[str]) -> int:
     p_pack = sub.add_parser(
         "pack",
         help="Pack a project directory into a shareable .cadpkg archive",
-        description="Bundle a CAD project folder into a shareable .cadpkg archive (skips __pycache__, .git, .venv, .cad/tmp).",
+        description=(
+            "Bundle a CAD project folder into a shareable .cadpkg archive. Honors .cadignore "
+            "(or built-in defaults when no .cadignore exists) plus --exclude globs, and runs a "
+            "zero-execution post-pack security check."
+        ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "Examples:\n"
             "  cad project pack ./my_robot\n"
             "  cad project pack ./my_robot -o dist/my_robot.cadpkg --include-cache\n"
+            "  cad project pack ./my_robot --exclude \"scratch/*\" --exclude \"*.blend1\"\n"
             "  cad project pack ./my_robot --entry scenes/enclosure.py --name \"Enclosure v2\"\n"
         ),
     )
@@ -192,6 +230,19 @@ def run_project_cli(argv: Sequence[str]) -> int:
     )
     p_pack.add_argument("--entry", default=None, help="Relative path to default entry scene .py inside project (if omitted: first .py scene alphabetically)")
     p_pack.add_argument("--name", default=None, help="Package display name stored in manifest.json (if omitted: uses folder name)")
+    p_pack.add_argument(
+        "-e",
+        "--exclude",
+        action="append",
+        default=[],
+        metavar="GLOB",
+        help="Exclude matching file/folder glob (repeatable; supports !pattern negation, complements .cadignore)",
+    )
+    p_pack.add_argument(
+        "--no-default-ignore",
+        action="store_true",
+        help=f"Disable built-in default exclusions when no {CADPaths.IGNORE_FILE} file is present",
+    )
 
     p_unpack = sub.add_parser(
         "unpack",
@@ -227,6 +278,27 @@ def run_project_cli(argv: Sequence[str]) -> int:
     p_inspect.add_argument("--json", dest="as_json", action="store_true", help="Output inspection report as JSON")
     p_inspect.add_argument("--no-files", action="store_true", help="Hide individual file list in text output")
 
+    p_ignore = sub.add_parser(
+        "init-ignore",
+        help=f"Create a default {CADPaths.IGNORE_FILE} file in an existing project directory",
+        description=(
+            f"Create a prefilled default {CADPaths.IGNORE_FILE} file inside an existing project directory. "
+            f"Fails with an error if {CADPaths.IGNORE_FILE} already exists."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Examples:\n"
+            "  cad project init-ignore\n"
+            "  cad project init-ignore ./my_existing_project\n"
+        ),
+    )
+    p_ignore.add_argument(
+        "directory",
+        nargs="?",
+        default=".",
+        help="Path to an existing project directory (default: current directory '.')",
+    )
+
     args = parser.parse_args(list(argv))
     try:
         if args.action == "init":
@@ -235,14 +307,45 @@ def run_project_cli(argv: Sequence[str]) -> int:
             print(f"[OK] Initialized CAD project at {proj} {status}")
             return 0
         if args.action == "pack":
+            src_dir = Path(args.directory).resolve()
+            has_ignore = CADPaths.ignore_file_path(src_dir).is_file()
+            if not has_ignore and not args.no_default_ignore:
+                print(
+                    f"[INFO] No {CADPaths.IGNORE_FILE} found in {src_dir.name}; using default exclusions "
+                    f"(run `cad project init-ignore` to create one and customize what gets packed)."
+                )
             out = pack_project(
-                Path(args.directory),
+                src_dir,
                 Path(args.output) if args.output else None,
                 include_cache=bool(args.include_cache),
                 entry_scene=args.entry,
                 name=args.name,
+                exclude=args.exclude or None,
+                use_default_ignore=not bool(args.no_default_ignore),
             )
-            print(f"[OK] Packed project into {out}")
+            report = inspect_package(out)
+            print(
+                f"[OK] Packed project into {out} "
+                f"({_format_bytes(report.archive_size_bytes)}, "
+                f"{report.scene_count} scene(s), {report.asset_count} asset(s), "
+                f"{report.cache_count} cache file(s) | Risk: {report.risk_level.upper()})"
+            )
+            flagged = [f for f in report.findings if f.severity in ("high", "medium")]
+            if flagged:
+                print(
+                    f"[WARN] Post-pack security scan flagged {len(flagged)} {report.risk_level.upper()}-risk item(s):",
+                    file=sys.stderr,
+                )
+                for f in flagged[:10]:
+                    loc = f"{f.file}:{f.line}" if f.line > 0 else f.file
+                    print(f"  [{f.severity.upper()}] {loc} — {f.symbol}: {f.detail}", file=sys.stderr)
+                if len(flagged) > 10:
+                    print(f"  ... and {len(flagged) - 10} more (run `cad project inspect {out.name}` for full details).", file=sys.stderr)
+                print(
+                    f"[WARN] Tip: If any flagged files are not needed for your scene, add them to {CADPaths.IGNORE_FILE} "
+                    "or pass `--exclude <pattern>` and re-pack.",
+                    file=sys.stderr,
+                )
             return 0
         if args.action == "unpack":
             dest = unpack_package(Path(args.package), Path(args.directory))
@@ -258,6 +361,10 @@ def run_project_cli(argv: Sequence[str]) -> int:
                 print(json.dumps(report.to_dict(), indent=2))
             else:
                 print(report.format_text(show_files=not args.no_files))
+            return 0
+        if args.action == "init-ignore":
+            created = init_cadignore(Path(args.directory))
+            print(f"[OK] Created default {CADPaths.IGNORE_FILE} at {created}")
             return 0
     except Exception as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)
@@ -338,4 +445,4 @@ def run_trust_cli(argv: Sequence[str]) -> int:
     return 0
 
 
-__all__ = ["init_trusted_project", "run_project_cli", "run_trust_cli"]
+__all__ = ["init_trusted_project", "init_cadignore", "run_project_cli", "run_trust_cli"]
