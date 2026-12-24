@@ -206,7 +206,7 @@ def merge_to_sdf_group(
     workers: Optional[int] = None,
     verbose: bool = True,
     progress: Optional[ProgressManager] = None,
-    **op_kwargs
+    **op_kwargs: Any,
 ) -> SDFGroup:
     """
     Extract all objects from a scene or hierarchy, combine them into an SDFGroup,
@@ -227,7 +227,7 @@ def merge_to_sdf_group(
         chunk_size: Optional chunk block dimension (e.g. 64) for memory-bounded meshing.
         workers: Optional number of worker threads for parallel chunk meshing (default: CPU count up to 8).
         verbose: If True, prints diagnostic information.
-        **op_kwargs: Additional parameters passed to the SDF functor.
+        **op_kwargs (Any): Additional parameters passed to the SDF functor.
 
     Returns:
         Constructed SDFGroup containing the single merged mesh.

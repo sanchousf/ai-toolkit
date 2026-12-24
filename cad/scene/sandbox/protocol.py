@@ -2,9 +2,12 @@
 Pickle-free binary-framed IPC protocol for sandboxed CAD scene workers.
 
 Frame wire format:
-    [4 bytes big-endian uint32 header_len]
-    [header_len bytes UTF-8 JSON dict]
-    [concatenated raw C-contiguous binary buffers described in header["_buffers"]]
+
+```text
+[4 bytes big-endian uint32 header_len]
+[header_len bytes UTF-8 JSON dict]
+[concatenated raw C-contiguous binary buffers described in header["_buffers"]]
+```
 
 All arrays are validated against an explicit dtype allowlist and size caps.
 """
