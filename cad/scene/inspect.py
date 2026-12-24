@@ -9,11 +9,15 @@ or executing a single line of scene code.
 from __future__ import annotations
 
 import ast
+import datetime
+import hashlib
 import json
+import os
+import sys
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from cad.core.common.paths import CADPaths
 from .package import (
@@ -166,6 +170,11 @@ class PackageInspectionReport:
             if _SEVERITY_RANK.get(f.severity, 0) > _SEVERITY_RANK[highest]:
                 highest = f.severity
         return highest
+
+    @property
+    def is_risky(self) -> bool:
+        """Return True when the static inspection detected medium- or high-risk findings."""
+        return self.risk_level in ("medium", "high")
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -509,6 +518,408 @@ def inspect_package(package_path: Path) -> PackageInspectionReport:
     )
 
 
+def _scan_py_file_on_disk(py_path: Path, rel_label: str) -> Tuple[int, List[PackageSecurityFinding]]:
+    """Bounded read + static AST scan of a single ``.py`` file on disk."""
+    try:
+        size_b = int(py_path.stat().st_size)
+    except OSError:
+        return 0, []
+    if size_b > MAX_AST_SCAN_BYTES:
+        return size_b, [
+            PackageSecurityFinding(
+                file=rel_label,
+                line=0,
+                severity="medium",
+                category="archive_safety",
+                symbol="large_python_file",
+                detail=f"Python file exceeds {_format_bytes(MAX_AST_SCAN_BYTES)} static scan limit.",
+            )
+        ]
+    try:
+        src = py_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return size_b, []
+    return size_b, scan_python_source_ast(src, rel_label)
+
+
+def inspect_project_dir(project_dir: Path, *, max_py_files: int = 200) -> PackageInspectionReport:
+    """Zero-execution static AST inspection of all non-ignored ``.py`` files in a project directory."""
+    from .package import is_ignored_by_patterns, load_pack_ignore_rules
+
+    root = Path(project_dir).expanduser().resolve()
+    if not root.is_dir():
+        raise FileNotFoundError(f"Project directory not found: {root}")
+
+    ignore_rules, _ = load_pack_ignore_rules(root)
+    has_negations = any(neg for neg, _, _ in ignore_rules)
+    files: List[PackageFileEntry] = []
+    findings: List[PackageSecurityFinding] = []
+    scene_count = scene_bytes = 0
+
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        cur_dir = Path(dirpath)
+        kept: List[str] = []
+        for d in dirnames:
+            d_path = cur_dir / d
+            if d_path.is_symlink() or d == CADPaths.DIR_NAME:
+                continue
+            d_rel = d_path.relative_to(root).as_posix()
+            if not has_negations and is_ignored_by_patterns(d_rel, True, ignore_rules):
+                continue
+            kept.append(d)
+        dirnames[:] = kept
+
+        for fname in sorted(filenames):
+            if not fname.endswith(CADPaths.PYTHON_EXT):
+                continue
+            fpath = cur_dir / fname
+            if fpath.is_symlink():
+                continue
+            rel = fpath.relative_to(root).as_posix()
+            if is_ignored_by_patterns(rel, False, ignore_rules):
+                continue
+            size_b, file_findings = _scan_py_file_on_disk(fpath, rel)
+            scene_count += 1
+            scene_bytes += size_b
+            files.append(PackageFileEntry(path=rel, category="scene", size_bytes=size_b, compressed_bytes=size_b))
+            findings.extend(file_findings)
+            if scene_count >= max_py_files:
+                break
+        if scene_count >= max_py_files:
+            break
+
+    findings.sort(key=lambda f: (-_SEVERITY_RANK.get(f.severity, 0), f.file, f.line, f.symbol))
+    return PackageInspectionReport(
+        package_path=root,
+        name=root.name,
+        entry_scene=files[0].path if files else "",
+        archive_size_bytes=scene_bytes,
+        total_files=len(files),
+        total_uncompressed_bytes=scene_bytes,
+        scene_count=scene_count,
+        scene_bytes=scene_bytes,
+        asset_count=0,
+        asset_bytes=0,
+        cache_count=0,
+        cache_bytes=0,
+        metadata_count=0,
+        metadata_bytes=0,
+        has_mark_of_the_web=False,
+        files=files,
+        findings=findings,
+        manifest={},
+    )
+
+
+def inspect_python_file(py_path: Path) -> PackageInspectionReport:
+    """Zero-execution static AST inspection of a standalone ``.py`` scene (or its Trusted Project Folder)."""
+    from .trust import find_trusted_project_root
+
+    resolved = Path(py_path).expanduser().resolve()
+    if not resolved.is_file():
+        raise FileNotFoundError(f"Scene file not found: {resolved}")
+
+    trusted_root = find_trusted_project_root(resolved)
+    if trusted_root is not None and trusted_root.is_dir():
+        rep = inspect_project_dir(trusted_root)
+        rep.package_path = resolved
+        try:
+            rep.entry_scene = resolved.relative_to(trusted_root).as_posix()
+        except ValueError:
+            rep.entry_scene = resolved.name
+        rep.has_mark_of_the_web = has_mark_of_the_web(resolved)
+        return rep
+
+    size_b, findings = _scan_py_file_on_disk(resolved, resolved.name)
+    return PackageInspectionReport(
+        package_path=resolved,
+        name=resolved.stem,
+        entry_scene=resolved.name,
+        archive_size_bytes=size_b,
+        total_files=1,
+        total_uncompressed_bytes=size_b,
+        scene_count=1,
+        scene_bytes=size_b,
+        asset_count=0,
+        asset_bytes=0,
+        cache_count=0,
+        cache_bytes=0,
+        metadata_count=0,
+        metadata_bytes=0,
+        has_mark_of_the_web=has_mark_of_the_web(resolved),
+        files=[PackageFileEntry(path=resolved.name, category="scene", size_bytes=size_b, compressed_bytes=size_b, is_entry=True)],
+        findings=findings,
+        manifest={},
+    )
+
+
+def inspect_scene_target(target: Union[str, Path]) -> Optional[PackageInspectionReport]:
+    """
+    Run zero-execution pre-flight inspection on a ``.cadpkg``, ``.py`` scene, or project directory.
+    Returns ``None`` for static 3D asset formats (``.stl``, ``.glb``, ``.fbx``, etc.) or missing paths.
+    """
+    p = Path(target).expanduser()
+    if not p.exists():
+        return None
+    if p.is_dir():
+        return inspect_project_dir(p)
+    ext = p.suffix.lower()
+    if ext == CADPaths.PACKAGE_EXT:
+        return inspect_package(p)
+    if ext == CADPaths.PYTHON_EXT:
+        return inspect_python_file(p)
+    return None
+
+
+_ISOLATION_RISK_RANK: Dict[str, int] = {"full": 0, "reduced": 1, "disabled": 2}
+
+
+def _windows_volume_supports_ntfs_acls(path: Path) -> bool:
+    """Return True if ``path`` resides on an NTFS/ReFS volume supporting Windows AppContainer ACLs."""
+    if sys.platform != "win32":
+        return True
+    try:
+        import ctypes
+        resolved = path.resolve()
+        drive = resolved.drive
+        if not drive:
+            return False
+        root = f"{drive}\\"
+        fs_buf = ctypes.create_unicode_buffer(64)
+        ok = ctypes.windll.kernel32.GetVolumeInformationW(
+            root, None, 0, None, None, None, fs_buf, len(fs_buf)
+        )
+        if not ok:
+            return False
+        return fs_buf.value.upper() in ("NTFS", "REFS")
+    except Exception:
+        return True
+
+
+def check_target_isolation_mode(target: Union[str, Path]) -> Tuple[str, Optional[str]]:
+    """
+    Predict the OS sandbox isolation strength for ``target`` before launching a worker.
+
+    Returns ``(mode, warning_message)`` where ``mode`` is ``"full"``, ``"reduced"``,
+    or ``"disabled"``.
+    """
+    from cad.scene.loader import is_sandbox_enabled
+
+    if not is_sandbox_enabled():
+        return (
+            "disabled",
+            "Safety sandbox is OFF (--unsafe-no-sandbox / config). Scenes will have full access "
+            "to your files and internet.",
+        )
+
+    p = Path(target).expanduser().resolve()
+    ext = p.suffix.lower() if p.is_file() else ""
+
+    if sys.platform == "win32":
+        if os.environ.get("CAD_SANDBOX_DISABLE_APPCONTAINER", "").strip().lower() in ("1", "true", "yes", "on"):
+            return (
+                "reduced",
+                "Reduced Safety Mode: Full Windows isolation was turned off (CAD_SANDBOX_DISABLE_APPCONTAINER).",
+            )
+        # .cadpkg extracts into local NTFS temp; standalone untrusted .py is sent over IPC.
+        # Live directories and files inside Trusted Project Folders are read directly from disk.
+        needs_direct_fs = p.is_dir()
+        if p.is_file() and ext == CADPaths.PYTHON_EXT:
+            from .trust import find_trusted_project_root
+            needs_direct_fs = find_trusted_project_root(p) is not None
+        elif p.is_file() and ext != CADPaths.PACKAGE_EXT:
+            needs_direct_fs = True
+        if needs_direct_fs and not _windows_volume_supports_ntfs_acls(p):
+            return (
+                "reduced",
+                "Reduced Safety Mode: Full Windows isolation isn't supported for this folder "
+                "(e.g. a cloud or network drive like Google Drive). Only Python-level protection applies; "
+                "copy the project to a local drive (like C:\\) for full isolation.",
+            )
+        return ("full", None)
+
+    from cad.scene.sandbox.backends import get_default_backend
+    backend = get_default_backend()
+    if backend.name == "process_fallback":
+        return (
+            "reduced",
+            "Reduced Safety Mode: Full OS container is unavailable on this computer; "
+            "only Python-level protection applies.",
+        )
+    return ("full", None)
+
+
+def compute_target_fingerprint(target: Union[str, Path]) -> str:
+    """
+    Compute a deterministic SHA-256 content fingerprint for a ``.cadpkg``, ``.py`` file,
+    or project directory so approvals automatically invalidate if any code/package changes.
+    """
+    p = Path(target).expanduser().resolve()
+    h = hashlib.sha256()
+    if p.is_file() and p.suffix.lower() == CADPaths.PACKAGE_EXT:
+        with open(p, "rb") as f:
+            while True:
+                chunk = f.read(65536)
+                if not chunk:
+                    break
+                h.update(chunk)
+        return h.hexdigest()
+
+    # For a .py file (or Trusted Project Folder / directory), hash all scanned .py files
+    if p.is_dir():
+        root = p
+        rep = inspect_project_dir(root)
+    elif p.is_file() and p.suffix.lower() == CADPaths.PYTHON_EXT:
+        from .trust import find_trusted_project_root
+        trusted_root = find_trusted_project_root(p)
+        if trusted_root is not None and trusted_root.is_dir():
+            root = trusted_root
+            rep = inspect_project_dir(root)
+        else:
+            h.update(p.name.encode("utf-8"))
+            h.update(b"\x00")
+            h.update(p.read_bytes())
+            return h.hexdigest()
+    else:
+        return ""
+
+    for entry in sorted(rep.files, key=lambda e: e.path):
+        fpath = root / entry.path
+        h.update(entry.path.encode("utf-8"))
+        h.update(b"\x00")
+        try:
+            h.update(fpath.read_bytes())
+        except OSError:
+            pass
+        h.update(b"\x00")
+    return h.hexdigest()
+
+
+def _approval_key(target: Union[str, Path]) -> str:
+    p = Path(target).expanduser().resolve()
+    return os.path.normcase(str(p))
+
+
+def _load_approvals_store(registry_path: Optional[Path] = None) -> Dict[str, Dict[str, Any]]:
+    path = registry_path or CADPaths.approvals_registry_path()
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("approved"), dict):
+            return dict(data["approved"])
+    except Exception:
+        pass
+    return {}
+
+
+def is_target_approved(
+    target: Union[str, Path],
+    fingerprint: str,
+    isolation_mode: str = "full",
+    *,
+    registry_path: Optional[Path] = None,
+) -> bool:
+    """
+    Return True if ``target`` was previously approved with the exact same ``fingerprint``
+    and at an equal or weaker ``isolation_mode`` (so weakening isolation re-prompts).
+    """
+    if not fingerprint:
+        return False
+    store = _load_approvals_store(registry_path=registry_path)
+    rec = store.get(_approval_key(target))
+    if not isinstance(rec, dict):
+        return False
+    if rec.get("fingerprint") != fingerprint:
+        return False
+    saved_mode = str(rec.get("isolation_mode", "full"))
+    return _ISOLATION_RISK_RANK.get(saved_mode, 0) >= _ISOLATION_RISK_RANK.get(isolation_mode, 0)
+
+
+def approve_target(
+    target: Union[str, Path],
+    fingerprint: str,
+    isolation_mode: str = "full",
+    *,
+    registry_path: Optional[Path] = None,
+) -> Path:
+    """Persist a content-hashed approval in host-owned app-data (never inside the project)."""
+    path = registry_path or CADPaths.approvals_registry_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    store = _load_approvals_store(registry_path=path)
+    store[_approval_key(target)] = {
+        "fingerprint": fingerprint,
+        "isolation_mode": isolation_mode,
+        "approved_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    }
+    tmp = CADPaths.temp_file_for(path)
+    tmp.write_text(json.dumps({"schema_version": 1, "approved": store}, indent=2), encoding="utf-8")
+    tmp.replace(path)
+    return path
+
+
+def confirm_risky_target_cli(
+    target: Union[str, Path],
+    *,
+    assume_yes: bool = False,
+    registry_path: Optional[Path] = None,
+) -> bool:
+    """
+    Inspect ``target`` without running code.
+
+    - If clean (or low-risk only): returns ``True`` silently with zero interruption.
+    - If medium/high risk: checks content-hashed host approval registry; if not
+      approved (or if files changed / isolation weakened), prints flagged findings
+      AND any Reduced Safety Mode / Sandbox OFF warning upfront, then prompts
+      ``[y=once / a=always until changed / N=cancel]`` when running interactively.
+    """
+    try:
+        report = inspect_scene_target(target)
+    except Exception:
+        return True
+    if report is None or not report.is_risky:
+        return True
+
+    iso_mode, iso_warn = check_target_isolation_mode(target)
+    fingerprint = compute_target_fingerprint(target)
+    if is_target_approved(target, fingerprint, iso_mode, registry_path=registry_path):
+        return True
+
+    flagged = [f for f in report.findings if f.severity in ("high", "medium")]
+    print(
+        f"[WARN] Pre-flight security scan flagged {len(flagged)} {report.risk_level.upper()}-risk item(s) "
+        f"in '{report.package_path.name}':",
+        file=sys.stderr,
+    )
+    for f in flagged[:10]:
+        loc = f"{f.file}:{f.line}" if f.line > 0 else f.file
+        print(f"  [{f.severity.upper()}] {loc} — {f.symbol}: {f.detail}", file=sys.stderr)
+    if len(flagged) > 10:
+        print(f"  ... and {len(flagged) - 10} more.", file=sys.stderr)
+
+    if iso_warn:
+        print(f"[WARN] {iso_warn}", file=sys.stderr)
+
+    if assume_yes:
+        return True
+    if sys.stdin is not None and hasattr(sys.stdin, "isatty") and sys.stdin.isatty():
+        if iso_mode == "disabled":
+            prompt = "Open anyway with SAFETY SANDBOX OFF? [y=once / a=always until changed / N=cancel]: "
+        elif iso_mode == "reduced":
+            prompt = "Open anyway in REDUCED SAFETY MODE? [y=once / a=always until changed / N=cancel]: "
+        else:
+            prompt = "Open anyway inside the safety sandbox? [y=once / a=always until changed / N=cancel]: "
+        try:
+            resp = input(prompt).strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            return False
+        if resp in ("a", "always"):
+            approve_target(target, fingerprint, iso_mode, registry_path=registry_path)
+            return True
+        return resp in ("y", "yes")
+    return True
+
+
 __all__ = [
     "MAX_AST_SCAN_BYTES",
     "PackageFileEntry",
@@ -516,4 +927,12 @@ __all__ = [
     "PackageInspectionReport",
     "scan_python_source_ast",
     "inspect_package",
+    "inspect_project_dir",
+    "inspect_python_file",
+    "inspect_scene_target",
+    "check_target_isolation_mode",
+    "compute_target_fingerprint",
+    "is_target_approved",
+    "approve_target",
+    "confirm_risky_target_cli",
 ]

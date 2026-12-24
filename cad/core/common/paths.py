@@ -45,6 +45,7 @@ class CADPaths:
     PROJECT_FILE: str = "cad_project.json"
     IGNORE_FILE: str = ".cadignore"
     TRUST_REGISTRY_FILE: str = "trusted_projects.json"
+    APPROVALS_FILE: str = "approved_targets.json"
     SANDBOX_CONFIG_FILE: str = "sandbox.json"
     DEFAULT_ENTRY_SCENE_FILE: str = "main.py"
 
@@ -94,6 +95,14 @@ class CADPaths:
         if override:
             return Path(override).resolve()
         return cls.app_data_dir() / cls.TRUST_REGISTRY_FILE
+
+    @classmethod
+    def approvals_registry_path(cls) -> Path:
+        """Return the host-owned path to content-hashed pre-flight security approvals."""
+        override = os.environ.get("CAD_APPROVALS_REGISTRY_PATH")
+        if override:
+            return Path(override).resolve()
+        return cls.app_data_dir() / cls.APPROVALS_FILE
 
     @classmethod
     def sandbox_config_path(cls) -> Path:

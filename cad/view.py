@@ -12,6 +12,7 @@ The viewer implementation is organized under :mod:`cad.viewer`:
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 from typing import Optional, Sequence
 
 # Bootstrap Windows AppUserModelID, DearPyGui context guard, and WORKSPACE_ROOT first
@@ -52,6 +53,17 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
 
     # 4. Resolve launch target, workspace config, and in-memory code
     launch_kwargs = resolve_cli_launch_options(args)
+
+    # 4b. Pre-flight zero-execution security check (only prompts if medium/high risk findings exist)
+    from cad.scene.inspect import confirm_risky_target_cli
+    check_target = launch_kwargs.get("scene_file")
+    if not check_target:
+        sdir = launch_kwargs.get("scenes_dir")
+        if isinstance(sdir, str) and Path(sdir).resolve() != (WORKSPACE_ROOT / "scenes").resolve():
+            check_target = sdir
+    if check_target and not confirm_risky_target_cli(check_target, assume_yes=bool(getattr(args, "yes", False))):
+        print("Cancelled.")
+        sys.exit(1)
 
     # 5. Launch interactive CAD viewer
     app = SceneViewerApp(**launch_kwargs)

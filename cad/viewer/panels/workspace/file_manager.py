@@ -329,11 +329,29 @@ class FileManagerPanelMixin(PanelSection):
                 self._set_file_status(f"Error: File not found: {raw_path}", color=(255, 90, 90, 255))
                 return
 
-            ext = p.suffix.lower()
-            from cad.core.common.paths import CADPaths
-            if ext == CADPaths.PACKAGE_EXT and getattr(self, "_viewport_ready", False):
-                self._show_package_inspect_modal(p)
-                return
+            from cad.scene.inspect import (
+                check_target_isolation_mode,
+                compute_target_fingerprint,
+                inspect_scene_target,
+                is_target_approved,
+            )
+            if getattr(self, "_viewport_ready", False):
+                try:
+                    report = inspect_scene_target(p)
+                except Exception:
+                    report = None
+                if report is not None and report.is_risky:
+                    iso_mode, iso_warn = check_target_isolation_mode(p)
+                    fingerprint = compute_target_fingerprint(p)
+                    if not is_target_approved(p, fingerprint, iso_mode):
+                        self._show_package_inspect_modal(
+                            p,
+                            report,
+                            isolation_mode=iso_mode,
+                            isolation_warning=iso_warn,
+                            fingerprint=fingerprint,
+                        )
+                        return
 
             self._load_resolved_file(p)
         except Exception as e:
@@ -341,11 +359,23 @@ class FileManagerPanelMixin(PanelSection):
             traceback.print_exc()
             self._set_file_status(f"Error loading file: {e}", color=(255, 90, 90, 255))
 
-    def _show_package_inspect_modal(self, pkg_path: Path) -> None:
-        """Show a zero-execution pre-flight inspection modal before opening a .cadpkg in the viewer."""
-        from cad.scene.inspect import inspect_package
+    def _show_package_inspect_modal(
+        self,
+        target_path: Path,
+        report: Any = None,
+        *,
+        isolation_mode: str = "full",
+        isolation_warning: Optional[str] = None,
+        fingerprint: str = "",
+    ) -> None:
+        """Show a zero-execution pre-flight warning modal before opening a risky scene or .cadpkg."""
+        from cad.scene.inspect import approve_target, inspect_scene_target
 
-        report = inspect_package(pkg_path)
+        if report is None:
+            report = inspect_scene_target(target_path)
+        if report is None:
+            self._load_resolved_file(target_path)
+            return
         tag = "modal_package_inspect"
         if dpg.does_item_exist(tag):
             dpg.delete_item(tag)
@@ -359,24 +389,35 @@ class FileManagerPanelMixin(PanelSection):
         }
         risk_color = risk_colors.get(risk, (220, 220, 220, 255))
 
-        def _confirm_open() -> None:
+        def _confirm_open(remember: bool = False) -> None:
             if dpg.does_item_exist(tag):
                 dpg.delete_item(tag)
+            if remember and fingerprint:
+                try:
+                    approve_target(target_path, fingerprint, isolation_mode)
+                except Exception:
+                    pass
             try:
-                self._load_resolved_file(pkg_path)
+                self._load_resolved_file(target_path)
             except Exception as exc:
-                self._set_file_status(f"Error loading package: {exc}", color=(255, 90, 90, 255))
+                self._set_file_status(f"Error loading file: {exc}", color=(255, 90, 90, 255))
 
         def _cancel() -> None:
             if dpg.does_item_exist(tag):
                 dpg.delete_item(tag)
 
+        open_label = (
+            "Open Anyway (Sandbox OFF)"
+            if isolation_mode == "disabled"
+            else ("Open in Reduced Safety" if isolation_mode == "reduced" else "Open in Sandbox")
+        )
+
         with dpg.window(
             tag=tag,
-            label=f"Pre-Flight Package Inspection: {pkg_path.name}",
+            label=f"Security Warning: {target_path.name}",
             modal=True,
-            width=560,
-            height=420,
+            width=580,
+            height=460 if isolation_warning else 420,
             no_collapse=True,
         ):
             dpg.add_text(
@@ -384,18 +425,25 @@ class FileManagerPanelMixin(PanelSection):
                 + (" (Downloaded from Internet)" if report.has_mark_of_the_web else ""),
                 color=risk_color,
             )
+            if isolation_warning:
+                dpg.add_text(isolation_warning, color=(255, 125, 75, 255), wrap=550)
             dpg.add_text(
-                f"Package: {report.name} | Entry: {report.entry_scene} | "
+                f"Target: {report.name} | Entry: {report.entry_scene} | "
                 f"Scenes: {report.scene_count}, Assets: {report.asset_count}, Cache: {report.cache_count}",
-                wrap=530,
+                wrap=550,
             )
             dpg.add_separator()
-            with dpg.child_window(width=-1, height=290, border=True):
-                dpg.add_text(report.format_text(show_files=True), wrap=515)
+            with dpg.child_window(width=-1, height=275, border=True):
+                dpg.add_text(report.format_text(show_files=True), wrap=535)
             dpg.add_spacer(height=6)
             with dpg.group(horizontal=True):
-                dpg.add_button(label="Open in Sandbox", width=160, callback=_confirm_open)
-                dpg.add_button(label="Cancel", width=100, callback=_cancel)
+                dpg.add_button(label=open_label, width=180, callback=lambda: _confirm_open(remember=False))
+                dpg.add_button(
+                    label="Always Open (Until Changed)",
+                    width=210,
+                    callback=lambda: _confirm_open(remember=True),
+                )
+                dpg.add_button(label="Cancel", width=95, callback=_cancel)
 
     def _load_resolved_file(self, p: Path) -> None:
         """Load a resolved CAD file or scene path directly into the viewer."""

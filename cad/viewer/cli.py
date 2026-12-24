@@ -180,6 +180,12 @@ examples:
         help="Alias for --debug.",
     )
     parser.add_argument(
+        "-y", "--yes",
+        action="store_true",
+        default=False,
+        help="Automatically confirm pre-flight security prompts when opening risky scenes or packages.",
+    )
+    parser.add_argument(
         "--code",
         type=str,
         default=None,

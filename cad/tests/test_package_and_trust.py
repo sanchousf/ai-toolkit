@@ -698,4 +698,87 @@ def test_sandboxed_trusted_project_watches_helper_modules_for_live_reload(tmp_pa
     assert entry.has_file_changed() is False
 
 
+def test_preflight_inspect_scene_target_and_cli_confirm_only_when_risky(tmp_path, monkeypatch, capsys):
+    """Verify inspect_scene_target & confirm_risky_target_cli stay silent on clean targets and prompt only on risky ones."""
+    from cad.scene.inspect import confirm_risky_target_cli, inspect_scene_target
+
+    # 1. Clean .py scene & clean project dir -> is_risky is False, confirm returns True with zero output
+    clean_proj = tmp_path / "clean_pre"
+    init_trusted_project(clean_proj, name="CleanPre", trust=False)
+    clean_py = clean_proj / "scenes" / "main.py"
+    clean_stl = tmp_path / "box.stl"
+    clean_stl.write_bytes(b"solid box\nendsolid box\n")
+
+    assert inspect_scene_target(clean_stl) is None
+    rep_py = inspect_scene_target(clean_py)
+    assert rep_py is not None and rep_py.is_risky is False
+    rep_dir = inspect_scene_target(clean_proj)
+    assert rep_dir is not None and rep_dir.is_risky is False
+
+    capsys.readouterr()
+    assert confirm_risky_target_cli(clean_py) is True
+    assert confirm_risky_target_cli(clean_proj) is True
+    assert capsys.readouterr().err == ""
+
+    # 2. Risky .py file -> warns on stderr; interactive TTY prompts [y/N]
+    risky_py = tmp_path / "risky.py"
+    risky_py.write_text("import subprocess\nfrom cad.scene import BoxModel\nmodel = BoxModel(5, 5, 5)\n", encoding="utf-8")
+    rep_risky = inspect_scene_target(risky_py)
+    assert rep_risky is not None and rep_risky.is_risky is True
+
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "n")
+    capsys.readouterr()
+    assert confirm_risky_target_cli(risky_py, assume_yes=False) is False
+    assert "Pre-flight security scan flagged" in capsys.readouterr().err
+
+    monkeypatch.setattr("builtins.input", lambda _prompt: "y")
+    assert confirm_risky_target_cli(risky_py, assume_yes=False) is True
+
+    # 3. assume_yes=True skips prompt without calling input()
+    monkeypatch.setattr("builtins.input", lambda _prompt: (_ for _ in ()).throw(AssertionError("should not prompt")))
+    assert confirm_risky_target_cli(risky_py, assume_yes=True) is True
+
+    # 4. Answering 'a' (always) remembers content-hashed approval; unchanged file skips prompt,
+    #    editing the file OR weakening isolation re-prompts!
+    approvals_reg = tmp_path / "approved_targets.json"
+    monkeypatch.setenv("CAD_APPROVALS_REGISTRY_PATH", str(approvals_reg))
+    from cad.scene.loader import set_sandbox_mode
+    try:
+        set_sandbox_mode(True)
+        seen_prompts: list[str] = []
+
+        def _ans_always(prompt: str) -> str:
+            seen_prompts.append(prompt)
+            return "a"
+
+        monkeypatch.setattr("builtins.input", _ans_always)
+        assert confirm_risky_target_cli(risky_py, registry_path=approvals_reg) is True
+        assert len(seen_prompts) == 1
+
+        # Second open with unchanged file -> skips prompt completely!
+        monkeypatch.setattr("builtins.input", lambda _p: (_ for _ in ()).throw(AssertionError("should be approved")))
+        assert confirm_risky_target_cli(risky_py, registry_path=approvals_reg) is True
+
+        # Weakening isolation (sandbox OFF) -> must warn upfront AND re-prompt!
+        set_sandbox_mode(False)
+        weak_prompts: list[str] = []
+        monkeypatch.setattr("builtins.input", lambda p: (weak_prompts.append(p), "n")[1])
+        capsys.readouterr()
+        assert confirm_risky_target_cli(risky_py, registry_path=approvals_reg) is False
+        assert len(weak_prompts) == 1
+        assert "SAFETY SANDBOX OFF" in weak_prompts[0]
+        assert "Safety sandbox is OFF" in capsys.readouterr().err
+
+        # Re-enabling sandbox -> still approved for unchanged content, until file is modified!
+        set_sandbox_mode(True)
+        risky_py.write_text("import subprocess\n# modified\nfrom cad.scene import BoxModel\nmodel = BoxModel(6, 6, 6)\n", encoding="utf-8")
+        reprompted: list[str] = []
+        monkeypatch.setattr("builtins.input", lambda p: (reprompted.append(p), "n")[1])
+        assert confirm_risky_target_cli(risky_py, registry_path=approvals_reg) is False
+        assert len(reprompted) == 1
+    finally:
+        set_sandbox_mode(True)
+
+
 
