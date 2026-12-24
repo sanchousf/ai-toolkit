@@ -46,6 +46,8 @@ class CADPaths:
     IGNORE_FILE: str = ".cadignore"
     TRUST_REGISTRY_FILE: str = "trusted_projects.json"
     TRUSTED_KEYS_FILE: str = "trusted_keys.json"
+    DEFAULT_PRIVATE_KEY_FILE: str = ".cadkey.json"
+    DEFAULT_PUBLIC_KEY_FILE: str = ".cadpub"
     APPROVALS_FILE: str = "approved_targets.json"
     SANDBOX_CONFIG_FILE: str = "sandbox.json"
     DEFAULT_ENTRY_SCENE_FILE: str = "main.py"
@@ -104,6 +106,23 @@ class CADPaths:
         if override:
             return Path(override).resolve()
         return cls.app_data_dir() / cls.TRUSTED_KEYS_FILE
+
+    @classmethod
+    def default_private_key_path(cls) -> Path:
+        """Return the default Ed25519 private signing key path inside host app-data (``.cadkey.json``)."""
+        override = os.environ.get("CAD_DEFAULT_SIGNING_KEY_PATH")
+        if override:
+            return Path(override).resolve()
+        return cls.app_data_dir() / cls.DEFAULT_PRIVATE_KEY_FILE
+
+    @classmethod
+    def default_public_key_path(cls) -> Path:
+        """Return the default Ed25519 public key path paired with ``default_private_key_path()``."""
+        priv = cls.default_private_key_path()
+        if priv.name == cls.DEFAULT_PRIVATE_KEY_FILE:
+            return priv.with_name(cls.DEFAULT_PUBLIC_KEY_FILE)
+        stem = priv.name[: -len(cls.DEFAULT_PRIVATE_KEY_FILE)] if priv.name.endswith(cls.DEFAULT_PRIVATE_KEY_FILE) else priv.stem
+        return priv.with_name(f"{stem}{cls.DEFAULT_PUBLIC_KEY_FILE}")
 
     @classmethod
     def approvals_registry_path(cls) -> Path:

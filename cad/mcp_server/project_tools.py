@@ -72,7 +72,9 @@ def build_project_tools(
         exclude_raw = arguments.get("exclude")
         exclude = [str(p) for p in exclude_raw] if isinstance(exclude_raw, list) else None
         use_default_ignore = bool(arguments.get("use_default_ignore", True))
+        sign_flag = bool(arguments.get("sign", False))
         sign_key_raw = arguments.get("sign_key")
+        use_sign = sign_flag or bool(sign_key_raw)
         sign_key_path = Path(str(sign_key_raw)) if sign_key_raw else None
         out_path = pack_project(
             directory,
@@ -82,7 +84,7 @@ def build_project_tools(
             name=str(name) if name else None,
             exclude=exclude,
             use_default_ignore=use_default_ignore,
-            sign_fn=(lambda d, kp=sign_key_path: sign_content_digest(d, kp)) if sign_key_path else None,
+            sign_fn=(lambda d, kp=sign_key_path: sign_content_digest(d, kp)) if use_sign else None,
         )
         report = inspect_package(out_path, keyring_path=keyring_path)
         return {
@@ -151,11 +153,14 @@ def build_project_tools(
         }
 
     def _tool_trust_keygen(arguments: Dict[str, Any]) -> Dict[str, Any]:
-        prefix = Path(str(arguments.get("prefix") or "cad_author"))
+        raw_prefix = arguments.get("file") or arguments.get("prefix")
+        prefix = Path(str(raw_prefix)) if raw_prefix else None
         name = arguments.get("name")
+        overwrite = bool(arguments.get("overwrite", False))
         priv_p, pub_p, key_id, pub_str = generate_keypair_files(
             prefix,
             name=str(name) if name is not None else None,
+            overwrite=overwrite,
         )
         return {
             "status": "ok",
@@ -253,9 +258,14 @@ def build_project_tools(
                         "description": "Apply default exclusions (.agents/, .git/, .venv/, *.cadpkg, etc.) when no .cadignore exists (default: true).",
                         "default": True,
                     },
+                    "sign": {
+                        "type": "boolean",
+                        "description": "Sign the package using the default app-data .cadkey.json (or sign_key if also provided).",
+                        "default": False,
+                    },
                     "sign_key": {
                         "type": "string",
-                        "description": "Optional path to an Ed25519 .cadkey.json private key (created via cad_trust_keygen) to sign the package.",
+                        "description": "Optional path to a specific Ed25519 .cadkey.json private key to sign the package.",
                     },
                 },
                 "required": ["directory"],
@@ -380,12 +390,20 @@ def build_project_tools(
                 "properties": {
                     "prefix": {
                         "type": "string",
-                        "description": "Base output path without extension (default: ./cad_author).",
-                        "default": "cad_author",
+                        "description": "Optional base output path without extension (if omitted: uses host app-data .cadkey.json / .cadpub).",
+                    },
+                    "file": {
+                        "type": "string",
+                        "description": "Alias for prefix.",
                     },
                     "name": {
                         "type": "string",
                         "description": "Optional author or library display label stored in key metadata.",
+                    },
+                    "overwrite": {
+                        "type": "boolean",
+                        "description": "Overwrite existing key files if present (default: false).",
+                        "default": False,
                     },
                 },
                 "additionalProperties": False,

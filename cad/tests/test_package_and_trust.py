@@ -989,5 +989,49 @@ def test_ed25519_rfc8032_vectors_and_end_to_end_signing_cli(tmp_path, monkeypatc
         reset_sandbox_config()
     assert inspect_package(signed_pkg, keyring_path=keyring).signature_status == "signed_unverified"
 
+    # 5. Simplified `cad trust new-signature` (defaults to app-data) + overwrite prompt + `pack --sign [file]`
+    default_key = tmp_path / "appdata" / ".cadkey.json"
+    monkeypatch.setenv("CAD_DEFAULT_SIGNING_KEY_PATH", str(default_key))
+    capsys.readouterr()
+    assert run_trust_cli(["new-signature", "--name", "Default Studio"]) == 0
+    ns_out = capsys.readouterr().out
+    assert "cadpub1:" in ns_out
+    assert default_key.is_file()
+    default_pub = tmp_path / "appdata" / ".cadpub"
+    assert default_pub.is_file()
+    orig_pub_text = default_pub.read_text(encoding="utf-8")
+
+    # Re-running without overwrite shows error + asks [y/N]; answering 'n' cancels & keeps original key
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _p: "n")
+    capsys.readouterr()
+    assert run_trust_cli(["new-signature"]) == 1
+    assert "already exists" in capsys.readouterr().err
+    assert default_pub.read_text(encoding="utf-8") == orig_pub_text
+
+    # Answering 'y' overrides with a fresh keypair
+    monkeypatch.setattr("builtins.input", lambda _p: "y")
+    assert run_trust_cli(["new-signature", "--name", "Rotated Studio"]) == 0
+    new_pub_text = default_pub.read_text(encoding="utf-8")
+    assert new_pub_text != orig_pub_text
+
+    # `cad project pack <proj> --sign` (no file arg) signs using app-data `.cadkey.json`
+    auto_signed_pkg = tmp_path / "auto_signed.cadpkg"
+    assert run_project_cli(["pack", str(proj), "-o", str(auto_signed_pkg), "--sign"]) == 0
+    assert run_trust_cli(["key-add", "Rotated Studio", str(default_pub)]) == 0
+    rep_auto = inspect_package(auto_signed_pkg, keyring_path=keyring)
+    assert rep_auto.signature_status == "verified"
+    assert rep_auto.signature_signer == "Rotated Studio"
+
+    # `cad project pack <proj> --sign <prefix>` also works with explicit prefix (no .cadkey.json suffix needed)
+    custom_prefix = tmp_path / "custom_sig"
+    assert run_trust_cli(["new-signature", "--name", "Custom Studio", "--file", str(custom_prefix)]) == 0
+    explicit_signed_pkg = tmp_path / "explicit_signed.cadpkg"
+    assert run_project_cli(["pack", str(proj), "-o", str(explicit_signed_pkg), "--sign", str(custom_prefix)]) == 0
+    assert run_trust_cli(["key-add", "Custom Studio", str(tmp_path / "custom_sig.cadpub")]) == 0
+    rep_exp = inspect_package(explicit_signed_pkg, keyring_path=keyring)
+    assert rep_exp.signature_status == "verified"
+    assert rep_exp.signature_signer == "Custom Studio"
+
 
 

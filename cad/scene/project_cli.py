@@ -19,6 +19,7 @@ from cad.scene.signing import (
     generate_keypair_files,
     list_trusted_keys,
     remove_trusted_key,
+    resolve_keypair_paths,
     sign_content_digest,
 )
 from cad.scene.trust import (
@@ -169,7 +170,7 @@ def run_project_cli(argv: Sequence[str]) -> int:
             "      --name NAME         Package display name in manifest.json (default: folder name).\n"
             "      -e, --exclude GLOB  Exclude matching files/folders (repeatable; complements .cadignore).\n"
             "      --no-default-ignore Do not apply built-in exclusions when no .cadignore file exists.\n"
-            "      --sign-key KEY_FILE Sign manifest content_digest with an Ed25519 .cadkey.json file.\n"
+            "      --sign [KEY_FILE]   Sign manifest with an Ed25519 key (if omitted: uses app-data .cadkey.json).\n"
             "\n"
             "  unpack <package> <directory> [--trust]\n"
             "      Safely extract a .cadpkg archive into an empty directory for editing.\n"
@@ -252,10 +253,17 @@ def run_project_cli(argv: Sequence[str]) -> int:
         help=f"Disable built-in default exclusions when no {CADPaths.IGNORE_FILE} file is present",
     )
     p_pack.add_argument(
+        "--sign",
         "--sign-key",
+        dest="sign_key",
+        nargs="?",
+        const="__DEFAULT__",
         default=None,
         metavar="KEY_FILE",
-        help="Optional path to an Ed25519 .cadkey.json private key (created via `cad trust keygen`) to sign the package",
+        help=(
+            "Sign the package with an Ed25519 private key. If KEY_FILE is omitted (`--sign`), "
+            "uses the default .cadkey.json in app-data (created via `cad trust new-signature`)."
+        ),
     )
 
     p_unpack = sub.add_parser(
@@ -328,7 +336,10 @@ def run_project_cli(argv: Sequence[str]) -> int:
                     f"[INFO] No {CADPaths.IGNORE_FILE} found in {src_dir.name}; using default exclusions "
                     f"(run `cad project init-ignore` to create one and customize what gets packed)."
                 )
-            sign_key_path = Path(args.sign_key) if args.sign_key else None
+            use_sign = args.sign_key is not None
+            sign_key_arg: Optional[Path] = (
+                None if (not use_sign or args.sign_key == "__DEFAULT__") else Path(args.sign_key)
+            )
             out = pack_project(
                 src_dir,
                 Path(args.output) if args.output else None,
@@ -337,7 +348,7 @@ def run_project_cli(argv: Sequence[str]) -> int:
                 name=args.name,
                 exclude=args.exclude or None,
                 use_default_ignore=not bool(args.no_default_ignore),
-                sign_fn=(lambda digest, kp=sign_key_path: sign_content_digest(digest, kp)) if sign_key_path else None,
+                sign_fn=(lambda digest, kp=sign_key_arg: sign_content_digest(digest, kp)) if use_sign else None,
             )
             report = inspect_package(out)
             print(
@@ -408,6 +419,13 @@ def run_trust_cli(argv: Sequence[str]) -> int:
             "  remove <directory>\n"
             "      Remove a directory from the Trusted Project Folder registry.\n"
             "\n"
+            "  new-signature [--name AUTHOR] [--file PATH] [-y|--yes]\n"
+            "      Create a new Ed25519 signing keypair and print the public key.\n"
+            "      --name AUTHOR     Author/library display label (optional).\n"
+            "      --file PATH       Output path prefix (optional; if omitted, stores .cadkey.json\n"
+            "                        and .cadpub inside host app-data for zero-config `--sign`).\n"
+            "      -y, --yes         Overwrite existing key without prompting.\n"
+            "\n"
             "  keygen [prefix] [--name AUTHOR]\n"
             "      Generate an Ed25519 signing keypair (<prefix>.cadkey.json + <prefix>.cadpub).\n"
             "      prefix            Output path prefix without extension (default: ./cad_author).\n"
@@ -447,6 +465,31 @@ def run_trust_cli(argv: Sequence[str]) -> int:
     p_rm.add_argument("directory", help="Project directory path to remove")
 
     sub.add_parser("list", help="List all registered Trusted Project Folders")
+
+    p_ns = sub.add_parser(
+        "new-signature",
+        help="Create an Ed25519 signing keypair (defaults to app-data for `cad project pack --sign`)",
+        description=(
+            "Create a new Ed25519 signing keypair (.cadkey.json + .cadpub) and print the public key.\n"
+            "If --file is omitted, stores .cadkey.json and .cadpub inside host app-data so you can "
+            "run `cad project pack . --sign` with no path argument."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Examples:\n"
+            "  cad trust new-signature\n"
+            "  cad trust new-signature --name \"My Studio\"\n"
+            "  cad trust new-signature --name \"My Studio\" --file C:\\Users\\me\\my_key\n"
+        ),
+    )
+    p_ns.add_argument("--name", default=None, help="Optional author or library display label")
+    p_ns.add_argument(
+        "--file",
+        dest="file_prefix",
+        default=None,
+        help="Optional output path prefix (if omitted: stores .cadkey.json and .cadpub in app-data)",
+    )
+    p_ns.add_argument("-y", "--yes", action="store_true", help="Overwrite existing signature key without prompting")
 
     p_kg = sub.add_parser(
         "keygen",
@@ -550,6 +593,32 @@ def run_trust_cli(argv: Sequence[str]) -> int:
                 print(f"[OK] Removed Trusted Project Folder: {Path(args.directory).resolve()}")
                 return 0
             print(f"[INFO] Directory was not in Trusted Project registry: {Path(args.directory).resolve()}")
+            return 0
+        if args.action == "new-signature":
+            priv_cand, pub_cand = resolve_keypair_paths(args.file_prefix)
+            overwrite = False
+            if priv_cand.exists() or pub_cand.exists():
+                existing = priv_cand if priv_cand.exists() else pub_cand
+                print(f"[ERROR] Signature already exists at {existing}.", file=sys.stderr)
+                if args.yes:
+                    overwrite = True
+                elif sys.stdin.isatty():
+                    resp = input("Override existing signature key? [y/N]: ").strip().lower()
+                    if resp not in ("y", "yes"):
+                        print("Cancelled.")
+                        return 1
+                    overwrite = True
+                else:
+                    return 1
+            priv_p, pub_p, kid, pub_str = generate_keypair_files(
+                args.file_prefix,
+                name=args.name,
+                overwrite=overwrite,
+            )
+            print(f"[OK] Created Ed25519 signature keypair (key_id={kid}):")
+            print(f"  Private key (KEEP SECRET): {priv_p}")
+            print(f"  Public key  (shareable):   {pub_p}")
+            print(f"  Public key:                {pub_str}")
             return 0
         if args.action == "keygen":
             priv_p, pub_p, kid, pub_str = generate_keypair_files(Path(args.prefix), name=args.name)

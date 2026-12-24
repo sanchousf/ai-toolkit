@@ -185,32 +185,76 @@ def decode_public_key(text: str) -> bytes:
     return raw
 
 
+def resolve_keypair_paths(
+    output_prefix: Optional[Union[str, Path]] = None,
+) -> Tuple[Path, Path]:
+    """
+    Resolve ``(private_key_path, public_key_path)``.
+
+    When ``output_prefix`` is ``None``, returns ``<app_data>/.cadkey.json`` and ``<app_data>/.cadpub``.
+    Otherwise strips any trailing ``.cadkey.json`` / ``.cadpub`` suffix and returns
+    ``(<prefix>.cadkey.json, <prefix>.cadpub)``.
+    """
+    if output_prefix is None or not str(output_prefix).strip():
+        return CADPaths.default_private_key_path(), CADPaths.default_public_key_path()
+    base = Path(output_prefix).expanduser().resolve()
+    name = base.name
+    if name.endswith(CADPaths.DEFAULT_PRIVATE_KEY_FILE):
+        stem = name[: -len(CADPaths.DEFAULT_PRIVATE_KEY_FILE)]
+    elif name.endswith(CADPaths.DEFAULT_PUBLIC_KEY_FILE):
+        stem = name[: -len(CADPaths.DEFAULT_PUBLIC_KEY_FILE)]
+    else:
+        stem = name
+    priv_path = base.with_name(f"{stem}{CADPaths.DEFAULT_PRIVATE_KEY_FILE}")
+    pub_path = base.with_name(f"{stem}{CADPaths.DEFAULT_PUBLIC_KEY_FILE}")
+    return priv_path, pub_path
+
+
+def resolve_signing_key_file(key_arg: Optional[Union[str, Path]] = None) -> Path:
+    """Resolve a signing key argument (``None`` -> default app-data ``.cadkey.json``; prefix or full file path)."""
+    if key_arg is None or not str(key_arg).strip():
+        return CADPaths.default_private_key_path()
+    cand = Path(key_arg).expanduser().resolve()
+    if cand.is_file():
+        return cand
+    prefixed = cand.with_name(f"{cand.name}{CADPaths.DEFAULT_PRIVATE_KEY_FILE}")
+    if prefixed.is_file():
+        return prefixed
+    return cand
+
+
 def generate_keypair_files(
-    output_prefix: Union[str, Path],
+    output_prefix: Optional[Union[str, Path]] = None,
     *,
     name: Optional[str] = None,
+    overwrite: bool = False,
 ) -> Tuple[Path, Path, str, str]:
     """
     Generate an Ed25519 signing keypair on disk.
 
-    Writes ``<prefix>.cadkey.json`` (private key — keep secret!) and ``<prefix>.cadpub``
-    (public key — safe to share). Fails if either file already exists.
+    When ``output_prefix`` is ``None``, writes ``.cadkey.json`` and ``.cadpub`` inside
+    host app-data (``CADPaths.app_data_dir()``). Otherwise writes ``<prefix>.cadkey.json``
+    and ``<prefix>.cadpub``. Fails with ``FileExistsError`` unless ``overwrite=True``.
 
     Returns ``(private_key_path, public_key_path, key_id, encoded_public_key)``.
     """
-    base = Path(output_prefix).expanduser().resolve()
-    priv_path = base.with_name(f"{base.name}.cadkey.json")
-    pub_path = base.with_name(f"{base.name}.cadpub")
-    if priv_path.exists():
-        raise FileExistsError(f"Private key file already exists: {priv_path}")
-    if pub_path.exists():
-        raise FileExistsError(f"Public key file already exists: {pub_path}")
+    priv_path, pub_path = resolve_keypair_paths(output_prefix)
+    if not overwrite:
+        if priv_path.exists():
+            raise FileExistsError(f"Signature key already exists: {priv_path}")
+        if pub_path.exists():
+            raise FileExistsError(f"Public key file already exists: {pub_path}")
     priv_path.parent.mkdir(parents=True, exist_ok=True)
 
     seed, pub = ed25519_keygen()
     key_id = compute_key_id(pub)
     pub_str = encode_public_key(pub)
-    label = (name or base.name).strip() or base.name
+    fallback_label = (
+        Path(output_prefix).expanduser().name
+        if output_prefix is not None and str(output_prefix).strip()
+        else "default"
+    )
+    label = (name or fallback_label).strip() or "default"
 
     priv_payload = {
         "format": PRIVATE_KEY_FORMAT,
@@ -231,11 +275,15 @@ def generate_keypair_files(
     return priv_path, pub_path, key_id, pub_str
 
 
-def sign_content_digest(content_digest: str, private_key_path: Union[str, Path]) -> Dict[str, Any]:
+def sign_content_digest(
+    content_digest: str,
+    private_key_path: Optional[Union[str, Path]] = None,
+) -> Dict[str, Any]:
     """Sign a ``manifest.json`` ``content_digest`` hex string using a ``.cadkey.json`` private key."""
-    kp = Path(private_key_path).expanduser().resolve()
+    kp = resolve_signing_key_file(private_key_path)
     if not kp.is_file():
-        raise FileNotFoundError(f"Private signing key not found: {kp}")
+        hint = " Run `cad trust new-signature` to create your default signing key." if private_key_path is None else ""
+        raise FileNotFoundError(f"Private signing key not found: {kp}.{hint}")
     data = json.loads(kp.read_text(encoding="utf-8"))
     if not isinstance(data, dict) or data.get("format") != PRIVATE_KEY_FORMAT:
         raise ValueError(f"Not a valid CAD Ed25519 private key file: {kp}")
@@ -401,6 +449,8 @@ __all__ = [
     "compute_key_id",
     "encode_public_key",
     "decode_public_key",
+    "resolve_keypair_paths",
+    "resolve_signing_key_file",
     "generate_keypair_files",
     "sign_content_digest",
     "add_trusted_key",
