@@ -419,11 +419,12 @@ def run_trust_cli(argv: Sequence[str]) -> int:
             "  remove <directory>\n"
             "      Remove a directory from the Trusted Project Folder registry.\n"
             "\n"
-            "  new-signature [--name AUTHOR] [--file PATH] [-y|--yes]\n"
-            "      Create a new Ed25519 signing keypair and print the public key.\n"
+            "  new-signature [--name AUTHOR] [--file PATH] [--no-trust] [-y|--yes]\n"
+            "      Create a new Ed25519 signing keypair, add it to your trusted keyring, and print the public key.\n"
             "      --name AUTHOR     Author/library display label (optional).\n"
             "      --file PATH       Output path prefix (optional; if omitted, stores .cadkey.json\n"
             "                        and .cadpub inside ~/.cad/ for zero-config `--sign`).\n"
+            "      --no-trust        Do not automatically add the new public key to your trusted keyring.\n"
             "      -y, --yes         Overwrite existing key without prompting.\n"
             "\n"
             "  keygen [prefix] [--name AUTHOR]\n"
@@ -488,6 +489,11 @@ def run_trust_cli(argv: Sequence[str]) -> int:
         dest="file_prefix",
         default=None,
         help="Optional output path prefix (if omitted: stores .cadkey.json and .cadpub in ~/.cad/)",
+    )
+    p_ns.add_argument(
+        "--no-trust",
+        action="store_true",
+        help="Do not automatically add the generated public key to your local trusted keyring",
     )
     p_ns.add_argument("-y", "--yes", action="store_true", help="Overwrite existing signature key without prompting")
 
@@ -615,10 +621,18 @@ def run_trust_cli(argv: Sequence[str]) -> int:
                 name=args.name,
                 overwrite=overwrite,
             )
+            label = (
+                args.name
+                or (Path(args.file_prefix).expanduser().name if args.file_prefix else "default")
+            ).strip() or "default"
+            if not args.no_trust:
+                add_trusted_key(label, pub_str)
             print(f"[OK] Created Ed25519 signature keypair (key_id={kid}):")
             print(f"  Private key (KEEP SECRET): {priv_p}")
             print(f"  Public key  (shareable):   {pub_p}")
             print(f"  Public key:                {pub_str}")
+            if not args.no_trust:
+                print(f"  Trusted in keyring:        {label} (key_id={kid})")
             return 0
         if args.action == "keygen":
             priv_p, pub_p, kid, pub_str = generate_keypair_files(Path(args.prefix), name=args.name)

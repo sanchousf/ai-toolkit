@@ -1016,18 +1016,19 @@ def test_ed25519_rfc8032_vectors_and_end_to_end_signing_cli(tmp_path, monkeypatc
     assert new_pub_text != orig_pub_text
 
     # `cad project pack <proj> --sign` (no file arg) signs using app-data `.cadkey.json`
+    # and is ALREADY verified automatically because `new-signature` added it to trusted keys!
     auto_signed_pkg = tmp_path / "auto_signed.cadpkg"
     assert run_project_cli(["pack", str(proj), "-o", str(auto_signed_pkg), "--sign"]) == 0
-    assert run_trust_cli(["key-add", "Rotated Studio", str(default_pub)]) == 0
     rep_auto = inspect_package(auto_signed_pkg, keyring_path=keyring)
     assert rep_auto.signature_status == "verified"
     assert rep_auto.signature_signer == "Rotated Studio"
 
     # `cad project pack <proj> --sign <prefix>` also works with explicit prefix (no .cadkey.json suffix needed)
     custom_prefix = tmp_path / "custom_sig"
-    assert run_trust_cli(["new-signature", "--name", "Custom Studio", "--file", str(custom_prefix)]) == 0
+    assert run_trust_cli(["new-signature", "--name", "Custom Studio", "--file", str(custom_prefix), "--no-trust"]) == 0
     explicit_signed_pkg = tmp_path / "explicit_signed.cadpkg"
     assert run_project_cli(["pack", str(proj), "-o", str(explicit_signed_pkg), "--sign", str(custom_prefix)]) == 0
+    assert inspect_package(explicit_signed_pkg, keyring_path=keyring).signature_status == "signed_unverified"
     assert run_trust_cli(["key-add", "Custom Studio", str(tmp_path / "custom_sig.cadpub")]) == 0
     rep_exp = inspect_package(explicit_signed_pkg, keyring_path=keyring)
     assert rep_exp.signature_status == "verified"
