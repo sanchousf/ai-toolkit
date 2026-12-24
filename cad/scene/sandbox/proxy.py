@@ -29,6 +29,9 @@ class SandboxSceneProxy(BaseScene):
         package_path: Optional[Path] = None,
         scene_key: Optional[str] = None,
         warning_banner: Optional[str] = None,
+        integrity_status: Optional[str] = None,
+        signature_status: Optional[str] = None,
+        signature_signer: Optional[str] = None,
     ) -> None:
         super().__init__()
         self._runner = runner
@@ -43,6 +46,9 @@ class SandboxSceneProxy(BaseScene):
         self.sandbox_tier: str = runner.policy.tier
         self.sandbox_backend: str = runner.backend_name
         self.isolation_warning: Optional[str] = runner.isolation_warning
+        self.integrity_status: Optional[str] = integrity_status
+        self.signature_status: Optional[str] = signature_status
+        self.signature_signer: Optional[str] = signature_signer
         self.warning_banner: Optional[str] = None
         if warning_banner:
             self.add_warning(warning_banner)

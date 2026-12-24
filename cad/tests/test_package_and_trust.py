@@ -947,7 +947,46 @@ def test_ed25519_rfc8032_vectors_and_end_to_end_signing_cli(tmp_path, monkeypatc
     capsys.readouterr()
     assert run_trust_cli(["key-list"]) == 0
     assert "My Studio" in capsys.readouterr().out
-    assert run_trust_cli(["key-remove", "My Studio"]) == 0
+
+    # 4. --sandbox-require-signed / require_signed_packages blocks unsigned & unknown-signer packages
+    #    while allowing verified signed packages!
+    import argparse
+    from cad.core.common.sandbox_config import (
+        add_sandbox_cli_args,
+        apply_sandbox_cli_args,
+        reset_sandbox_config,
+    )
+    from cad.scene.package import extract_package_to_session
+
+    unsigned_pkg = pack_project(proj, tmp_path / "unsigned_model.cadpkg")
+    try:
+        parser = argparse.ArgumentParser()
+        add_sandbox_cli_args(parser)
+        apply_sandbox_cli_args(parser.parse_args(["--sandbox-require-signed"]))
+
+        # Verified signed package succeeds and reports verified metadata on ExtractedPackage
+        ext_ok = extract_package_to_session(signed_pkg)
+        try:
+            assert ext_ok.signature_status == "verified"
+            assert ext_ok.signature_signer == "My Studio"
+            assert ext_ok.integrity_status == "verified"
+        finally:
+            ext_ok.cleanup()
+
+        # Unsigned package is rejected!
+        with pytest.raises(ValueError, match="require_signed_packages"):
+            extract_package_to_session(unsigned_pkg)
+
+        # Forged package is rejected even without require_signed_packages!
+        with pytest.raises(ValueError, match="signature verification failed"):
+            extract_package_to_session(forged_pkg)
+
+        # Removing key makes signed_pkg unverified -> also rejected under require_signed_packages
+        assert run_trust_cli(["key-remove", "My Studio"]) == 0
+        with pytest.raises(ValueError, match="require_signed_packages"):
+            extract_package_to_session(signed_pkg)
+    finally:
+        reset_sandbox_config()
     assert inspect_package(signed_pkg, keyring_path=keyring).signature_status == "signed_unverified"
 
 

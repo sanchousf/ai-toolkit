@@ -9,7 +9,7 @@ from ..base import PanelSection
 class HeaderScenePanelMixin(PanelSection):
     """Header banner, Undo/Redo toolbar, scene selector, and loading indicator section."""
     section_order = 10
-    section_headers = {"header_scene_selector": True}
+    section_headers = {"header_scene_selector": True, "header_security_signature": True}
 
     def build_section_ui(self) -> None:
         self._setup_ui_header_and_scene_selector()
@@ -98,6 +98,44 @@ class HeaderScenePanelMixin(PanelSection):
                     default_value=True,
                     callback=self._on_auto_reload_toggled
                 )
+        with dpg.collapsing_header(
+            label="Security & Signature",
+            tag="header_security_signature",
+            default_open=True,
+        ):
+            badge_w = self._register_responsive_width("box_security_badge", margin=28, min_width=160)
+            with dpg.child_window(
+                tag="box_security_badge",
+                width=badge_w,
+                height=52,
+                border=True,
+                no_scrollbar=True,
+                no_scroll_with_mouse=True,
+            ):
+                dpg.add_text(
+                    "[UNSIGNED]",
+                    tag="text_security_badge_title",
+                    color=(200, 210, 225, 255),
+                )
+                dpg.add_text(
+                    "No author signature attached",
+                    tag="text_security_signature",
+                    color=(170, 180, 195, 255),
+                    wrap=max(120, badge_w - 20),
+                )
+            dpg.add_spacer(height=2)
+            dpg.add_text(
+                "Isolation: Checking...",
+                tag="text_security_isolation",
+                color=(180, 220, 255, 255),
+                wrap=340,
+            )
+            dpg.add_text(
+                "Integrity: N/A",
+                tag="text_security_integrity",
+                color=(170, 180, 195, 255),
+                wrap=340,
+            )
 
 
 __all__ = ["HeaderScenePanelMixin"]

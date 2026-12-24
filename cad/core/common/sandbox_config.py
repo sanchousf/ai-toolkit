@@ -377,6 +377,7 @@ class SandboxConfig:
     _processes_override: Optional[int] = None
 
     strict: bool = DEFAULT_SANDBOX_STRICT
+    require_signed_packages: bool = False
     cache_quota_bytes: int = DEFAULT_CACHE_QUOTA_BYTES
     cache_entry_max_bytes: int = DEFAULT_CACHE_ENTRY_MAX_BYTES
     ipc_max_header_bytes: int = DEFAULT_IPC_MAX_HEADER_BYTES
@@ -397,6 +398,7 @@ class SandboxConfig:
             _cpu_override=self._cpu_override,
             _processes_override=self._processes_override,
             strict=self.strict,
+            require_signed_packages=self.require_signed_packages,
             cache_quota_bytes=self.cache_quota_bytes,
             cache_entry_max_bytes=self.cache_entry_max_bytes,
             ipc_max_header_bytes=self.ipc_max_header_bytes,
@@ -553,6 +555,10 @@ class SandboxConfig:
             b = _parse_bool(data["strict"])
             if b is not None:
                 self.strict = b
+        if "require_signed_packages" in data:
+            b = _parse_bool(data["require_signed_packages"])
+            if b is not None:
+                self.require_signed_packages = b
         if data.get("cache_quota_mb") is not None:
             self.cache_quota_bytes = max(1, int(float(data["cache_quota_mb"]) * 1024 * 1024))
         elif data.get("cache_quota_bytes") is not None:
@@ -601,6 +607,10 @@ class SandboxConfig:
             b = _parse_bool(os.environ.get("CAD_SANDBOX_STRICT"))
             if b is not None:
                 self.strict = b
+        if os.environ.get("CAD_SANDBOX_REQUIRE_SIGNED") is not None:
+            b = _parse_bool(os.environ.get("CAD_SANDBOX_REQUIRE_SIGNED"))
+            if b is not None:
+                self.require_signed_packages = b
         if os.environ.get("CAD_SANDBOX_PACKAGE_MAX_MB"):
             try:
                 mb = float(os.environ["CAD_SANDBOX_PACKAGE_MAX_MB"])
@@ -630,6 +640,7 @@ def configure_sandbox(
     max_cpu_s: Optional[float] = None,
     max_processes: Optional[int] = None,
     strict: Optional[bool] = None,
+    require_signed_packages: Optional[bool] = None,
     package_max_mb: Optional[float] = None,
 ) -> SandboxConfig:
     """Update the project-wide ``SandboxConfig`` from host app-data, explicit file, and/or overrides."""
@@ -656,6 +667,8 @@ def configure_sandbox(
         _ACTIVE_SANDBOX_CONFIG.max_processes = max(1, int(max_processes))
     if strict is not None:
         _ACTIVE_SANDBOX_CONFIG.strict = bool(strict)
+    if require_signed_packages is not None:
+        _ACTIVE_SANDBOX_CONFIG.require_signed_packages = bool(require_signed_packages)
     if package_max_mb is not None:
         mb = float(package_max_mb)
         _ACTIVE_SANDBOX_CONFIG.package_max_bytes = 0 if mb <= 0 else int(mb * 1024 * 1024)
@@ -728,6 +741,13 @@ def add_sandbox_cli_args(parser: Any) -> None:
         help="Maximum uncompressed .cadpkg size in MiB (0 = unlimited; default: 4096 MiB).",
     )
     parser.add_argument(
+        "--sandbox-require-signed",
+        dest="sandbox_require_signed",
+        action="store_true",
+        default=False,
+        help="Refuse to open any .cadpkg archive unless its Ed25519 signature is verified by a key in your host keyring.",
+    )
+    parser.add_argument(
         "--unsafe-no-sandbox",
         dest="unsafe_no_sandbox",
         action="store_true",
@@ -759,6 +779,7 @@ def apply_sandbox_cli_args(
         max_cpu_count=getattr(args, "sandbox_max_cpu_count", None),
         max_cpu_s=getattr(args, "sandbox_max_cpu_time", None),
         strict=True if getattr(args, "sandbox_strict", False) else None,
+        require_signed_packages=True if getattr(args, "sandbox_require_signed", False) else None,
         package_max_mb=getattr(args, "sandbox_max_package_size", None),
     )
 

@@ -123,6 +123,9 @@ def load_sandboxed_scene_from_package(
                 source_path=target_file,
                 package_path=pkg.package_path,
                 scene_key=chosen_key,
+                integrity_status=pkg.integrity_status,
+                signature_status=pkg.signature_status,
+                signature_signer=pkg.signature_signer,
             )
             proxy._extracted_package = pkg  # type: ignore[attr-defined]
             return proxy

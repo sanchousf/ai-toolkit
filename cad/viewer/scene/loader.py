@@ -159,6 +159,14 @@ class SceneLoaderMixin:
                 "package": " [Packaged]",
                 "trusted_project": " [Project Sandbox]",
             }.get(tier, "")
+            sig_status = getattr(new_scene, "signature_status", None)
+            sig_signer = getattr(new_scene, "signature_signer", None)
+            if sig_status == "verified" and sig_signer:
+                tier_badge = f" [Verified: {sig_signer}]"
+            elif tier == "package" and sig_status == "signed_unverified":
+                tier_badge = " [Packaged / Unknown Signer]"
+            elif tier == "package":
+                tier_badge = " [Packaged / Unsigned]"
             warning_banner = getattr(new_scene, "warning_banner", None)
             if warning_banner:
                 self.status_message = warning_banner
@@ -572,9 +580,112 @@ class InMemScene(CadScene):
         except Exception:
             pass
 
+    def _update_security_signature_panel(self, scene: Optional[BaseScene] = None) -> None:
+        """Update the foldable 'Security & Signature' panel with isolation, signature badge, and integrity."""
+        if not getattr(self, "_viewport_ready", False):
+            return
+        target = scene if scene is not None else getattr(self, "active_scene", None)
+        tier = getattr(target, "sandbox_tier", None) if target is not None else None
+        backend = getattr(target, "sandbox_backend", None) if target is not None else None
+        iso_warn = getattr(target, "isolation_warning", None) if target is not None else None
+        sig_status = getattr(target, "signature_status", None) if target is not None else None
+        sig_signer = getattr(target, "signature_signer", None) if target is not None else None
+        integrity = getattr(target, "integrity_status", None) if target is not None else None
+
+        # 1. Isolation line
+        if tier is None:
+            iso_txt = "Isolation: OFF (Unsafe Mode — host process)"
+            iso_col = (255, 115, 85, 255)
+        elif iso_warn:
+            iso_txt = f"Isolation: Reduced Safety ({backend or 'fallback'})"
+            iso_col = (255, 195, 85, 255)
+        else:
+            tier_label = {
+                "untrusted_py": "Zero-FS Sandbox",
+                "static_asset": "Isolated 3D Asset",
+                "package": "Package Sandbox",
+                "trusted_project": "Project Sandbox",
+            }.get(str(tier), "Sandboxed")
+            iso_txt = f"Isolation: Full OS Container ({tier_label})"
+            iso_col = (115, 225, 145, 255)
+
+        # 2. Signature badge card (title + subtitle + vivid background/border theme)
+        if sig_status == "verified":
+            badge_title = "[VERIFIED SIGNATURE]"
+            sig_txt = f"Trusted signer: {sig_signer or 'Verified Key'}"
+            title_col = (110, 255, 160, 255)
+            sig_col = (185, 245, 205, 255)
+            bg_col = (18, 56, 36, 240)
+            border_col = (60, 215, 125, 255)
+        elif sig_status == "invalid":
+            badge_title = "[INVALID SIGNATURE]"
+            sig_txt = "Signature verification FAILED (forged or corrupted)"
+            title_col = (255, 115, 115, 255)
+            sig_col = (255, 190, 190, 255)
+            bg_col = (72, 20, 24, 245)
+            border_col = (245, 70, 75, 255)
+        elif sig_status == "signed_unverified":
+            badge_title = "[SIGNED — UNKNOWN KEY]"
+            sig_txt = "Signed, but key is not in your trusted keyring"
+            title_col = (255, 215, 95, 255)
+            sig_col = (245, 225, 170, 255)
+            bg_col = (64, 46, 16, 240)
+            border_col = (240, 175, 45, 255)
+        else:
+            badge_title = "[UNSIGNED]"
+            sig_txt = "No cryptographic author signature"
+            title_col = (195, 205, 220, 255)
+            sig_col = (155, 165, 180, 255)
+            bg_col = (34, 38, 48, 235)
+            border_col = (95, 108, 130, 220)
+
+        # 3. Integrity line
+        if integrity == "verified":
+            int_txt = "Integrity: SHA-256 Verified"
+            int_col = (115, 225, 145, 255)
+        elif integrity == "tampered":
+            int_txt = "Integrity: TAMPERED / CORRUPTED"
+            int_col = (255, 95, 95, 255)
+        elif integrity == "unhashed":
+            int_txt = "Integrity: Unhashed (legacy package)"
+            int_col = (255, 205, 95, 255)
+        else:
+            int_txt = "Integrity: N/A (local file)"
+            int_col = (165, 175, 190, 255)
+
+        for tag, txt, col in (
+            ("text_security_badge_title", badge_title, title_col),
+            ("text_security_isolation", iso_txt, iso_col),
+            ("text_security_signature", sig_txt, sig_col),
+            ("text_security_integrity", int_txt, int_col),
+        ):
+            try:
+                if dpg.does_item_exist(tag):
+                    dpg.set_value(tag, txt)
+                    dpg.configure_item(tag, color=col)
+            except Exception:
+                pass
+
+        try:
+            if dpg.does_item_exist("box_security_badge"):
+                old_theme = getattr(self, "_security_badge_theme", None)
+                with dpg.theme() as new_theme:
+                    with dpg.theme_component(dpg.mvChildWindow):
+                        dpg.add_theme_color(dpg.mvThemeCol_ChildBg, bg_col)
+                        dpg.add_theme_color(dpg.mvThemeCol_Border, border_col)
+                        dpg.add_theme_style(dpg.mvStyleVar_ChildRounding, 6)
+                        dpg.add_theme_style(dpg.mvStyleVar_WindowPadding, 10, 6)
+                dpg.bind_item_theme("box_security_badge", new_theme)
+                self._security_badge_theme = new_theme
+                if old_theme is not None and dpg.does_item_exist(old_theme):
+                    dpg.delete_item(old_theme)
+        except Exception:
+            pass
+
     def _update_sandbox_warning_banner(self, scene: Optional[BaseScene] = None) -> None:
         """Show or hide the pinned top-of-sidebar sandbox isolation warning banner and title bar tag."""
         target = scene if scene is not None else getattr(self, "active_scene", None)
+        self._update_security_signature_panel(target)
         if target is None or isinstance(target, ErrorScene):
             self._sandbox_warning_text = ""
             if getattr(self, "_viewport_ready", False) and dpg.does_item_exist("group_sandbox_warning"):

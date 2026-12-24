@@ -181,6 +181,9 @@ class ExtractedPackage:
     saved_params: Dict[str, Dict[str, Any]]
     entry_scene_path: Path
     scene_files: Dict[str, Path]
+    integrity_status: str = "unhashed"
+    signature_status: str = "unsigned"
+    signature_signer: Optional[str] = None
 
     def cleanup(self) -> None:
         shutil.rmtree(self.extract_dir, ignore_errors=True)
@@ -602,6 +605,22 @@ def extract_package_to_session(
                 f"Package integrity check failed for {resolved_pkg.name} (tampered or corrupted): "
                 + "; ".join(hash_errors[:5])
             )
+        integrity_status = "verified" if manifest.get("file_hashes") is not None else "unhashed"
+
+        from .signing import verify_manifest_signature
+        content_digest = str(manifest.get("content_digest") or "")
+        sig_status, sig_signer = verify_manifest_signature(content_digest, manifest.get("signature"))
+        if sig_status == "invalid":
+            raise ValueError(
+                f"Package signature verification failed for {resolved_pkg.name} "
+                "(forged or corrupted Ed25519 signature)."
+            )
+        if get_sandbox_config().require_signed_packages and sig_status != "verified":
+            raise ValueError(
+                f"Refusing to open {sig_status} package '{resolved_pkg.name}': "
+                "--sandbox-require-signed / require_signed_packages requires a valid signature "
+                "from a trusted key in your host keyring (`cad trust key-add`)."
+            )
 
         entry_rel = str(manifest.get("entry_scene", "")).replace("\\", "/").lstrip("/")
         entry_path = (extract_dir / entry_rel).resolve()
@@ -651,6 +670,9 @@ def extract_package_to_session(
             saved_params=saved_params,
             entry_scene_path=entry_path,
             scene_files=scene_files,
+            integrity_status=integrity_status,
+            signature_status=sig_status,
+            signature_signer=sig_signer,
         )
     except Exception:
         shutil.rmtree(extract_dir, ignore_errors=True)
