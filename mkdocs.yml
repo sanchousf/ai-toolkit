@@ -128,6 +128,11 @@ nav:
           - ObjectGroup vs. SDFGroup: cad/projects-and-scenes/groups.md
           - Caching & Performance: cad/projects-and-scenes/caching.md
           - Animated Scenes: cad/projects-and-scenes/animation.md
+      - Security:
+          - cad/security/index.md
+          - OS Sandboxing & Limits: cad/security/sandboxing.md
+          - Packaging, .cadignore & Inspection: cad/security/packaging-and-inspection.md
+          - Signatures & Community Libraries: cad/security/signatures.md
       - Modeling & Primitives:
           - cad/modeling/index.md
           - Primitives, Presets & Files: cad/modeling/primitives.md

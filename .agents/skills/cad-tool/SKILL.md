@@ -107,7 +107,7 @@ cad project init ./my_robot [--name "My Robot"] [--no-trust]
 cad project init-ignore [./existing_project]
 
 # Pack a project folder into a shareable .cadpkg archive (SHA-256 file_hashes + optional Ed25519 signature)
-cad project pack ./my_robot -o my_robot.cadpkg [--include-cache] [--exclude "scratch/*"] [--sign-key ./my_studio.cadkey.json]
+cad project pack ./my_robot -o my_robot.cadpkg [--include-cache] [--exclude "scratch/*"] [--sign [./my_studio]]
 
 # Zero-execution pre-flight inspection (files, asset/cache sizes, SHA-256 integrity, Ed25519 signature, AST scan)
 cad project inspect my_robot.cadpkg [--json]
@@ -119,18 +119,19 @@ cad project unpack my_robot.cadpkg ./my_robot_edit [--trust]
 cad trust list
 cad trust add ./existing_project --yes
 cad trust remove ./existing_project
-cad trust keygen [./my_studio] [--name "Acme 3D Studio"]      # creates .cadkey.json (secret) + .cadpub (shareable)
-cad trust key-add "Acme 3D Studio" ./my_studio.cadpub         # or raw 'cadpub1:<base64url>' string
+cad trust new-signature [--name "Acme 3D Studio"] [--file ./my_studio]  # defaults to ~/.cad/.cadkey.json + auto-trusts
+cad trust keygen [./my_studio] [--name "Acme 3D Studio"]                # lower-level keygen without auto-trust
+cad trust key-add "Acme 3D Studio" ./my_studio.cadpub                   # or raw 'cadpub1:<base64url>' string
 cad trust key-list
-cad trust key-remove "Acme 3D Studio"                         # by display name or 16-char key_id
+cad trust key-remove "Acme 3D Studio"                                   # by display name or 16-char key_id
 ```
 
-> **Agent Execution Tip (Prefer MCP Tools):** When the `ai-toolkit-cad` MCP server is connected, **prefer the native MCP tools** (`cad_project_init`, `cad_project_init_ignore`, `cad_project_pack`, `cad_project_unpack`, `cad_project_inspect`, `cad_trust_list`, `cad_trust_add`, `cad_trust_remove`, `cad_trust_keygen`, `cad_trust_key_add`, `cad_trust_key_list`, `cad_trust_key_remove`, `cad_open_viewer`, `cad_bridge_*`, `cad_save_*`, `cad_check_*`) instead of shelling out to `cad` CLI. MCP tools run in the host process and succeed on the first attempt without hitting terminal-sandbox restrictions on `~/.cad/trusted_projects.json`, localhost `127.0.0.1:8765`, nested OS sandboxes, or Windows Store Python script paths. When MCP is unavailable and you use the CLI directly, `cad`, `cad-bridge`, `cad trust`, `cad project init`, `cad check`, and `cad save` require host execution outside a terminal sandbox if sandboxed execution is denied.
+> **Agent Execution Tip (Prefer MCP Tools):** When the `ai-toolkit-cad` MCP server is connected, **prefer the native MCP tools** (`cad_project_init`, `cad_project_init_ignore`, `cad_project_pack`, `cad_project_unpack`, `cad_project_inspect`, `cad_trust_list`, `cad_trust_add`, `cad_trust_remove`, `cad_trust_new_signature`, `cad_trust_keygen`, `cad_trust_key_add`, `cad_trust_key_list`, `cad_trust_key_remove`, `cad_open_viewer`, `cad_bridge_*`, `cad_save_*`, `cad_check_*`) instead of shelling out to `cad` CLI. MCP tools run in the host process and succeed on the first attempt without hitting terminal-sandbox restrictions on `~/.cad/trusted_projects.json`, localhost `127.0.0.1:8765`, nested OS sandboxes, or Windows Store Python script paths. When MCP is unavailable and you use the CLI directly, `cad`, `cad-bridge`, `cad trust`, `cad project init`, `cad check`, and `cad save` require host execution outside a terminal sandbox if sandboxed execution is denied.
 
 ```bash
 # Sandbox runtime controls (available on `cad`, `cad save`, and `cad check`)
 cad my_scene.py --sandbox-strict --sandbox-timeout 60 --sandbox-max-memory 1024 --sandbox-max-cpu-percent 50 --sandbox-max-cpu-time 30
-cad my_scene.cadpkg --sandbox-config path/to/sandbox.json --sandbox-max-package-size 4096
+cad my_scene.cadpkg --sandbox-config path/to/sandbox.json --sandbox-max-package-size 4096 --sandbox-require-signed
 
 # Initialize a CAD project with auto-detected folders, config, and launchers
 cad init [dir] [--bed 300x300x300] [--json]

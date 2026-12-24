@@ -16,8 +16,27 @@ For `pip` or local CLI installations, install **Python 3.9+** (3.11–3.13 recom
   ```
 - **Ubuntu / Debian:**
   ```bash
-  sudo apt update && sudo apt install -y python3 python3-pip python3-venv
+  sudo apt update && sudo apt install -y python3 python3-pip python3-venv bubblewrap
   ```
+
+### Linux OS Sandboxing (`bubblewrap`)
+
+Windows and macOS ship kernel sandboxing built-in (AppContainer / Seatbelt). On Linux, install `bubblewrap` (`bwrap`) for full OS-level scene isolation (many desktop distros include it already):
+
+- **Ubuntu / Debian:**
+  ```bash
+  sudo apt install -y bubblewrap
+  ```
+- **Fedora / RHEL:**
+  ```bash
+  sudo dnf install -y bubblewrap
+  ```
+- **Arch Linux:**
+  ```bash
+  sudo pacman -S bubblewrap
+  ```
+
+See [OS Sandboxing & Resource Limits](../cad/security/sandboxing.md) for details.
 
 ## PyPI & `ai-toolkit` Manager CLI (Recommended)
 

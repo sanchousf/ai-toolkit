@@ -157,18 +157,29 @@ def build_project_tools(
         prefix = Path(str(raw_prefix)) if raw_prefix else None
         name = arguments.get("name")
         overwrite = bool(arguments.get("overwrite", False))
+        trust = bool(arguments.get("trust", False))
         priv_p, pub_p, key_id, pub_str = generate_keypair_files(
             prefix,
             name=str(name) if name is not None else None,
             overwrite=overwrite,
         )
+        trusted_entry = None
+        if trust:
+            label = (str(name) if name else (prefix.name if prefix else "default")).strip() or "default"
+            trusted_entry = add_trusted_key(label, pub_str, keyring_path=keyring_path)
         return {
             "status": "ok",
             "private_key_path": str(priv_p),
             "public_key_path": str(pub_p),
             "key_id": key_id,
             "public_key": pub_str,
+            "trusted": bool(trusted_entry is not None),
         }
+
+    def _tool_trust_new_signature(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        args_copy = dict(arguments)
+        args_copy.setdefault("trust", True)
+        return _tool_trust_keygen(args_copy)
 
     def _tool_trust_key_add(arguments: Dict[str, Any]) -> Dict[str, Any]:
         name = _require_str(arguments, "name")
@@ -260,7 +271,7 @@ def build_project_tools(
                     },
                     "sign": {
                         "type": "boolean",
-                        "description": "Sign the package using the default app-data .cadkey.json (or sign_key if also provided).",
+                        "description": "Sign the package using ~/.cad/.cadkey.json (or sign_key if also provided).",
                         "default": False,
                     },
                     "sign_key": {
@@ -379,18 +390,50 @@ def build_project_tools(
             },
         },
         {
+            "name": "cad_trust_new_signature",
+            "description": (
+                "Create a new Ed25519 signing keypair (defaults to ~/.cad/.cadkey.json + ~/.cad/.cadpub) "
+                "and automatically add the public key to the host trusted keyring (trusted_keys.json). "
+                "Fails if the key file already exists unless overwrite=true."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "Optional author or library display label.",
+                    },
+                    "file": {
+                        "type": "string",
+                        "description": "Optional output path prefix (if omitted: stores .cadkey.json and .cadpub in ~/.cad/).",
+                    },
+                    "trust": {
+                        "type": "boolean",
+                        "description": "Automatically add the new public key to the host trusted keyring (default: true).",
+                        "default": True,
+                    },
+                    "overwrite": {
+                        "type": "boolean",
+                        "description": "Overwrite existing key files if present (default: false).",
+                        "default": False,
+                    },
+                },
+                "additionalProperties": False,
+            },
+        },
+        {
             "name": "cad_trust_keygen",
             "description": (
                 "Generate a zero-dependency RFC 8032 Ed25519 signing keypair "
                 "(<prefix>.cadkey.json private key + <prefix>.cadpub shareable public key). "
-                "Fails if either file already exists."
+                "Fails if either file already exists unless overwrite=true."
             ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "prefix": {
                         "type": "string",
-                        "description": "Optional base output path without extension (if omitted: uses host app-data .cadkey.json / .cadpub).",
+                        "description": "Optional base output path without extension (if omitted: uses ~/.cad/.cadkey.json and ~/.cad/.cadpub).",
                     },
                     "file": {
                         "type": "string",
@@ -399,6 +442,11 @@ def build_project_tools(
                     "name": {
                         "type": "string",
                         "description": "Optional author or library display label stored in key metadata.",
+                    },
+                    "trust": {
+                        "type": "boolean",
+                        "description": "Also add the generated public key to the host trusted keyring (default: false).",
+                        "default": False,
                     },
                     "overwrite": {
                         "type": "boolean",
@@ -466,6 +514,7 @@ def build_project_tools(
         "cad_trust_list": _tool_trust_list,
         "cad_trust_add": _tool_trust_add,
         "cad_trust_remove": _tool_trust_remove,
+        "cad_trust_new_signature": _tool_trust_new_signature,
         "cad_trust_keygen": _tool_trust_keygen,
         "cad_trust_key_add": _tool_trust_key_add,
         "cad_trust_key_list": _tool_trust_key_list,

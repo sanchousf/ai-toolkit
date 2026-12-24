@@ -557,6 +557,17 @@ def test_project_and_trust_mcp_tools(tmp_path, monkeypatch) -> None:
     assert kr_res["removed"] is True
     assert _call("cad_trust_key_list", {})["count"] == 0
 
+    # 7. Simplified `cad_trust_new_signature` (auto-trusts) + `cad_project_pack(sign=True)`
+    default_key = tmp_path / "home_cad" / ".cadkey.json"
+    monkeypatch.setenv("CAD_DEFAULT_SIGNING_KEY_PATH", str(default_key))
+    ns_res = _call("cad_trust_new_signature", {"name": "AutoMCP Studio"})
+    assert ns_res["trusted"] is True
+    assert Path(ns_res["private_key_path"]) == default_key
+    auto_pkg = tmp_path / "mcp_auto_signed.cadpkg"
+    ap_res = _call("cad_project_pack", {"directory": str(proj_dir), "output": str(auto_pkg), "sign": True})
+    assert ap_res["signature_status"] == "verified"
+    assert ap_res["signature_signer"] == "AutoMCP Studio"
+
 
 
 
