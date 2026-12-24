@@ -170,7 +170,7 @@ def run_project_cli(argv: Sequence[str]) -> int:
             "      --name NAME         Package display name in manifest.json (default: folder name).\n"
             "      -e, --exclude GLOB  Exclude matching files/folders (repeatable; complements .cadignore).\n"
             "      --no-default-ignore Do not apply built-in exclusions when no .cadignore file exists.\n"
-            "      --sign [KEY_FILE]   Sign manifest with an Ed25519 key (if omitted: uses app-data .cadkey.json).\n"
+            "      --sign [KEY_FILE]   Sign manifest with an Ed25519 key (if omitted: uses ~/.cad/.cadkey.json).\n"
             "\n"
             "  unpack <package> <directory> [--trust]\n"
             "      Safely extract a .cadpkg archive into an empty directory for editing.\n"
@@ -262,7 +262,7 @@ def run_project_cli(argv: Sequence[str]) -> int:
         metavar="KEY_FILE",
         help=(
             "Sign the package with an Ed25519 private key. If KEY_FILE is omitted (`--sign`), "
-            "uses the default .cadkey.json in app-data (created via `cad trust new-signature`)."
+            "uses the default ~/.cad/.cadkey.json (created via `cad trust new-signature`)."
         ),
     )
 
@@ -423,7 +423,7 @@ def run_trust_cli(argv: Sequence[str]) -> int:
             "      Create a new Ed25519 signing keypair and print the public key.\n"
             "      --name AUTHOR     Author/library display label (optional).\n"
             "      --file PATH       Output path prefix (optional; if omitted, stores .cadkey.json\n"
-            "                        and .cadpub inside host app-data for zero-config `--sign`).\n"
+            "                        and .cadpub inside ~/.cad/ for zero-config `--sign`).\n"
             "      -y, --yes         Overwrite existing key without prompting.\n"
             "\n"
             "  keygen [prefix] [--name AUTHOR]\n"
@@ -468,11 +468,11 @@ def run_trust_cli(argv: Sequence[str]) -> int:
 
     p_ns = sub.add_parser(
         "new-signature",
-        help="Create an Ed25519 signing keypair (defaults to app-data for `cad project pack --sign`)",
+        help="Create an Ed25519 signing keypair (defaults to ~/.cad/ for `cad project pack --sign`)",
         description=(
             "Create a new Ed25519 signing keypair (.cadkey.json + .cadpub) and print the public key.\n"
-            "If --file is omitted, stores .cadkey.json and .cadpub inside host app-data so you can "
-            "run `cad project pack . --sign` with no path argument."
+            "If --file is omitted, stores .cadkey.json and .cadpub inside ~/.cad/ so they are directly "
+            "visible and preserved across Python upgrades, and `cad project pack . --sign` works with no path."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
@@ -487,7 +487,7 @@ def run_trust_cli(argv: Sequence[str]) -> int:
         "--file",
         dest="file_prefix",
         default=None,
-        help="Optional output path prefix (if omitted: stores .cadkey.json and .cadpub in app-data)",
+        help="Optional output path prefix (if omitted: stores .cadkey.json and .cadpub in ~/.cad/)",
     )
     p_ns.add_argument("-y", "--yes", action="store_true", help="Overwrite existing signature key without prompting")
 

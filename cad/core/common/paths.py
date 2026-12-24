@@ -101,19 +101,19 @@ class CADPaths:
 
     @classmethod
     def trusted_keys_path(cls) -> Path:
-        """Return the host-owned path to the trusted Ed25519 author/library public keyring."""
+        """Return the host-owned path to the trusted Ed25519 author/library public keyring (``~/.cad/trusted_keys.json``)."""
         override = os.environ.get("CAD_TRUSTED_KEYS_PATH")
         if override:
             return Path(override).resolve()
-        return cls.app_data_dir() / cls.TRUSTED_KEYS_FILE
+        return cls.home_dir() / cls.TRUSTED_KEYS_FILE
 
     @classmethod
     def default_private_key_path(cls) -> Path:
-        """Return the default Ed25519 private signing key path inside host app-data (``.cadkey.json``)."""
+        """Return the default Ed25519 private signing key path (``~/.cad/.cadkey.json``)."""
         override = os.environ.get("CAD_DEFAULT_SIGNING_KEY_PATH")
         if override:
             return Path(override).resolve()
-        return cls.app_data_dir() / cls.DEFAULT_PRIVATE_KEY_FILE
+        return cls.home_dir() / cls.DEFAULT_PRIVATE_KEY_FILE
 
     @classmethod
     def default_public_key_path(cls) -> Path:
