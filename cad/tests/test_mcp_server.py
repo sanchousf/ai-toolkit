@@ -431,7 +431,7 @@ def test_open_viewer_already_running_and_launch() -> None:
     assert "--cpu" in spawned[0]
 
 
-def test_project_and_trust_mcp_tools(tmp_path) -> None:
+def test_project_and_trust_mcp_tools(tmp_path, monkeypatch) -> None:
     from pathlib import Path
 
     reg_path = tmp_path / "trusted_projects.json"
@@ -525,6 +525,37 @@ def test_project_and_trust_mcp_tools(tmp_path) -> None:
     )
     assert err_resp is not None
     assert err_resp["result"].get("isError") is True
+
+    # 6. Ed25519 keygen, signed pack, key_add, verified inspect, key_list, key_remove via MCP
+    keyring = tmp_path / "mcp_trusted_keys.json"
+    monkeypatch.setenv("CAD_TRUSTED_KEYS_PATH", str(keyring))
+
+    kg_res = _call("cad_trust_keygen", {"prefix": str(tmp_path / "mcp_author"), "name": "MCP Studio"})
+    assert kg_res["status"] == "ok"
+    assert Path(kg_res["private_key_path"]).is_file()
+    assert Path(kg_res["public_key_path"]).is_file()
+
+    signed_pkg = tmp_path / "mcp_signed.cadpkg"
+    sp_res = _call(
+        "cad_project_pack",
+        {"directory": str(proj_dir), "output": str(signed_pkg), "sign_key": kg_res["private_key_path"]},
+    )
+    assert sp_res["integrity_status"] == "verified"
+    assert sp_res["signature_status"] == "signed_unverified"
+
+    ka_res = _call("cad_trust_key_add", {"name": "MCP Studio", "public_key": kg_res["public_key_path"]})
+    assert ka_res["status"] == "ok"
+    assert ka_res["key"]["key_id"] == kg_res["key_id"]
+
+    insp_signed = _call("cad_project_inspect", {"package": str(signed_pkg)})
+    assert insp_signed["signature_status"] == "verified"
+    assert insp_signed["signature_signer"] == "MCP Studio"
+
+    kl_res = _call("cad_trust_key_list", {})
+    assert kl_res["count"] == 1
+    kr_res = _call("cad_trust_key_remove", {"target": "MCP Studio"})
+    assert kr_res["removed"] is True
+    assert _call("cad_trust_key_list", {})["count"] == 0
 
 
 

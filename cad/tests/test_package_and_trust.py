@@ -781,4 +781,174 @@ def test_preflight_inspect_scene_target_and_cli_confirm_only_when_risky(tmp_path
         set_sandbox_mode(True)
 
 
+def test_package_manifest_sha256_hashes_tamper_detection_and_optional_signing(tmp_path):
+    """Verify manifest.json SHA-256 file_hashes, tamper detection, tweak preservation, and optional signing."""
+    import hashlib
+    import hmac
+    import zipfile
+    from cad.core.common.paths import CADPaths
+    from cad.scene.inspect import inspect_package
+    from cad.scene.package import extract_package_to_session, save_package_tweaks
+
+    proj = tmp_path / "hash_proj"
+    init_trusted_project(proj, name="HashDemo", trust=False)
+    (proj / "assets" / "plate.stl").write_bytes(b"solid plate\nendsolid plate\n")
+
+    secret_key = b"test-community-signing-key"
+
+    def _sign(digest: str) -> dict:
+        mac = hmac.new(secret_key, digest.encode("utf-8"), hashlib.sha256).hexdigest()
+        return {"algorithm": "hmac-sha256", "key_id": "test-key-1", "value": mac}
+
+    def _verify(digest: str, sig: dict) -> bool:
+        expected = hmac.new(secret_key, digest.encode("utf-8"), hashlib.sha256).hexdigest()
+        return sig.get("algorithm") == "hmac-sha256" and hmac.compare_digest(str(sig.get("value", "")), expected)
+
+    pkg = pack_project(proj, tmp_path / "signed.cadpkg", sign_fn=_sign)
+
+    # 1. Manifest contains SHA-256 file_hashes (excluding params.json), content_digest, and signature
+    rep = inspect_package(pkg, verify_signature_fn=_verify)
+    assert rep.integrity_status == "verified"
+    assert rep.signature_status == "verified"
+    assert rep.risk_level == "clean"
+    assert "scenes/main.py" in rep.manifest["file_hashes"]
+    assert "assets/plate.stl" in rep.manifest["file_hashes"]
+    assert CADPaths.PARAMS_FILE not in rep.manifest["file_hashes"]
+    assert len(rep.content_digest) == 64
+
+    # Without verifier, signed package reports signed_unverified; with wrong key, reports invalid (HIGH)
+    assert inspect_package(pkg).signature_status == "invalid"  # hmac-sha256 is not ed25519 for built-in verifier
+    bad_sig_rep = inspect_package(pkg, verify_signature_fn=lambda _d, _s: False)
+    assert bad_sig_rep.signature_status == "invalid"
+    assert bad_sig_rep.risk_level == "high"
+
+    # 2. Saving user parameter tweaks via save_package_tweaks preserves verified integrity!
+    save_package_tweaks(pkg, "scenes/main.py", {"width": 75.0})
+    rep_tweaked = inspect_package(pkg, verify_signature_fn=_verify)
+    assert rep_tweaked.integrity_status == "verified"
+    assert rep_tweaked.signature_status == "verified"
+
+    # 3. Tampering with a .py file inside the .cadpkg is detected by both inspect_package and extract_package_to_session
+    tampered_pkg = tmp_path / "tampered.cadpkg"
+    with zipfile.ZipFile(pkg, "r") as zin, zipfile.ZipFile(tampered_pkg, "w") as zout:
+        for item in zin.infolist():
+            if item.filename == "scenes/main.py":
+                zout.writestr(item.filename, zin.read(item.filename) + b"\n# tampered!\n")
+            else:
+                zout.writestr(item, zin.read(item.filename))
+
+    rep_tampered = inspect_package(tampered_pkg)
+    assert rep_tampered.integrity_status == "tampered"
+    assert rep_tampered.risk_level == "high"
+    assert any(f.symbol == "hash_mismatch" and f.file == "scenes/main.py" for f in rep_tampered.findings)
+
+    with pytest.raises(ValueError, match="integrity check failed"):
+        extract_package_to_session(tampered_pkg)
+
+    # 4. Injecting an unhashed file into the .cadpkg is also caught
+    injected_pkg = tmp_path / "injected.cadpkg"
+    with zipfile.ZipFile(pkg, "r") as zin, zipfile.ZipFile(injected_pkg, "w") as zout:
+        for item in zin.infolist():
+            zout.writestr(item, zin.read(item.filename))
+        zout.writestr("evil_extra.py", "print('injected')\n")
+
+    rep_injected = inspect_package(injected_pkg)
+    assert rep_injected.integrity_status == "tampered"
+    assert any(f.symbol == "unexpected_file" and f.file == "evil_extra.py" for f in rep_injected.findings)
+    with pytest.raises(ValueError, match="unexpected unhashed file"):
+        extract_package_to_session(injected_pkg)
+
+
+def test_ed25519_rfc8032_vectors_and_end_to_end_signing_cli(tmp_path, monkeypatch, capsys):
+    """Verify RFC 8032 Ed25519 test vectors + keygen/sign/key-add/verify/forged-manifest detection."""
+    import json
+    import zipfile
+    from cad.core.common.paths import CADPaths
+    from cad.scene.inspect import inspect_package
+    from cad.scene.package import compute_content_digest
+    from cad.scene.project_cli import run_project_cli, run_trust_cli
+    from cad.scene.signing import ed25519_public_key_from_seed, ed25519_sign, ed25519_verify
+
+    # 1. Official RFC 8032 Section 7.1 Test Vector 1 (empty message)
+    seed1 = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+    pub1 = bytes.fromhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+    sig1 = bytes.fromhex(
+        "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"
+        "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+    )
+    assert ed25519_public_key_from_seed(seed1) == pub1
+    assert ed25519_sign(seed1, b"") == sig1
+    assert ed25519_verify(pub1, b"", sig1) is True
+    assert ed25519_verify(pub1, b"x", sig1) is False
+
+    # 2. Official RFC 8032 Section 7.1 Test Vector 2 (1-byte message 0x72)
+    seed2 = bytes.fromhex("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb")
+    pub2 = bytes.fromhex("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c")
+    sig2 = bytes.fromhex(
+        "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da"
+        "085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"
+    )
+    assert ed25519_public_key_from_seed(seed2) == pub2
+    assert ed25519_sign(seed2, b"\x72") == sig2
+    assert ed25519_verify(pub2, b"\x72", sig2) is True
+
+    # 3. End-to-end CLI: keygen -> pack --sign-key -> inspect (unverified) -> key-add -> inspect (verified)
+    keyring = tmp_path / "trusted_keys.json"
+    monkeypatch.setenv("CAD_TRUSTED_KEYS_PATH", str(keyring))
+
+    key_prefix = tmp_path / "studio_key"
+    assert run_trust_cli(["keygen", str(key_prefix), "--name", "My Studio"]) == 0
+    priv_file = tmp_path / "studio_key.cadkey.json"
+    pub_file = tmp_path / "studio_key.cadpub"
+    assert priv_file.is_file() and pub_file.is_file()
+
+    proj = tmp_path / "signed_proj"
+    init_trusted_project(proj, name="SignedModel", trust=False)
+    signed_pkg = tmp_path / "signed_model.cadpkg"
+    assert run_project_cli(["pack", str(proj), "-o", str(signed_pkg), "--sign-key", str(priv_file)]) == 0
+
+    # Before trusting key: signed_unverified
+    rep_before = inspect_package(signed_pkg, keyring_path=keyring)
+    assert rep_before.integrity_status == "verified"
+    assert rep_before.signature_status == "signed_unverified"
+    assert rep_before.risk_level == "clean"
+
+    # Trust public key -> now verified!
+    assert run_trust_cli(["key-add", "My Studio", str(pub_file)]) == 0
+    rep_after = inspect_package(signed_pkg, keyring_path=keyring)
+    assert rep_after.signature_status == "verified"
+    assert rep_after.signature_signer == "My Studio"
+    assert "VERIFIED (trusted key: My Studio)" in rep_after.format_text(show_files=False)
+
+    # Attacker modifies scenes/main.py AND recomputes manifest file_hashes + content_digest (without private key):
+    # Hash check passes, but Ed25519 signature verification catches the forgery!
+    forged_pkg = tmp_path / "forged.cadpkg"
+    import hashlib
+    new_py = b"from cad.scene import BoxModel\nmodel = BoxModel(99, 99, 99)\n"
+    with zipfile.ZipFile(signed_pkg, "r") as zin, zipfile.ZipFile(forged_pkg, "w") as zout:
+        manifest = json.loads(zin.read(CADPaths.MANIFEST_FILE).decode("utf-8"))
+        manifest["file_hashes"]["scenes/main.py"] = hashlib.sha256(new_py).hexdigest()
+        manifest["content_digest"] = compute_content_digest(manifest["file_hashes"])
+        for item in zin.infolist():
+            if item.filename == "scenes/main.py":
+                zout.writestr(item.filename, new_py)
+            elif item.filename == CADPaths.MANIFEST_FILE:
+                zout.writestr(item.filename, json.dumps(manifest, indent=2))
+            else:
+                zout.writestr(item, zin.read(item.filename))
+
+    rep_forged = inspect_package(forged_pkg, keyring_path=keyring)
+    assert rep_forged.integrity_status == "verified"  # attacker forged hashes...
+    assert rep_forged.signature_status == "invalid"   # ...but Ed25519 signature caught it!
+    assert rep_forged.risk_level == "high"
+    assert any(f.symbol == "invalid_signature" for f in rep_forged.findings)
+
+    # key-list & key-remove
+    capsys.readouterr()
+    assert run_trust_cli(["key-list"]) == 0
+    assert "My Studio" in capsys.readouterr().out
+    assert run_trust_cli(["key-remove", "My Studio"]) == 0
+    assert inspect_package(signed_pkg, keyring_path=keyring).signature_status == "signed_unverified"
+
+
 

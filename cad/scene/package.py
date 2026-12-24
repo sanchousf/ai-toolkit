@@ -14,6 +14,7 @@ Provides:
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import json
 import os
 import shutil
@@ -22,7 +23,7 @@ import tempfile
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from cad.core.common.paths import CADPaths
 from cad.core.common.sandbox_config import (
@@ -298,6 +299,144 @@ def _discover_scene_files_in_dir(root: Path) -> List[Path]:
     return candidates
 
 
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _sha256_stream(stream: Any) -> str:
+    h = hashlib.sha256()
+    while True:
+        chunk = stream.read(65536)
+        if not chunk:
+            break
+        h.update(chunk)
+    return h.hexdigest()
+
+
+def _is_mutable_package_member(rel_posix: str) -> bool:
+    """Return True for files allowed to change after packing (manifest, params.json, .cad/cache/*)."""
+    norm = rel_posix.replace("\\", "/").lstrip("/")
+    if norm in (CADPaths.MANIFEST_FILE, CADPaths.PARAMS_FILE):
+        return True
+    cache_prefix = f"{CADPaths.cache_relpath().as_posix()}/"
+    return norm.startswith(cache_prefix)
+
+
+def compute_content_digest(file_hashes: Dict[str, str]) -> str:
+    """Compute a deterministic SHA-256 digest over the sorted ``file_hashes`` map (signing target)."""
+    canonical = json.dumps(file_hashes, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
+
+
+def verify_zip_package_hashes(
+    zf: zipfile.ZipFile,
+    manifest: Dict[str, Any],
+) -> Tuple[str, List[Tuple[str, str, str]]]:
+    """
+    Zero-extraction SHA-256 integrity check directly against a ``ZipFile``.
+
+    Returns ``(status, issues)`` where ``status`` is ``"verified"``, ``"tampered"``,
+    or ``"unhashed"`` (legacy package without ``file_hashes``), and each issue is
+    ``(rel_path, symbol, detail)``.
+    """
+    recorded = manifest.get("file_hashes")
+    if recorded is None:
+        return "unhashed", []
+    if not isinstance(recorded, dict):
+        return "tampered", [(CADPaths.MANIFEST_FILE, "invalid_file_hashes", "manifest.json 'file_hashes' is not a dict.")]
+
+    issues: List[Tuple[str, str, str]] = []
+    expected_hashes = {str(k).replace("\\", "/").lstrip("/"): str(v).lower() for k, v in recorded.items()}
+
+    rec_digest = manifest.get("content_digest")
+    if rec_digest is not None:
+        actual_digest = compute_content_digest(expected_hashes)
+        if str(rec_digest).lower() != actual_digest:
+            issues.append((
+                CADPaths.MANIFEST_FILE,
+                "content_digest_mismatch",
+                "manifest.json 'content_digest' does not match 'file_hashes' (possible tampering).",
+            ))
+
+    actual_members: Dict[str, zipfile.ZipInfo] = {}
+    for info in zf.infolist():
+        if info.is_dir() or info.filename.endswith("/"):
+            continue
+        rel = info.filename.replace("\\", "/").lstrip("/")
+        if _is_mutable_package_member(rel):
+            continue
+        actual_members[rel] = info
+
+    for rel, expected_sha in sorted(expected_hashes.items()):
+        info_opt = actual_members.get(rel)
+        if info_opt is None:
+            issues.append((rel, "missing_file", f"Hashed file '{rel}' is missing from the archive."))
+            continue
+        with zf.open(info_opt, "r") as stream:
+            actual_sha = _sha256_stream(stream)
+        if actual_sha != expected_sha:
+            issues.append((
+                rel,
+                "hash_mismatch",
+                f"SHA-256 mismatch for '{rel}' (file was modified or corrupted after packing).",
+            ))
+
+    for rel in sorted(set(actual_members.keys()) - set(expected_hashes.keys())):
+        issues.append((
+            rel,
+            "unexpected_file",
+            f"Unhashed file '{rel}' was added to the archive after packing.",
+        ))
+
+    return ("tampered" if issues else "verified"), issues
+
+
+def verify_extracted_package_hashes(extract_dir: Path, manifest: Dict[str, Any]) -> List[str]:
+    """Verify SHA-256 ``file_hashes`` on an extracted ``.cadpkg`` directory; returns error strings."""
+    recorded = manifest.get("file_hashes")
+    if recorded is None:
+        return []
+    if not isinstance(recorded, dict):
+        return ["manifest.json 'file_hashes' is invalid."]
+
+    errors: List[str] = []
+    root = extract_dir.resolve()
+    expected_hashes = {str(k).replace("\\", "/").lstrip("/"): str(v).lower() for k, v in recorded.items()}
+
+    rec_digest = manifest.get("content_digest")
+    if rec_digest is not None and str(rec_digest).lower() != compute_content_digest(expected_hashes):
+        errors.append("manifest.json 'content_digest' mismatch")
+
+    actual_files: set[str] = set()
+    for dirpath, _, filenames in os.walk(root, followlinks=False):
+        cur = Path(dirpath)
+        for fname in filenames:
+            fpath = cur / fname
+            rel = fpath.relative_to(root).as_posix()
+            if _is_mutable_package_member(rel):
+                continue
+            actual_files.add(rel)
+
+    for rel, expected_sha in sorted(expected_hashes.items()):
+        target = (root / rel).resolve()
+        if not target.is_file():
+            errors.append(f"missing hashed file '{rel}'")
+            continue
+        if _sha256_file(target) != expected_sha:
+            errors.append(f"SHA-256 mismatch for '{rel}'")
+
+    for rel in sorted(actual_files - set(expected_hashes.keys())):
+        errors.append(f"unexpected unhashed file '{rel}'")
+    return errors
+
+
 def pack_project(
     project_dir: Path,
     output_path: Optional[Path] = None,
@@ -307,13 +446,15 @@ def pack_project(
     name: Optional[str] = None,
     exclude: Optional[Sequence[str]] = None,
     use_default_ignore: bool = True,
+    sign_fn: Optional[Callable[[str], Dict[str, Any]]] = None,
 ) -> Path:
     """
     Bundle a local CAD project folder into a shareable ``.cadpkg`` archive.
 
     Honors the project's ``.cadignore`` (or ``DEFAULT_CADIGNORE_CONTENT`` when no
     ``.cadignore`` exists and ``use_default_ignore=True``) plus any ``exclude`` globs.
-    Always protects structural invariants (never packs symlinks or ``.cad/tmp``).
+    Records SHA-256 ``file_hashes`` (excluding mutable ``params.json`` and ``.cad/cache/``)
+    and ``content_digest`` in ``manifest.json``, with optional signing via ``sign_fn``.
     """
     proj_root = project_dir.resolve()
     if not proj_root.is_dir():
@@ -353,20 +494,11 @@ def pack_project(
         cad_ver = "0.0.0"
 
     has_cache = include_cache and CADPaths.cache_dir(proj_root).is_dir()
-    manifest: Dict[str, Any] = {
-        "format": CADPKG_FORMAT_SIGNATURE,
-        "schema_version": CADPKG_SCHEMA_VERSION,
-        "name": name or proj_root.name,
-        "entry_scene": chosen_entry,
-        "scenes": scene_rels,
-        "cad_version": cad_ver,
-        "has_prepacked_cache": bool(has_cache),
-    }
+    file_hashes: Dict[str, str] = {}
 
     tmp_out = CADPaths.temp_file_for(out)
     try:
         with zipfile.ZipFile(tmp_out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            zf.writestr(CADPaths.MANIFEST_FILE, json.dumps(manifest, indent=2))
             has_params_file = CADPaths.params_path(proj_root).is_file()
             if not has_params_file:
                 zf.writestr(CADPaths.PARAMS_FILE, json.dumps({}, indent=2))
@@ -391,7 +523,7 @@ def pack_project(
                     kept_dirs.append(d)
                 dirnames[:] = kept_dirs
 
-                for fname in filenames:
+                for fname in sorted(filenames):
                     fpath = cur_dir / fname
                     if fpath.is_symlink():
                         continue
@@ -402,7 +534,33 @@ def pack_project(
                         continue
                     if is_ignored_by_patterns(rel, False, ignore_rules):
                         continue
+                    if not _is_mutable_package_member(rel):
+                        file_hashes[rel] = _sha256_file(fpath)
                     zf.write(fpath, arcname=rel)
+
+            sorted_hashes = dict(sorted(file_hashes.items()))
+            content_digest = compute_content_digest(sorted_hashes)
+            signature: Optional[Dict[str, Any]] = None
+            if sign_fn is not None:
+                sig_val = sign_fn(content_digest)
+                if not isinstance(sig_val, dict):
+                    raise ValueError("sign_fn must return a signature metadata dict.")
+                signature = dict(sig_val)
+
+            manifest: Dict[str, Any] = {
+                "format": CADPKG_FORMAT_SIGNATURE,
+                "schema_version": CADPKG_SCHEMA_VERSION,
+                "name": name or proj_root.name,
+                "entry_scene": chosen_entry,
+                "scenes": scene_rels,
+                "cad_version": cad_ver,
+                "has_prepacked_cache": bool(has_cache),
+                "hash_algorithm": "sha256",
+                "file_hashes": sorted_hashes,
+                "content_digest": content_digest,
+                "signature": signature,
+            }
+            zf.writestr(CADPaths.MANIFEST_FILE, json.dumps(manifest, indent=2))
         tmp_out.replace(out)
     finally:
         if tmp_out.exists():
@@ -437,6 +595,13 @@ def extract_package_to_session(
         if not manifest_path.is_file():
             raise ValueError(f"Invalid {CADPaths.PACKAGE_EXT} archive (missing {CADPaths.MANIFEST_FILE}): {resolved_pkg.name}")
         manifest = validate_package_manifest(json.loads(manifest_path.read_text(encoding="utf-8")), resolved_pkg.name)
+
+        hash_errors = verify_extracted_package_hashes(extract_dir, manifest)
+        if hash_errors:
+            raise ValueError(
+                f"Package integrity check failed for {resolved_pkg.name} (tampered or corrupted): "
+                + "; ".join(hash_errors[:5])
+            )
 
         entry_rel = str(manifest.get("entry_scene", "")).replace("\\", "/").lstrip("/")
         entry_path = (extract_dir / entry_rel).resolve()
@@ -600,6 +765,9 @@ __all__ = [
     "parse_ignore_patterns",
     "is_ignored_by_patterns",
     "load_pack_ignore_rules",
+    "compute_content_digest",
+    "verify_zip_package_hashes",
+    "verify_extracted_package_hashes",
     "validate_package_manifest",
     "ExtractedPackage",
     "pack_project",

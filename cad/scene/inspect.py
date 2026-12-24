@@ -17,7 +17,7 @@ import sys
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from cad.core.common.paths import CADPaths
 from .package import (
@@ -25,6 +25,7 @@ from .package import (
     _is_safe_member_name,
     _is_zip_symlink,
     validate_package_manifest,
+    verify_zip_package_hashes,
 )
 from .trust import has_mark_of_the_web
 
@@ -159,6 +160,10 @@ class PackageInspectionReport:
     metadata_count: int
     metadata_bytes: int
     has_mark_of_the_web: bool = False
+    integrity_status: str = "unhashed"  # "verified" | "tampered" | "unhashed"
+    content_digest: str = ""
+    signature_status: str = "unsigned"  # "unsigned" | "signed_unverified" | "verified" | "invalid"
+    signature_signer: Optional[str] = None
     files: List[PackageFileEntry] = field(default_factory=list)
     findings: List[PackageSecurityFinding] = field(default_factory=list)
     manifest: Dict[str, Any] = field(default_factory=dict)
@@ -182,6 +187,10 @@ class PackageInspectionReport:
             "name": self.name,
             "entry_scene": self.entry_scene,
             "risk_level": self.risk_level,
+            "integrity_status": self.integrity_status,
+            "content_digest": self.content_digest,
+            "signature_status": self.signature_status,
+            "signature_signer": self.signature_signer,
             "has_mark_of_the_web": self.has_mark_of_the_web,
             "archive_size_bytes": self.archive_size_bytes,
             "total_files": self.total_files,
@@ -209,6 +218,10 @@ class PackageInspectionReport:
             f"{self.cache_count} cache file(s) ({_format_bytes(self.cache_bytes)})",
             f"  Risk Assessment:  {self.risk_level.upper()}"
             + (" [Downloaded from Internet / Mark of the Web]" if self.has_mark_of_the_web else ""),
+            f"  Integrity:        {self.integrity_status.upper()}"
+            + (f" (sha256:{self.content_digest[:12]}...)" if self.content_digest else "")
+            + f" | Signature: {self.signature_status.upper()}"
+            + (f" (trusted key: {self.signature_signer})" if self.signature_signer else ""),
         ]
 
         if show_files:
@@ -341,12 +354,18 @@ def _classify_member(rel_path: str) -> str:
     return "asset"
 
 
-def inspect_package(package_path: Path) -> PackageInspectionReport:
+def inspect_package(
+    package_path: Path,
+    *,
+    verify_signature_fn: Optional[Callable[[str, Dict[str, Any]], bool]] = None,
+    keyring_path: Optional[Path] = None,
+) -> PackageInspectionReport:
     """
     Safely inspect a ``.cadpkg`` archive without extracting files or running any code.
 
-    Lists every file, computes scene/asset/cache sizes, validates archive safety and
-    manifest signature, and runs static AST analysis on every ``.py`` file.
+    Lists every file, computes scene/asset/cache sizes, validates archive safety,
+    manifest signature, SHA-256 ``file_hashes`` integrity, optional author signature,
+    and runs static AST analysis on every ``.py`` file.
     """
     pkg = Path(package_path).expanduser().resolve()
     if not pkg.is_file():
@@ -493,6 +512,50 @@ def inspect_package(package_path: Path) -> PackageInspectionReport:
                 )
             )
 
+        integrity_status, hash_issues = verify_zip_package_hashes(zf, manifest)
+        for rel_i, sym_i, det_i in hash_issues:
+            findings.append(
+                PackageSecurityFinding(
+                    file=rel_i,
+                    line=0,
+                    severity="high",
+                    category="integrity",
+                    symbol=sym_i,
+                    detail=det_i,
+                )
+            )
+
+        content_digest = str(manifest.get("content_digest") or "")
+        sig_obj = manifest.get("signature")
+        signature_status = "unsigned"
+        signature_signer: Optional[str] = None
+        if sig_obj is not None and sig_obj != {}:
+            if verify_signature_fn is not None and isinstance(sig_obj, dict) and content_digest:
+                try:
+                    sig_ok = bool(verify_signature_fn(content_digest, sig_obj))
+                except Exception:
+                    sig_ok = False
+                signature_status = "verified" if sig_ok else "invalid"
+                signature_signer = str(sig_obj.get("signer") or sig_obj.get("key_id") or "") or None
+            else:
+                from .signing import verify_manifest_signature
+                signature_status, signature_signer = verify_manifest_signature(
+                    content_digest,
+                    sig_obj,
+                    keyring_path=keyring_path,
+                )
+            if signature_status == "invalid":
+                findings.append(
+                    PackageSecurityFinding(
+                        file=CADPaths.MANIFEST_FILE,
+                        line=0,
+                        severity="high",
+                        category="integrity",
+                        symbol="invalid_signature",
+                        detail="Package author signature verification failed (forged or corrupted signature).",
+                    )
+                )
+
     findings.sort(key=lambda f: (-_SEVERITY_RANK.get(f.severity, 0), f.file, f.line, f.symbol))
     files.sort(key=lambda e: (not e.is_entry, e.category, e.path))
 
@@ -512,6 +575,10 @@ def inspect_package(package_path: Path) -> PackageInspectionReport:
         metadata_count=metadata_count,
         metadata_bytes=metadata_bytes,
         has_mark_of_the_web=has_mark_of_the_web(pkg),
+        integrity_status=integrity_status,
+        content_digest=content_digest,
+        signature_status=signature_status,
+        signature_signer=signature_signer,
         files=files,
         findings=findings,
         manifest=manifest,

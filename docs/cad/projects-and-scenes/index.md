@@ -78,8 +78,19 @@ All scene execution (`cad`, `cad save`, `cad check`, `cad-bridge push-code`) and
 | **Packaged `.cadpkg`** | Read-only isolated extracted dir | Prepacked RO `.cad/cache/` + ephemeral session cache |
 | **Trusted Project Folder** | Scoped to that project folder only | `<project>/.cad/cache/` |
 
-- **Create & pack projects:** `cad project init ./my_robot`, `cad project pack ./my_robot -o my_robot.cadpkg --include-cache`, `cad project unpack my_robot.cadpkg ./edit_dir --trust`.
-- **Manage trust registry (host-owned, never inside a project):** `cad trust list`, `cad trust add <dir> --yes`, `cad trust remove <dir>`. Broad/sensitive folders (`C:\`, `~`, `Downloads`, `.ssh`, etc.) are rejected, and Windows Mark-of-the-Web (`Zone.Identifier`) files inside trusted folders are automatically downgraded to zero-FS sandbox.
+- **Create, exclude & pack projects:**
+  - `cad project init ./my_robot [--name "My Robot"] [--no-trust]` scaffolds `cad_project.json`, `scenes/main.py`, `assets/`, and a prefilled `.cadignore`.
+  - `cad project init-ignore [dir]` writes a default `.cadignore` into an existing project (fails if one already exists).
+  - `cad project pack ./my_robot [-o my_robot.cadpkg] [--include-cache] [--entry rel.py] [--name title] [--exclude glob]... [--sign-key key.cadkey.json]` honors `.cadignore` (with `!pattern` negation), records SHA-256 `file_hashes` + `content_digest` in `manifest.json` (leaving `params.json` tweakable), optionally signs with Ed25519, and runs a post-pack security check.
+  - `cad project inspect my_robot.cadpkg [--json]` performs zero-execution pre-flight inspection (file/asset/cache sizes, SHA-256 integrity, Ed25519 signature status, and static Python AST scan).
+  - `cad project unpack my_robot.cadpkg ./edit_dir [--trust]` extracts safely into an empty directory.
+- **Pre-flight risk prompts & approvals:** Opening a `.cadpkg`, `.py` scene, or project directory runs zero-execution inspection automatically. Clean targets open silently; `medium`/`high`-risk targets display flagged items (plus any Reduced Safety Mode / Sandbox OFF warning upfront) and offer `[y]` open once, `[a]` always open until files change or isolation weakens (stored in host-owned `approved_targets.json`), or `[N]` cancel (`-y`/`--yes` skips interactive prompts).
+- **Manage trust registry & Ed25519 signing keys (host-owned, never inside a project):**
+  - Folders: `cad trust list`, `cad trust add <dir> --yes`, `cad trust remove <dir>`. Broad/sensitive folders (`C:\`, `~`, `Downloads`, `.ssh`, etc.) are rejected, and Windows Mark-of-the-Web (`Zone.Identifier`) files inside trusted folders are automatically downgraded to zero-FS sandbox.
+  - Signing keys (zero-dependency RFC 8032 Ed25519):
+    - `cad trust keygen [prefix] [--name AUTHOR]` — creates `<prefix>.cadkey.json` (private key, keep secret; default prefix `./cad_author`) and `<prefix>.cadpub` (shareable `cadpub1:...` public key). `--name` defaults to the filename part of `prefix`.
+    - `cad trust key-add <name> <pubkey_or_file>` — registers an author/library public key (accepts a `.cadpub` file path or raw `cadpub1:...` string) under local label `<name>`.
+    - `cad trust key-list` / `cad trust key-remove <name_or_key_id>` — lists or removes trusted keys by display name or 16-char `key_id`.
 - **Host-owned sandbox limits:** Configure defaults globally in `%LOCALAPPDATA%\ai-toolkit\cad\sandbox.json` (Windows) / `~/.config/ai-toolkit/cad/sandbox.json` (Linux/macOS), or pass `--sandbox-config <file>`, `--sandbox-strict`, `--sandbox-timeout`, `--sandbox-max-memory`, `--sandbox-max-cpu-percent`, `--sandbox-max-cpu-count`, `--sandbox-max-cpu-time`, `--sandbox-max-package-size`, or `--unsafe-no-sandbox` via CLI.
 
 ## In This Section

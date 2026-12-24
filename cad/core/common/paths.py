@@ -45,6 +45,7 @@ class CADPaths:
     PROJECT_FILE: str = "cad_project.json"
     IGNORE_FILE: str = ".cadignore"
     TRUST_REGISTRY_FILE: str = "trusted_projects.json"
+    TRUSTED_KEYS_FILE: str = "trusted_keys.json"
     APPROVALS_FILE: str = "approved_targets.json"
     SANDBOX_CONFIG_FILE: str = "sandbox.json"
     DEFAULT_ENTRY_SCENE_FILE: str = "main.py"
@@ -95,6 +96,14 @@ class CADPaths:
         if override:
             return Path(override).resolve()
         return cls.app_data_dir() / cls.TRUST_REGISTRY_FILE
+
+    @classmethod
+    def trusted_keys_path(cls) -> Path:
+        """Return the host-owned path to the trusted Ed25519 author/library public keyring."""
+        override = os.environ.get("CAD_TRUSTED_KEYS_PATH")
+        if override:
+            return Path(override).resolve()
+        return cls.app_data_dir() / cls.TRUSTED_KEYS_FILE
 
     @classmethod
     def approvals_registry_path(cls) -> Path:

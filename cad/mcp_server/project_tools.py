@@ -16,6 +16,13 @@ from cad.core.common.paths import CADPaths
 from cad.scene.inspect import inspect_package
 from cad.scene.package import pack_project, unpack_package
 from cad.scene.project_cli import init_cadignore, init_trusted_project
+from cad.scene.signing import (
+    add_trusted_key,
+    generate_keypair_files,
+    list_trusted_keys,
+    remove_trusted_key,
+    sign_content_digest,
+)
 from cad.scene.trust import (
     add_trusted_project,
     get_trust_registry_path,
@@ -29,6 +36,7 @@ from .schema import ToolHandler
 def build_project_tools(
     *,
     registry_path: Optional[Path] = None,
+    keyring_path: Optional[Path] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, ToolHandler]]:
     """Build MCP tool definitions and handlers for `cad project` and `cad trust` operations."""
 
@@ -64,6 +72,8 @@ def build_project_tools(
         exclude_raw = arguments.get("exclude")
         exclude = [str(p) for p in exclude_raw] if isinstance(exclude_raw, list) else None
         use_default_ignore = bool(arguments.get("use_default_ignore", True))
+        sign_key_raw = arguments.get("sign_key")
+        sign_key_path = Path(str(sign_key_raw)) if sign_key_raw else None
         out_path = pack_project(
             directory,
             Path(str(output)) if output else None,
@@ -72,13 +82,18 @@ def build_project_tools(
             name=str(name) if name else None,
             exclude=exclude,
             use_default_ignore=use_default_ignore,
+            sign_fn=(lambda d, kp=sign_key_path: sign_content_digest(d, kp)) if sign_key_path else None,
         )
-        report = inspect_package(out_path)
+        report = inspect_package(out_path, keyring_path=keyring_path)
         return {
             "status": "ok",
             "package_path": str(out_path),
             "include_cache": include_cache,
             "risk_level": report.risk_level,
+            "integrity_status": report.integrity_status,
+            "signature_status": report.signature_status,
+            "signature_signer": report.signature_signer,
+            "content_digest": report.content_digest,
             "archive_size_bytes": report.archive_size_bytes,
             "total_files": report.total_files,
             "findings": [f.to_dict() for f in report.findings],
@@ -99,7 +114,7 @@ def build_project_tools(
 
     def _tool_project_inspect(arguments: Dict[str, Any]) -> Dict[str, Any]:
         package = Path(_require_str(arguments, "package"))
-        report = inspect_package(package)
+        report = inspect_package(package, keyring_path=keyring_path)
         return {"status": "ok", **report.to_dict()}
 
     def _tool_project_init_ignore(arguments: Dict[str, Any]) -> Dict[str, Any]:
@@ -134,6 +149,41 @@ def build_project_tools(
             "directory": str(directory.resolve()),
             "removed": removed,
         }
+
+    def _tool_trust_keygen(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        prefix = Path(str(arguments.get("prefix") or "cad_author"))
+        name = arguments.get("name")
+        priv_p, pub_p, key_id, pub_str = generate_keypair_files(
+            prefix,
+            name=str(name) if name is not None else None,
+        )
+        return {
+            "status": "ok",
+            "private_key_path": str(priv_p),
+            "public_key_path": str(pub_p),
+            "key_id": key_id,
+            "public_key": pub_str,
+        }
+
+    def _tool_trust_key_add(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        name = _require_str(arguments, "name")
+        public_key = _require_str(arguments, "public_key")
+        entry = add_trusted_key(name, public_key, keyring_path=keyring_path)
+        return {"status": "ok", "key": entry}
+
+    def _tool_trust_key_list(_arguments: Dict[str, Any]) -> Dict[str, Any]:
+        keys = list_trusted_keys(keyring_path=keyring_path)
+        return {
+            "status": "ok",
+            "keyring_path": str(keyring_path or CADPaths.trusted_keys_path()),
+            "keys": keys,
+            "count": len(keys),
+        }
+
+    def _tool_trust_key_remove(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        target = _require_str(arguments, "target")
+        removed = remove_trusted_key(target, keyring_path=keyring_path)
+        return {"status": "ok", "target": target, "removed": removed}
 
     tools: List[Dict[str, Any]] = [
         {
@@ -202,6 +252,10 @@ def build_project_tools(
                         "type": "boolean",
                         "description": "Apply default exclusions (.agents/, .git/, .venv/, *.cadpkg, etc.) when no .cadignore exists (default: true).",
                         "default": True,
+                    },
+                    "sign_key": {
+                        "type": "string",
+                        "description": "Optional path to an Ed25519 .cadkey.json private key (created via cad_trust_keygen) to sign the package.",
                     },
                 },
                 "required": ["directory"],
@@ -314,6 +368,75 @@ def build_project_tools(
                 "additionalProperties": False,
             },
         },
+        {
+            "name": "cad_trust_keygen",
+            "description": (
+                "Generate a zero-dependency RFC 8032 Ed25519 signing keypair "
+                "(<prefix>.cadkey.json private key + <prefix>.cadpub shareable public key). "
+                "Fails if either file already exists."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "prefix": {
+                        "type": "string",
+                        "description": "Base output path without extension (default: ./cad_author).",
+                        "default": "cad_author",
+                    },
+                    "name": {
+                        "type": "string",
+                        "description": "Optional author or library display label stored in key metadata.",
+                    },
+                },
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "cad_trust_key_add",
+            "description": (
+                "Add a trusted author or community library Ed25519 public key to the host keyring "
+                "so cad_project_inspect verifies packages signed by that key."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "Local display label for this trusted author or library.",
+                    },
+                    "public_key": {
+                        "type": "string",
+                        "description": "Path to a .cadpub file OR raw 'cadpub1:<base64url>' public key string.",
+                    },
+                },
+                "required": ["name", "public_key"],
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "cad_trust_key_list",
+            "description": "List all trusted Ed25519 public keys in the host keyring.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "cad_trust_key_remove",
+            "description": "Remove a trusted Ed25519 public key from the host keyring by display name or 16-char key_id.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "target": {
+                        "type": "string",
+                        "description": "Trusted key display name OR 16-char key_id.",
+                    },
+                },
+                "required": ["target"],
+                "additionalProperties": False,
+            },
+        },
     ]
 
     handlers: Dict[str, ToolHandler] = {
@@ -325,5 +448,9 @@ def build_project_tools(
         "cad_trust_list": _tool_trust_list,
         "cad_trust_add": _tool_trust_add,
         "cad_trust_remove": _tool_trust_remove,
+        "cad_trust_keygen": _tool_trust_keygen,
+        "cad_trust_key_add": _tool_trust_key_add,
+        "cad_trust_key_list": _tool_trust_key_list,
+        "cad_trust_key_remove": _tool_trust_key_remove,
     }
     return tools, handlers

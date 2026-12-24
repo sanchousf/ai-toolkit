@@ -14,6 +14,13 @@ from typing import Optional, Sequence
 from cad.core.common.paths import CADPaths
 from cad.scene.inspect import _format_bytes, inspect_package
 from cad.scene.package import DEFAULT_CADIGNORE_CONTENT, pack_project, unpack_package
+from cad.scene.signing import (
+    add_trusted_key,
+    generate_keypair_files,
+    list_trusted_keys,
+    remove_trusted_key,
+    sign_content_digest,
+)
 from cad.scene.trust import (
     add_trusted_project,
     list_trusted_projects,
@@ -162,6 +169,7 @@ def run_project_cli(argv: Sequence[str]) -> int:
             "      --name NAME         Package display name in manifest.json (default: folder name).\n"
             "      -e, --exclude GLOB  Exclude matching files/folders (repeatable; complements .cadignore).\n"
             "      --no-default-ignore Do not apply built-in exclusions when no .cadignore file exists.\n"
+            "      --sign-key KEY_FILE Sign manifest content_digest with an Ed25519 .cadkey.json file.\n"
             "\n"
             "  unpack <package> <directory> [--trust]\n"
             "      Safely extract a .cadpkg archive into an empty directory for editing.\n"
@@ -243,6 +251,12 @@ def run_project_cli(argv: Sequence[str]) -> int:
         action="store_true",
         help=f"Disable built-in default exclusions when no {CADPaths.IGNORE_FILE} file is present",
     )
+    p_pack.add_argument(
+        "--sign-key",
+        default=None,
+        metavar="KEY_FILE",
+        help="Optional path to an Ed25519 .cadkey.json private key (created via `cad trust keygen`) to sign the package",
+    )
 
     p_unpack = sub.add_parser(
         "unpack",
@@ -314,6 +328,7 @@ def run_project_cli(argv: Sequence[str]) -> int:
                     f"[INFO] No {CADPaths.IGNORE_FILE} found in {src_dir.name}; using default exclusions "
                     f"(run `cad project init-ignore` to create one and customize what gets packed)."
                 )
+            sign_key_path = Path(args.sign_key) if args.sign_key else None
             out = pack_project(
                 src_dir,
                 Path(args.output) if args.output else None,
@@ -322,6 +337,7 @@ def run_project_cli(argv: Sequence[str]) -> int:
                 name=args.name,
                 exclude=args.exclude or None,
                 use_default_ignore=not bool(args.no_default_ignore),
+                sign_fn=(lambda digest, kp=sign_key_path: sign_content_digest(digest, kp)) if sign_key_path else None,
             )
             report = inspect_package(out)
             print(
@@ -382,14 +398,43 @@ def run_trust_cli(argv: Sequence[str]) -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "Commands & Arguments:\n"
-            "  list                       List all registered Trusted Project Folders\n"
-            "  add <directory> [-y|--yes] Trust an existing project directory\n"
-            "  remove <directory>         Remove a directory from the trust registry\n"
+            "  list\n"
+            "      List all registered Trusted Project Folders.\n"
+            "\n"
+            "  add <directory> [-y|--yes]\n"
+            "      Trust an existing project directory (scoped OS sandbox to that folder only).\n"
+            "      -y, --yes         Confirm trusting a non-empty folder without prompting.\n"
+            "\n"
+            "  remove <directory>\n"
+            "      Remove a directory from the Trusted Project Folder registry.\n"
+            "\n"
+            "  keygen [prefix] [--name AUTHOR]\n"
+            "      Generate an Ed25519 signing keypair (<prefix>.cadkey.json + <prefix>.cadpub).\n"
+            "      prefix            Output path prefix without extension (default: ./cad_author).\n"
+            "                        Fails if either output file already exists.\n"
+            "      --name AUTHOR     Author/library display label embedded in key metadata\n"
+            "                        (default: filename part of prefix).\n"
+            "\n"
+            "  key-add <name> <pubkey_or_file>\n"
+            "      Add a trusted author or community library Ed25519 public key to host keyring.\n"
+            "      name              Local display label shown on verified packages.\n"
+            "      pubkey_or_file    Path to a .cadpub file OR raw 'cadpub1:<base64url>' string.\n"
+            "\n"
+            "  key-list\n"
+            "      List all trusted public keys (name, 16-char key_id fingerprint, public key).\n"
+            "\n"
+            "  key-remove <name_or_key_id>\n"
+            "      Remove a trusted public key by its display name or 16-char key_id.\n"
             "\n"
             "Examples:\n"
             "  cad trust list\n"
             "  cad trust add ./my_project --yes\n"
-            "  cad trust remove ./my_project\n"
+            "  cad trust keygen ./my_studio --name \"Acme 3D Studio\"\n"
+            "  cad trust key-add \"Acme 3D Studio\" ./my_studio.cadpub\n"
+            "  cad trust key-add \"Community Library\" cadpub1:11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\n"
+            "  cad trust key-list\n"
+            "  cad trust key-remove \"Acme 3D Studio\"\n"
+            "  cad project pack ./my_project --sign-key ./my_studio.cadkey.json\n"
         ),
     )
     sub = parser.add_subparsers(dest="action", metavar="<command>", required=True)
@@ -402,6 +447,73 @@ def run_trust_cli(argv: Sequence[str]) -> int:
     p_rm.add_argument("directory", help="Project directory path to remove")
 
     sub.add_parser("list", help="List all registered Trusted Project Folders")
+
+    p_kg = sub.add_parser(
+        "keygen",
+        help="Generate an Ed25519 signing keypair (.cadkey.json + .cadpub)",
+        description=(
+            "Generate a zero-dependency RFC 8032 Ed25519 signing keypair:\n"
+            "  <prefix>.cadkey.json  Private key (KEEP SECRET; pass to `cad project pack --sign-key`)\n"
+            "  <prefix>.cadpub       Public key  (shareable; recipients pass to `cad trust key-add`)\n"
+            "Refuses to overwrite if either file already exists."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Examples:\n"
+            "  cad trust keygen\n"
+            "  cad trust keygen ./my_studio --name \"Acme 3D Studio\"\n"
+        ),
+    )
+    p_kg.add_argument(
+        "prefix",
+        nargs="?",
+        default="cad_author",
+        help="Base output path without extension for <prefix>.cadkey.json and <prefix>.cadpub (default: ./cad_author)",
+    )
+    p_kg.add_argument(
+        "--name",
+        default=None,
+        help="Author or library display label stored in key metadata (if omitted: uses filename part of prefix)",
+    )
+
+    p_ka = sub.add_parser(
+        "key-add",
+        help="Add a trusted author/library Ed25519 public key to host keyring",
+        description=(
+            "Register an author's or community library's Ed25519 public key in the host-owned keyring "
+            "so `cad project inspect` verifies packages signed by that key."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Examples:\n"
+            "  cad trust key-add \"Acme 3D Studio\" ./my_studio.cadpub\n"
+            "  cad trust key-add \"Community Library\" cadpub1:11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\n"
+        ),
+    )
+    p_ka.add_argument("name", help="Local display label for this trusted author or library (required)")
+    p_ka.add_argument(
+        "public_key",
+        help="Path to a .cadpub file OR raw 'cadpub1:<base64url>' public key string (required)",
+    )
+
+    sub.add_parser(
+        "key-list",
+        help="List all trusted Ed25519 public keys in host keyring",
+        description="List every trusted public key (display name, 16-char key_id fingerprint, and cadpub1:... string).",
+    )
+
+    p_kr = sub.add_parser(
+        "key-remove",
+        help="Remove a trusted public key by name or key ID",
+        description="Remove a trusted author/library public key from the host keyring by display name or 16-char key_id.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Examples:\n"
+            "  cad trust key-remove \"Acme 3D Studio\"\n"
+            "  cad trust key-remove a1b2c3d4e5f60718\n"
+        ),
+    )
+    p_kr.add_argument("target", help="Trusted key display name OR 16-char key_id from `cad trust key-list` (required)")
 
     args = parser.parse_args(list(argv))
     try:
@@ -438,6 +550,31 @@ def run_trust_cli(argv: Sequence[str]) -> int:
                 print(f"[OK] Removed Trusted Project Folder: {Path(args.directory).resolve()}")
                 return 0
             print(f"[INFO] Directory was not in Trusted Project registry: {Path(args.directory).resolve()}")
+            return 0
+        if args.action == "keygen":
+            priv_p, pub_p, kid, pub_str = generate_keypair_files(Path(args.prefix), name=args.name)
+            print(f"[OK] Generated Ed25519 keypair (key_id={kid}):")
+            print(f"  Private key (KEEP SECRET): {priv_p}")
+            print(f"  Public key  (shareable):   {pub_p}")
+            print(f"  Public key string:         {pub_str}")
+            return 0
+        if args.action == "key-add":
+            entry = add_trusted_key(args.name, args.public_key)
+            print(f"[OK] Added trusted key '{entry['name']}' (key_id={entry['key_id']})")
+            return 0
+        if args.action == "key-list":
+            keys = list_trusted_keys()
+            if not keys:
+                print("No trusted signing keys registered.")
+            else:
+                for k in keys:
+                    print(f"{k['name']}  key_id={k['key_id']}  {k['public_key']}")
+            return 0
+        if args.action == "key-remove":
+            if remove_trusted_key(args.target):
+                print(f"[OK] Removed trusted key: {args.target}")
+                return 0
+            print(f"[INFO] Key not found in trusted keyring: {args.target}")
             return 0
     except Exception as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)
