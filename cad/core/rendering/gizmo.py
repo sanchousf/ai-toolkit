@@ -73,6 +73,7 @@ class TransformGizmo:
         self.initial_obj_scale: Optional[np.ndarray] = None
         self.initial_axes: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None
         self.initial_view_plane_normal: Optional[np.ndarray] = None
+        self.initial_screen_axes: Optional[Tuple[np.ndarray, np.ndarray]] = None
         self.initial_hit_point: Optional[np.ndarray] = None
         self.initial_angle: float = 0.0
 
@@ -254,6 +255,13 @@ class TransformGizmo:
                         closest_handle = handle
 
         elif self.mode == GizmoMode.ROTATE:
+            # 0. Origin center handle (free screen-relative trackball rotation)
+            sc_c, _, val_c = camera.project_points(np.array([center]), view_width, view_height, origin_x, origin_y)
+            if len(val_c) > 0 and bool(val_c[0]):
+                d_center = float(np.linalg.norm(np.array([px, py]) - sc_c[0]))
+                if d_center <= threshold_px * 1.15:
+                    return "rot_screen"
+
             # 3. Rotation Rings (yaw Z, pitch Y, roll X)
             ring_r = world_len * 0.85
             num_segs = 32
@@ -346,6 +354,14 @@ class TransformGizmo:
         elif handle in ("xy", "xz", "yz"):
             normal = uz if handle == "xy" else (uy if handle == "xz" else ux)
             self.initial_hit_point = self._ray_plane_intersection(ray_orig, ray_dir, center, normal)
+        elif handle == "rot_screen":
+            cam_r = np.asarray(camera.right, dtype=np.float32)
+            cam_u = np.asarray(camera.up, dtype=np.float32)
+            r_norm = float(np.linalg.norm(cam_r))
+            u_norm = float(np.linalg.norm(cam_u))
+            cam_r = (cam_r / r_norm) if r_norm > 1e-6 else np.array([1.0, 0.0, 0.0], dtype=np.float32)
+            cam_u = (cam_u / u_norm) if u_norm > 1e-6 else np.array([0.0, 0.0, 1.0], dtype=np.float32)
+            self.initial_screen_axes = (cam_r, cam_u)
         elif handle in ("rot_x", "rot_y", "rot_z"):
             normal = ux if handle == "rot_x" else (uy if handle == "rot_y" else uz)
             hit = self._ray_plane_intersection(ray_orig, ray_dir, center, normal)
@@ -446,7 +462,27 @@ class TransformGizmo:
 
         # ---------------- 2. ROTATION ----------------
         elif self.mode == GizmoMode.ROTATE:
-            if handle in ("rot_x", "rot_y", "rot_z"):
+            if handle == "rot_screen" and self.drag_start_screen is not None:
+                if self.initial_screen_axes is not None:
+                    cam_r, cam_u = self.initial_screen_axes
+                else:
+                    cam_r = np.asarray(camera.right, dtype=np.float32)
+                    cam_u = np.asarray(camera.up, dtype=np.float32)
+                dx = float(screen_pos[0] - self.drag_start_screen[0])
+                dy = float(screen_pos[1] - self.drag_start_screen[1])
+                deg_per_px = 0.6
+                angle_y = dx * deg_per_px
+                angle_x = dy * deg_per_px
+                if self.snap_enabled and self.snap_step_rotate > 0:
+                    angle_x = round(angle_x / self.snap_step_rotate) * self.snap_step_rotate
+                    angle_y = round(angle_y / self.snap_step_rotate) * self.snap_step_rotate
+                rot_delta = axis_angle_to_matrix(cam_r, angle_x) @ axis_angle_to_matrix(cam_u, angle_y)
+                self._apply_world_rotation_delta(target, rot_delta)
+                feedback.update({
+                    "delta_deg": [float(angle_x), float(angle_y)],
+                    "rotation": [float(r) for r in target.rotation_euler],
+                })
+            elif handle in ("rot_x", "rot_y", "rot_z"):
                 normal = ux if handle == "rot_x" else (uy if handle == "rot_y" else uz)
                 curr_pt = self._ray_plane_intersection(ray_orig, ray_dir, center, normal)
                 d_angle_deg: Optional[float] = None
@@ -466,20 +502,7 @@ class TransformGizmo:
                         d_angle_deg = round(d_angle_deg / self.snap_step_rotate) * self.snap_step_rotate
 
                     rot_delta = axis_angle_to_matrix(normal, d_angle_deg)
-                    parent = getattr(target, "_parent", None)
-                    if parent is not None and hasattr(parent, "world_rotation_matrix"):
-                        R_p = np.asarray(parent.world_rotation_matrix, dtype=np.float64)
-                        new_rot = (R_p.T @ rot_delta @ R_p @ self.initial_obj_rot).astype(np.float32)
-                    elif parent is not None and hasattr(parent, "world_transform_matrix"):
-                        R_p = parent.world_transform_matrix[:3, :3]
-                        try:
-                            inv_R_p = np.linalg.inv(R_p)
-                            new_rot = (inv_R_p @ rot_delta @ R_p @ self.initial_obj_rot).astype(np.float32)
-                        except np.linalg.LinAlgError:
-                            new_rot = (rot_delta @ self.initial_obj_rot).astype(np.float32)
-                    else:
-                        new_rot = (rot_delta @ self.initial_obj_rot).astype(np.float32)
-                    target.rotation = new_rot
+                    self._apply_world_rotation_delta(target, rot_delta)
                     feedback.update({
                         "delta_deg": float(d_angle_deg),
                         "rotation": [float(r) for r in target.rotation_euler],
@@ -537,6 +560,25 @@ class TransformGizmo:
 
         return feedback
 
+    def _apply_world_rotation_delta(self, target: MeshObject, rot_delta: np.ndarray) -> None:
+        """Apply a world-space 3x3 rotation delta matrix to ``target`` relative to ``initial_obj_rot``."""
+        if self.initial_obj_rot is None:
+            return
+        parent = getattr(target, "_parent", None)
+        if parent is not None and hasattr(parent, "world_rotation_matrix"):
+            R_p = np.asarray(parent.world_rotation_matrix, dtype=np.float64)
+            new_rot = (R_p.T @ rot_delta @ R_p @ self.initial_obj_rot).astype(np.float32)
+        elif parent is not None and hasattr(parent, "world_transform_matrix"):
+            R_p = parent.world_transform_matrix[:3, :3]
+            try:
+                inv_R_p = np.linalg.inv(R_p)
+                new_rot = (inv_R_p @ rot_delta @ R_p @ self.initial_obj_rot).astype(np.float32)
+            except np.linalg.LinAlgError:
+                new_rot = (rot_delta @ self.initial_obj_rot).astype(np.float32)
+        else:
+            new_rot = (rot_delta @ self.initial_obj_rot).astype(np.float32)
+        target.rotation = new_rot
+
     def on_mouse_up(self) -> None:
         """Release active dragging constraint."""
         self.is_dragging = False
@@ -544,6 +586,7 @@ class TransformGizmo:
         self.drag_start_screen = None
         self.initial_axes = None
         self.initial_view_plane_normal = None
+        self.initial_screen_axes = None
         self.initial_hit_point = None
 
     def render(
@@ -645,6 +688,17 @@ class TransformGizmo:
                 for i in range(len(sc_ring) - 1):
                     if val[i] and val[i + 1]:
                         dpg.draw_line(sc_ring[i], sc_ring[i + 1], color=c, thickness=thick, parent=drawlist_tag)
+
+            # Origin Center Handle (free screen-relative trackball rotation)
+            sc_c, _, val_c = camera.project_points(np.array([center]), view_width, view_height, origin_x, origin_y)
+            if len(val_c) > 0 and bool(val_c[0]):
+                c_col = get_color("rot_screen", self.color_center)
+                is_hi = ("rot_screen" in (self.hover_handle, self.active_handle))
+                rad = 9.5 if is_hi else 7.5
+                fill_c = (c_col[0], c_col[1], c_col[2], 140 if is_hi else 70)
+                dpg.draw_circle(sc_c[0], radius=rad + 1.5, color=(15, 18, 24, 210), thickness=2.0, parent=drawlist_tag)
+                dpg.draw_circle(sc_c[0], radius=rad, color=c_col, fill=fill_c, thickness=2.0 if is_hi else 1.6, parent=drawlist_tag)
+                dpg.draw_circle(sc_c[0], radius=2.2, color=c_col, fill=c_col, parent=drawlist_tag)
 
         # ---------------- RENDER SCALE GIZMO ----------------
         elif self.mode == GizmoMode.SCALE:

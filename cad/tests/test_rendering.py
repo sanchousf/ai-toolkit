@@ -356,6 +356,39 @@ def test_gizmo_render_all_modes():
         mock_dpg["draw_line"].assert_not_called()
 
 
+def test_gizmo_rotate_center_screen_relative():
+    """Verify grabbing the Rotate gizmo's center point rotates smoothly relative to the screen."""
+    box = BoxModel(10.0, 10.0, 10.0)
+    cam = FlyingCamera(eye=np.array([0.0, -150.0, 0.0]), target=np.array([0.0, 0.0, 0.0]))
+    gizmo = TransformGizmo(mode=GizmoMode.ROTATE)
+
+    center = gizmo.get_target_world_position(box)
+    sc_c, _, val_c = cam.project_points(np.array([center]), 800.0, 600.0)
+    assert bool(val_c[0])
+    cx, cy = float(sc_c[0][0]), float(sc_c[0][1])
+
+    # Hit-test at center grabs the screen-relative rotation handle
+    assert gizmo.hit_test((cx, cy), box, cam, 800.0, 600.0) == "rot_screen"
+    assert gizmo.on_mouse_down((cx, cy), box, cam, 800.0, 600.0) is True
+    assert gizmo.active_handle == "rot_screen"
+
+    # Dragging horizontally (+50px) and vertically (+25px) rotates around camera up & right
+    fb = gizmo.on_mouse_drag((cx + 50.0, cy + 25.0), box, cam, 800.0, 600.0)
+    assert fb is not None
+    assert fb["handle"] == "rot_screen"
+    assert fb["delta_deg"] == pytest.approx([15.0, 30.0])
+    assert not np.allclose(box.rotation, np.eye(3))
+
+    # Snap mode snaps both screen axes to snap_step_rotate
+    gizmo.snap_enabled = True
+    gizmo.snap_step_rotate = 15.0
+    fb_snap = gizmo.on_mouse_drag((cx + 42.0, cy + 19.0), box, cam, 800.0, 600.0)
+    assert fb_snap is not None
+    assert fb_snap["delta_deg"] == pytest.approx([15.0, 30.0])
+    gizmo.on_mouse_up()
+    assert gizmo.is_dragging is False
+
+
 # ==============================================================================
 # 4. SceneScratchpad & DrawStroke Tests
 # ==============================================================================
