@@ -133,13 +133,7 @@ class SceneParamsMixin:
                     if handle is None:
                         return
                     cur = self._snapshot_scene_params(scene)
-                    for p_key, item_id in handle.items():
-                        if p_key in cur and dpg.does_item_exist(item_id):
-                            try:
-                                if dpg.get_value(item_id) != cur[p_key]:
-                                    dpg.set_value(item_id, cur[p_key])
-                            except Exception:
-                                pass
+                    handle.sync_param_values(cur)
                     ui_updates = scene.get_ui_updates() if hasattr(scene, "get_ui_updates") else {}
                     handle.sync(cur, ui_updates)
                     if hud_mgr is not None:

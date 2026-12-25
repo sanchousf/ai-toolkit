@@ -103,6 +103,7 @@ class SceneUIHandle(dict):
         self._item_types: Dict[str, str] = {}
         self._container_items: Dict[str, Any] = {}
         self._action_rebuilds: Dict[str, bool] = {}
+        self._key_items: Dict[str, List[Tuple[str, Any, Optional[Any]]]] = {}
 
     def register_widget(
         self,
@@ -120,6 +121,22 @@ class SceneUIHandle(dict):
             self._container_items[k] = container_id
         if rebuild is not None:
             self._action_rebuilds[k] = bool(rebuild)
+        self._key_items.setdefault(k, []).append((str(wtype), item_id, container_id))
+
+    def sync_param_values(self, params: Optional[Dict[str, Any]]) -> None:
+        """Synchronize all widget instances (including duplicate same-key controls) to ``params``."""
+        if not params:
+            return
+        for p_key, entries in self._key_items.items():
+            if p_key not in params:
+                continue
+            target_val = params[p_key]
+            for _wtype, item_id, _cid in entries:
+                try:
+                    if dpg.does_item_exist(item_id) and dpg.get_value(item_id) != target_val:
+                        dpg.set_value(item_id, target_val)
+                except Exception:
+                    pass
 
     def action_rebuilds(self, key: str) -> bool:
         """Return whether a button action requests a 3D model rebuild (default True)."""
@@ -675,13 +692,19 @@ def render_scene_ui(
 
             elif wtype == "selectable":
                 key = node["key"]
+                lbl = str(node.get("label", key))
+                sel_kw = _layout_kwargs(node)
+                if "width" not in sel_kw:
+                    # Dear ImGui Selectable with width=0 uses ContentMax.x, causing an infinite
+                    # horizontal scrollbar expansion loop inside indented tree_node / tab containers.
+                    sel_kw["width"] = max(140, int(len(lbl) * 7.5) + 24)
                 item_id = dpg.add_selectable(
-                    label=str(node.get("label", key)),
+                    label=lbl,
                     default_value=bool(node.get("default", False)),
                     callback=_make_param_cb(key, node, bool(node.get("rebuild", True))),
                     user_data=key,
                     parent=container,
-                    **_layout_kwargs(node),
+                    **sel_kw,
                 )
                 _attach_tooltip(item_id, node.get("tooltip"))
                 _bind_reactive(item_id, node)

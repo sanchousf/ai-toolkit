@@ -281,6 +281,26 @@ def _sanitize_color(color: Optional[Sequence[Union[int, float]]]) -> Optional[Li
     return [int(max(0, min(255, round(float(v))))) for v in vals]
 
 
+_WIDGET_TO_VALUE_TYPE: Dict[str, str] = {
+    "slider_float": "float",
+    "drag_float": "float",
+    "input_float": "float",
+    "slider_int": "int",
+    "drag_int": "int",
+    "input_int": "int",
+    "checkbox": "bool",
+    "selectable": "bool",
+    "combo": "str",
+    "radio_buttons": "str",
+    "listbox": "str",
+    "input_text": "str",
+    "file_picker": "str",
+    "drag_floatx": "vec_float",
+    "drag_intx": "vec_int",
+    "color_edit": "color",
+}
+
+
 def _normalize_vec3(value: Sequence[Union[int, float]], field_name: str) -> List[float]:
     vals = list(value)
     if len(vals) != 3:
@@ -354,9 +374,20 @@ class SceneUI:
         key_s = str(key).strip()
         if not key_s:
             raise ValueError("Parameter key must be a non-empty string.")
+        new_vtype = _WIDGET_TO_VALUE_TYPE.get(widget_type)
+        existing = self._params.get(key_s)
+        if existing is not None:
+            old_vtype = existing.get("value_type")
+            if old_vtype and new_vtype and old_vtype != new_vtype:
+                raise ValueError(
+                    f"Parameter key {key_s!r} cannot be shared between incompatible value types "
+                    f"{old_vtype!r} and {new_vtype!r}."
+                )
         self._params[key_s] = {
             "key": key_s,
             "type": widget_type,
+            "value_type": new_vtype,
+            "label": str(spec.get("label", key_s)).strip(),
             "default": spec.get("default"),
             "min": spec.get("min"),
             "max": spec.get("max"),
@@ -1297,7 +1328,7 @@ class SceneUI:
         offset: Sequence[Union[int, float]] = (14.0, 14.0),
         width: int = 240,
         height: Optional[int] = None,
-        collapsible: bool = False,
+        collapsible: bool = True,
         default_open: bool = True,
         bg_alpha: int = 210,
         visible_when: Optional[Dict[str, Any]] = None,
@@ -1349,6 +1380,8 @@ class SceneUI:
         offset: Sequence[Union[int, float]] = (18.0, -18.0),
         width: int = 210,
         height: Optional[int] = None,
+        collapsible: bool = True,
+        default_open: bool = True,
         leader_line: bool = True,
         color: Optional[Sequence[Union[int, float]]] = None,
         bg_alpha: int = 215,
@@ -1370,6 +1403,8 @@ class SceneUI:
             "offset": _normalize_offset2(offset, (18.0, -18.0)),
             "width": int(max(120, width)),
             "height": int(max(40, height)) if height is not None else None,
+            "collapsible": bool(collapsible),
+            "default_open": bool(default_open),
             "leader_line": bool(leader_line),
             "bg_alpha": int(max(40, min(255, int(bg_alpha)))),
             "children": children,

@@ -845,14 +845,19 @@ def test_scene_ui_custom_hud_screen_world_and_interactive():
             return BoxModel(40.0, 20.0, 10.0)
 
         def setup_ui(self, ui: SceneUI) -> None:
-            # 1. Interactive screen-space HUD panel (anchored top-right)
-            with ui.hud_panel("Quick Tweaks", key="quick_hud", anchor="top-right", width=220):
-                ui.checkbox("show_dims", label="Show Dimensions", rebuild=False)
-                ui.button("reset_hole", label="Reset Hole", rebuild=False, action=self._reset_hole)
+            # Sidebar and HUD panels share parameter keys for automatic two-way sync
+            ui.input_float("hole_dia", label="Hole Dia (mm)", min=2.0, max=16.0)
+            ui.checkbox("show_dims", label="Show Dimensions", rebuild=False)
+            ui.button("reset_hole", label="Reset Hole", rebuild=False, action=self._reset_hole)
 
-            # 2. Interactive 3D world-space HUD pinned to a 3D point on the model
-            with ui.world_hud(position=(20.0, 0.0, 10.0), title="Mounting Hole", key="hole_hud", width=200):
-                ui.slider_float("hole_dia", label="Dia (mm)", min=2.0, max=16.0)
+            # 1. Interactive foldable screen-space HUD panel (anchored top-right)
+            with ui.hud_panel("Quick Tweaks", key="quick_hud", anchor="top-right", width=220, collapsible=True):
+                ui.checkbox("show_dims", label="Dims", rebuild=False)
+                ui.button("reset_hole", label="Reset", rebuild=False, action=self._reset_hole)
+
+            # 2. Interactive foldable 3D world-space HUD pinned to a 3D point on the model
+            with ui.world_hud(position=(20.0, 0.0, 10.0), title="Mounting Hole", key="hole_hud", width=200, collapsible=True):
+                ui.slider_float("hole_dia", label="Dia", min=2.0, max=16.0)
 
             # 3. Lightweight screen-space & 3D drawlist annotations
             ui.hud_badge("PLA • 0.2 mm", key="mat_badge", anchor="bottom-left")
@@ -894,10 +899,11 @@ def test_scene_ui_custom_hud_screen_world_and_interactive():
     next_id = iter(range(1000, 1200))
     mock_dpg = MagicMock()
     mock_dpg.does_item_exist.return_value = True
+    mock_dpg.get_value.return_value = True
     mock_dpg.get_item_rect_size.return_value = [220, 90]
     for method in (
-        "add_child_window", "add_text", "add_separator", "add_checkbox",
-        "add_button", "add_slider_float", "theme",
+        "add_child_window", "add_collapsing_header", "add_text", "add_separator",
+        "add_checkbox", "add_button", "add_slider_float", "theme",
     ):
         getattr(mock_dpg, method).side_effect = lambda *_a, **_kw: next(next_id)
 
@@ -932,6 +938,14 @@ def test_scene_ui_custom_hud_screen_world_and_interactive():
         dim_entry = [d for d in mgr._draw_items if d["key"] == "len_dim"][0]
         assert dim_entry["label"] == "Hole 12.0 mm"
 
+        # Folding a collapsible HUD header shrinks the panel container itself to 36px
+        mock_dpg.get_value.return_value = False
+        assert mgr.poll_collapsible_states() is True
+        assert all(p["height"] == 36 for p in mgr._panels if p.get("collapsible"))
+        mock_dpg.get_value.return_value = True
+        assert mgr.poll_collapsible_states() is True
+        assert all(p["height"] == p["expanded_height"] for p in mgr._panels if p.get("collapsible"))
+
         # Verify clear() cleans up floating windows
         mgr.clear()
         assert mgr.has_elements is False
@@ -962,6 +976,42 @@ class SandboxedHUDScene(BaseScene):
         assert proxy.get_ui_updates()["top_hud"]["position"] == [0.0, 0.0, 25.0]
     finally:
         proxy.close()
+
+
+def test_scene_ui_same_key_auto_sync_and_type_guard():
+    """Verify sharing a parameter key auto-syncs multiple widgets (even different kinds) and rejects incompatible types."""
+    from unittest.mock import MagicMock, patch
+    from cad.viewer.scene.ui_renderer import render_scene_ui
+
+    ui = SceneUI()
+    ui.input_float("length", label="Length (mm)", default=50.0, min=10.0, max=200.0)
+    ui.slider_float("length", label="L", default=50.0, min=10.0, max=200.0)
+    spec = ui.to_dict()
+
+    # Incompatible value type sharing the same key raises ValueError
+    with pytest.raises(ValueError, match="incompatible value types"):
+        bad_ui = SceneUI()
+        bad_ui.slider_float("flag", default=1.0)
+        bad_ui.checkbox("flag", default=True)
+
+    next_id = iter(range(1400, 1500))
+    mock_dpg = MagicMock()
+    mock_dpg.does_item_exist.return_value = True
+    mock_dpg.get_value.return_value = 50.0
+    for method in ("add_input_float", "add_slider_float"):
+        getattr(mock_dpg, method).side_effect = lambda *_a, **_kw: next(next_id)
+
+    with patch("cad.viewer.scene.ui_renderer.dpg", mock_dpg):
+        handle = render_scene_ui(spec, "root")
+        assert len(handle._key_items["length"]) == 2
+        mock_dpg.set_value.reset_mock()
+        handle.sync_param_values({"length": 125.0})
+        # Both widget instances (input_float AND slider_float) received set_value(125.0)
+        assert mock_dpg.set_value.call_count == 2
+        synced_ids = {call.args[0] for call in mock_dpg.set_value.call_args_list}
+        assert synced_ids == {entry[1] for entry in handle._key_items["length"]}
+
+
 
 
 

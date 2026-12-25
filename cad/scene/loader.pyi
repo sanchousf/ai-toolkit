@@ -1,64 +1,45 @@
-from __future__ import annotations
+from .base import BaseScene as BaseScene
+from _typeshed import Incomplete
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Sequence, Tuple, Type, Union
-from .base import BaseScene
+from typing import Callable, Sequence
+
+__all__ = ['BaseScene', 'SceneEntry', 'load_scene_from_file', 'load_scene_from_code', 'discover_scenes', 'resolve_scene', 'SceneLoader']
 
 class SceneEntry:
     key: str
     display_name: str
     stem: str
     module_name: str
-    file_path: Optional[Path]
+    file_path: Path | None
     factory: Callable[[], BaseScene]
-    scene_cls: Optional[Type[BaseScene]]
-    code: Optional[str]
+    scene_cls: type[BaseScene] | None
+    code: str | None
+    sandboxed: bool
     last_mtime: float
-    def __init__(
-        self,
-        key: str,
-        display_name: str,
-        stem: str,
-        module_name: str,
-        file_path: Optional[Path],
-        factory: Callable[[], BaseScene],
-        scene_cls: Optional[Type[BaseScene]] = ...,
-        code: Optional[str] = ...,
-    ) -> None: ...
-    def instantiate(self) -> BaseScene: ...
-    def check_and_reload(self) -> bool: ...
-    def get_code(self) -> Optional[str]: ...
+    def __init__(self, key: str, display_name: str, stem: str, module_name: str, file_path: Path | None, factory: Callable[[], BaseScene], scene_cls: type[BaseScene] | None = None, code: str | None = None, sandboxed: bool = False) -> None: ...
+    def mark_file_seen(self) -> None: ...
+    def has_file_changed(self) -> bool: ...
+    @property
+    def cls(self) -> type[BaseScene] | None: ...
+    def get_code(self) -> str | None: ...
     def update_code(self, new_code: str) -> BaseScene: ...
     def reload(self) -> BaseScene: ...
 
-def load_scene_from_file(file_path: Union[str, Path]) -> SceneEntry: ...
-def load_scene_from_code(code: str, name: str = ..., module_name: Optional[str] = ...) -> SceneEntry: ...
-
-def discover_scenes(
-    directories: Optional[Sequence[Union[str, Path]]] = ...,
-    explicit_files: Optional[Sequence[Union[str, Path]]] = ...,
-) -> Dict[str, SceneEntry]: ...
-
-def resolve_scene(
-    scenes: Dict[str, SceneEntry],
-    query: Optional[str] = ...,
-    default_key: Optional[str] = ...,
-) -> Tuple[str, SceneEntry]: ...
+def load_scene_from_file(file_path: str | Path, sandbox: bool | None = None) -> SceneEntry: ...
+def load_scene_from_code(code: str, name: str = 'in_memory_scene', module_name: str | None = None, sandbox: bool | None = None) -> SceneEntry: ...
+def discover_scenes(directories: Sequence[str | Path] | None = None, explicit_files: Sequence[str | Path] | None = None) -> dict[str, SceneEntry]: ...
+def resolve_scene(scene_entries: dict[str, SceneEntry], query: str | None = None) -> tuple[str, SceneEntry]: ...
 
 class SceneLoader:
-    directories: List[Path]
-    explicit_files: List[Path]
-    scenes: Dict[str, SceneEntry]
-    def __init__(
-        self,
-        directories: Optional[Sequence[Union[str, Path]]] = ...,
-        explicit_files: Optional[Sequence[Union[str, Path]]] = ...,
-    ) -> None: ...
-    def discover(self) -> Dict[str, SceneEntry]: ...
-    def load_file(self, file_path: Union[str, Path]) -> SceneEntry: ...
-    def resolve(self, query: Optional[str] = ...) -> Tuple[str, SceneEntry]: ...
-    load_from_file: Callable[[Union[str, Path]], SceneEntry]
-    discover_scenes: Callable[..., Dict[str, SceneEntry]]
-    resolve_scene: Callable[..., Tuple[str, SceneEntry]]
-
-__all__: Sequence[str]
-
+    directories: list[Path]
+    explicit_files: list[Path]
+    scenes: dict[str, SceneEntry]
+    def __init__(self, directories: Sequence[str | Path] | None = None, explicit_files: Sequence[str | Path] | None = None) -> None: ...
+    def discover(self) -> dict[str, SceneEntry]: ...
+    def load_file(self, file_path: str | Path) -> SceneEntry: ...
+    def load_code(self, code: str, name: str = 'in_memory_scene') -> SceneEntry: ...
+    def resolve(self, query: str | None = None) -> tuple[str, SceneEntry]: ...
+    load_from_file: Incomplete
+    load_from_code: Incomplete
+    discover_scenes: Incomplete
+    resolve_scene: Incomplete

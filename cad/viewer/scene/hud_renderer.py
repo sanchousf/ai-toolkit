@@ -177,27 +177,32 @@ class SceneHUDManager:
                 w = int(node.get("width", 240 if wtype == "hud_panel" else 210))
                 children = list(node.get("children") or [])
                 title_str = node.get("title")
-                h_px = int(node["height"]) if node.get("height") is not None else _estimate_hud_panel_height(children, bool(title_str))
+                expanded_h = int(node["height"]) if node.get("height") is not None else _estimate_hud_panel_height(children, bool(title_str))
+                is_collapsible = bool(title_str and node.get("collapsible", True))
+                default_open = bool(node.get("default_open", True))
+                collapsed_h = 36
+                init_h = expanded_h if (not is_collapsible or default_open) else collapsed_h
                 bg_alpha = int(node.get("bg_alpha", 210))
                 accent_col = node.get("color")
 
                 panel_id = dpg.add_child_window(
                     parent=viewport_tag,
                     width=w,
-                    height=h_px,
+                    height=init_h,
                     pos=[12, 12],
                     border=True,
-                    no_scrollbar=False,
+                    no_scrollbar=True,
+                    no_scroll_with_mouse=True,
                 )
                 _apply_hud_panel_theme(panel_id, bg_alpha=bg_alpha, accent_color=accent_col)
 
                 content_parent = panel_id
                 title_id = None
                 if title_str:
-                    if wtype == "hud_panel" and node.get("collapsible"):
+                    if is_collapsible:
                         content_parent = dpg.add_collapsing_header(
                             label=str(title_str),
-                            default_open=bool(node.get("default_open", True)),
+                            default_open=default_open,
                             parent=panel_id,
                         )
                         title_id = content_parent
@@ -233,10 +238,13 @@ class SceneHUDManager:
                     "key": node.get("key"),
                     "panel_id": panel_id,
                     "title_id": title_id,
-                    "collapsible": bool(wtype == "hud_panel" and node.get("collapsible")),
+                    "collapsible": is_collapsible,
                     "handle": handle,
                     "width": w,
-                    "height": h_px,
+                    "height": init_h,
+                    "expanded_height": expanded_h,
+                    "collapsed_height": collapsed_h,
+                    "current_height": init_h,
                     "visible": True,
                     "position": list(node["position"]) if wtype == "world_hud" else None,
                     "color": list(accent_col) if accent_col else [90, 210, 255, 255],
@@ -323,13 +331,7 @@ class SceneHUDManager:
 
             handle: Optional[SceneUIHandle] = panel.get("handle")
             if handle is not None:
-                for p_key, item_id in handle.items():
-                    if p_key in p:
-                        try:
-                            if dpg.does_item_exist(item_id) and dpg.get_value(item_id) != p[p_key]:
-                                dpg.set_value(item_id, p[p_key])
-                        except Exception:
-                            pass
+                handle.sync_param_values(p)
                 handle.sync(p, u)
 
         for item in self._draw_items:
@@ -362,6 +364,30 @@ class SceneHUDManager:
             if x0 <= lx <= x1 and y0 <= ly <= y1:
                 return True
         return False
+
+    def poll_collapsible_states(self) -> bool:
+        """
+        Check whether any collapsible HUD panel header was toggled by the user and
+        immediately resize its container height. Returns True if any panel changed size.
+        """
+        changed = False
+        for panel in self._panels:
+            pid = panel.get("panel_id")
+            tid = panel.get("title_id")
+            if not (panel.get("collapsible") and pid is not None and tid is not None):
+                continue
+            try:
+                if dpg.does_item_exist(tid) and dpg.does_item_exist(pid):
+                    is_open = bool(dpg.get_value(tid))
+                    target_h = int(panel["expanded_height"] if is_open else panel["collapsed_height"])
+                    if panel.get("current_height") != target_h:
+                        dpg.configure_item(pid, height=target_h)
+                        panel["current_height"] = target_h
+                        panel["height"] = target_h
+                        changed = True
+            except Exception:
+                pass
+        return changed
 
     def update_and_draw(
         self,
@@ -432,7 +458,22 @@ class SceneHUDManager:
             spec = panel["spec"]
             pw = float(panel["width"])
             ph = float(panel["height"])
-            if pid is not None:
+
+            # Collapse/expand the panel container itself together with its collapsing_header
+            if panel.get("collapsible") and panel.get("title_id") is not None and pid is not None:
+                try:
+                    tid = panel["title_id"]
+                    if dpg.does_item_exist(tid) and dpg.does_item_exist(pid):
+                        is_open = bool(dpg.get_value(tid))
+                        target_h = int(panel["expanded_height"] if is_open else panel["collapsed_height"])
+                        if panel.get("current_height") != target_h:
+                            dpg.configure_item(pid, height=target_h)
+                            panel["current_height"] = target_h
+                            panel["height"] = target_h
+                        ph = float(target_h)
+                except Exception:
+                    pass
+            elif pid is not None:
                 try:
                     if dpg.does_item_exist(pid):
                         rsize = dpg.get_item_rect_size(pid)

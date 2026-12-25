@@ -2960,6 +2960,10 @@ class PreviewRenderer:
                 if cur_w != self.width or cur_h != self.height:
                     self.resize(cur_w, cur_h)
 
+        hud_mgr = getattr(self, "scene_hud_manager", None)
+        if hud_mgr is not None and hud_mgr.poll_collapsible_states():
+            self.is_dirty = True
+
         if not self.is_dirty:
             return
 

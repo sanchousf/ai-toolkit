@@ -210,6 +210,8 @@ Scenes can place custom HUD overlays directly over the 3D viewport — both anch
 | `ui.hud_line(start, end, key=..., label=..., arrow_start=..., arrow_end=...)` | 3D World-space | 3D dimension/callout line between two points with optional arrowheads and midpoint label. |
 | `ui.hud_marker(position, key=..., label=..., radius=5.0)` | 3D World-space | 3D crosshair/dot marker with optional label. |
 
+> **Automatic Sidebar ↔ HUD Synchronization:** Any controls that share the same parameter `key` (for example, `ui.input_float("length", label="Length (mm)")` in the sidebar and `ui.slider_float("length", label="Length")` in a floating HUD) stay automatically two-way synchronized with zero extra boilerplate — even across different widget types and labels!
+
 ```python
 class BracketWithHUDScene(CadScene):
     name = "Bracket with Interactive HUD"
