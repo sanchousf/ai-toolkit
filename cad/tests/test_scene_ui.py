@@ -545,3 +545,106 @@ class LiveSandboxUI(BaseScene):
     finally:
         proxy.close()
 
+
+def test_scene_ui_v2_widgets_vectors_lists_hierarchy_and_callout():
+    """Verify vec2/vec3/drag_floatx/drag_intx, input_float/int, tree_node, tabs, radio_buttons, listbox, selectable, callout, width, indent."""
+    class RichPanelScene(BaseScene):
+        def __init__(self) -> None:
+            super().__init__()
+            self.offset_2d = (1.0, 2.0)
+            self.position = (0.0, 5.0, 10.0)
+            self.grid_res = (16, 16, 8)
+            self.tolerance = 0.05
+            self.copies = 3
+            self.axis = "Z"
+            self.preset = "PLA"
+            self.part_selected = False
+            self.model = self.construct_model()
+
+        def construct_model(self):
+            return BoxModel(10.0, 10.0, 10.0)
+
+        def setup_ui(self, ui: SceneUI) -> None:
+            ui.callout("All checks nominal.", level="info", title="Status", key="notice_box", width=320)
+            with ui.tabs():
+                with ui.tab("Transform"):
+                    ui.vec2("offset_2d", label="XY Offset", min=-50.0, max=50.0, width=180)
+                    ui.vec3("position", label="Position (mm)", min=-100.0, max=100.0, indent=8)
+                    ui.drag_intx("grid_res", label="Grid Res", size=3, min=4, max=64)
+                    ui.input_float("tolerance", label="Tolerance", min=0.001, max=2.0, step=0.01)
+                    ui.input_int("copies", label="Copies", min=1, max=20, step=1)
+                with ui.tab("Selection"):
+                    ui.radio_buttons("axis", items=["X", "Y", "Z"], label="Axis", horizontal=True)
+                    ui.listbox("preset", items=["PLA", "PETG", "ABS"], label="Material", num_items=3, width=200)
+                    with ui.tree_node("Parts", default_open=True, indent=4):
+                        ui.selectable("part_selected", label="Main Housing")
+
+    scene = RichPanelScene()
+    spec = scene.build_ui_spec()
+    validated = SceneUI.validate_spec(json.loads(json.dumps(spec)))
+    assert validated["version"] == 1
+
+    # Coercion & clamping checks
+    scene.apply_params({
+        "offset_2d": [99.0, -99.0],
+        "position": [10.0, 20.0, 30.0],
+        "grid_res": [2, 100, 12],
+        "tolerance": 5.0,
+        "copies": 0,
+        "axis": "X",
+        "preset": "PETG",
+        "part_selected": "true",
+    })
+    assert scene.offset_2d == (50.0, -50.0)
+    assert scene.position == (10.0, 20.0, 30.0)
+    assert scene.grid_res == (4, 64, 12)
+    assert scene.tolerance == 2.0
+    assert scene.copies == 1
+    assert scene.axis == "X"
+    assert scene.preset == "PETG"
+    assert scene.part_selected is True
+
+    with pytest.raises(ValueError, match="radio_buttons"):
+        scene.apply_params({"axis": "W"})
+    with pytest.raises(ValueError, match="listbox"):
+        scene.apply_params({"preset": "Nylon"})
+    with pytest.raises(ValueError, match="Unsupported callout level"):
+        SceneUI().callout("hi", level="critical")
+
+    # Render all new widgets via mock DPG and verify live set_ui_callout()
+    next_id = iter(range(500, 700))
+    mock_dpg = MagicMock()
+    mock_dpg.does_item_exist.return_value = True
+    for method in (
+        "add_child_window", "add_text", "add_tab_bar", "add_tab", "add_drag_floatx",
+        "add_drag_intx", "add_input_float", "add_input_int", "add_radio_button",
+        "add_listbox", "add_tree_node", "add_selectable", "theme",
+    ):
+        getattr(mock_dpg, method).side_effect = lambda *_a, **_kw: next(next_id)
+
+    with patch("cad.viewer.scene.ui_renderer.dpg", mock_dpg):
+        handle = render_scene_ui(spec, "root")
+        for expected_key in (
+            "notice_box", "offset_2d", "position", "grid_res",
+            "tolerance", "copies", "axis", "preset", "part_selected",
+        ):
+            assert expected_key in handle
+        mock_dpg.add_tab_bar.assert_called_once()
+        assert mock_dpg.add_tab.call_count == 2
+        mock_dpg.add_tree_node.assert_called_once()
+        mock_dpg.add_radio_button.assert_called_once()
+        mock_dpg.add_listbox.assert_called_once()
+        mock_dpg.add_selectable.assert_called_once()
+        mock_dpg.add_input_float.assert_called_once()
+        mock_dpg.add_input_int.assert_called_once()
+        assert mock_dpg.add_drag_floatx.call_count == 2
+        mock_dpg.add_drag_intx.assert_called_once()
+
+        # Live callout update
+        scene.set_ui_callout("notice_box", "Overhang detected!", level="warning", title="Warning")
+        mock_dpg.set_value.reset_mock()
+        handle.sync({}, scene.get_ui_updates())
+        mock_dpg.set_value.assert_any_call(handle._callout_items["notice_box"]["text_id"], "Overhang detected!")
+        mock_dpg.set_value.assert_any_call(handle._callout_items["notice_box"]["title_id"], "Warning")
+
+

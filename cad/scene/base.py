@@ -200,6 +200,23 @@ class BaseScene:
         updates[str(key)] = payload
         self._ui_updates = updates
 
+    def set_ui_callout(
+        self,
+        key: str,
+        content: str,
+        level: Optional[str] = None,
+        title: Optional[str] = None,
+    ) -> None:
+        """Update a keyed ``ui.callout(..., key=...)`` widget live."""
+        updates: Dict[str, Dict[str, Any]] = getattr(self, "_ui_updates", {})
+        payload: Dict[str, Any] = {"type": "callout", "content": str(content)}
+        if level is not None:
+            payload["level"] = str(level).strip().lower()
+        if title is not None:
+            payload["title"] = str(title)
+        updates[str(key)] = payload
+        self._ui_updates = updates
+
     def request_ui_rebuild(self) -> None:
         """Signal the host viewer to re-run ``setup_ui(ui)`` and re-render Scene Controls."""
         self._ui_dirty = True

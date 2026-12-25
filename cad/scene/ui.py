@@ -18,20 +18,39 @@ MAX_NESTING_DEPTH = 16
 VALID_WIDGET_TYPES = frozenset({
     "section",
     "group",
+    "tree_node",
+    "tabs",
+    "tab",
     "slider_float",
     "slider_int",
     "drag_float",
     "drag_int",
+    "drag_floatx",
+    "drag_intx",
+    "input_float",
+    "input_int",
     "checkbox",
     "combo",
+    "radio_buttons",
+    "listbox",
+    "selectable",
     "input_text",
     "color_edit",
     "button",
     "async_button",
     "text",
     "progress_bar",
+    "callout",
     "separator",
     "spacer",
+})
+
+CONTAINER_WIDGET_TYPES = frozenset({
+    "section",
+    "group",
+    "tree_node",
+    "tabs",
+    "tab",
 })
 
 VALUE_WIDGET_TYPES = frozenset({
@@ -39,8 +58,15 @@ VALUE_WIDGET_TYPES = frozenset({
     "slider_int",
     "drag_float",
     "drag_int",
+    "drag_floatx",
+    "drag_intx",
+    "input_float",
+    "input_int",
     "checkbox",
     "combo",
+    "radio_buttons",
+    "listbox",
+    "selectable",
     "input_text",
     "color_edit",
 })
@@ -49,6 +75,8 @@ ACTION_WIDGET_TYPES = frozenset({
     "button",
     "async_button",
 })
+
+VALID_CALLOUT_LEVELS = frozenset({"info", "success", "warning", "error"})
 
 VALID_CONDITION_OPS = frozenset({"$eq", "$ne", "$in", "$not_in", "$gt", "$gte", "$lt", "$lte"})
 
@@ -80,6 +108,8 @@ def _attach_reactive_fields(
     visible_when: Optional[Dict[str, Any]] = None,
     enabled_when: Optional[Dict[str, Any]] = None,
     disabled: bool = False,
+    width: Optional[int] = None,
+    indent: int = 0,
 ) -> None:
     vw = _normalize_condition(visible_when, "visible_when")
     ew = _normalize_condition(enabled_when, "enabled_when")
@@ -89,6 +119,26 @@ def _attach_reactive_fields(
         spec["enabled_when"] = ew
     if disabled:
         spec["disabled"] = True
+    if width is not None:
+        spec["width"] = int(width)
+    if int(indent) > 0:
+        spec["indent"] = int(indent)
+
+
+def _normalize_vector_default(
+    raw: Any,
+    size: int,
+    *,
+    as_int: bool = False,
+) -> List[Union[int, float]]:
+    n = max(2, min(4, int(size)))
+    if isinstance(raw, (list, tuple)):
+        vals = list(raw)[:n]
+    else:
+        vals = [raw] if raw is not None else []
+    while len(vals) < n:
+        vals.append(0 if as_int else 0.0)
+    return [int(round(float(v))) if as_int else float(v) for v in vals]
 
 
 def _sanitize_color(color: Optional[Sequence[Union[int, float]]]) -> Optional[List[int]]:
@@ -161,6 +211,7 @@ class SceneUI:
             "default": spec.get("default"),
             "min": spec.get("min"),
             "max": spec.get("max"),
+            "size": spec.get("size"),
             "items": spec.get("items"),
             "rebuild": bool(spec.get("rebuild", True)),
         }
@@ -205,6 +256,7 @@ class SceneUI:
         *,
         visible_when: Optional[Dict[str, Any]] = None,
         enabled_when: Optional[Dict[str, Any]] = None,
+        indent: int = 0,
     ) -> Iterator[None]:
         """Create a vertical or horizontal layout group."""
         if len(self._container_stack) >= MAX_NESTING_DEPTH:
@@ -215,7 +267,82 @@ class SceneUI:
             "horizontal": bool(horizontal),
             "children": children,
         }
-        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when)
+        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when, indent=indent)
+        self._register_control(spec)
+        self._container_stack.append(children)
+        try:
+            yield
+        finally:
+            self._container_stack.pop()
+
+    @contextmanager
+    def tree_node(
+        self,
+        label: str,
+        default_open: bool = False,
+        *,
+        visible_when: Optional[Dict[str, Any]] = None,
+        enabled_when: Optional[Dict[str, Any]] = None,
+        indent: int = 0,
+    ) -> Iterator[None]:
+        """Create an expandable hierarchical tree node container."""
+        if len(self._container_stack) >= MAX_NESTING_DEPTH:
+            raise ValueError(f"SceneUI exceeded maximum nesting depth of {MAX_NESTING_DEPTH}.")
+        children: List[Dict[str, Any]] = []
+        spec: Dict[str, Any] = {
+            "type": "tree_node",
+            "label": str(label),
+            "default_open": bool(default_open),
+            "children": children,
+        }
+        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when, indent=indent)
+        self._register_control(spec)
+        self._container_stack.append(children)
+        try:
+            yield
+        finally:
+            self._container_stack.pop()
+
+    @contextmanager
+    def tabs(
+        self,
+        *,
+        visible_when: Optional[Dict[str, Any]] = None,
+        indent: int = 0,
+    ) -> Iterator[None]:
+        """Create a horizontal tab bar container (use ``with ui.tab("Label"):`` inside)."""
+        if len(self._container_stack) >= MAX_NESTING_DEPTH:
+            raise ValueError(f"SceneUI exceeded maximum nesting depth of {MAX_NESTING_DEPTH}.")
+        children: List[Dict[str, Any]] = []
+        spec: Dict[str, Any] = {
+            "type": "tabs",
+            "children": children,
+        }
+        _attach_reactive_fields(spec, visible_when=visible_when, indent=indent)
+        self._register_control(spec)
+        self._container_stack.append(children)
+        try:
+            yield
+        finally:
+            self._container_stack.pop()
+
+    @contextmanager
+    def tab(
+        self,
+        label: str,
+        *,
+        visible_when: Optional[Dict[str, Any]] = None,
+    ) -> Iterator[None]:
+        """Create a single tab page inside a ``with ui.tabs():`` container."""
+        if len(self._container_stack) >= MAX_NESTING_DEPTH:
+            raise ValueError(f"SceneUI exceeded maximum nesting depth of {MAX_NESTING_DEPTH}.")
+        children: List[Dict[str, Any]] = []
+        spec: Dict[str, Any] = {
+            "type": "tab",
+            "label": str(label),
+            "children": children,
+        }
+        _attach_reactive_fields(spec, visible_when=visible_when)
         self._register_control(spec)
         self._container_stack.append(children)
         try:
@@ -241,6 +368,8 @@ class SceneUI:
         visible_when: Optional[Dict[str, Any]] = None,
         enabled_when: Optional[Dict[str, Any]] = None,
         disabled: bool = False,
+        width: Optional[int] = None,
+        indent: int = 0,
     ) -> str:
         val = float(self._resolve_default(key, default, min))
         spec: Dict[str, Any] = {
@@ -255,7 +384,7 @@ class SceneUI:
         }
         if tooltip:
             spec["tooltip"] = str(tooltip)
-        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when, disabled=disabled)
+        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when, disabled=disabled, width=width, indent=indent)
         self._register_control(spec)
         self._register_param(key, "slider_float", spec, on_change=on_change)
         return str(key)
@@ -273,6 +402,8 @@ class SceneUI:
         visible_when: Optional[Dict[str, Any]] = None,
         enabled_when: Optional[Dict[str, Any]] = None,
         disabled: bool = False,
+        width: Optional[int] = None,
+        indent: int = 0,
     ) -> str:
         val = int(self._resolve_default(key, default, min))
         spec: Dict[str, Any] = {
@@ -286,7 +417,7 @@ class SceneUI:
         }
         if tooltip:
             spec["tooltip"] = str(tooltip)
-        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when, disabled=disabled)
+        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when, disabled=disabled, width=width, indent=indent)
         self._register_control(spec)
         self._register_param(key, "slider_int", spec, on_change=on_change)
         return str(key)
@@ -306,6 +437,8 @@ class SceneUI:
         visible_when: Optional[Dict[str, Any]] = None,
         enabled_when: Optional[Dict[str, Any]] = None,
         disabled: bool = False,
+        width: Optional[int] = None,
+        indent: int = 0,
     ) -> str:
         val = float(self._resolve_default(key, default, 0.0))
         spec: Dict[str, Any] = {
@@ -321,7 +454,7 @@ class SceneUI:
         }
         if tooltip:
             spec["tooltip"] = str(tooltip)
-        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when, disabled=disabled)
+        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when, disabled=disabled, width=width, indent=indent)
         self._register_control(spec)
         self._register_param(key, "drag_float", spec, on_change=on_change)
         return str(key)
@@ -340,6 +473,8 @@ class SceneUI:
         visible_when: Optional[Dict[str, Any]] = None,
         enabled_when: Optional[Dict[str, Any]] = None,
         disabled: bool = False,
+        width: Optional[int] = None,
+        indent: int = 0,
     ) -> str:
         val = int(self._resolve_default(key, default, 0))
         spec: Dict[str, Any] = {
@@ -354,9 +489,217 @@ class SceneUI:
         }
         if tooltip:
             spec["tooltip"] = str(tooltip)
-        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when, disabled=disabled)
+        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when, disabled=disabled, width=width, indent=indent)
         self._register_control(spec)
         self._register_param(key, "drag_int", spec, on_change=on_change)
+        return str(key)
+
+    def drag_floatx(
+        self,
+        key: str,
+        label: Optional[str] = None,
+        default: Optional[Sequence[float]] = None,
+        size: int = 3,
+        min: Optional[float] = None,
+        max: Optional[float] = None,
+        speed: float = 0.5,
+        format: str = "%.2f",
+        tooltip: Optional[str] = None,
+        rebuild: bool = True,
+        on_change: Optional[Callable[[Tuple[float, ...]], Any]] = None,
+        visible_when: Optional[Dict[str, Any]] = None,
+        enabled_when: Optional[Dict[str, Any]] = None,
+        disabled: bool = False,
+        width: Optional[int] = None,
+        indent: int = 0,
+    ) -> str:
+        """Multi-component float drag input (2–4 components, e.g. XYZ position/rotation/scale)."""
+        n = 2 if int(size) < 2 else (4 if int(size) > 4 else int(size))
+        raw_val = self._resolve_default(key, default, [0.0] * n)
+        val = _normalize_vector_default(raw_val, n, as_int=False)
+        spec: Dict[str, Any] = {
+            "type": "drag_floatx",
+            "key": str(key),
+            "label": str(label if label is not None else key),
+            "size": n,
+            "default": val,
+            "min": float(min) if min is not None else None,
+            "max": float(max) if max is not None else None,
+            "speed": float(speed),
+            "format": str(format),
+            "rebuild": bool(rebuild),
+        }
+        if tooltip:
+            spec["tooltip"] = str(tooltip)
+        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when, disabled=disabled, width=width, indent=indent)
+        self._register_control(spec)
+        self._register_param(key, "drag_floatx", spec, on_change=on_change)
+        return str(key)
+
+    def vec2(
+        self,
+        key: str,
+        label: Optional[str] = None,
+        default: Optional[Sequence[float]] = None,
+        min: Optional[float] = None,
+        max: Optional[float] = None,
+        speed: float = 0.5,
+        format: str = "%.2f",
+        tooltip: Optional[str] = None,
+        rebuild: bool = True,
+        on_change: Optional[Callable[[Tuple[float, ...]], Any]] = None,
+        visible_when: Optional[Dict[str, Any]] = None,
+        enabled_when: Optional[Dict[str, Any]] = None,
+        disabled: bool = False,
+        width: Optional[int] = None,
+        indent: int = 0,
+    ) -> str:
+        """2-component float vector input (alias for ``drag_floatx(..., size=2)``)."""
+        return self.drag_floatx(
+            key, label=label, default=default, size=2, min=min, max=max,
+            speed=speed, format=format, tooltip=tooltip, rebuild=rebuild,
+            on_change=on_change, visible_when=visible_when, enabled_when=enabled_when,
+            disabled=disabled, width=width, indent=indent,
+        )
+
+    def vec3(
+        self,
+        key: str,
+        label: Optional[str] = None,
+        default: Optional[Sequence[float]] = None,
+        min: Optional[float] = None,
+        max: Optional[float] = None,
+        speed: float = 0.5,
+        format: str = "%.2f",
+        tooltip: Optional[str] = None,
+        rebuild: bool = True,
+        on_change: Optional[Callable[[Tuple[float, ...]], Any]] = None,
+        visible_when: Optional[Dict[str, Any]] = None,
+        enabled_when: Optional[Dict[str, Any]] = None,
+        disabled: bool = False,
+        width: Optional[int] = None,
+        indent: int = 0,
+    ) -> str:
+        """3-component XYZ float vector input (alias for ``drag_floatx(..., size=3)``)."""
+        return self.drag_floatx(
+            key, label=label, default=default, size=3, min=min, max=max,
+            speed=speed, format=format, tooltip=tooltip, rebuild=rebuild,
+            on_change=on_change, visible_when=visible_when, enabled_when=enabled_when,
+            disabled=disabled, width=width, indent=indent,
+        )
+
+    def drag_intx(
+        self,
+        key: str,
+        label: Optional[str] = None,
+        default: Optional[Sequence[int]] = None,
+        size: int = 3,
+        min: Optional[int] = None,
+        max: Optional[int] = None,
+        speed: float = 1.0,
+        tooltip: Optional[str] = None,
+        rebuild: bool = True,
+        on_change: Optional[Callable[[Tuple[int, ...]], Any]] = None,
+        visible_when: Optional[Dict[str, Any]] = None,
+        enabled_when: Optional[Dict[str, Any]] = None,
+        disabled: bool = False,
+        width: Optional[int] = None,
+        indent: int = 0,
+    ) -> str:
+        """Multi-component integer drag input (2–4 components, e.g. grid resolution)."""
+        n = 2 if int(size) < 2 else (4 if int(size) > 4 else int(size))
+        raw_val = self._resolve_default(key, default, [0] * n)
+        val = _normalize_vector_default(raw_val, n, as_int=True)
+        spec: Dict[str, Any] = {
+            "type": "drag_intx",
+            "key": str(key),
+            "label": str(label if label is not None else key),
+            "size": n,
+            "default": val,
+            "min": int(min) if min is not None else None,
+            "max": int(max) if max is not None else None,
+            "speed": float(speed),
+            "rebuild": bool(rebuild),
+        }
+        if tooltip:
+            spec["tooltip"] = str(tooltip)
+        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when, disabled=disabled, width=width, indent=indent)
+        self._register_control(spec)
+        self._register_param(key, "drag_intx", spec, on_change=on_change)
+        return str(key)
+
+    def input_float(
+        self,
+        key: str,
+        label: Optional[str] = None,
+        default: Optional[float] = None,
+        min: Optional[float] = None,
+        max: Optional[float] = None,
+        step: float = 1.0,
+        format: str = "%.3f",
+        tooltip: Optional[str] = None,
+        rebuild: bool = True,
+        on_change: Optional[Callable[[float], Any]] = None,
+        visible_when: Optional[Dict[str, Any]] = None,
+        enabled_when: Optional[Dict[str, Any]] = None,
+        disabled: bool = False,
+        width: Optional[int] = None,
+        indent: int = 0,
+    ) -> str:
+        """Exact numeric float input box with +/- step buttons."""
+        val = float(self._resolve_default(key, default, 0.0))
+        spec: Dict[str, Any] = {
+            "type": "input_float",
+            "key": str(key),
+            "label": str(label if label is not None else key),
+            "default": val,
+            "min": float(min) if min is not None else None,
+            "max": float(max) if max is not None else None,
+            "step": float(step),
+            "format": str(format),
+            "rebuild": bool(rebuild),
+        }
+        if tooltip:
+            spec["tooltip"] = str(tooltip)
+        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when, disabled=disabled, width=width, indent=indent)
+        self._register_control(spec)
+        self._register_param(key, "input_float", spec, on_change=on_change)
+        return str(key)
+
+    def input_int(
+        self,
+        key: str,
+        label: Optional[str] = None,
+        default: Optional[int] = None,
+        min: Optional[int] = None,
+        max: Optional[int] = None,
+        step: int = 1,
+        tooltip: Optional[str] = None,
+        rebuild: bool = True,
+        on_change: Optional[Callable[[int], Any]] = None,
+        visible_when: Optional[Dict[str, Any]] = None,
+        enabled_when: Optional[Dict[str, Any]] = None,
+        disabled: bool = False,
+        width: Optional[int] = None,
+        indent: int = 0,
+    ) -> str:
+        """Exact numeric integer input box with +/- step buttons."""
+        val = int(self._resolve_default(key, default, 0))
+        spec: Dict[str, Any] = {
+            "type": "input_int",
+            "key": str(key),
+            "label": str(label if label is not None else key),
+            "default": val,
+            "min": int(min) if min is not None else None,
+            "max": int(max) if max is not None else None,
+            "step": int(step),
+            "rebuild": bool(rebuild),
+        }
+        if tooltip:
+            spec["tooltip"] = str(tooltip)
+        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when, disabled=disabled, width=width, indent=indent)
+        self._register_control(spec)
+        self._register_param(key, "input_int", spec, on_change=on_change)
         return str(key)
 
     def checkbox(
@@ -398,6 +741,8 @@ class SceneUI:
         visible_when: Optional[Dict[str, Any]] = None,
         enabled_when: Optional[Dict[str, Any]] = None,
         disabled: bool = False,
+        width: Optional[int] = None,
+        indent: int = 0,
     ) -> str:
         item_list = [str(it) for it in items]
         fallback = item_list[0] if item_list else ""
@@ -412,9 +757,110 @@ class SceneUI:
         }
         if tooltip:
             spec["tooltip"] = str(tooltip)
-        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when, disabled=disabled)
+        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when, disabled=disabled, width=width, indent=indent)
         self._register_control(spec)
         self._register_param(key, "combo", spec, on_change=on_change)
+        return str(key)
+
+    def radio_buttons(
+        self,
+        key: str,
+        items: Sequence[str],
+        label: Optional[str] = None,
+        default: Optional[str] = None,
+        horizontal: bool = False,
+        tooltip: Optional[str] = None,
+        rebuild: bool = True,
+        on_change: Optional[Callable[[str], Any]] = None,
+        visible_when: Optional[Dict[str, Any]] = None,
+        enabled_when: Optional[Dict[str, Any]] = None,
+        disabled: bool = False,
+        indent: int = 0,
+    ) -> str:
+        """Mutually-exclusive radio button group."""
+        item_list = [str(it) for it in items]
+        fallback = item_list[0] if item_list else ""
+        val = str(self._resolve_default(key, default, fallback))
+        spec: Dict[str, Any] = {
+            "type": "radio_buttons",
+            "key": str(key),
+            "label": str(label if label is not None else key),
+            "items": item_list,
+            "default": val,
+            "horizontal": bool(horizontal),
+            "rebuild": bool(rebuild),
+        }
+        if tooltip:
+            spec["tooltip"] = str(tooltip)
+        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when, disabled=disabled, indent=indent)
+        self._register_control(spec)
+        self._register_param(key, "radio_buttons", spec, on_change=on_change)
+        return str(key)
+
+    def listbox(
+        self,
+        key: str,
+        items: Sequence[str],
+        label: Optional[str] = None,
+        default: Optional[str] = None,
+        num_items: int = 5,
+        tooltip: Optional[str] = None,
+        rebuild: bool = True,
+        on_change: Optional[Callable[[str], Any]] = None,
+        visible_when: Optional[Dict[str, Any]] = None,
+        enabled_when: Optional[Dict[str, Any]] = None,
+        disabled: bool = False,
+        width: Optional[int] = None,
+        indent: int = 0,
+    ) -> str:
+        """Scrollable single-select list box."""
+        item_list = [str(it) for it in items]
+        fallback = item_list[0] if item_list else ""
+        val = str(self._resolve_default(key, default, fallback))
+        spec: Dict[str, Any] = {
+            "type": "listbox",
+            "key": str(key),
+            "label": str(label if label is not None else key),
+            "items": item_list,
+            "default": val,
+            "num_items": max(1, int(num_items)),
+            "rebuild": bool(rebuild),
+        }
+        if tooltip:
+            spec["tooltip"] = str(tooltip)
+        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when, disabled=disabled, width=width, indent=indent)
+        self._register_control(spec)
+        self._register_param(key, "listbox", spec, on_change=on_change)
+        return str(key)
+
+    def selectable(
+        self,
+        key: str,
+        label: Optional[str] = None,
+        default: Optional[bool] = None,
+        tooltip: Optional[str] = None,
+        rebuild: bool = True,
+        on_change: Optional[Callable[[bool], Any]] = None,
+        visible_when: Optional[Dict[str, Any]] = None,
+        enabled_when: Optional[Dict[str, Any]] = None,
+        disabled: bool = False,
+        width: Optional[int] = None,
+        indent: int = 0,
+    ) -> str:
+        """Clickable/toggleable row item (great inside ``ui.tree_node`` or lists)."""
+        val = bool(self._resolve_default(key, default, False))
+        spec: Dict[str, Any] = {
+            "type": "selectable",
+            "key": str(key),
+            "label": str(label if label is not None else key),
+            "default": val,
+            "rebuild": bool(rebuild),
+        }
+        if tooltip:
+            spec["tooltip"] = str(tooltip)
+        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when, disabled=disabled, width=width, indent=indent)
+        self._register_control(spec)
+        self._register_param(key, "selectable", spec, on_change=on_change)
         return str(key)
 
     def input_text(
@@ -485,6 +931,8 @@ class SceneUI:
         visible_when: Optional[Dict[str, Any]] = None,
         enabled_when: Optional[Dict[str, Any]] = None,
         disabled: bool = False,
+        width: Optional[int] = None,
+        indent: int = 0,
     ) -> str:
         key_s = str(key).strip()
         if not key_s:
@@ -496,7 +944,7 @@ class SceneUI:
         }
         if tooltip:
             spec["tooltip"] = str(tooltip)
-        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when, disabled=disabled)
+        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when, disabled=disabled, width=width, indent=indent)
         self._register_control(spec)
         self._action_callbacks[key_s] = action
         return key_s
@@ -511,6 +959,8 @@ class SceneUI:
         visible_when: Optional[Dict[str, Any]] = None,
         enabled_when: Optional[Dict[str, Any]] = None,
         disabled: bool = False,
+        width: Optional[int] = None,
+        indent: int = 0,
     ) -> str:
         """Declarative non-blocking button for heavy rebuilds with live progress."""
         key_s = str(key).strip()
@@ -524,7 +974,7 @@ class SceneUI:
         }
         if tooltip:
             spec["tooltip"] = str(tooltip)
-        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when, disabled=disabled)
+        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when, disabled=disabled, width=width, indent=indent)
         self._register_control(spec)
         self._action_callbacks[key_s] = action
         return key_s
@@ -537,6 +987,7 @@ class SceneUI:
         *,
         key: Optional[str] = None,
         visible_when: Optional[Dict[str, Any]] = None,
+        indent: int = 0,
     ) -> Optional[str]:
         spec: Dict[str, Any] = {
             "type": "text",
@@ -547,7 +998,7 @@ class SceneUI:
             spec["key"] = str(key).strip()
         if color is not None:
             spec["color"] = _sanitize_color(color)
-        _attach_reactive_fields(spec, visible_when=visible_when)
+        _attach_reactive_fields(spec, visible_when=visible_when, indent=indent)
         self._register_control(spec)
         return spec.get("key")
 
@@ -558,6 +1009,8 @@ class SceneUI:
         overlay: str = "",
         tooltip: Optional[str] = None,
         visible_when: Optional[Dict[str, Any]] = None,
+        width: Optional[int] = None,
+        indent: int = 0,
     ) -> str:
         """Read-only progress/meter bar (0.0..1.0) updatable live via ``self.set_ui_progress()``."""
         key_s = str(key).strip()
@@ -571,9 +1024,39 @@ class SceneUI:
         }
         if tooltip:
             spec["tooltip"] = str(tooltip)
-        _attach_reactive_fields(spec, visible_when=visible_when)
+        _attach_reactive_fields(spec, visible_when=visible_when, width=width, indent=indent)
         self._register_control(spec)
         return key_s
+
+    def callout(
+        self,
+        content: str,
+        level: str = "info",
+        title: Optional[str] = None,
+        *,
+        key: Optional[str] = None,
+        wrap: int = 320,
+        visible_when: Optional[Dict[str, Any]] = None,
+        width: Optional[int] = None,
+        indent: int = 0,
+    ) -> Optional[str]:
+        """Styled bordered info/success/warning/error box (updatable live via ``self.set_ui_callout()``)."""
+        lvl = str(level).strip().lower()
+        if lvl not in VALID_CALLOUT_LEVELS:
+            raise ValueError(f"Unsupported callout level {level!r}; expected one of {sorted(VALID_CALLOUT_LEVELS)}.")
+        spec: Dict[str, Any] = {
+            "type": "callout",
+            "level": lvl,
+            "content": str(content),
+            "wrap": int(wrap),
+        }
+        if title:
+            spec["title"] = str(title)
+        if key is not None and str(key).strip():
+            spec["key"] = str(key).strip()
+        _attach_reactive_fields(spec, visible_when=visible_when, width=width, indent=indent)
+        self._register_control(spec)
+        return spec.get("key")
 
     def separator(self, *, visible_when: Optional[Dict[str, Any]] = None) -> None:
         spec: Dict[str, Any] = {"type": "separator"}
@@ -643,11 +1126,15 @@ class SceneUI:
                     _normalize_condition(node["visible_when"], "visible_when")
                 if "enabled_when" in node:
                     _normalize_condition(node["enabled_when"], "enabled_when")
-                if wtype in ("section", "group"):
+                if wtype in CONTAINER_WIDGET_TYPES:
                     children = node.get("children", [])
                     if not isinstance(children, list):
                         raise ValueError(f"Container '{wtype}' children must be a list.")
                     _walk(children, depth + 1)
+                elif wtype == "callout":
+                    lvl = str(node.get("level", "info")).lower()
+                    if lvl not in VALID_CALLOUT_LEVELS:
+                        raise ValueError(f"Unsupported callout level: {lvl!r}")
                 elif wtype in VALUE_WIDGET_TYPES or wtype in ACTION_WIDGET_TYPES or wtype == "progress_bar":
                     key = node.get("key")
                     if not isinstance(key, str) or not key.strip():
@@ -704,7 +1191,7 @@ class SceneUI:
     def coerce_param_value(cls, param_spec: Dict[str, Any], value: Any) -> Any:
         """Validate, coerce, and clamp a parameter value against its ``SceneUI`` parameter spec."""
         ptype = param_spec.get("type")
-        if ptype in ("slider_float", "drag_float"):
+        if ptype in ("slider_float", "drag_float", "input_float"):
             v = float(value)
             lo = param_spec.get("min")
             hi = param_spec.get("max")
@@ -713,7 +1200,7 @@ class SceneUI:
             if hi is not None:
                 v = min(float(hi), v)
             return v
-        if ptype in ("slider_int", "drag_int"):
+        if ptype in ("slider_int", "drag_int", "input_int"):
             v_i = int(round(float(value)))
             lo = param_spec.get("min")
             hi = param_spec.get("max")
@@ -722,15 +1209,43 @@ class SceneUI:
             if hi is not None:
                 v_i = min(int(hi), v_i)
             return v_i
-        if ptype == "checkbox":
+        if ptype == "drag_floatx":
+            n = max(2, min(4, int(param_spec.get("size") or 3)))
+            lo = param_spec.get("min")
+            hi = param_spec.get("max")
+            vals = _normalize_vector_default(value, n, as_int=False)
+            out_f: List[float] = []
+            for x in vals:
+                xf = float(x)
+                if lo is not None:
+                    xf = max(float(lo), xf)
+                if hi is not None:
+                    xf = min(float(hi), xf)
+                out_f.append(xf)
+            return tuple(out_f)
+        if ptype == "drag_intx":
+            n = max(2, min(4, int(param_spec.get("size") or 3)))
+            lo = param_spec.get("min")
+            hi = param_spec.get("max")
+            vals = _normalize_vector_default(value, n, as_int=True)
+            out_i: List[int] = []
+            for x in vals:
+                xi = int(x)
+                if lo is not None:
+                    xi = max(int(lo), xi)
+                if hi is not None:
+                    xi = min(int(hi), xi)
+                out_i.append(xi)
+            return tuple(out_i)
+        if ptype in ("checkbox", "selectable"):
             if isinstance(value, str):
                 return value.strip().lower() in ("1", "true", "yes", "on")
             return bool(value)
-        if ptype == "combo":
+        if ptype in ("combo", "radio_buttons", "listbox"):
             v_s = str(value)
             items = param_spec.get("items") or []
             if items and v_s not in items:
-                raise ValueError(f"Value {v_s!r} not in allowed combo items {items!r}")
+                raise ValueError(f"Value {v_s!r} not in allowed {ptype} items {items!r}")
             return v_s
         if ptype == "input_text":
             return str(value)
@@ -747,8 +1262,10 @@ __all__ = [
     "MAX_UI_CONTROLS",
     "MAX_NESTING_DEPTH",
     "VALID_WIDGET_TYPES",
+    "CONTAINER_WIDGET_TYPES",
     "VALUE_WIDGET_TYPES",
     "ACTION_WIDGET_TYPES",
+    "VALID_CALLOUT_LEVELS",
     "VALID_CONDITION_OPS",
     "SceneUI",
 ]

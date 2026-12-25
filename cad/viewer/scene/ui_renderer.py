@@ -47,17 +47,74 @@ def _attach_tooltip(item_id: Any, tooltip: Optional[str]) -> None:
         pass
 
 
+_CALLOUT_STYLES: Dict[str, Tuple[Tuple[int, int, int, int], Tuple[int, int, int, int], Tuple[int, int, int, int], Tuple[int, int, int, int]]] = {
+    # level -> (bg_rgba, border_rgba, title_rgba, text_rgba)
+    "info": ((24, 42, 66, 235), (75, 160, 245, 255), (140, 210, 255, 255), (210, 230, 250, 255)),
+    "success": ((20, 54, 36, 235), (65, 210, 125, 255), (120, 250, 165, 255), (200, 245, 215, 255)),
+    "warning": ((62, 40, 18, 235), (235, 160, 45, 255), (255, 210, 95, 255), (245, 225, 185, 255)),
+    "error": ((68, 22, 26, 235), (240, 75, 80, 255), (255, 120, 120, 255), (255, 200, 200, 255)),
+}
+
+
+def _apply_callout_theme(box_id: Any, level: str) -> None:
+    bg_col, border_col, _, _ = _CALLOUT_STYLES.get(level, _CALLOUT_STYLES["info"])
+    try:
+        with dpg.theme() as theme_id:
+            with dpg.theme_component(dpg.mvChildWindow):
+                dpg.add_theme_color(dpg.mvThemeCol_ChildBg, bg_col)
+                dpg.add_theme_color(dpg.mvThemeCol_Border, border_col)
+                dpg.add_theme_style(dpg.mvStyleVar_ChildRounding, 5)
+                dpg.add_theme_style(dpg.mvStyleVar_WindowPadding, 8, 6)
+        dpg.bind_item_theme(box_id, theme_id)
+    except Exception:
+        pass
+
+
+def _estimate_callout_height(content: str, title: Optional[str], wrap: int) -> int:
+    chars_per_line = max(16, int(max(120, wrap) / 7.2))
+    lines = 1 if title else 0
+    for para in (content.splitlines() or [""]):
+        lines += max(1, (len(para) + chars_per_line - 1) // chars_per_line)
+    return int(max(36, lines * 18 + 16))
+
+
+def _layout_kwargs(node: Dict[str, Any], *, allow_width: bool = True) -> Dict[str, Any]:
+    kw: Dict[str, Any] = {}
+    if allow_width and node.get("width") is not None:
+        kw["width"] = int(node["width"])
+    if node.get("indent") is not None and int(node["indent"]) > 0:
+        kw["indent"] = int(node["indent"])
+    return kw
+
+
 class SceneUIHandle(dict):
     """
     Backwards-compatible ``dict`` mapping control keys to DearPyGui item IDs,
     augmented with ``sync(params, ui_updates)`` for reactive visibility/enabling
-    and live text/progress_bar/combo updates.
+    and live text/progress_bar/combo/callout updates.
     """
 
     def __init__(self) -> None:
         super().__init__()
         self._reactive_bindings: List[Dict[str, Any]] = []
         self._display_items: Dict[str, Tuple[str, Any]] = {}
+        self._callout_items: Dict[str, Dict[str, Any]] = {}
+
+    def register_callout(
+        self,
+        key: str,
+        box_id: Any,
+        text_id: Any,
+        title_id: Optional[Any],
+        wrap: int,
+    ) -> None:
+        self._callout_items[str(key)] = {
+            "box_id": box_id,
+            "text_id": text_id,
+            "title_id": title_id,
+            "wrap": int(wrap),
+        }
+        self[str(key)] = box_id
 
     def register_binding(
         self,
@@ -131,6 +188,25 @@ class SceneUIHandle(dict):
                         dpg.configure_item(item_id, items=[str(it) for it in upd["items"]])
                     if "value" in upd:
                         dpg.set_value(item_id, str(upd["value"]))
+                elif utype == "callout" and key in self._callout_items:
+                    cinfo = self._callout_items[key]
+                    lvl = str(upd.get("level") or "info").lower()
+                    _, _, title_col, text_col = _CALLOUT_STYLES.get(lvl, _CALLOUT_STYLES["info"])
+                    new_content = str(upd.get("content", ""))
+                    if dpg.does_item_exist(cinfo["text_id"]):
+                        dpg.set_value(cinfo["text_id"], new_content)
+                        dpg.configure_item(cinfo["text_id"], color=text_col)
+                    new_title = upd.get("title")
+                    if cinfo.get("title_id") is not None and dpg.does_item_exist(cinfo["title_id"]):
+                        if new_title is not None:
+                            dpg.set_value(cinfo["title_id"], str(new_title))
+                        dpg.configure_item(cinfo["title_id"], color=title_col)
+                    if "level" in upd:
+                        _apply_callout_theme(cinfo["box_id"], lvl)
+                    dpg.configure_item(
+                        cinfo["box_id"],
+                        height=_estimate_callout_height(new_content, new_title, cinfo["wrap"]),
+                    )
             except Exception:
                 pass
 
@@ -264,6 +340,7 @@ def render_scene_ui(
                 grp_id = dpg.add_group(
                     horizontal=bool(node.get("horizontal", False)),
                     parent=container,
+                    **_layout_kwargs(node, allow_width=True),
                 )
                 _bind_reactive(grp_id, node)
                 grp_children = node.get("children", [])
@@ -272,6 +349,32 @@ def render_scene_ui(
                 else:
                     # Avoid Dear ImGui empty-group horizontal scrollbar runaway
                     dpg.add_spacer(height=1, parent=grp_id)
+
+            elif wtype == "tree_node":
+                tn_id = dpg.add_tree_node(
+                    label=str(node.get("label", "")),
+                    default_open=bool(node.get("default_open", False)),
+                    parent=container,
+                    **_layout_kwargs(node, allow_width=False),
+                )
+                _bind_reactive(tn_id, node)
+                _render_nodes(node.get("children", []), tn_id)
+
+            elif wtype == "tabs":
+                tb_id = dpg.add_tab_bar(
+                    parent=container,
+                    **_layout_kwargs(node, allow_width=False),
+                )
+                _bind_reactive(tb_id, node)
+                _render_nodes(node.get("children", []), tb_id)
+
+            elif wtype == "tab":
+                tab_id = dpg.add_tab(
+                    label=str(node.get("label", "")),
+                    parent=container,
+                )
+                _bind_reactive(tab_id, node)
+                _render_nodes(node.get("children", []), tab_id)
 
             elif wtype == "slider_float":
                 key = node["key"]
@@ -284,6 +387,7 @@ def render_scene_ui(
                     callback=_make_param_cb(key, node, bool(node.get("rebuild", True))),
                     user_data=key,
                     parent=container,
+                    **_layout_kwargs(node),
                 )
                 _attach_tooltip(item_id, node.get("tooltip"))
                 _bind_reactive(item_id, node)
@@ -299,6 +403,7 @@ def render_scene_ui(
                     callback=_make_param_cb(key, node, bool(node.get("rebuild", True))),
                     user_data=key,
                     parent=container,
+                    **_layout_kwargs(node),
                 )
                 _attach_tooltip(item_id, node.get("tooltip"))
                 _bind_reactive(item_id, node)
@@ -314,6 +419,7 @@ def render_scene_ui(
                     "callback": _make_param_cb(key, node, bool(node.get("rebuild", True))),
                     "user_data": key,
                     "parent": container,
+                    **_layout_kwargs(node),
                 }
                 if node.get("min") is not None:
                     kwargs["min_value"] = float(node["min"])
@@ -333,12 +439,103 @@ def render_scene_ui(
                     "callback": _make_param_cb(key, node, bool(node.get("rebuild", True))),
                     "user_data": key,
                     "parent": container,
+                    **_layout_kwargs(node),
                 }
                 if node.get("min") is not None:
                     kwargs_i["min_value"] = int(node["min"])
                 if node.get("max") is not None:
                     kwargs_i["max_value"] = int(node["max"])
                 item_id = dpg.add_drag_int(**kwargs_i)
+                _attach_tooltip(item_id, node.get("tooltip"))
+                _bind_reactive(item_id, node)
+                created_items[key] = item_id
+
+            elif wtype == "drag_floatx":
+                key = node["key"]
+                sz = max(2, min(4, int(node.get("size", 3))))
+                kw_fx: Dict[str, Any] = {
+                    "label": str(node.get("label", key)),
+                    "size": sz,
+                    "default_value": [float(v) for v in (node.get("default") or [0.0] * sz)][:sz],
+                    "speed": float(node.get("speed", 0.5)),
+                    "format": str(node.get("format", "%.2f")),
+                    "callback": _make_param_cb(key, node, bool(node.get("rebuild", True))),
+                    "user_data": key,
+                    "parent": container,
+                    **_layout_kwargs(node),
+                }
+                if node.get("min") is not None:
+                    kw_fx["min_value"] = float(node["min"])
+                if node.get("max") is not None:
+                    kw_fx["max_value"] = float(node["max"])
+                item_id = dpg.add_drag_floatx(**kw_fx)
+                _attach_tooltip(item_id, node.get("tooltip"))
+                _bind_reactive(item_id, node)
+                created_items[key] = item_id
+
+            elif wtype == "drag_intx":
+                key = node["key"]
+                sz = max(2, min(4, int(node.get("size", 3))))
+                kw_ix: Dict[str, Any] = {
+                    "label": str(node.get("label", key)),
+                    "size": sz,
+                    "default_value": [int(v) for v in (node.get("default") or [0] * sz)][:sz],
+                    "speed": float(node.get("speed", 1.0)),
+                    "callback": _make_param_cb(key, node, bool(node.get("rebuild", True))),
+                    "user_data": key,
+                    "parent": container,
+                    **_layout_kwargs(node),
+                }
+                if node.get("min") is not None:
+                    kw_ix["min_value"] = int(node["min"])
+                if node.get("max") is not None:
+                    kw_ix["max_value"] = int(node["max"])
+                item_id = dpg.add_drag_intx(**kw_ix)
+                _attach_tooltip(item_id, node.get("tooltip"))
+                _bind_reactive(item_id, node)
+                created_items[key] = item_id
+
+            elif wtype == "input_float":
+                key = node["key"]
+                kw_if: Dict[str, Any] = {
+                    "label": str(node.get("label", key)),
+                    "default_value": float(node.get("default", 0.0)),
+                    "step": float(node.get("step", 1.0)),
+                    "format": str(node.get("format", "%.3f")),
+                    "callback": _make_param_cb(key, node, bool(node.get("rebuild", True))),
+                    "user_data": key,
+                    "parent": container,
+                    **_layout_kwargs(node),
+                }
+                if node.get("min") is not None:
+                    kw_if["min_value"] = float(node["min"])
+                    kw_if["min_clamped"] = True
+                if node.get("max") is not None:
+                    kw_if["max_value"] = float(node["max"])
+                    kw_if["max_clamped"] = True
+                item_id = dpg.add_input_float(**kw_if)
+                _attach_tooltip(item_id, node.get("tooltip"))
+                _bind_reactive(item_id, node)
+                created_items[key] = item_id
+
+            elif wtype == "input_int":
+                key = node["key"]
+                kw_ii: Dict[str, Any] = {
+                    "label": str(node.get("label", key)),
+                    "default_value": int(node.get("default", 0)),
+                    "step": int(node.get("step", 1)),
+                    "callback": _make_param_cb(key, node, bool(node.get("rebuild", True))),
+                    "user_data": key,
+                    "parent": container,
+                    **_layout_kwargs(node),
+                }
+                if node.get("min") is not None:
+                    kw_ii["min_value"] = int(node["min"])
+                    kw_ii["min_clamped"] = True
+                if node.get("max") is not None:
+                    kw_ii["max_value"] = int(node["max"])
+                    kw_ii["max_clamped"] = True
+                item_id = dpg.add_input_int(**kw_ii)
                 _attach_tooltip(item_id, node.get("tooltip"))
                 _bind_reactive(item_id, node)
                 created_items[key] = item_id
@@ -351,6 +548,7 @@ def render_scene_ui(
                     callback=_make_param_cb(key, node, bool(node.get("rebuild", True))),
                     user_data=key,
                     parent=container,
+                    **_layout_kwargs(node, allow_width=False),
                 )
                 _attach_tooltip(item_id, node.get("tooltip"))
                 _bind_reactive(item_id, node)
@@ -367,6 +565,57 @@ def render_scene_ui(
                     callback=_make_param_cb(key, node, bool(node.get("rebuild", True))),
                     user_data=key,
                     parent=container,
+                    **_layout_kwargs(node),
+                )
+                _attach_tooltip(item_id, node.get("tooltip"))
+                _bind_reactive(item_id, node)
+                created_items[key] = item_id
+
+            elif wtype == "radio_buttons":
+                key = node["key"]
+                items = [str(it) for it in node.get("items", [])]
+                default_val = str(node.get("default", items[0] if items else ""))
+                item_id = dpg.add_radio_button(
+                    items=items,
+                    label=str(node.get("label", key)),
+                    default_value=default_val,
+                    horizontal=bool(node.get("horizontal", False)),
+                    callback=_make_param_cb(key, node, bool(node.get("rebuild", True))),
+                    user_data=key,
+                    parent=container,
+                    **_layout_kwargs(node, allow_width=False),
+                )
+                _attach_tooltip(item_id, node.get("tooltip"))
+                _bind_reactive(item_id, node)
+                created_items[key] = item_id
+
+            elif wtype == "listbox":
+                key = node["key"]
+                items = [str(it) for it in node.get("items", [])]
+                default_val = str(node.get("default", items[0] if items else ""))
+                item_id = dpg.add_listbox(
+                    items=items,
+                    label=str(node.get("label", key)),
+                    default_value=default_val,
+                    num_items=max(1, int(node.get("num_items", 5))),
+                    callback=_make_param_cb(key, node, bool(node.get("rebuild", True))),
+                    user_data=key,
+                    parent=container,
+                    **_layout_kwargs(node),
+                )
+                _attach_tooltip(item_id, node.get("tooltip"))
+                _bind_reactive(item_id, node)
+                created_items[key] = item_id
+
+            elif wtype == "selectable":
+                key = node["key"]
+                item_id = dpg.add_selectable(
+                    label=str(node.get("label", key)),
+                    default_value=bool(node.get("default", False)),
+                    callback=_make_param_cb(key, node, bool(node.get("rebuild", True))),
+                    user_data=key,
+                    parent=container,
+                    **_layout_kwargs(node),
                 )
                 _attach_tooltip(item_id, node.get("tooltip"))
                 _bind_reactive(item_id, node)
@@ -380,6 +629,7 @@ def render_scene_ui(
                     callback=_make_param_cb(key, node, bool(node.get("rebuild", False))),
                     user_data=key,
                     parent=container,
+                    **_layout_kwargs(node),
                 )
                 _attach_tooltip(item_id, node.get("tooltip"))
                 _bind_reactive(item_id, node)
@@ -394,6 +644,7 @@ def render_scene_ui(
                     callback=_make_param_cb(key, node, bool(node.get("rebuild", True))),
                     user_data=key,
                     parent=container,
+                    **_layout_kwargs(node),
                 )
                 _attach_tooltip(item_id, node.get("tooltip"))
                 _bind_reactive(item_id, node)
@@ -406,6 +657,7 @@ def render_scene_ui(
                     callback=_make_button_cb(key),
                     user_data=key,
                     parent=container,
+                    **_layout_kwargs(node),
                 )
                 _attach_tooltip(item_id, node.get("tooltip"))
                 _bind_reactive(item_id, node)
@@ -419,6 +671,7 @@ def render_scene_ui(
                     label=idle_lbl,
                     user_data=key,
                     parent=container,
+                    **_layout_kwargs(node),
                 )
                 dpg.set_item_callback(item_id, _make_async_button_cb(key, item_id, idle_lbl, busy_tpl))
                 _attach_tooltip(item_id, node.get("tooltip"))
@@ -429,6 +682,7 @@ def render_scene_ui(
                 kwargs_t: Dict[str, Any] = {
                     "parent": container,
                     "wrap": int(node.get("wrap", 340)),
+                    **_layout_kwargs(node, allow_width=False),
                 }
                 if node.get("color") is not None:
                     kwargs_t["color"] = tuple(node["color"])
@@ -443,10 +697,37 @@ def render_scene_ui(
                     default_value=float(max(0.0, min(1.0, float(node.get("default", 0.0))))),
                     overlay=str(node.get("overlay", "")),
                     parent=container,
+                    **_layout_kwargs(node),
                 )
                 _attach_tooltip(item_id, node.get("tooltip"))
                 _bind_reactive(item_id, node)
                 created_items.register_display(key, "progress_bar", item_id)
+
+            elif wtype == "callout":
+                lvl = str(node.get("level", "info")).lower()
+                _, _, title_col, text_col = _CALLOUT_STYLES.get(lvl, _CALLOUT_STYLES["info"])
+                content_str = str(node.get("content", ""))
+                title_str = node.get("title")
+                wrap_w = int(node.get("wrap", 320))
+                box_kw: Dict[str, Any] = {
+                    "width": int(node["width"]) if node.get("width") is not None else -1,
+                    "height": _estimate_callout_height(content_str, title_str, wrap_w),
+                    "border": True,
+                    "no_scrollbar": True,
+                    "no_scroll_with_mouse": True,
+                    "parent": container,
+                }
+                if node.get("indent") is not None and int(node["indent"]) > 0:
+                    box_kw["indent"] = int(node["indent"])
+                box_id = dpg.add_child_window(**box_kw)
+                _apply_callout_theme(box_id, lvl)
+                title_id = None
+                if title_str:
+                    title_id = dpg.add_text(str(title_str), color=title_col, wrap=wrap_w, parent=box_id)
+                text_id = dpg.add_text(content_str, color=text_col, wrap=wrap_w, parent=box_id)
+                _bind_reactive(box_id, node)
+                if node.get("key"):
+                    created_items.register_callout(str(node["key"]), box_id, text_id, title_id, wrap_w)
 
             elif wtype == "separator":
                 item_id = dpg.add_separator(parent=container)
