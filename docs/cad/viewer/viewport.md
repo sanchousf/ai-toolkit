@@ -35,5 +35,10 @@ Toggle visibility anytime via **HUD** in [Flying Camera & Display](properties-pa
 ## 3D Transform Gizmos & Selection Highlights
 
 - **Translate (`W`)**, **Rotate (`E`)**, and **Scale (`R`)** gizmos operate in **WORLD** or **LOCAL** space on meshes, `Bone` joints (with live skinning deformation), and Auto-Rig Guide Pins.
-- Translate gizmo includes a **center origin handle** for free parallel camera-plane movement.
+- **Translate (`W`) center handle**: grab the middle circle at the object's origin for free movement parallel to the camera's screen plane.
+- **Rotate (`E`) center handle**: alongside the X/Y/Z rotation rings, grab the middle circle at the object's origin for free **screen-relative trackball rotation** (horizontal drag rotates around camera Up, vertical drag pitches around camera Right; respects angle snapping).
 - Five selectable highlight modes (**AABB Box**, **Silhouette**, **Corner Brackets**, **Origin Halo**, **None**) plus an optional floating **Name Tag** badge.
+
+## Custom Scene HUDs & Draggable 3D Handles
+
+Scenes can also render their own foldable screen-space panels (`ui.hud_panel`), 3D-pinned interactive cards (`ui.world_hud`), 3D dimension lines/badges/markers (`ui.hud_line`, `ui.hud_badge`, `ui.hud_marker`), and directly draggable 3D parameter handles (`ui.hud_handle`) directly on the viewport — see [Custom Scene UI & HUDs](../projects-and-scenes/custom-ui.md) and try `cad -f cad/scenes/hud_interactive_demo.py`.

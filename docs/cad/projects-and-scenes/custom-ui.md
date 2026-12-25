@@ -18,14 +18,16 @@ Whenever you switch scenes or hot-reload a `.py` file, the viewer automatically 
 
 Because scenes execute inside an **isolated out-of-process OS sandbox** (with no direct access to the host viewer's GUI or desktop), scenes declare their controls with `cad.scene.SceneUI` instead of importing a GUI toolkit directly:
 
-- **Containers (context managers):** `ui.section(label, default_open=True)`, `ui.group(horizontal=False)`, `ui.tree_node(label, default_open=False)`, `ui.tabs()` + `ui.tab(label)`
+- **Containers (context managers — all accept optional `key=`):** `ui.section(label, default_open=True)`, `ui.group(horizontal=False)`, `ui.tree_node(label, default_open=False)`, `ui.tabs()` + `ui.tab(label)`
+- **Custom Viewport HUDs (screen-space & 3D world-space):** `ui.hud_panel(...)`, `ui.world_hud(position, ...)`, `ui.hud_badge(...)`, `ui.hud_line(...)`, `ui.hud_marker(...)`, and directly draggable 3D handles `ui.hud_handle(...)` (1D axis, 2D multi-parameter plane, or 3D pivot rotation).
 - **Value controls (auto-bound to `self.<key>`):**
   - Numbers & vectors: `ui.slider_float`, `ui.slider_int`, `ui.drag_float`, `ui.drag_int`, `ui.drag_floatx` (`ui.vec2` / `ui.vec3`), `ui.drag_intx`, `ui.input_float`, `ui.input_int`
   - Choices & toggles: `ui.checkbox`, `ui.combo`, `ui.radio_buttons`, `ui.listbox`, `ui.selectable`
   - Text, color & files: `ui.input_text`, `ui.color_edit`, `ui.file_picker(key, extensions=[".stl", ".svg", ...])` *(host-mediated safe staging with extension allowlist, size cap, and executable magic-byte blocking)*
 - **Actions & live display:** `ui.button`, `ui.async_button`, `ui.text(..., key=...)`, `ui.progress_bar(key, ...)`, `ui.callout(content, level="info"|"success"|"warning"|"error", title=..., key=...)`, `ui.separator`, `ui.spacer`
 - **Reactive & layout options (all controls):** `visible_when={...}`, `enabled_when={...}` (supports exact match, lists, and `$eq`/`$ne`/`$in`/`$not_in`/`$gt`/`$gte`/`$lt`/`$lte`), `disabled=`, `width=`, `indent=`, `tooltip=`.
-- **Live updates from scene methods:** Call `self.set_ui_text(key, content, color=...)`, `self.set_ui_progress(key, value, overlay=...)`, `self.set_ui_callout(key, content, level=..., title=...)`, `self.set_ui_combo_items(key, items, value=...)`, or `self.request_ui_rebuild()` inside `construct_model()` / callbacks — all sync cleanly across the sandbox IPC boundary.
+- **Live updates from scene methods & callbacks:** Override `on_param_change(self, key, value)` or attach `on_change=`/`action=` callbacks to call `self.set_ui(...)`, `self.set_ui_visible`, `self.set_ui_enabled`, `self.set_ui_label`, `self.set_ui_range`, `self.set_ui_options`, `self.set_ui_open`, `self.set_ui_value`, `self.set_hud_position`, `self.set_ui_text`, `self.set_ui_progress`, `self.set_ui_callout`, or `self.request_ui_rebuild()` — all sync cleanly across the sandbox IPC boundary.
+- **Ready-to-run demo scenes:** Explore `cad -f cad/scenes/ui_showcase_demo.py` (all SceneUI v2 widgets & code-driven UI) and `cad -f cad/scenes/hud_interactive_demo.py` (foldable screen/3D HUDs, same-key sync, and draggable 3D handles).
 
 The worker sends a pure JSON-serializable control tree to the trusted host viewer, which renders native widgets, validates & clamps parameter edits, syncs dependent sliders (e.g. when a preset changes multiple angles), and forwards updates back over IPC.
 
