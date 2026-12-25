@@ -184,14 +184,17 @@ class BaseScene:
         overlay: Optional[str] = None,
         level: Optional[str] = None,
         title: Optional[str] = None,
+        position: Optional[Sequence[Union[int, float]]] = None,
+        start: Optional[Sequence[Union[int, float]]] = None,
+        end: Optional[Sequence[Union[int, float]]] = None,
     ) -> None:
         """
-        Imperatively update any keyed widget or container from Python code or callbacks.
+        Imperatively update any keyed widget, container, or HUD element from Python code or callbacks.
 
         Works seamlessly both in-process and across the OS sandbox IPC boundary without
         rebuilding the entire UI panel. Multiple calls on the same ``key`` merge cleanly.
         """
-        from .ui import _sanitize_color
+        from .ui import _normalize_vec3, _sanitize_color
         patch: Dict[str, Any] = {}
         if visible is not None:
             patch["visible"] = bool(visible)
@@ -217,6 +220,12 @@ class BaseScene:
             patch["level"] = str(level).strip().lower()
         if title is not None:
             patch["title"] = str(title)
+        if position is not None:
+            patch["position"] = _normalize_vec3(position, "position")
+        if start is not None:
+            patch["start"] = _normalize_vec3(start, "start")
+        if end is not None:
+            patch["end"] = _normalize_vec3(end, "end")
 
         # Keep local SceneUI parameter spec in sync when range/items change
         ui: Optional[SceneUI] = getattr(self, "_scene_ui", None)
@@ -277,6 +286,10 @@ class BaseScene:
     def set_ui_value(self, key: str, value: Any) -> None:
         """Set a parameter attribute and push the updated value to its widget live."""
         self.set_ui(key, value=value)
+
+    def set_hud_position(self, key: str, position: Sequence[Union[int, float]]) -> None:
+        """Move a keyed 3D world-space HUD card, badge, or marker to a new ``(x, y, z)`` position live."""
+        self.set_ui(key, position=position)
 
     def set_ui_text(
         self,

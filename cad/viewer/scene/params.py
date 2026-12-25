@@ -123,6 +123,7 @@ class SceneParamsMixin:
                 ui_handle_box: List[Optional[SceneUIHandle]] = [None]
 
                 def _sync_widgets_from_scene() -> None:
+                    hud_mgr = getattr(self, "_scene_hud_manager", None)
                     if hasattr(scene, "consume_ui_dirty") and scene.consume_ui_dirty():
                         if dpg.does_item_exist(parent_tag):
                             dpg.delete_item(parent_tag, children_only=True)
@@ -141,6 +142,10 @@ class SceneParamsMixin:
                                 pass
                     ui_updates = scene.get_ui_updates() if hasattr(scene, "get_ui_updates") else {}
                     handle.sync(cur, ui_updates)
+                    if hud_mgr is not None:
+                        hud_mgr.sync(cur, ui_updates)
+                        if hasattr(self, "renderer"):
+                            self.renderer.mark_dirty(reload_geometry=False)
 
                 def _on_param(key: str, val: Any, rebuild: bool) -> None:
                     was_anim = bool(getattr(scene, "is_animated", False))
@@ -157,7 +162,12 @@ class SceneParamsMixin:
 
                 def _on_action(key: str) -> None:
                     handle = ui_handle_box[0]
-                    should_rebuild = handle.action_rebuilds(key) if handle is not None else True
+                    hud_mgr = getattr(self, "_scene_hud_manager", None)
+                    hud_reb = hud_mgr.action_rebuilds(key) if hud_mgr is not None else None
+                    if hud_reb is not None:
+                        should_rebuild = hud_reb
+                    else:
+                        should_rebuild = handle.action_rebuilds(key) if handle is not None else True
                     try:
                         res = scene.invoke_action(key, rebuild=should_rebuild)  # type: ignore[call-arg]
                     except TypeError:
@@ -216,8 +226,26 @@ class SceneParamsMixin:
                     initial_params=init_params,
                     initial_ui_updates=init_updates,
                 )
+                hud_mgr = getattr(self, "_scene_hud_manager", None)
+                if hud_mgr is not None:
+                    hud_mgr.build(
+                        spec.get("hud") or [],
+                        viewport_tag="viewport_container",
+                        on_param_change=_on_param,
+                        on_action=_on_action,
+                        on_async_action=_on_async_action,
+                        on_async_complete=_on_async_complete,
+                        on_file_pick=_on_file_pick,
+                        initial_params=init_params,
+                        initial_ui_updates=init_updates,
+                    )
+                    if hasattr(self, "renderer"):
+                        self.renderer.mark_dirty(reload_geometry=False)
                 self._scene_initial_params = self._snapshot_scene_params(scene)
             else:
+                hud_mgr = getattr(self, "_scene_hud_manager", None)
+                if hud_mgr is not None:
+                    hud_mgr.clear()
                 scene.setup_ui(parent_tag, self.on_model_modified)
                 self._scene_initial_params = self._snapshot_scene_params(scene)
                 self._instrument_scene_ui_tweaks(scene, parent_tag)

@@ -281,6 +281,9 @@ class SceneViewerApp(
         self._last_scratchpad_count: int = 0
         if hasattr(self.renderer, "scratchpad"):
             self.renderer.scratchpad.set_active_scene(self.active_scene)
+        from cad.viewer.scene.hud_renderer import SceneHUDManager
+        self._scene_hud_manager: SceneHUDManager = SceneHUDManager()
+        self.renderer.scene_hud_manager = self._scene_hud_manager
 
     def get_model_safe(self, scene: Optional[BaseScene] = None) -> Optional[MeshObject]:
         """

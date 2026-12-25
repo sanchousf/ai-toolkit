@@ -108,6 +108,7 @@ class PreviewRenderer:
         self.show_axes: bool = True
         self.show_bbox: bool = True
         self.show_hud: bool = True
+        self.scene_hud_manager: Optional[Any] = None
         self.selection_highlight_mode: str = "AABB Box"  # "AABB Box", "Silhouette", "Corner Brackets", "Origin Halo", "None"
         self.show_selection_badge: bool = True
         self._silhouette_edge_cache: Optional[Tuple[Any, Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]] = None
@@ -3067,6 +3068,17 @@ class PreviewRenderer:
         if self.show_hud:
             self.draw_hud(origin_x, origin_y, model)
 
+        # 10. Custom Scene HUD Overlays (screen-space & 3D world-space interactive/read-only)
+        if getattr(self, "scene_hud_manager", None) is not None:
+            self.scene_hud_manager.update_and_draw(
+                self.camera,
+                self.width,
+                self.height,
+                self.drawlist_tag,
+                origin_x,
+                origin_y,
+            )
+
 
         self._current_model = model
         self.is_dirty = False
@@ -3184,6 +3196,13 @@ class PreviewRenderer:
                 pass
 
         is_in_viewport = (vx <= mouse_pos[0] <= vx + vw) and (vy <= mouse_pos[1] <= vy + vh)
+        hud_mgr = getattr(self, "scene_hud_manager", None)
+        if is_in_viewport and hud_mgr is not None and not self.is_dragging:
+            try:
+                if hud_mgr.is_point_over_interactive_hud(mouse_pos[0], mouse_pos[1], vx, vy):
+                    is_in_viewport = False
+            except Exception:
+                pass
 
         if right_just_pressed:
             self._right_press_outside_viewport = not is_in_viewport
@@ -3617,6 +3636,14 @@ class PreviewRenderer:
     def on_mouse_wheel(self, delta: float) -> None:
         """Handle mouse wheel zoom when viewport region is hovered."""
         mouse_pos = dpg.get_mouse_pos(local=False)
+        hud_mgr = getattr(self, "scene_hud_manager", None)
+        if hud_mgr is not None and dpg.does_item_exist("viewport_container"):
+            try:
+                pos = dpg.get_item_pos("viewport_container")
+                if pos and len(pos) >= 2 and hud_mgr.is_point_over_interactive_hud(mouse_pos[0], mouse_pos[1], float(pos[0]), float(pos[1])):
+                    return
+            except Exception:
+                pass
         if mouse_pos[0] >= 370 and delta != 0:
             self.camera.zoom(delta)
             self.is_dirty = True

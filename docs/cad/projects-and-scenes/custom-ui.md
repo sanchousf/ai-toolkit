@@ -195,3 +195,49 @@ class DynamicBracketScene(CadScene):
         self.layers.append(f"Layer {len(self.layers) + 1}")
         self.request_ui_rebuild()
 ```
+
+---
+
+## Example 4 — Custom Viewport HUDs (Screen-Space, 3D World-Space & Interactive Tweaks)
+
+Scenes can place custom HUD overlays directly over the 3D viewport — both anchored to screen corners and pinned to 3D `(x, y, z)` points on the model — and include **interactive tweak controls** inside them (sliders, checkboxes, buttons, combos, etc.):
+
+| Helper | Space | Purpose |
+| :--- | :--- | :--- |
+| `with ui.hud_panel(title, key=..., anchor="top-right", ...):` | Screen-space | Floating translucent overlay panel anchored to `top-left`, `top-right`, `bottom-left`, `bottom-right`, `top-center`, or `bottom-center`. Accepts any `SceneUI` widgets inside! |
+| `with ui.world_hud(position=(x, y, z), title=..., key=..., leader_line=True):` | 3D World-space | Floating interactive card pinned to a 3D point `(x, y, z)` in mm with an anchor dot + leader line. Follows the model as you orbit/zoom and updates live via `self.set_hud_position(key, (x, y, z))`. |
+| `ui.hud_badge(text, key=..., position=None\|(x, y, z), anchor=...)` | Screen or 3D | Compact floating text pill (status tag, material badge, or 3D callout). |
+| `ui.hud_line(start, end, key=..., label=..., arrow_start=..., arrow_end=...)` | 3D World-space | 3D dimension/callout line between two points with optional arrowheads and midpoint label. |
+| `ui.hud_marker(position, key=..., label=..., radius=5.0)` | 3D World-space | 3D crosshair/dot marker with optional label. |
+
+```python
+class BracketWithHUDScene(CadScene):
+    name = "Bracket with Interactive HUD"
+
+    def __init__(self):
+        super().__init__()
+        self.width = 60.0
+        self.hole_dia = 8.0
+        self.model = self.construct_model()
+
+    def setup_ui(self, ui: SceneUI) -> None:
+        # Floating screen-space tweak bar in the top-right corner
+        with ui.hud_panel("Quick Tweaks", key="quick_hud", anchor="top-right", width=220):
+            ui.slider_float("width", label="Width", min=30.0, max=120.0)
+            ui.button("reset", label="Reset", action=self._reset)
+
+        # Interactive 3D HUD pinned right next to the mounting hole on the model
+        with ui.world_hud(position=(self.width * 0.3, 0.0, 8.0), title="Hole", key="hole_hud"):
+            ui.slider_float("hole_dia", label="Dia (mm)", min=3.0, max=16.0)
+
+        # 3D dimension line & screen badge
+        ui.hud_line((-self.width / 2, -18, 0), (self.width / 2, -18, 0),
+                    key="w_dim", label=f"{self.width:.0f} mm", arrow_start=True, arrow_end=True)
+        ui.hud_badge("PLA • 0.2 mm", anchor="bottom-left")
+
+    def on_param_change(self, key: str, value) -> None:
+        if key == "width":
+            w = float(value)
+            self.set_hud_position("hole_hud", (w * 0.3, 0.0, 8.0))
+            self.set_ui("w_dim", start=(-w / 2, -18, 0), end=(w / 2, -18, 0), label=f"{w:.0f} mm")
+```

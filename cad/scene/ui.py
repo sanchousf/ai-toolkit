@@ -25,6 +25,8 @@ VALID_WIDGET_TYPES = frozenset({
     "tree_node",
     "tabs",
     "tab",
+    "hud_panel",
+    "world_hud",
     "slider_float",
     "slider_int",
     "drag_float",
@@ -46,6 +48,9 @@ VALID_WIDGET_TYPES = frozenset({
     "text",
     "progress_bar",
     "callout",
+    "hud_badge",
+    "hud_line",
+    "hud_marker",
     "separator",
     "spacer",
 })
@@ -56,6 +61,17 @@ CONTAINER_WIDGET_TYPES = frozenset({
     "tree_node",
     "tabs",
     "tab",
+    "hud_panel",
+    "world_hud",
+})
+
+VALID_HUD_ANCHORS = frozenset({
+    "top-left",
+    "top-right",
+    "bottom-left",
+    "bottom-right",
+    "top-center",
+    "bottom-center",
 })
 
 VALUE_WIDGET_TYPES = frozenset({
@@ -265,6 +281,22 @@ def _sanitize_color(color: Optional[Sequence[Union[int, float]]]) -> Optional[Li
     return [int(max(0, min(255, round(float(v))))) for v in vals]
 
 
+def _normalize_vec3(value: Sequence[Union[int, float]], field_name: str) -> List[float]:
+    vals = list(value)
+    if len(vals) != 3:
+        raise ValueError(f"HUD '{field_name}' must have 3 coordinates [x, y, z], got {len(vals)}.")
+    return [float(vals[0]), float(vals[1]), float(vals[2])]
+
+
+def _normalize_offset2(value: Optional[Sequence[Union[int, float]]], default: Tuple[float, float]) -> List[float]:
+    if value is None:
+        return [float(default[0]), float(default[1])]
+    vals = list(value)
+    if len(vals) != 2:
+        raise ValueError(f"HUD 'offset' must have 2 coordinates [dx, dy], got {len(vals)}.")
+    return [float(vals[0]), float(vals[1])]
+
+
 class SceneUI:
     """
     Pure-Python declarative UI builder for CAD scenes.
@@ -281,6 +313,7 @@ class SceneUI:
     def __init__(self, scene: Optional[Any] = None) -> None:
         self._scene = scene
         self._root_controls: List[Dict[str, Any]] = []
+        self._hud_elements: List[Dict[str, Any]] = []
         self._container_stack: List[List[Dict[str, Any]]] = [self._root_controls]
         self._params: Dict[str, Dict[str, Any]] = {}
         self._param_callbacks: Dict[str, Callable[[Any], Any]] = {}
@@ -295,6 +328,13 @@ class SceneUI:
             raise ValueError(f"SceneUI exceeded maximum of {MAX_UI_CONTROLS} controls.")
         self._control_count += 1
         self._current_list().append(spec)
+        return spec
+
+    def _register_hud(self, spec: Dict[str, Any]) -> Dict[str, Any]:
+        if self._control_count >= MAX_UI_CONTROLS:
+            raise ValueError(f"SceneUI exceeded maximum of {MAX_UI_CONTROLS} controls.")
+        self._control_count += 1
+        self._hud_elements.append(spec)
         return spec
 
     def _resolve_default(self, key: str, default: Any, fallback: Any) -> Any:
@@ -1244,6 +1284,207 @@ class SceneUI:
         return spec.get("key")
 
     # ------------------------------------------------------------------
+    # Viewport HUD Overlays (Screen-Space & 3D World-Space, Read-Only & Interactive)
+    # ------------------------------------------------------------------
+
+    @contextmanager
+    def hud_panel(
+        self,
+        title: Optional[str] = None,
+        *,
+        key: Optional[str] = None,
+        anchor: str = "top-right",
+        offset: Sequence[Union[int, float]] = (14.0, 14.0),
+        width: int = 240,
+        height: Optional[int] = None,
+        collapsible: bool = False,
+        default_open: bool = True,
+        bg_alpha: int = 210,
+        visible_when: Optional[Dict[str, Any]] = None,
+        enabled_when: Optional[Dict[str, Any]] = None,
+    ) -> Iterator[None]:
+        """
+        Create a floating screen-space HUD panel over the 3D viewport.
+
+        Any ``SceneUI`` widgets placed inside ``with ui.hud_panel(...):`` (sliders, drags,
+        buttons, checkboxes, combos, text, progress bars, callouts) become live interactive
+        tweak controls floating over the viewport.
+        """
+        anc = str(anchor).strip().lower()
+        if anc not in VALID_HUD_ANCHORS:
+            raise ValueError(f"Unsupported HUD anchor {anchor!r}; expected one of {sorted(VALID_HUD_ANCHORS)}.")
+        if len(self._container_stack) >= MAX_NESTING_DEPTH:
+            raise ValueError(f"SceneUI exceeded maximum nesting depth of {MAX_NESTING_DEPTH}.")
+        children: List[Dict[str, Any]] = []
+        spec: Dict[str, Any] = {
+            "type": "hud_panel",
+            "anchor": anc,
+            "offset": _normalize_offset2(offset, (14.0, 14.0)),
+            "width": int(max(120, width)),
+            "height": int(max(40, height)) if height is not None else None,
+            "collapsible": bool(collapsible),
+            "default_open": bool(default_open),
+            "bg_alpha": int(max(40, min(255, int(bg_alpha)))),
+            "children": children,
+        }
+        if title:
+            spec["title"] = str(title)
+        if key is not None and str(key).strip():
+            spec["key"] = str(key).strip()
+        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when)
+        self._register_hud(spec)
+        self._container_stack.append(children)
+        try:
+            yield
+        finally:
+            self._container_stack.pop()
+
+    @contextmanager
+    def world_hud(
+        self,
+        position: Sequence[Union[int, float]],
+        title: Optional[str] = None,
+        *,
+        key: Optional[str] = None,
+        offset: Sequence[Union[int, float]] = (18.0, -18.0),
+        width: int = 210,
+        height: Optional[int] = None,
+        leader_line: bool = True,
+        color: Optional[Sequence[Union[int, float]]] = None,
+        bg_alpha: int = 215,
+        visible_when: Optional[Dict[str, Any]] = None,
+        enabled_when: Optional[Dict[str, Any]] = None,
+    ) -> Iterator[None]:
+        """
+        Create a 3D world-space HUD card pinned to ``position=(x, y, z)`` in mm.
+
+        Follows the 3D point as the camera orbits/pans/zooms and supports any interactive
+        ``SceneUI`` controls (sliders, buttons, checkboxes, readouts) directly on the model.
+        """
+        if len(self._container_stack) >= MAX_NESTING_DEPTH:
+            raise ValueError(f"SceneUI exceeded maximum nesting depth of {MAX_NESTING_DEPTH}.")
+        children: List[Dict[str, Any]] = []
+        spec: Dict[str, Any] = {
+            "type": "world_hud",
+            "position": _normalize_vec3(position, "position"),
+            "offset": _normalize_offset2(offset, (18.0, -18.0)),
+            "width": int(max(120, width)),
+            "height": int(max(40, height)) if height is not None else None,
+            "leader_line": bool(leader_line),
+            "bg_alpha": int(max(40, min(255, int(bg_alpha)))),
+            "children": children,
+        }
+        if title:
+            spec["title"] = str(title)
+        if key is not None and str(key).strip():
+            spec["key"] = str(key).strip()
+        if color is not None:
+            spec["color"] = _sanitize_color(color)
+        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when)
+        self._register_hud(spec)
+        self._container_stack.append(children)
+        try:
+            yield
+        finally:
+            self._container_stack.pop()
+
+    def hud_badge(
+        self,
+        content: str,
+        *,
+        key: Optional[str] = None,
+        position: Optional[Sequence[Union[int, float]]] = None,
+        anchor: str = "top-right",
+        offset: Sequence[Union[int, float]] = (14.0, 14.0),
+        color: Optional[Sequence[Union[int, float]]] = None,
+        bg_color: Optional[Sequence[Union[int, float]]] = None,
+        dot: bool = True,
+        leader_line: bool = True,
+        visible_when: Optional[Dict[str, Any]] = None,
+    ) -> Optional[str]:
+        """Draw a compact HUD text pill in screen space (``position=None``) or 3D world space (``position=(x,y,z)``)."""
+        anc = str(anchor).strip().lower()
+        if position is None and anc not in VALID_HUD_ANCHORS:
+            raise ValueError(f"Unsupported HUD anchor {anchor!r}; expected one of {sorted(VALID_HUD_ANCHORS)}.")
+        spec: Dict[str, Any] = {
+            "type": "hud_badge",
+            "content": str(content),
+            "anchor": anc,
+            "offset": _normalize_offset2(offset, (14.0, 14.0)),
+            "dot": bool(dot),
+            "leader_line": bool(leader_line),
+        }
+        if position is not None:
+            spec["position"] = _normalize_vec3(position, "position")
+        if key is not None and str(key).strip():
+            spec["key"] = str(key).strip()
+        if color is not None:
+            spec["color"] = _sanitize_color(color)
+        if bg_color is not None:
+            spec["bg_color"] = _sanitize_color(bg_color)
+        _attach_reactive_fields(spec, visible_when=visible_when)
+        self._register_hud(spec)
+        return spec.get("key")
+
+    def hud_line(
+        self,
+        start: Sequence[Union[int, float]],
+        end: Sequence[Union[int, float]],
+        *,
+        key: Optional[str] = None,
+        label: Optional[str] = None,
+        color: Optional[Sequence[Union[int, float]]] = None,
+        thickness: float = 2.0,
+        arrow_start: bool = False,
+        arrow_end: bool = False,
+        visible_when: Optional[Dict[str, Any]] = None,
+    ) -> Optional[str]:
+        """Draw a 3D world-space callout/dimension line between ``start`` and ``end`` with optional midpoint label."""
+        spec: Dict[str, Any] = {
+            "type": "hud_line",
+            "start": _normalize_vec3(start, "start"),
+            "end": _normalize_vec3(end, "end"),
+            "thickness": float(max(0.5, min(12.0, float(thickness)))),
+            "arrow_start": bool(arrow_start),
+            "arrow_end": bool(arrow_end),
+        }
+        if label:
+            spec["label"] = str(label)
+        if key is not None and str(key).strip():
+            spec["key"] = str(key).strip()
+        if color is not None:
+            spec["color"] = _sanitize_color(color)
+        _attach_reactive_fields(spec, visible_when=visible_when)
+        self._register_hud(spec)
+        return spec.get("key")
+
+    def hud_marker(
+        self,
+        position: Sequence[Union[int, float]],
+        *,
+        key: Optional[str] = None,
+        label: Optional[str] = None,
+        radius: float = 5.0,
+        color: Optional[Sequence[Union[int, float]]] = None,
+        visible_when: Optional[Dict[str, Any]] = None,
+    ) -> Optional[str]:
+        """Draw a 3D world-space point marker/crosshair with optional label at ``position=(x, y, z)``."""
+        spec: Dict[str, Any] = {
+            "type": "hud_marker",
+            "position": _normalize_vec3(position, "position"),
+            "radius": float(max(2.0, min(24.0, float(radius)))),
+        }
+        if label:
+            spec["label"] = str(label)
+        if key is not None and str(key).strip():
+            spec["key"] = str(key).strip()
+        if color is not None:
+            spec["color"] = _sanitize_color(color)
+        _attach_reactive_fields(spec, visible_when=visible_when)
+        self._register_hud(spec)
+        return spec.get("key")
+
+    # ------------------------------------------------------------------
     # Serialization & Validation
     # ------------------------------------------------------------------
 
@@ -1264,6 +1505,7 @@ class SceneUI:
         return {
             "version": SCENE_UI_SCHEMA_VERSION,
             "controls": self._root_controls,
+            "hud": self._hud_elements,
             "params": self._params,
             "actions": list(self._action_callbacks.keys()),
         }
@@ -1282,6 +1524,9 @@ class SceneUI:
         controls = spec.get("controls")
         if not isinstance(controls, list):
             raise ValueError("SceneUI spec 'controls' must be a list.")
+        hud_nodes = spec.get("hud", [])
+        if not isinstance(hud_nodes, list):
+            raise ValueError("SceneUI spec 'hud' must be a list.")
 
         count = [0]
 
@@ -1301,6 +1546,24 @@ class SceneUI:
                     _normalize_condition(node["visible_when"], "visible_when")
                 if "enabled_when" in node:
                     _normalize_condition(node["enabled_when"], "enabled_when")
+                if wtype == "hud_panel":
+                    anc = str(node.get("anchor", "top-right")).lower()
+                    if anc not in VALID_HUD_ANCHORS:
+                        raise ValueError(f"Unsupported HUD anchor: {anc!r}")
+                elif wtype == "world_hud":
+                    _normalize_vec3(node.get("position", []), "position")
+                elif wtype == "hud_badge":
+                    if node.get("position") is not None:
+                        _normalize_vec3(node["position"], "position")
+                    else:
+                        anc = str(node.get("anchor", "top-right")).lower()
+                        if anc not in VALID_HUD_ANCHORS:
+                            raise ValueError(f"Unsupported HUD anchor: {anc!r}")
+                elif wtype == "hud_line":
+                    _normalize_vec3(node.get("start", []), "start")
+                    _normalize_vec3(node.get("end", []), "end")
+                elif wtype == "hud_marker":
+                    _normalize_vec3(node.get("position", []), "position")
                 if wtype in CONTAINER_WIDGET_TYPES:
                     children = node.get("children", [])
                     if not isinstance(children, list):
@@ -1318,6 +1581,7 @@ class SceneUI:
                         _normalize_picker_extensions(node.get("extensions"))
 
         _walk(controls, 0)
+        _walk(hud_nodes, 0)
         return spec
 
     @classmethod

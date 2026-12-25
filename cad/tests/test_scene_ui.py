@@ -825,5 +825,145 @@ class DynSandboxScene(BaseScene):
         proxy.close()
 
 
+def test_scene_ui_custom_hud_screen_world_and_interactive():
+    """Verify screen-space hud_panel, 3D world_hud, hud_badge/line/marker, live updates, and hit-testing."""
+    from unittest.mock import MagicMock, patch
+    import numpy as np
+    from cad.scene.sandbox import load_sandboxed_scene_from_code
+    from cad.viewer.scene.hud_renderer import SceneHUDManager
+
+    class HUDScene(BaseScene):
+        name = "HUD Demo"
+
+        def __init__(self):
+            super().__init__()
+            self.hole_dia = 8.0
+            self.show_dims = True
+            self.model = self.construct_model()
+
+        def construct_model(self):
+            return BoxModel(40.0, 20.0, 10.0)
+
+        def setup_ui(self, ui: SceneUI) -> None:
+            # 1. Interactive screen-space HUD panel (anchored top-right)
+            with ui.hud_panel("Quick Tweaks", key="quick_hud", anchor="top-right", width=220):
+                ui.checkbox("show_dims", label="Show Dimensions", rebuild=False)
+                ui.button("reset_hole", label="Reset Hole", rebuild=False, action=self._reset_hole)
+
+            # 2. Interactive 3D world-space HUD pinned to a 3D point on the model
+            with ui.world_hud(position=(20.0, 0.0, 10.0), title="Mounting Hole", key="hole_hud", width=200):
+                ui.slider_float("hole_dia", label="Dia (mm)", min=2.0, max=16.0)
+
+            # 3. Lightweight screen-space & 3D drawlist annotations
+            ui.hud_badge("PLA • 0.2 mm", key="mat_badge", anchor="bottom-left")
+            ui.hud_badge("Top Face", key="top_badge", position=(0.0, 0.0, 10.0))
+            ui.hud_line(
+                (-20.0, -12.0, 0.0),
+                (20.0, -12.0, 0.0),
+                key="len_dim",
+                label="40.0 mm",
+                arrow_start=True,
+                arrow_end=True,
+                visible_when={"show_dims": True},
+            )
+            ui.hud_marker((0.0, 0.0, 0.0), key="origin_mk", label="Origin")
+
+        def on_param_change(self, key: str, value) -> None:
+            if key == "hole_dia":
+                self.set_hud_position("hole_hud", (float(value), 0.0, 10.0))
+                self.set_ui("len_dim", label=f"Hole {float(value):.1f} mm")
+
+        def _reset_hole(self) -> None:
+            self.set_ui_value("hole_dia", 8.0)
+
+    scene = HUDScene()
+    spec = scene.build_ui_spec()
+    validated = SceneUI.validate_spec(json.loads(json.dumps(spec)))
+    assert len(validated["hud"]) == 6
+    assert "hole_dia" in validated["params"]
+    assert "reset_hole" in validated["actions"]
+
+    # Invalid anchor / vec3 validation
+    with pytest.raises(ValueError, match="Unsupported HUD anchor"):
+        with SceneUI().hud_panel("Bad", anchor="middle-nowhere"):
+            pass
+    with pytest.raises(ValueError, match="3 coordinates"):
+        SceneUI().hud_marker((1.0, 2.0))
+
+    # Render with mock DPG and verify projection, leader lines, hit-testing, and live position update
+    next_id = iter(range(1000, 1200))
+    mock_dpg = MagicMock()
+    mock_dpg.does_item_exist.return_value = True
+    mock_dpg.get_item_rect_size.return_value = [220, 90]
+    for method in (
+        "add_child_window", "add_text", "add_separator", "add_checkbox",
+        "add_button", "add_slider_float", "theme",
+    ):
+        getattr(mock_dpg, method).side_effect = lambda *_a, **_kw: next(next_id)
+
+    mock_cam = MagicMock()
+    mock_cam.project_points.side_effect = lambda pts, w, h, ox, oy: (
+        np.array([[ox + 300.0 + float(p[0]), oy + 200.0 - float(p[2])] for p in pts], dtype=np.float64),
+        np.ones(len(pts), dtype=np.float64),
+        np.ones(len(pts), dtype=bool),
+    )
+
+    mgr = SceneHUDManager()
+    with patch("cad.viewer.scene.hud_renderer.dpg", mock_dpg), patch("cad.viewer.scene.ui_renderer.dpg", mock_dpg):
+        mgr.build(validated["hud"], viewport_tag="viewport_container", initial_params=scene.get_params())
+        assert mgr.has_elements is True
+        assert mgr.action_rebuilds("reset_hole") is False
+
+        mgr.update_and_draw(mock_cam, 800.0, 600.0, "vp_draw", 400.0, 0.0)
+        # Screen panel at top-right: x = 800 - 220 - 14 = 566, y = 14
+        assert mgr.is_point_over_interactive_hud(400.0 + 600.0, 40.0, 400.0, 0.0) is True
+        assert mgr.is_point_over_interactive_hud(400.0 + 50.0, 50.0, 400.0, 0.0) is False
+        # World HUD leader line, badges, dimension line, arrowheads, and marker drew on drawlist
+        assert mock_dpg.draw_line.call_count >= 4
+        assert mock_dpg.draw_circle.call_count >= 3
+        assert mock_dpg.draw_triangle.call_count == 2
+        assert mock_dpg.draw_rectangle.call_count >= 3
+
+        # Live update moves world HUD and updates dimension label
+        scene.apply_params({"hole_dia": 12.0}, rebuild=False)
+        mgr.sync(scene.get_params(), scene.get_ui_updates())
+        world_entry = [p for p in mgr._panels if p["key"] == "hole_hud"][0]
+        assert world_entry["position"] == [12.0, 0.0, 10.0]
+        dim_entry = [d for d in mgr._draw_items if d["key"] == "len_dim"][0]
+        assert dim_entry["label"] == "Hole 12.0 mm"
+
+        # Verify clear() cleans up floating windows
+        mgr.clear()
+        assert mgr.has_elements is False
+
+    # Verify HUD spec + set_hud_position traverse the sandbox IPC boundary cleanly
+    code = """
+from cad.scene import BaseScene, SceneUI, BoxModel
+
+class SandboxedHUDScene(BaseScene):
+    name = "SandboxedHUD"
+    def __init__(self):
+        super().__init__()
+        self.height = 10.0
+        self.model = self.construct_model()
+    def construct_model(self):
+        return BoxModel(20.0, 20.0, self.height)
+    def setup_ui(self, ui: SceneUI) -> None:
+        with ui.world_hud(position=(0.0, 0.0, self.height), title="Top", key="top_hud"):
+            ui.slider_float("height", label="H", min=5.0, max=50.0)
+    def on_param_change(self, key: str, value) -> None:
+        if key == "height":
+            self.set_hud_position("top_hud", (0.0, 0.0, float(value)))
+"""
+    proxy = load_sandboxed_scene_from_code(code, name="SandboxedHUD")
+    try:
+        assert len(proxy.get_ui_spec().get("hud", [])) == 1
+        proxy.apply_params({"height": 25.0}, rebuild=False)
+        assert proxy.get_ui_updates()["top_hud"]["position"] == [0.0, 0.0, 25.0]
+    finally:
+        proxy.close()
+
+
+
 
 
