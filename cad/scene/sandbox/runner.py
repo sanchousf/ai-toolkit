@@ -489,14 +489,16 @@ class SceneSandboxRunner:
     def invoke_action(
         self,
         action_key: str,
+        *,
+        rebuild: bool = True,
         progress_cb: Optional[Callable[[Optional[float], Optional[str]], None]] = None,
     ) -> Tuple[Dict[str, Any], Optional[MeshObject], bool]:
         msg, bufs = self._request(
-            {"type": "invoke_action", "action_key": str(action_key)},
+            {"type": "invoke_action", "action_key": str(action_key), "rebuild": bool(rebuild)},
             progress_cb=progress_cb,
         )
         self._capture_ui_delta(msg)
-        model = deserialize_model(msg.get("model"), bufs)
+        model = deserialize_model(msg.get("model"), bufs) if msg.get("rebuilt") else None
         return dict(msg.get("params") or {}), model, bool(msg.get("is_animated", False))
 
     def build_model(

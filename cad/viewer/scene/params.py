@@ -156,9 +156,15 @@ class SceneParamsMixin:
                         self.on_model_modified()
 
                 def _on_action(key: str) -> None:
-                    scene.invoke_action(key)
+                    handle = ui_handle_box[0]
+                    should_rebuild = handle.action_rebuilds(key) if handle is not None else True
+                    try:
+                        res = scene.invoke_action(key, rebuild=should_rebuild)  # type: ignore[call-arg]
+                    except TypeError:
+                        res = scene.invoke_action(key)
                     _sync_widgets_from_scene()
-                    self.on_model_modified()
+                    if should_rebuild or res is not None:
+                        self.on_model_modified()
 
                 def _on_async_action(key: str, progress_cb: Callable[[Optional[float], Optional[str]], None]) -> None:
                     from cad.scene.base import bind_scene_progress_callback

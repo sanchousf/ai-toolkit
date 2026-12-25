@@ -436,11 +436,13 @@ def _run_worker_loop(
                 if scene is None:
                     raise RuntimeError("Worker has no initialized scene.")
                 action_key = str(msg.get("action_key", ""))
+                rebuild_flag = bool(msg.get("rebuild", True))
                 with bind_scene_progress_callback(_emit_progress):
                     model = scene.invoke_action(action_key)
-                    if model is None and hasattr(scene, "get_model"):
+                    rebuilt = rebuild_flag or (model is not None)
+                    if rebuilt and model is None and hasattr(scene, "get_model"):
                         model = scene.get_model()
-                tree, buffers = serialize_model(model)
+                tree, buffers = serialize_model(model) if (rebuilt and model is not None) else (None, {})
                 params = scene.get_params() if hasattr(scene, "get_params") else {}
                 ui_updates = scene.get_ui_updates() if hasattr(scene, "get_ui_updates") else {}
                 ui_dirty = bool(scene.consume_ui_dirty()) if hasattr(scene, "consume_ui_dirty") else False
@@ -455,7 +457,7 @@ def _run_worker_loop(
                         "ui_spec": new_ui_spec,
                         "is_animated": bool(getattr(scene, "is_animated", False)),
                         "model": tree,
-                        "rebuilt": True,
+                        "rebuilt": rebuilt,
                     },
                     buffers=buffers,
                 )

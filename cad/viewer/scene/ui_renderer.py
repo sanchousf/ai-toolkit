@@ -100,6 +100,30 @@ class SceneUIHandle(dict):
         self._reactive_bindings: List[Dict[str, Any]] = []
         self._display_items: Dict[str, Tuple[str, Any]] = {}
         self._callout_items: Dict[str, Dict[str, Any]] = {}
+        self._item_types: Dict[str, str] = {}
+        self._container_items: Dict[str, Any] = {}
+        self._action_rebuilds: Dict[str, bool] = {}
+
+    def register_widget(
+        self,
+        key: str,
+        wtype: str,
+        item_id: Any,
+        *,
+        container_id: Optional[Any] = None,
+        rebuild: Optional[bool] = None,
+    ) -> None:
+        k = str(key)
+        self[k] = item_id
+        self._item_types[k] = str(wtype)
+        if container_id is not None:
+            self._container_items[k] = container_id
+        if rebuild is not None:
+            self._action_rebuilds[k] = bool(rebuild)
+
+    def action_rebuilds(self, key: str) -> bool:
+        """Return whether a button action requests a 3D model rebuild (default True)."""
+        return self._action_rebuilds.get(str(key), True)
 
     def register_callout(
         self,
@@ -116,6 +140,7 @@ class SceneUIHandle(dict):
             "wrap": int(wrap),
         }
         self[str(key)] = box_id
+        self._item_types[str(key)] = "callout"
 
     def register_binding(
         self,
@@ -136,13 +161,14 @@ class SceneUIHandle(dict):
     def register_display(self, key: str, wtype: str, item_id: Any) -> None:
         self._display_items[str(key)] = (wtype, item_id)
         self[str(key)] = item_id
+        self._item_types[str(key)] = str(wtype)
 
     def sync(
         self,
         params: Optional[Dict[str, Any]] = None,
         ui_updates: Optional[Dict[str, Dict[str, Any]]] = None,
     ) -> None:
-        """Apply ``visible_when``, ``enabled_when``, and live display updates in-place."""
+        """Apply ``visible_when``, ``enabled_when``, and imperative code-driven UI updates in-place."""
         p = params or {}
         for binding in self._reactive_bindings:
             item_id = binding["item_id"]
@@ -165,36 +191,51 @@ class SceneUIHandle(dict):
         for key, upd in ui_updates.items():
             if not isinstance(upd, dict):
                 continue
-            utype = upd.get("type")
             item_id = self.get(key)
             if item_id is None and key in self._display_items:
                 item_id = self._display_items[key][1]
             if item_id is None:
                 continue
+            vis_id = self._container_items.get(key, item_id)
+            wtype = self._item_types.get(key) or upd.get("type")
             try:
                 if not dpg.does_item_exist(item_id):
                     continue
-                if utype == "text":
-                    if "content" in upd:
-                        dpg.set_value(item_id, str(upd["content"]))
-                    if upd.get("color") is not None:
-                        dpg.configure_item(item_id, color=tuple(upd["color"]))
-                elif utype == "progress_bar":
-                    if "value" in upd:
-                        dpg.set_value(item_id, float(max(0.0, min(1.0, float(upd["value"])))))
-                    if "overlay" in upd:
-                        dpg.configure_item(item_id, overlay=str(upd["overlay"]))
-                elif utype == "combo":
-                    if isinstance(upd.get("items"), list):
-                        dpg.configure_item(item_id, items=[str(it) for it in upd["items"]])
-                    if "value" in upd:
-                        dpg.set_value(item_id, str(upd["value"]))
-                elif utype == "callout" and key in self._callout_items:
+
+                # Generic imperative properties supported across widgets & containers
+                if "visible" in upd and dpg.does_item_exist(vis_id):
+                    dpg.configure_item(vis_id, show=bool(upd["visible"]))
+                if "enabled" in upd:
+                    dpg.configure_item(item_id, enabled=bool(upd["enabled"]))
+                if "label" in upd:
+                    dpg.configure_item(item_id, label=str(upd["label"]))
+                if "open" in upd and wtype in ("section", "tree_node"):
+                    dpg.set_value(item_id, bool(upd["open"]))
+
+                # Dynamic numeric min/max bounds
+                if "min" in upd or "max" in upd:
+                    is_int_widget = wtype in ("slider_int", "drag_int", "drag_intx", "input_int")
+                    range_kw: Dict[str, Any] = {}
+                    if upd.get("min") is not None:
+                        range_kw["min_value"] = int(round(float(upd["min"]))) if is_int_widget else float(upd["min"])
+                    if upd.get("max") is not None:
+                        range_kw["max_value"] = int(round(float(upd["max"]))) if is_int_widget else float(upd["max"])
+                    if range_kw:
+                        dpg.configure_item(item_id, **range_kw)
+
+                # Dynamic choice lists (combo, listbox, radio_buttons)
+                if isinstance(upd.get("items"), list):
+                    dpg.configure_item(item_id, items=[str(it) for it in upd["items"]])
+
+                # Widget-specific live content / value updates
+                if key in self._callout_items and (
+                    "content" in upd or "level" in upd or "title" in upd
+                ):
                     cinfo = self._callout_items[key]
                     lvl = str(upd.get("level") or "info").lower()
                     _, _, title_col, text_col = _CALLOUT_STYLES.get(lvl, _CALLOUT_STYLES["info"])
                     new_content = str(upd.get("content", ""))
-                    if dpg.does_item_exist(cinfo["text_id"]):
+                    if "content" in upd and dpg.does_item_exist(cinfo["text_id"]):
                         dpg.set_value(cinfo["text_id"], new_content)
                         dpg.configure_item(cinfo["text_id"], color=text_col)
                     new_title = upd.get("title")
@@ -204,10 +245,23 @@ class SceneUIHandle(dict):
                         dpg.configure_item(cinfo["title_id"], color=title_col)
                     if "level" in upd:
                         _apply_callout_theme(cinfo["box_id"], lvl)
-                    dpg.configure_item(
-                        cinfo["box_id"],
-                        height=_estimate_callout_height(new_content, new_title, cinfo["wrap"]),
-                    )
+                    if "content" in upd or "title" in upd:
+                        dpg.configure_item(
+                            cinfo["box_id"],
+                            height=_estimate_callout_height(new_content, new_title, cinfo["wrap"]),
+                        )
+                elif wtype == "text":
+                    if "content" in upd:
+                        dpg.set_value(item_id, str(upd["content"]))
+                    if upd.get("color") is not None:
+                        dpg.configure_item(item_id, color=tuple(upd["color"]))
+                elif wtype == "progress_bar":
+                    if "value" in upd:
+                        dpg.set_value(item_id, float(max(0.0, min(1.0, float(upd["value"])))))
+                    if "overlay" in upd:
+                        dpg.configure_item(item_id, overlay=str(upd["overlay"]))
+                elif "value" in upd:
+                    dpg.set_value(item_id, upd["value"])
             except Exception:
                 pass
 
@@ -336,6 +390,8 @@ def render_scene_ui(
                     parent=container,
                 )
                 _bind_reactive(sec_id, node)
+                if node.get("key"):
+                    created_items.register_widget(str(node["key"]), "section", sec_id)
                 _render_nodes(node.get("children", []), sec_id)
 
             elif wtype == "group":
@@ -345,6 +401,8 @@ def render_scene_ui(
                     **_layout_kwargs(node, allow_width=True),
                 )
                 _bind_reactive(grp_id, node)
+                if node.get("key"):
+                    created_items.register_widget(str(node["key"]), "group", grp_id)
                 grp_children = node.get("children", [])
                 if grp_children:
                     _render_nodes(grp_children, grp_id)
@@ -360,6 +418,8 @@ def render_scene_ui(
                     **_layout_kwargs(node, allow_width=False),
                 )
                 _bind_reactive(tn_id, node)
+                if node.get("key"):
+                    created_items.register_widget(str(node["key"]), "tree_node", tn_id)
                 _render_nodes(node.get("children", []), tn_id)
 
             elif wtype == "tabs":
@@ -368,6 +428,8 @@ def render_scene_ui(
                     **_layout_kwargs(node, allow_width=False),
                 )
                 _bind_reactive(tb_id, node)
+                if node.get("key"):
+                    created_items.register_widget(str(node["key"]), "tabs", tb_id)
                 _render_nodes(node.get("children", []), tb_id)
 
             elif wtype == "tab":
@@ -376,6 +438,8 @@ def render_scene_ui(
                     parent=container,
                 )
                 _bind_reactive(tab_id, node)
+                if node.get("key"):
+                    created_items.register_widget(str(node["key"]), "tab", tab_id)
                 _render_nodes(node.get("children", []), tab_id)
 
             elif wtype == "slider_float":
@@ -393,7 +457,7 @@ def render_scene_ui(
                 )
                 _attach_tooltip(item_id, node.get("tooltip"))
                 _bind_reactive(item_id, node)
-                created_items[key] = item_id
+                created_items.register_widget(key, "slider_float", item_id)
 
             elif wtype == "slider_int":
                 key = node["key"]
@@ -409,7 +473,7 @@ def render_scene_ui(
                 )
                 _attach_tooltip(item_id, node.get("tooltip"))
                 _bind_reactive(item_id, node)
-                created_items[key] = item_id
+                created_items.register_widget(key, "slider_int", item_id)
 
             elif wtype == "drag_float":
                 key = node["key"]
@@ -430,7 +494,7 @@ def render_scene_ui(
                 item_id = dpg.add_drag_float(**kwargs)
                 _attach_tooltip(item_id, node.get("tooltip"))
                 _bind_reactive(item_id, node)
-                created_items[key] = item_id
+                created_items.register_widget(key, wtype, item_id)
 
             elif wtype == "drag_int":
                 key = node["key"]
@@ -450,7 +514,7 @@ def render_scene_ui(
                 item_id = dpg.add_drag_int(**kwargs_i)
                 _attach_tooltip(item_id, node.get("tooltip"))
                 _bind_reactive(item_id, node)
-                created_items[key] = item_id
+                created_items.register_widget(key, wtype, item_id)
 
             elif wtype == "drag_floatx":
                 key = node["key"]
@@ -473,7 +537,7 @@ def render_scene_ui(
                 item_id = dpg.add_drag_floatx(**kw_fx)
                 _attach_tooltip(item_id, node.get("tooltip"))
                 _bind_reactive(item_id, node)
-                created_items[key] = item_id
+                created_items.register_widget(key, wtype, item_id)
 
             elif wtype == "drag_intx":
                 key = node["key"]
@@ -495,7 +559,7 @@ def render_scene_ui(
                 item_id = dpg.add_drag_intx(**kw_ix)
                 _attach_tooltip(item_id, node.get("tooltip"))
                 _bind_reactive(item_id, node)
-                created_items[key] = item_id
+                created_items.register_widget(key, wtype, item_id)
 
             elif wtype == "input_float":
                 key = node["key"]
@@ -518,7 +582,7 @@ def render_scene_ui(
                 item_id = dpg.add_input_float(**kw_if)
                 _attach_tooltip(item_id, node.get("tooltip"))
                 _bind_reactive(item_id, node)
-                created_items[key] = item_id
+                created_items.register_widget(key, wtype, item_id)
 
             elif wtype == "input_int":
                 key = node["key"]
@@ -540,7 +604,7 @@ def render_scene_ui(
                 item_id = dpg.add_input_int(**kw_ii)
                 _attach_tooltip(item_id, node.get("tooltip"))
                 _bind_reactive(item_id, node)
-                created_items[key] = item_id
+                created_items.register_widget(key, wtype, item_id)
 
             elif wtype == "checkbox":
                 key = node["key"]
@@ -554,7 +618,7 @@ def render_scene_ui(
                 )
                 _attach_tooltip(item_id, node.get("tooltip"))
                 _bind_reactive(item_id, node)
-                created_items[key] = item_id
+                created_items.register_widget(key, wtype, item_id)
 
             elif wtype == "combo":
                 key = node["key"]
@@ -571,7 +635,7 @@ def render_scene_ui(
                 )
                 _attach_tooltip(item_id, node.get("tooltip"))
                 _bind_reactive(item_id, node)
-                created_items[key] = item_id
+                created_items.register_widget(key, wtype, item_id)
 
             elif wtype == "radio_buttons":
                 key = node["key"]
@@ -589,7 +653,7 @@ def render_scene_ui(
                 )
                 _attach_tooltip(item_id, node.get("tooltip"))
                 _bind_reactive(item_id, node)
-                created_items[key] = item_id
+                created_items.register_widget(key, wtype, item_id)
 
             elif wtype == "listbox":
                 key = node["key"]
@@ -607,7 +671,7 @@ def render_scene_ui(
                 )
                 _attach_tooltip(item_id, node.get("tooltip"))
                 _bind_reactive(item_id, node)
-                created_items[key] = item_id
+                created_items.register_widget(key, wtype, item_id)
 
             elif wtype == "selectable":
                 key = node["key"]
@@ -621,7 +685,7 @@ def render_scene_ui(
                 )
                 _attach_tooltip(item_id, node.get("tooltip"))
                 _bind_reactive(item_id, node)
-                created_items[key] = item_id
+                created_items.register_widget(key, wtype, item_id)
 
             elif wtype == "input_text":
                 key = node["key"]
@@ -635,7 +699,7 @@ def render_scene_ui(
                 )
                 _attach_tooltip(item_id, node.get("tooltip"))
                 _bind_reactive(item_id, node)
-                created_items[key] = item_id
+                created_items.register_widget(key, wtype, item_id)
 
             elif wtype == "file_picker":
                 key = node["key"]
@@ -701,7 +765,7 @@ def render_scene_ui(
                 dpg.set_item_callback(btn_id, _make_picker_cb())
                 _attach_tooltip(btn_id, node.get("tooltip"))
                 _bind_reactive(row_id, node)
-                created_items[key] = btn_id
+                created_items.register_widget(key, "file_picker", btn_id, container_id=row_id)
 
             elif wtype == "color_edit":
                 key = node["key"]
@@ -716,7 +780,7 @@ def render_scene_ui(
                 )
                 _attach_tooltip(item_id, node.get("tooltip"))
                 _bind_reactive(item_id, node)
-                created_items[key] = item_id
+                created_items.register_widget(key, "color_edit", item_id)
 
             elif wtype == "button":
                 key = node["key"]
@@ -729,7 +793,7 @@ def render_scene_ui(
                 )
                 _attach_tooltip(item_id, node.get("tooltip"))
                 _bind_reactive(item_id, node)
-                created_items[key] = item_id
+                created_items.register_widget(key, "button", item_id, rebuild=bool(node.get("rebuild", True)))
 
             elif wtype == "async_button":
                 key = node["key"]
@@ -744,7 +808,7 @@ def render_scene_ui(
                 dpg.set_item_callback(item_id, _make_async_button_cb(key, item_id, idle_lbl, busy_tpl))
                 _attach_tooltip(item_id, node.get("tooltip"))
                 _bind_reactive(item_id, node)
-                created_items[key] = item_id
+                created_items.register_widget(key, "async_button", item_id, rebuild=True)
 
             elif wtype == "text":
                 kwargs_t: Dict[str, Any] = {
@@ -800,10 +864,14 @@ def render_scene_ui(
             elif wtype == "separator":
                 item_id = dpg.add_separator(parent=container)
                 _bind_reactive(item_id, node)
+                if node.get("key"):
+                    created_items.register_widget(str(node["key"]), "separator", item_id)
 
             elif wtype == "spacer":
                 item_id = dpg.add_spacer(height=int(node.get("height", 4)), parent=container)
                 _bind_reactive(item_id, node)
+                if node.get("key"):
+                    created_items.register_widget(str(node["key"]), "spacer", item_id)
 
     _render_nodes(controls, parent_tag)
     # Apply initial reactive conditions & live updates immediately

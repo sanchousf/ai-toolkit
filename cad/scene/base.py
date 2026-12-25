@@ -156,6 +156,128 @@ class BaseScene:
         self._scene_ui = ui
         return ui.to_dict()
 
+    def _merge_ui_update(self, key: str, patch: Dict[str, Any]) -> None:
+        """Merge a partial widget/container update patch into ``self._ui_updates[key]``."""
+        k = str(key).strip()
+        if not k:
+            return
+        updates: Dict[str, Dict[str, Any]] = getattr(self, "_ui_updates", {})
+        existing = dict(updates.get(k) or {})
+        existing.update(patch)
+        updates[k] = existing
+        self._ui_updates = updates
+
+    def set_ui(
+        self,
+        key: str,
+        *,
+        visible: Optional[bool] = None,
+        enabled: Optional[bool] = None,
+        label: Optional[str] = None,
+        value: Any = None,
+        min: Optional[Union[int, float]] = None,
+        max: Optional[Union[int, float]] = None,
+        items: Optional[Sequence[str]] = None,
+        open: Optional[bool] = None,
+        content: Optional[str] = None,
+        color: Optional[Sequence[Union[int, float]]] = None,
+        overlay: Optional[str] = None,
+        level: Optional[str] = None,
+        title: Optional[str] = None,
+    ) -> None:
+        """
+        Imperatively update any keyed widget or container from Python code or callbacks.
+
+        Works seamlessly both in-process and across the OS sandbox IPC boundary without
+        rebuilding the entire UI panel. Multiple calls on the same ``key`` merge cleanly.
+        """
+        from .ui import _sanitize_color
+        patch: Dict[str, Any] = {}
+        if visible is not None:
+            patch["visible"] = bool(visible)
+        if enabled is not None:
+            patch["enabled"] = bool(enabled)
+        if label is not None:
+            patch["label"] = str(label)
+        if open is not None:
+            patch["open"] = bool(open)
+        if min is not None:
+            patch["min"] = min
+        if max is not None:
+            patch["max"] = max
+        if items is not None:
+            patch["items"] = [str(it) for it in items]
+        if content is not None:
+            patch["content"] = str(content)
+        if color is not None:
+            patch["color"] = _sanitize_color(color)
+        if overlay is not None:
+            patch["overlay"] = str(overlay)
+        if level is not None:
+            patch["level"] = str(level).strip().lower()
+        if title is not None:
+            patch["title"] = str(title)
+
+        # Keep local SceneUI parameter spec in sync when range/items change
+        ui: Optional[SceneUI] = getattr(self, "_scene_ui", None)
+        if ui is not None and str(key) in ui._params:
+            pspec = ui._params[str(key)]
+            if min is not None:
+                pspec["min"] = min
+            if max is not None:
+                pspec["max"] = max
+            if items is not None:
+                pspec["items"] = [str(it) for it in items]
+
+        if value is not None:
+            val = value
+            if ui is not None and str(key) in ui._params:
+                val = SceneUI.coerce_param_value(ui._params[str(key)], value)
+            if hasattr(self, str(key)) or (ui is not None and str(key) in ui._params):
+                setattr(self, str(key), val)
+            patch["value"] = list(val) if isinstance(val, tuple) else val
+
+        if patch:
+            self._merge_ui_update(key, patch)
+
+    def set_ui_visible(self, key: str, visible: bool) -> None:
+        """Show or hide any keyed widget or container from Python code or callbacks."""
+        self.set_ui(key, visible=bool(visible))
+
+    def set_ui_enabled(self, key: str, enabled: bool) -> None:
+        """Enable or disable any keyed widget or container from Python code or callbacks."""
+        self.set_ui(key, enabled=bool(enabled))
+
+    def set_ui_label(self, key: str, label: str) -> None:
+        """Update the label of any keyed widget or container (button, slider, section, tab, etc.)."""
+        self.set_ui(key, label=str(label))
+
+    def set_ui_range(
+        self,
+        key: str,
+        min: Optional[Union[int, float]] = None,
+        max: Optional[Union[int, float]] = None,
+    ) -> None:
+        """Dynamically change the ``min`` / ``max`` bounds of a numeric slider, drag, or input widget."""
+        self.set_ui(key, min=min, max=max)
+
+    def set_ui_options(
+        self,
+        key: str,
+        items: Sequence[str],
+        value: Optional[str] = None,
+    ) -> None:
+        """Dynamically replace the choices of a ``combo``, ``listbox``, or ``radio_buttons`` widget."""
+        self.set_ui(key, items=items, value=value)
+
+    def set_ui_open(self, key: str, is_open: bool) -> None:
+        """Programmatically expand or collapse a keyed ``section`` or ``tree_node``."""
+        self.set_ui(key, open=bool(is_open))
+
+    def set_ui_value(self, key: str, value: Any) -> None:
+        """Set a parameter attribute and push the updated value to its widget live."""
+        self.set_ui(key, value=value)
+
     def set_ui_text(
         self,
         key: str,
@@ -164,12 +286,10 @@ class BaseScene:
     ) -> None:
         """Update a keyed ``ui.text(..., key=...)`` widget live (works across the sandbox boundary)."""
         from .ui import _sanitize_color
-        updates: Dict[str, Dict[str, Any]] = getattr(self, "_ui_updates", {})
-        payload: Dict[str, Any] = {"type": "text", "content": str(content)}
+        patch: Dict[str, Any] = {"type": "text", "content": str(content)}
         if color is not None:
-            payload["color"] = _sanitize_color(color)
-        updates[str(key)] = payload
-        self._ui_updates = updates
+            patch["color"] = _sanitize_color(color)
+        self._merge_ui_update(key, patch)
 
     def set_ui_progress(
         self,
@@ -178,12 +298,10 @@ class BaseScene:
         overlay: Optional[str] = None,
     ) -> None:
         """Update a keyed ``ui.progress_bar(key, ...)`` widget live (0.0..1.0 + optional overlay)."""
-        updates: Dict[str, Dict[str, Any]] = getattr(self, "_ui_updates", {})
-        payload: Dict[str, Any] = {"type": "progress_bar", "value": float(max(0.0, min(1.0, float(value))))}
+        patch: Dict[str, Any] = {"type": "progress_bar", "value": float(max(0.0, min(1.0, float(value))))}
         if overlay is not None:
-            payload["overlay"] = str(overlay)
-        updates[str(key)] = payload
-        self._ui_updates = updates
+            patch["overlay"] = str(overlay)
+        self._merge_ui_update(key, patch)
 
     def set_ui_combo_items(
         self,
@@ -192,13 +310,7 @@ class BaseScene:
         value: Optional[str] = None,
     ) -> None:
         """Dynamically replace the choices of a ``ui.combo(key, ...)`` widget."""
-        updates: Dict[str, Dict[str, Any]] = getattr(self, "_ui_updates", {})
-        item_list = [str(it) for it in items]
-        payload: Dict[str, Any] = {"type": "combo", "items": item_list}
-        if value is not None:
-            payload["value"] = str(value)
-        updates[str(key)] = payload
-        self._ui_updates = updates
+        self.set_ui_options(key, items, value=value)
 
     def set_ui_callout(
         self,
@@ -208,14 +320,12 @@ class BaseScene:
         title: Optional[str] = None,
     ) -> None:
         """Update a keyed ``ui.callout(..., key=...)`` widget live."""
-        updates: Dict[str, Dict[str, Any]] = getattr(self, "_ui_updates", {})
-        payload: Dict[str, Any] = {"type": "callout", "content": str(content)}
+        patch: Dict[str, Any] = {"type": "callout", "content": str(content)}
         if level is not None:
-            payload["level"] = str(level).strip().lower()
+            patch["level"] = str(level).strip().lower()
         if title is not None:
-            payload["title"] = str(title)
-        updates[str(key)] = payload
-        self._ui_updates = updates
+            patch["title"] = str(title)
+        self._merge_ui_update(key, patch)
 
     def request_ui_rebuild(self) -> None:
         """Signal the host viewer to re-run ``setup_ui(ui)`` and re-render Scene Controls."""
@@ -230,6 +340,16 @@ class BaseScene:
         dirty = bool(getattr(self, "_ui_dirty", False))
         self._ui_dirty = False
         return dirty
+
+    def on_param_change(self, key: str, value: Any) -> None:
+        """
+        Optional hook called whenever any ``SceneUI`` parameter changes.
+
+        Override this to implement centralized, Python-driven UI updates (calling
+        ``set_ui_*()`` or ``request_ui_rebuild()``) without attaching individual
+        ``on_change`` callbacks to every widget.
+        """
+        pass
 
     def apply_params(self, params: Dict[str, Any], rebuild: bool = True) -> Optional[MeshObject]:
         """Apply a dictionary of validated parameter values to this scene."""
@@ -253,6 +373,7 @@ class BaseScene:
             cb = param_cbs.get(key)
             if cb is not None:
                 cb(val)
+            self.on_param_change(key, val)
 
         if rebuild:
             res = self.construct_model()

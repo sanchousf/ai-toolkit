@@ -337,6 +337,7 @@ class SceneUI:
         label: str,
         default_open: bool = True,
         *,
+        key: Optional[str] = None,
         visible_when: Optional[Dict[str, Any]] = None,
         enabled_when: Optional[Dict[str, Any]] = None,
     ) -> Iterator[None]:
@@ -350,6 +351,8 @@ class SceneUI:
             "default_open": bool(default_open),
             "children": children,
         }
+        if key is not None and str(key).strip():
+            spec["key"] = str(key).strip()
         _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when)
         self._register_control(spec)
         self._container_stack.append(children)
@@ -363,6 +366,7 @@ class SceneUI:
         self,
         horizontal: bool = False,
         *,
+        key: Optional[str] = None,
         visible_when: Optional[Dict[str, Any]] = None,
         enabled_when: Optional[Dict[str, Any]] = None,
         indent: int = 0,
@@ -376,6 +380,8 @@ class SceneUI:
             "horizontal": bool(horizontal),
             "children": children,
         }
+        if key is not None and str(key).strip():
+            spec["key"] = str(key).strip()
         _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when, indent=indent)
         self._register_control(spec)
         self._container_stack.append(children)
@@ -390,6 +396,7 @@ class SceneUI:
         label: str,
         default_open: bool = False,
         *,
+        key: Optional[str] = None,
         visible_when: Optional[Dict[str, Any]] = None,
         enabled_when: Optional[Dict[str, Any]] = None,
         indent: int = 0,
@@ -404,6 +411,8 @@ class SceneUI:
             "default_open": bool(default_open),
             "children": children,
         }
+        if key is not None and str(key).strip():
+            spec["key"] = str(key).strip()
         _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when, indent=indent)
         self._register_control(spec)
         self._container_stack.append(children)
@@ -416,6 +425,7 @@ class SceneUI:
     def tabs(
         self,
         *,
+        key: Optional[str] = None,
         visible_when: Optional[Dict[str, Any]] = None,
         indent: int = 0,
     ) -> Iterator[None]:
@@ -427,6 +437,8 @@ class SceneUI:
             "type": "tabs",
             "children": children,
         }
+        if key is not None and str(key).strip():
+            spec["key"] = str(key).strip()
         _attach_reactive_fields(spec, visible_when=visible_when, indent=indent)
         self._register_control(spec)
         self._container_stack.append(children)
@@ -440,6 +452,7 @@ class SceneUI:
         self,
         label: str,
         *,
+        key: Optional[str] = None,
         visible_when: Optional[Dict[str, Any]] = None,
     ) -> Iterator[None]:
         """Create a single tab page inside a ``with ui.tabs():`` container."""
@@ -451,6 +464,8 @@ class SceneUI:
             "label": str(label),
             "children": children,
         }
+        if key is not None and str(key).strip():
+            spec["key"] = str(key).strip()
         _attach_reactive_fields(spec, visible_when=visible_when)
         self._register_control(spec)
         self._container_stack.append(children)
@@ -1080,6 +1095,7 @@ class SceneUI:
         label: Optional[str] = None,
         tooltip: Optional[str] = None,
         action: Optional[Callable[[], Any]] = None,
+        rebuild: bool = True,
         visible_when: Optional[Dict[str, Any]] = None,
         enabled_when: Optional[Dict[str, Any]] = None,
         disabled: bool = False,
@@ -1093,6 +1109,7 @@ class SceneUI:
             "type": "button",
             "key": key_s,
             "label": str(label if label is not None else key_s),
+            "rebuild": bool(rebuild),
         }
         if tooltip:
             spec["tooltip"] = str(tooltip)
@@ -1210,15 +1227,21 @@ class SceneUI:
         self._register_control(spec)
         return spec.get("key")
 
-    def separator(self, *, visible_when: Optional[Dict[str, Any]] = None) -> None:
+    def separator(self, *, key: Optional[str] = None, visible_when: Optional[Dict[str, Any]] = None) -> Optional[str]:
         spec: Dict[str, Any] = {"type": "separator"}
+        if key is not None and str(key).strip():
+            spec["key"] = str(key).strip()
         _attach_reactive_fields(spec, visible_when=visible_when)
         self._register_control(spec)
+        return spec.get("key")
 
-    def spacer(self, height: int = 4, *, visible_when: Optional[Dict[str, Any]] = None) -> None:
+    def spacer(self, height: int = 4, *, key: Optional[str] = None, visible_when: Optional[Dict[str, Any]] = None) -> Optional[str]:
         spec: Dict[str, Any] = {"type": "spacer", "height": int(max(0, height))}
+        if key is not None and str(key).strip():
+            spec["key"] = str(key).strip()
         _attach_reactive_fields(spec, visible_when=visible_when)
         self._register_control(spec)
+        return spec.get("key")
 
     # ------------------------------------------------------------------
     # Serialization & Validation

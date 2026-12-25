@@ -114,14 +114,14 @@ class SandboxSceneProxy(BaseScene):
         res = self.apply_params({param_name: value}, rebuild=True)
         return res if res is not None else self.get_model()
 
-    def invoke_action(self, action_key: str) -> Optional[MeshObject]:
-        new_params, new_model, is_anim = self._runner.invoke_action(action_key)
+    def invoke_action(self, action_key: str, *, rebuild: bool = True) -> Optional[MeshObject]:
+        new_params, new_model, is_anim = self._runner.invoke_action(action_key, rebuild=rebuild)
         self._params = new_params
         self.is_animated = is_anim
         self._sync_runner_ui_delta()
         if new_model is not None:
             self.model = new_model
-        return self.model
+        return new_model if not rebuild else self.model
 
     def get_model(self) -> MeshObject:
         if self.is_animated:

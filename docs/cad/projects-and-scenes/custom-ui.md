@@ -146,3 +146,52 @@ class HeavyTerrainScene(CadScene):
             action=self.construct_model,
         )
 ```
+
+---
+
+## Example 3 — Flexible Code- & Callback-Driven UI (No Preset Conditions Required)
+
+You are **not** limited to static `visible_when` / `enabled_when` dicts. Scenes can dynamically reshape or mutate their UI directly from Python code and callbacks — both in-process and across the OS sandbox boundary:
+
+1. **In-place imperative mutations** (zero flicker, preserves scroll & focus) on any keyed widget or container (`ui.section(..., key=...)`, `ui.group(..., key=...)`, `ui.tree_node(..., key=...)`, `ui.tab(..., key=...)`):
+   - `self.set_ui_visible(key, visible)` — show/hide any widget or container.
+   - `self.set_ui_enabled(key, enabled)` — enable/disable any widget or container.
+   - `self.set_ui_label(key, label)` — update labels dynamically.
+   - `self.set_ui_range(key, min=..., max=...)` — recompute slider/drag/input bounds dynamically (e.g., `max_bevel = min(w, h) * 0.25`).
+   - `self.set_ui_options(key, items, value=...)` — swap choices of `combo`, `listbox`, or `radio_buttons`.
+   - `self.set_ui_open(key, is_open)` — expand or collapse a `section` or `tree_node`.
+   - `self.set_ui_value(key, value)` — push a computed value back to a control.
+   - `self.set_ui(key, visible=..., enabled=..., label=..., min=..., max=..., ...)` — batch multiple properties in one call.
+2. **Centralized `on_param_change(self, key, value)` hook** on `BaseScene` (in addition to per-widget `on_change=` and `action=` callbacks).
+3. **Full structural rebuilds** with plain Python `if`/`for` in `setup_ui(ui)`: call `self.request_ui_rebuild()` from any callback (and use `ui.button(..., rebuild=False)` for UI-only buttons like *Add Layer* so they don't re-run `construct_model()`).
+
+```python
+class DynamicBracketScene(CadScene):
+    name = "Dynamic Bracket"
+
+    def __init__(self):
+        super().__init__()
+        self.width = 40.0
+        self.bevel = 4.0
+        self.layers = ["Base"]
+        self.model = self.construct_model()
+
+    def setup_ui(self, ui: SceneUI) -> None:
+        with ui.section("Dimensions", key="dims", default_open=True):
+            ui.slider_float("width", label="Width (mm)", min=10.0, max=120.0)
+            ui.slider_float("bevel", label="Bevel (mm)", min=0.0, max=10.0)
+        ui.button("add_layer", label="+ Add Layer", rebuild=False, action=self._add_layer)
+        for i, name in enumerate(self.layers):
+            ui.text(f"• {name}", key=f"layer_{i}")
+
+    def on_param_change(self, key: str, value) -> None:
+        if key == "width":
+            max_b = round(float(value) * 0.25, 1)
+            self.set_ui_range("bevel", min=0.0, max=max_b)
+            self.set_ui_label("bevel", f"Bevel (max {max_b} mm)")
+            self.set_ui_enabled("bevel", float(value) >= 20.0)
+
+    def _add_layer(self) -> None:
+        self.layers.append(f"Layer {len(self.layers) + 1}")
+        self.request_ui_rebuild()
+```

@@ -691,4 +691,139 @@ def test_scene_ui_safe_file_picker_staging_and_security_guards(tmp_path):
     assert staged.read_bytes() == b"solid box\nendsolid box\n"
 
 
+def test_scene_ui_code_and_callback_driven_flexibility():
+    """Verify imperative set_ui_* mutations, keyed containers, on_param_change, and UI-only buttons."""
+    from unittest.mock import MagicMock, patch
+    from cad.scene.sandbox import load_sandboxed_scene_from_code
+    from cad.viewer.scene.ui_renderer import render_scene_ui
+
+    class FlexibleScene(BaseScene):
+        name = "Flexible"
+
+        def __init__(self):
+            super().__init__()
+            self.width = 40.0
+            self.bevel = 4.0
+            self.material = "PLA"
+            self.layers = ["Base"]
+            self.rebuilds = 0
+            self.model = self.construct_model()
+
+        def construct_model(self):
+            self.rebuilds += 1
+            return BoxModel(self.width, 20.0, 10.0)
+
+        def setup_ui(self, ui: SceneUI) -> None:
+            with ui.section("Dimensions", key="dim_sec", default_open=True):
+                ui.slider_float("width", label="Width", min=10.0, max=100.0)
+                ui.slider_float("bevel", label="Bevel", min=0.0, max=10.0)
+            with ui.group(key="mat_grp"):
+                ui.combo("material", items=["PLA", "PETG"], label="Material")
+            ui.button("add_layer", label="Add Layer", rebuild=False, action=self._add_layer)
+            for idx, layer_name in enumerate(self.layers):
+                ui.text(f"Layer {idx + 1}: {layer_name}", key=f"layer_{idx}")
+
+        def on_param_change(self, key: str, value) -> None:
+            if key == "width":
+                max_bevel = round(float(value) * 0.25, 2)
+                self.set_ui_range("bevel", min=0.0, max=max_bevel)
+                self.set_ui_label("bevel", f"Bevel (max {max_bevel} mm)")
+                self.set_ui_visible("mat_grp", float(value) >= 30.0)
+                self.set_ui_enabled("bevel", float(value) >= 20.0)
+                self.set_ui_open("dim_sec", True)
+                if float(value) >= 80.0:
+                    self.set_ui_options("material", ["ABS", "ASA", "PC"], value="ABS")
+                    self.set_ui_value("bevel", min(self.bevel, max_bevel))
+
+        def _add_layer(self) -> None:
+            self.layers.append(f"Layer_{len(self.layers) + 1}")
+            self.request_ui_rebuild()
+
+    scene = FlexibleScene()
+    spec = scene.build_ui_spec()
+    SceneUI.validate_spec(json.loads(json.dumps(spec)))
+
+    next_id = iter(range(800, 1000))
+    mock_dpg = MagicMock()
+    mock_dpg.does_item_exist.return_value = True
+    for method in (
+        "add_collapsing_header", "add_group", "add_slider_float",
+        "add_combo", "add_button", "add_text",
+    ):
+        getattr(mock_dpg, method).side_effect = lambda *_a, **_kw: next(next_id)
+
+    with patch("cad.viewer.scene.ui_renderer.dpg", mock_dpg):
+        handle = render_scene_ui(spec, "root")
+        assert "dim_sec" in handle
+        assert "mat_grp" in handle
+        assert handle.action_rebuilds("add_layer") is False
+
+        # Trigger centralized on_param_change hook
+        scene.apply_params({"width": 80.0}, rebuild=False)
+        assert scene.material == "ABS"
+        updates = scene.get_ui_updates()
+        assert updates["bevel"]["max"] == 20.0
+        assert updates["bevel"]["label"] == "Bevel (max 20.0 mm)"
+        assert updates["bevel"]["enabled"] is True
+        assert updates["mat_grp"]["visible"] is True
+        assert updates["dim_sec"]["open"] is True
+        assert updates["material"]["items"] == ["ABS", "ASA", "PC"]
+
+        mock_dpg.configure_item.reset_mock()
+        mock_dpg.set_value.reset_mock()
+        handle.sync(scene.get_params(), updates)
+        mock_dpg.configure_item.assert_any_call(handle["bevel"], min_value=0.0, max_value=20.0)
+        mock_dpg.configure_item.assert_any_call(handle["bevel"], label="Bevel (max 20.0 mm)")
+        mock_dpg.configure_item.assert_any_call(handle["bevel"], enabled=True)
+        mock_dpg.configure_item.assert_any_call(handle["mat_grp"], show=True)
+        mock_dpg.configure_item.assert_any_call(handle["material"], items=["ABS", "ASA", "PC"])
+        mock_dpg.set_value.assert_any_call(handle["dim_sec"], True)
+
+        # UI-only button triggers structural rebuild without rebuilding 3D model
+        prev_rebuilds = scene.rebuilds
+        res = scene.invoke_action("add_layer")
+        assert res is None
+        assert scene.rebuilds == prev_rebuilds
+        assert scene.consume_ui_dirty() is True
+        new_spec = scene.build_ui_spec()
+        assert any(c.get("key") == "layer_1" for c in new_spec["controls"])
+
+    # Also verify UI-only button + imperative set_ui_* across the sandbox IPC boundary!
+    code = """
+from cad.scene import BaseScene, SceneUI, BoxModel
+
+class DynSandboxScene(BaseScene):
+    name = "DynSandbox"
+    def __init__(self):
+        super().__init__()
+        self.count = 1
+        self.width = 30.0
+        self.model = self.construct_model()
+    def construct_model(self):
+        return BoxModel(self.width, 10.0, 10.0)
+    def setup_ui(self, ui: SceneUI) -> None:
+        ui.slider_float("width", label="Width", min=10.0, max=100.0)
+        ui.button("bump", label="Bump", rebuild=False, action=self._bump)
+        for i in range(self.count):
+            ui.text(f"Item {i}", key=f"item_{i}")
+    def on_param_change(self, key: str, value) -> None:
+        if key == "width":
+            self.set_ui_label("bump", f"Bump (w={value:.0f})")
+    def _bump(self):
+        self.count += 1
+        self.request_ui_rebuild()
+"""
+    proxy = load_sandboxed_scene_from_code(code, name="DynSandbox")
+    try:
+        proxy.apply_params({"width": 55.0}, rebuild=False)
+        assert proxy.get_ui_updates()["bump"]["label"] == "Bump (w=55)"
+        res_model = proxy.invoke_action("bump", rebuild=False)
+        assert res_model is None
+        assert proxy.consume_ui_dirty() is True
+        assert any(c.get("key") == "item_1" for c in proxy.get_ui_spec()["controls"])
+    finally:
+        proxy.close()
+
+
+
 
