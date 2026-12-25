@@ -116,21 +116,31 @@ class SceneParamsMixin:
                 or (hasattr(scene, "_uses_declarative_ui") and scene._uses_declarative_ui())
             )
             if use_declarative:
-                from cad.viewer.scene.ui_renderer import render_scene_ui
+                from cad.viewer.scene.ui_renderer import SceneUIHandle, render_scene_ui
                 spec = scene.get_ui_spec() if hasattr(scene, "get_ui_spec") else scene.build_ui_spec()
                 scene_key = str(getattr(scene, "name", None) or getattr(self, "active_scene_name", None) or "scene")
 
-                ui_items: Dict[str, Any] = {}
+                ui_handle_box: List[Optional[SceneUIHandle]] = [None]
 
                 def _sync_widgets_from_scene() -> None:
+                    if hasattr(scene, "consume_ui_dirty") and scene.consume_ui_dirty():
+                        if dpg.does_item_exist(parent_tag):
+                            dpg.delete_item(parent_tag, children_only=True)
+                            self._safe_setup_ui(scene, parent_tag)
+                        return
+                    handle = ui_handle_box[0]
+                    if handle is None:
+                        return
                     cur = self._snapshot_scene_params(scene)
-                    for p_key, item_id in ui_items.items():
+                    for p_key, item_id in handle.items():
                         if p_key in cur and dpg.does_item_exist(item_id):
                             try:
                                 if dpg.get_value(item_id) != cur[p_key]:
                                     dpg.set_value(item_id, cur[p_key])
                             except Exception:
                                 pass
+                    ui_updates = scene.get_ui_updates() if hasattr(scene, "get_ui_updates") else {}
+                    handle.sync(cur, ui_updates)
 
                 def _on_param(key: str, val: Any, rebuild: bool) -> None:
                     was_anim = bool(getattr(scene, "is_animated", False))
@@ -155,14 +165,22 @@ class SceneParamsMixin:
                     with bind_scene_progress_callback(progress_cb):
                         scene.invoke_action(key)
 
-                ui_items.update(render_scene_ui(
+                def _on_async_complete() -> None:
+                    _sync_widgets_from_scene()
+                    self.on_model_modified()
+
+                init_params = self._snapshot_scene_params(scene)
+                init_updates = scene.get_ui_updates() if hasattr(scene, "get_ui_updates") else {}
+                ui_handle_box[0] = render_scene_ui(
                     spec,
                     parent_tag,
                     on_param_change=_on_param,
                     on_action=_on_action,
                     on_async_action=_on_async_action,
-                    on_async_complete=self.on_model_modified,
-                ))
+                    on_async_complete=_on_async_complete,
+                    initial_params=init_params,
+                    initial_ui_updates=init_updates,
+                )
                 self._scene_initial_params = self._snapshot_scene_params(scene)
             else:
                 scene.setup_ui(parent_tag, self.on_model_modified)

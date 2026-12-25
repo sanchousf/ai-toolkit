@@ -410,3 +410,138 @@ def test_ui_renderer_async_button_tooltips_and_empty_group():
         async_cb2(404, None, "rebuild")
         assert done2.wait(timeout=3.0)
         assert actions2 == ["rebuild"]
+
+
+def test_scene_ui_reactive_visibility_enabling_and_live_updates():
+    """Verify visible_when, enabled_when, disabled, keyed text, progress_bar, and SceneUIHandle.sync()."""
+    class ReactiveScene(BaseScene):
+        def __init__(self) -> None:
+            super().__init__()
+            self.shape = "Box"
+            self.use_bevel = False
+            self.radius = 12.0
+            self.bevel_mm = 1.5
+            self.model = self.construct_model()
+
+        def construct_model(self):
+            return BoxModel(10.0, 10.0, 10.0)
+
+        def setup_ui(self, ui: SceneUI) -> None:
+            ui.combo("shape", items=["Box", "Sphere", "Cone"], label="Shape")
+            ui.slider_float("radius", label="Radius", min=1.0, max=50.0, visible_when={"shape": ["Sphere", "Cone"]})
+            ui.checkbox("use_bevel", label="Use Bevel")
+            ui.slider_float("bevel_mm", label="Bevel", min=0.1, max=5.0, enabled_when={"use_bevel": True})
+            ui.text("Ready", key="status_readout", color=(180, 220, 255, 255))
+            ui.progress_bar("fill_meter", default=0.25, overlay="25%")
+            ui.button("locked_btn", label="Locked", disabled=True)
+            with ui.section("Advanced", visible_when={"shape": {"$ne": "Box"}, "radius": {"$gte": 10.0}}):
+                ui.text("Advanced options")
+
+    scene = ReactiveScene()
+    spec = scene.build_ui_spec()
+    SceneUI.validate_spec(spec)
+
+    # Condition evaluator checks
+    assert SceneUI.evaluate_condition({"shape": "Box"}, {"shape": "Box"}) is True
+    assert SceneUI.evaluate_condition({"shape": ["Sphere", "Cone"]}, {"shape": "Box"}) is False
+    assert SceneUI.evaluate_condition({"shape": ["Sphere", "Cone"]}, {"shape": "Sphere"}) is True
+    assert SceneUI.evaluate_condition({"shape": {"$ne": "Box"}, "radius": {"$gte": 10.0}}, {"shape": "Sphere", "radius": 12.0}) is True
+    assert SceneUI.evaluate_condition({"radius": {"$lt": 5.0}}, {"radius": 12.0}) is False
+    assert SceneUI.evaluate_condition({"shape": {"$in": ["Box"], "$not_in": ["Cone"]}}, {"shape": "Box"}) is True
+
+    with pytest.raises(ValueError, match="Unsupported condition operator"):
+        SceneUI.validate_spec({"version": 1, "controls": [{"type": "text", "content": "x", "visible_when": {"a": {"$bogus": 1}}}]})
+
+    # Render with mock DPG and verify initial & live .sync() updates
+    next_id = iter(range(100, 200))
+    mock_dpg = MagicMock()
+    mock_dpg.does_item_exist.return_value = True
+    for method in (
+        "add_combo", "add_slider_float", "add_checkbox", "add_text",
+        "add_progress_bar", "add_button", "add_collapsing_header",
+    ):
+        getattr(mock_dpg, method).side_effect = lambda *_a, **_kw: next(next_id)
+
+    with patch("cad.viewer.scene.ui_renderer.dpg", mock_dpg):
+        handle = render_scene_ui(spec, "root", initial_params={"shape": "Box", "use_bevel": False, "radius": 12.0})
+        assert "radius" in handle and "status_readout" in handle and "fill_meter" in handle
+        # Initial state: radius hidden (shape=Box), bevel_mm disabled (use_bevel=False), locked_btn disabled
+        mock_dpg.configure_item.assert_any_call(handle["radius"], show=False)
+        mock_dpg.configure_item.assert_any_call(handle["bevel_mm"], enabled=False)
+        mock_dpg.configure_item.assert_any_call(handle["locked_btn"], enabled=False)
+
+        # Live scene updates
+        scene.set_ui_text("status_readout", "Volume: 1234 mm3", color=(100, 255, 140, 255))
+        scene.set_ui_progress("fill_meter", 0.75, overlay="75%")
+        scene.set_ui_combo_items("shape", ["Box", "Sphere", "Cone", "Torus"], value="Sphere")
+
+        mock_dpg.configure_item.reset_mock()
+        mock_dpg.set_value.reset_mock()
+        handle.sync(
+            {"shape": "Sphere", "use_bevel": True, "radius": 15.0},
+            scene.get_ui_updates(),
+        )
+        mock_dpg.configure_item.assert_any_call(handle["radius"], show=True)
+        mock_dpg.configure_item.assert_any_call(handle["bevel_mm"], enabled=True)
+        mock_dpg.set_value.assert_any_call(handle["status_readout"], "Volume: 1234 mm3")
+        mock_dpg.configure_item.assert_any_call(handle["status_readout"], color=(100, 255, 140, 255))
+        mock_dpg.set_value.assert_any_call(handle["fill_meter"], 0.75)
+        mock_dpg.configure_item.assert_any_call(handle["fill_meter"], overlay="75%")
+        mock_dpg.configure_item.assert_any_call(handle["shape"], items=["Box", "Sphere", "Cone", "Torus"])
+
+
+def test_sandboxed_scene_live_ui_updates_and_rebuild_over_ipc():
+    """Verify live set_ui_text, set_ui_progress, and request_ui_rebuild cross the sandbox worker IPC cleanly."""
+    from cad.scene.sandbox.entry import load_sandboxed_scene_from_code
+
+    code = """
+from cad.scene import BaseScene, BoxModel, SceneUI
+
+class LiveSandboxUI(BaseScene):
+    name = "LiveSandboxUI"
+    def __init__(self):
+        super().__init__()
+        self.size = 10.0
+        self.extra_control = False
+        self.model = self.construct_model()
+
+    def construct_model(self):
+        self.set_ui_text("vol_txt", f"Size: {self.size:.1f} mm")
+        self.set_ui_progress("vol_bar", min(1.0, self.size / 100.0), overlay=f"{int(self.size)}%")
+        return BoxModel(self.size, self.size, self.size)
+
+    def _toggle_extra(self):
+        self.extra_control = True
+        self.request_ui_rebuild()
+        return self.construct_model()
+
+    def setup_ui(self, ui: SceneUI) -> None:
+        ui.slider_float("size", label="Size", min=5.0, max=100.0)
+        ui.text("Size: 10.0 mm", key="vol_txt")
+        ui.progress_bar("vol_bar", default=0.1, overlay="10%")
+        ui.button("add_ctrl", label="Add Extra", action=self._toggle_extra)
+        if self.extra_control:
+            ui.text("Extra control appeared!", key="extra_txt")
+"""
+    proxy = load_sandboxed_scene_from_code(code, name="LiveSandboxUI", timeout_s=30.0)
+    try:
+        # 1. Initial live updates arrived from __init__ -> construct_model()
+        init_upds = proxy.get_ui_updates()
+        assert init_upds["vol_txt"]["content"] == "Size: 10.0 mm"
+        assert abs(init_upds["vol_bar"]["value"] - 0.1) < 1e-6
+
+        # 2. Applying param updates live text + progress_bar across IPC
+        proxy.apply_params({"size": 45.0}, rebuild=True)
+        upds = proxy.get_ui_updates()
+        assert upds["vol_txt"]["content"] == "Size: 45.0 mm"
+        assert upds["vol_bar"]["overlay"] == "45%"
+        assert proxy.consume_ui_dirty() is False
+
+        # 3. Invoking action with request_ui_rebuild() sends fresh ui_spec across IPC
+        proxy.invoke_action("add_ctrl")
+        assert proxy.consume_ui_dirty() is True
+        new_spec = proxy.get_ui_spec()
+        assert any(c.get("key") == "extra_txt" for c in new_spec["controls"])
+    finally:
+        proxy.close()
+

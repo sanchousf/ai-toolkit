@@ -29,6 +29,7 @@ VALID_WIDGET_TYPES = frozenset({
     "button",
     "async_button",
     "text",
+    "progress_bar",
     "separator",
     "spacer",
 })
@@ -48,6 +49,46 @@ ACTION_WIDGET_TYPES = frozenset({
     "button",
     "async_button",
 })
+
+VALID_CONDITION_OPS = frozenset({"$eq", "$ne", "$in", "$not_in", "$gt", "$gte", "$lt", "$lte"})
+
+
+def _normalize_condition(cond: Optional[Dict[str, Any]], field_name: str) -> Optional[Dict[str, Any]]:
+    """Validate and normalize a JSON-safe ``visible_when`` / ``enabled_when`` condition dict."""
+    if cond is None:
+        return None
+    if not isinstance(cond, dict):
+        raise ValueError(f"{field_name} must be a dict mapping parameter keys to expected values.")
+    out: Dict[str, Any] = {}
+    for k, v in cond.items():
+        ks = str(k).strip()
+        if not ks:
+            raise ValueError(f"{field_name} keys must be non-empty strings.")
+        if isinstance(v, tuple):
+            v = list(v)
+        elif isinstance(v, dict):
+            for op in v:
+                if op not in VALID_CONDITION_OPS:
+                    raise ValueError(f"Unsupported condition operator {op!r} in {field_name}[{ks!r}].")
+        out[ks] = v
+    return out
+
+
+def _attach_reactive_fields(
+    spec: Dict[str, Any],
+    *,
+    visible_when: Optional[Dict[str, Any]] = None,
+    enabled_when: Optional[Dict[str, Any]] = None,
+    disabled: bool = False,
+) -> None:
+    vw = _normalize_condition(visible_when, "visible_when")
+    ew = _normalize_condition(enabled_when, "enabled_when")
+    if vw is not None:
+        spec["visible_when"] = vw
+    if ew is not None:
+        spec["enabled_when"] = ew
+    if disabled:
+        spec["disabled"] = True
 
 
 def _sanitize_color(color: Optional[Sequence[Union[int, float]]]) -> Optional[List[int]]:
@@ -131,17 +172,26 @@ class SceneUI:
     # ------------------------------------------------------------------
 
     @contextmanager
-    def section(self, label: str, default_open: bool = True) -> Iterator[None]:
+    def section(
+        self,
+        label: str,
+        default_open: bool = True,
+        *,
+        visible_when: Optional[Dict[str, Any]] = None,
+        enabled_when: Optional[Dict[str, Any]] = None,
+    ) -> Iterator[None]:
         """Create a collapsible section container."""
         if len(self._container_stack) >= MAX_NESTING_DEPTH:
             raise ValueError(f"SceneUI exceeded maximum nesting depth of {MAX_NESTING_DEPTH}.")
         children: List[Dict[str, Any]] = []
-        self._register_control({
+        spec: Dict[str, Any] = {
             "type": "section",
             "label": str(label),
             "default_open": bool(default_open),
             "children": children,
-        })
+        }
+        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when)
+        self._register_control(spec)
         self._container_stack.append(children)
         try:
             yield
@@ -149,16 +199,24 @@ class SceneUI:
             self._container_stack.pop()
 
     @contextmanager
-    def group(self, horizontal: bool = False) -> Iterator[None]:
+    def group(
+        self,
+        horizontal: bool = False,
+        *,
+        visible_when: Optional[Dict[str, Any]] = None,
+        enabled_when: Optional[Dict[str, Any]] = None,
+    ) -> Iterator[None]:
         """Create a vertical or horizontal layout group."""
         if len(self._container_stack) >= MAX_NESTING_DEPTH:
             raise ValueError(f"SceneUI exceeded maximum nesting depth of {MAX_NESTING_DEPTH}.")
         children: List[Dict[str, Any]] = []
-        self._register_control({
+        spec: Dict[str, Any] = {
             "type": "group",
             "horizontal": bool(horizontal),
             "children": children,
-        })
+        }
+        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when)
+        self._register_control(spec)
         self._container_stack.append(children)
         try:
             yield
@@ -180,6 +238,9 @@ class SceneUI:
         tooltip: Optional[str] = None,
         rebuild: bool = True,
         on_change: Optional[Callable[[float], Any]] = None,
+        visible_when: Optional[Dict[str, Any]] = None,
+        enabled_when: Optional[Dict[str, Any]] = None,
+        disabled: bool = False,
     ) -> str:
         val = float(self._resolve_default(key, default, min))
         spec: Dict[str, Any] = {
@@ -194,6 +255,7 @@ class SceneUI:
         }
         if tooltip:
             spec["tooltip"] = str(tooltip)
+        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when, disabled=disabled)
         self._register_control(spec)
         self._register_param(key, "slider_float", spec, on_change=on_change)
         return str(key)
@@ -208,6 +270,9 @@ class SceneUI:
         tooltip: Optional[str] = None,
         rebuild: bool = True,
         on_change: Optional[Callable[[int], Any]] = None,
+        visible_when: Optional[Dict[str, Any]] = None,
+        enabled_when: Optional[Dict[str, Any]] = None,
+        disabled: bool = False,
     ) -> str:
         val = int(self._resolve_default(key, default, min))
         spec: Dict[str, Any] = {
@@ -221,6 +286,7 @@ class SceneUI:
         }
         if tooltip:
             spec["tooltip"] = str(tooltip)
+        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when, disabled=disabled)
         self._register_control(spec)
         self._register_param(key, "slider_int", spec, on_change=on_change)
         return str(key)
@@ -237,6 +303,9 @@ class SceneUI:
         tooltip: Optional[str] = None,
         rebuild: bool = True,
         on_change: Optional[Callable[[float], Any]] = None,
+        visible_when: Optional[Dict[str, Any]] = None,
+        enabled_when: Optional[Dict[str, Any]] = None,
+        disabled: bool = False,
     ) -> str:
         val = float(self._resolve_default(key, default, 0.0))
         spec: Dict[str, Any] = {
@@ -252,6 +321,7 @@ class SceneUI:
         }
         if tooltip:
             spec["tooltip"] = str(tooltip)
+        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when, disabled=disabled)
         self._register_control(spec)
         self._register_param(key, "drag_float", spec, on_change=on_change)
         return str(key)
@@ -267,6 +337,9 @@ class SceneUI:
         tooltip: Optional[str] = None,
         rebuild: bool = True,
         on_change: Optional[Callable[[int], Any]] = None,
+        visible_when: Optional[Dict[str, Any]] = None,
+        enabled_when: Optional[Dict[str, Any]] = None,
+        disabled: bool = False,
     ) -> str:
         val = int(self._resolve_default(key, default, 0))
         spec: Dict[str, Any] = {
@@ -281,6 +354,7 @@ class SceneUI:
         }
         if tooltip:
             spec["tooltip"] = str(tooltip)
+        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when, disabled=disabled)
         self._register_control(spec)
         self._register_param(key, "drag_int", spec, on_change=on_change)
         return str(key)
@@ -293,6 +367,9 @@ class SceneUI:
         tooltip: Optional[str] = None,
         rebuild: bool = True,
         on_change: Optional[Callable[[bool], Any]] = None,
+        visible_when: Optional[Dict[str, Any]] = None,
+        enabled_when: Optional[Dict[str, Any]] = None,
+        disabled: bool = False,
     ) -> str:
         val = bool(self._resolve_default(key, default, False))
         spec: Dict[str, Any] = {
@@ -304,6 +381,7 @@ class SceneUI:
         }
         if tooltip:
             spec["tooltip"] = str(tooltip)
+        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when, disabled=disabled)
         self._register_control(spec)
         self._register_param(key, "checkbox", spec, on_change=on_change)
         return str(key)
@@ -317,6 +395,9 @@ class SceneUI:
         tooltip: Optional[str] = None,
         rebuild: bool = True,
         on_change: Optional[Callable[[str], Any]] = None,
+        visible_when: Optional[Dict[str, Any]] = None,
+        enabled_when: Optional[Dict[str, Any]] = None,
+        disabled: bool = False,
     ) -> str:
         item_list = [str(it) for it in items]
         fallback = item_list[0] if item_list else ""
@@ -331,6 +412,7 @@ class SceneUI:
         }
         if tooltip:
             spec["tooltip"] = str(tooltip)
+        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when, disabled=disabled)
         self._register_control(spec)
         self._register_param(key, "combo", spec, on_change=on_change)
         return str(key)
@@ -343,6 +425,9 @@ class SceneUI:
         tooltip: Optional[str] = None,
         rebuild: bool = False,
         on_change: Optional[Callable[[str], Any]] = None,
+        visible_when: Optional[Dict[str, Any]] = None,
+        enabled_when: Optional[Dict[str, Any]] = None,
+        disabled: bool = False,
     ) -> str:
         val = str(self._resolve_default(key, default, ""))
         spec: Dict[str, Any] = {
@@ -354,6 +439,7 @@ class SceneUI:
         }
         if tooltip:
             spec["tooltip"] = str(tooltip)
+        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when, disabled=disabled)
         self._register_control(spec)
         self._register_param(key, "input_text", spec, on_change=on_change)
         return str(key)
@@ -366,6 +452,9 @@ class SceneUI:
         tooltip: Optional[str] = None,
         rebuild: bool = True,
         on_change: Optional[Callable[[Tuple[int, int, int, int]], Any]] = None,
+        visible_when: Optional[Dict[str, Any]] = None,
+        enabled_when: Optional[Dict[str, Any]] = None,
+        disabled: bool = False,
     ) -> str:
         raw_val = self._resolve_default(key, default, (200, 200, 200, 255))
         val = _sanitize_color(raw_val) or [200, 200, 200, 255]
@@ -378,12 +467,13 @@ class SceneUI:
         }
         if tooltip:
             spec["tooltip"] = str(tooltip)
+        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when, disabled=disabled)
         self._register_control(spec)
         self._register_param(key, "color_edit", spec, on_change=on_change)
         return str(key)
 
     # ------------------------------------------------------------------
-    # Actions & Static Display
+    # Actions & Live/Static Display
     # ------------------------------------------------------------------
 
     def button(
@@ -392,6 +482,9 @@ class SceneUI:
         label: Optional[str] = None,
         tooltip: Optional[str] = None,
         action: Optional[Callable[[], Any]] = None,
+        visible_when: Optional[Dict[str, Any]] = None,
+        enabled_when: Optional[Dict[str, Any]] = None,
+        disabled: bool = False,
     ) -> str:
         key_s = str(key).strip()
         if not key_s:
@@ -403,6 +496,7 @@ class SceneUI:
         }
         if tooltip:
             spec["tooltip"] = str(tooltip)
+        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when, disabled=disabled)
         self._register_control(spec)
         self._action_callbacks[key_s] = action
         return key_s
@@ -414,6 +508,9 @@ class SceneUI:
         busy_label: str = "Applying... {percent}%",
         tooltip: Optional[str] = None,
         action: Optional[Callable[[], Any]] = None,
+        visible_when: Optional[Dict[str, Any]] = None,
+        enabled_when: Optional[Dict[str, Any]] = None,
+        disabled: bool = False,
     ) -> str:
         """Declarative non-blocking button for heavy rebuilds with live progress."""
         key_s = str(key).strip()
@@ -427,6 +524,7 @@ class SceneUI:
         }
         if tooltip:
             spec["tooltip"] = str(tooltip)
+        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when, disabled=disabled)
         self._register_control(spec)
         self._action_callbacks[key_s] = action
         return key_s
@@ -436,21 +534,56 @@ class SceneUI:
         content: str,
         color: Optional[Sequence[Union[int, float]]] = None,
         wrap: int = 340,
-    ) -> None:
+        *,
+        key: Optional[str] = None,
+        visible_when: Optional[Dict[str, Any]] = None,
+    ) -> Optional[str]:
         spec: Dict[str, Any] = {
             "type": "text",
             "content": str(content),
             "wrap": int(wrap),
         }
+        if key is not None and str(key).strip():
+            spec["key"] = str(key).strip()
         if color is not None:
             spec["color"] = _sanitize_color(color)
+        _attach_reactive_fields(spec, visible_when=visible_when)
+        self._register_control(spec)
+        return spec.get("key")
+
+    def progress_bar(
+        self,
+        key: str,
+        default: float = 0.0,
+        overlay: str = "",
+        tooltip: Optional[str] = None,
+        visible_when: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        """Read-only progress/meter bar (0.0..1.0) updatable live via ``self.set_ui_progress()``."""
+        key_s = str(key).strip()
+        if not key_s:
+            raise ValueError("Progress bar key must be a non-empty string.")
+        spec: Dict[str, Any] = {
+            "type": "progress_bar",
+            "key": key_s,
+            "default": float(max(0.0, min(1.0, float(default)))),
+            "overlay": str(overlay),
+        }
+        if tooltip:
+            spec["tooltip"] = str(tooltip)
+        _attach_reactive_fields(spec, visible_when=visible_when)
+        self._register_control(spec)
+        return key_s
+
+    def separator(self, *, visible_when: Optional[Dict[str, Any]] = None) -> None:
+        spec: Dict[str, Any] = {"type": "separator"}
+        _attach_reactive_fields(spec, visible_when=visible_when)
         self._register_control(spec)
 
-    def separator(self) -> None:
-        self._register_control({"type": "separator"})
-
-    def spacer(self, height: int = 4) -> None:
-        self._register_control({"type": "spacer", "height": int(max(0, height))})
+    def spacer(self, height: int = 4, *, visible_when: Optional[Dict[str, Any]] = None) -> None:
+        spec: Dict[str, Any] = {"type": "spacer", "height": int(max(0, height))}
+        _attach_reactive_fields(spec, visible_when=visible_when)
+        self._register_control(spec)
 
     # ------------------------------------------------------------------
     # Serialization & Validation
@@ -506,18 +639,66 @@ class SceneUI:
                 wtype = node.get("type")
                 if wtype not in VALID_WIDGET_TYPES:
                     raise ValueError(f"Unknown SceneUI widget type: {wtype!r}")
+                if "visible_when" in node:
+                    _normalize_condition(node["visible_when"], "visible_when")
+                if "enabled_when" in node:
+                    _normalize_condition(node["enabled_when"], "enabled_when")
                 if wtype in ("section", "group"):
                     children = node.get("children", [])
                     if not isinstance(children, list):
                         raise ValueError(f"Container '{wtype}' children must be a list.")
                     _walk(children, depth + 1)
-                elif wtype in VALUE_WIDGET_TYPES or wtype in ACTION_WIDGET_TYPES:
+                elif wtype in VALUE_WIDGET_TYPES or wtype in ACTION_WIDGET_TYPES or wtype == "progress_bar":
                     key = node.get("key")
                     if not isinstance(key, str) or not key.strip():
                         raise ValueError(f"Widget '{wtype}' requires a non-empty string 'key'.")
 
         _walk(controls, 0)
         return spec
+
+    @classmethod
+    def evaluate_condition(cls, condition: Optional[Dict[str, Any]], params: Dict[str, Any]) -> bool:
+        """
+        Evaluate a declarative ``visible_when`` or ``enabled_when`` dict against ``params``.
+
+        Supports exact matches (``{"shape": "Sphere"}``), list/set membership
+        (``{"shape": ["Sphere", "Box"]}``), and operator dicts
+        (``{"radius": {"$gt": 5.0}}``, ``{"mode": {"$ne": "Off"}}``, ``$in``, ``$not_in``, ``$gte``, ``$lt``, ``$lte``).
+        """
+        if not condition:
+            return True
+        for key, expected in condition.items():
+            actual = params.get(key)
+            if isinstance(expected, dict):
+                for op, target in expected.items():
+                    if op == "$eq" and actual != target:
+                        return False
+                    elif op == "$ne" and actual == target:
+                        return False
+                    elif op == "$in" and actual not in target:
+                        return False
+                    elif op == "$not_in" and actual in target:
+                        return False
+                    elif op in ("$gt", "$gte", "$lt", "$lte"):
+                        try:
+                            a_f, t_f = float(actual), float(target)  # type: ignore[arg-type]
+                        except (TypeError, ValueError):
+                            return False
+                        if op == "$gt" and not (a_f > t_f):
+                            return False
+                        if op == "$gte" and not (a_f >= t_f):
+                            return False
+                        if op == "$lt" and not (a_f < t_f):
+                            return False
+                        if op == "$lte" and not (a_f <= t_f):
+                            return False
+            elif isinstance(expected, (list, tuple, set)):
+                if actual not in expected:
+                    return False
+            else:
+                if actual != expected:
+                    return False
+        return True
 
     @classmethod
     def coerce_param_value(cls, param_spec: Dict[str, Any], value: Any) -> Any:
@@ -568,5 +749,6 @@ __all__ = [
     "VALID_WIDGET_TYPES",
     "VALUE_WIDGET_TYPES",
     "ACTION_WIDGET_TYPES",
+    "VALID_CONDITION_OPS",
     "SceneUI",
 ]

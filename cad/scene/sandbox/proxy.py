@@ -37,6 +37,8 @@ class SandboxSceneProxy(BaseScene):
         self._runner = runner
         self.name: str = str(init_data.get("scene_name", "Sandboxed Scene"))
         self._ui_spec: Dict[str, Any] = dict(init_data.get("ui_spec") or {"version": 1, "controls": [], "params": {}, "actions": []})
+        self._ui_updates: Dict[str, Dict[str, Any]] = dict(init_data.get("ui_updates") or {})
+        self._ui_dirty: bool = False
         self._params: Dict[str, Any] = dict(init_data.get("params") or {})
         self.is_animated: bool = bool(init_data.get("is_animated", False))
         self.model: Optional[MeshObject] = init_data.get("model")
@@ -76,10 +78,27 @@ class SandboxSceneProxy(BaseScene):
     def get_params(self) -> Dict[str, Any]:
         return dict(self._params)
 
+    def _sync_runner_ui_delta(self) -> None:
+        self._ui_updates = dict(getattr(self._runner, "last_ui_updates", {}) or {})
+        if getattr(self._runner, "last_ui_dirty", False):
+            new_spec = getattr(self._runner, "last_ui_spec", None)
+            if isinstance(new_spec, dict):
+                self._ui_spec = new_spec
+            self._ui_dirty = True
+
+    def get_ui_updates(self) -> Dict[str, Dict[str, Any]]:
+        return dict(self._ui_updates)
+
+    def consume_ui_dirty(self) -> bool:
+        dirty = bool(self._ui_dirty)
+        self._ui_dirty = False
+        return dirty
+
     def apply_params(self, params: Dict[str, Any], rebuild: bool = True) -> Optional[MeshObject]:
         new_params, new_model, is_anim = self._runner.set_params(params, rebuild=rebuild)
         self._params = new_params
         self.is_animated = is_anim
+        self._sync_runner_ui_delta()
         if new_model is not None:
             self.model = new_model
         return self.model
@@ -92,6 +111,7 @@ class SandboxSceneProxy(BaseScene):
         new_params, new_model, is_anim = self._runner.invoke_action(action_key)
         self._params = new_params
         self.is_animated = is_anim
+        self._sync_runner_ui_delta()
         if new_model is not None:
             self.model = new_model
         return self.model
@@ -107,6 +127,7 @@ class SandboxSceneProxy(BaseScene):
         new_params, new_model, is_anim = self._runner.build_model()
         self._params = new_params
         self.is_animated = is_anim
+        self._sync_runner_ui_delta()
         if new_model is not None:
             self.model = new_model
         return self.model if self.model is not None else MeshObject(self.name)

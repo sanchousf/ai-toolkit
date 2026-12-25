@@ -451,13 +451,26 @@ class SceneSandboxRunner:
         msg, bufs = self._request(payload, progress_cb=progress_cb)
         ui_spec = SceneUI.validate_spec(msg.get("ui_spec") or {"version": 1, "controls": [], "params": {}, "actions": []})
         model = deserialize_model(msg.get("model"), bufs)
+        self.last_ui_updates: Dict[str, Dict[str, Any]] = dict(msg.get("ui_updates") or {})
+        self.last_ui_dirty: bool = False
+        self.last_ui_spec: Optional[Dict[str, Any]] = ui_spec
         return {
             "scene_name": str(msg.get("scene_name", scene_name)),
             "ui_spec": ui_spec,
+            "ui_updates": dict(self.last_ui_updates),
             "params": dict(msg.get("params") or {}),
             "is_animated": bool(msg.get("is_animated", False)),
             "model": model,
         }
+
+    def _capture_ui_delta(self, msg: Dict[str, Any]) -> None:
+        self.last_ui_updates = dict(msg.get("ui_updates") or {})
+        self.last_ui_dirty = bool(msg.get("ui_dirty", False))
+        raw_spec = msg.get("ui_spec")
+        if self.last_ui_dirty and isinstance(raw_spec, dict):
+            self.last_ui_spec = SceneUI.validate_spec(raw_spec)
+        else:
+            self.last_ui_spec = None
 
     def set_params(
         self,
@@ -469,6 +482,7 @@ class SceneSandboxRunner:
             {"type": "set_params", "params": dict(params), "rebuild": bool(rebuild)},
             progress_cb=progress_cb,
         )
+        self._capture_ui_delta(msg)
         model = deserialize_model(msg.get("model"), bufs) if msg.get("rebuilt") else None
         return dict(msg.get("params") or {}), model, bool(msg.get("is_animated", False))
 
@@ -481,6 +495,7 @@ class SceneSandboxRunner:
             {"type": "invoke_action", "action_key": str(action_key)},
             progress_cb=progress_cb,
         )
+        self._capture_ui_delta(msg)
         model = deserialize_model(msg.get("model"), bufs)
         return dict(msg.get("params") or {}), model, bool(msg.get("is_animated", False))
 
@@ -489,6 +504,7 @@ class SceneSandboxRunner:
         progress_cb: Optional[Callable[[Optional[float], Optional[str]], None]] = None,
     ) -> Tuple[Dict[str, Any], Optional[MeshObject], bool]:
         msg, bufs = self._request({"type": "build_model"}, progress_cb=progress_cb)
+        self._capture_ui_delta(msg)
         model = deserialize_model(msg.get("model"), bufs)
         return dict(msg.get("params") or {}), model, bool(msg.get("is_animated", False))
 

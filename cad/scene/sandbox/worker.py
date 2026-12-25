@@ -388,12 +388,16 @@ def _run_worker_loop(
 
                 tree, buffers = serialize_model(model)
                 params = scene.get_params() if hasattr(scene, "get_params") else {}
+                ui_updates = scene.get_ui_updates() if hasattr(scene, "get_ui_updates") else {}
+                if hasattr(scene, "consume_ui_dirty") and scene.consume_ui_dirty() and hasattr(scene, "build_ui_spec"):
+                    ui_spec = scene.build_ui_spec()
                 send_frame(
                     stdout_bin,
                     {
                         "type": "init_result",
                         "scene_name": str(getattr(scene, "name", "Sandboxed Scene")),
                         "ui_spec": ui_spec,
+                        "ui_updates": ui_updates,
                         "params": params,
                         "is_animated": bool(getattr(scene, "is_animated", False)),
                         "model": tree,
@@ -410,11 +414,17 @@ def _run_worker_loop(
                     model = scene.apply_params(params_in, rebuild=rebuild)
                 tree, buffers = serialize_model(model) if rebuild else (None, {})
                 params = scene.get_params() if hasattr(scene, "get_params") else {}
+                ui_updates = scene.get_ui_updates() if hasattr(scene, "get_ui_updates") else {}
+                ui_dirty = bool(scene.consume_ui_dirty()) if hasattr(scene, "consume_ui_dirty") else False
+                new_ui_spec = scene.build_ui_spec() if (ui_dirty and hasattr(scene, "build_ui_spec")) else None
                 send_frame(
                     stdout_bin,
                     {
                         "type": "model_result",
                         "params": params,
+                        "ui_updates": ui_updates,
+                        "ui_dirty": ui_dirty,
+                        "ui_spec": new_ui_spec,
                         "is_animated": bool(getattr(scene, "is_animated", False)),
                         "model": tree,
                         "rebuilt": rebuild,
@@ -432,11 +442,17 @@ def _run_worker_loop(
                         model = scene.get_model()
                 tree, buffers = serialize_model(model)
                 params = scene.get_params() if hasattr(scene, "get_params") else {}
+                ui_updates = scene.get_ui_updates() if hasattr(scene, "get_ui_updates") else {}
+                ui_dirty = bool(scene.consume_ui_dirty()) if hasattr(scene, "consume_ui_dirty") else False
+                new_ui_spec = scene.build_ui_spec() if (ui_dirty and hasattr(scene, "build_ui_spec")) else None
                 send_frame(
                     stdout_bin,
                     {
                         "type": "model_result",
                         "params": params,
+                        "ui_updates": ui_updates,
+                        "ui_dirty": ui_dirty,
+                        "ui_spec": new_ui_spec,
                         "is_animated": bool(getattr(scene, "is_animated", False)),
                         "model": tree,
                         "rebuilt": True,
@@ -451,11 +467,17 @@ def _run_worker_loop(
                     model = scene.construct_model()
                 tree, buffers = serialize_model(model)
                 params = scene.get_params() if hasattr(scene, "get_params") else {}
+                ui_updates = scene.get_ui_updates() if hasattr(scene, "get_ui_updates") else {}
+                ui_dirty = bool(scene.consume_ui_dirty()) if hasattr(scene, "consume_ui_dirty") else False
+                new_ui_spec = scene.build_ui_spec() if (ui_dirty and hasattr(scene, "build_ui_spec")) else None
                 send_frame(
                     stdout_bin,
                     {
                         "type": "model_result",
                         "params": params,
+                        "ui_updates": ui_updates,
+                        "ui_dirty": ui_dirty,
+                        "ui_spec": new_ui_spec,
                         "is_animated": bool(getattr(scene, "is_animated", False)),
                         "model": tree,
                         "rebuilt": True,

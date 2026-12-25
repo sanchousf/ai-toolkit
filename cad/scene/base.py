@@ -7,7 +7,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from pathlib import Path
 import threading
-from typing import Callable, Dict, Iterator, Optional, Tuple, Any, Union
+from typing import Callable, Dict, Iterator, Optional, Sequence, Tuple, Any, Union
 import inspect
 import numpy as np
 from cad.core.geometry.object import MeshObject
@@ -155,6 +155,64 @@ class BaseScene:
             self.setup_ui(ui)
         self._scene_ui = ui
         return ui.to_dict()
+
+    def set_ui_text(
+        self,
+        key: str,
+        content: str,
+        color: Optional[Sequence[Union[int, float]]] = None,
+    ) -> None:
+        """Update a keyed ``ui.text(..., key=...)`` widget live (works across the sandbox boundary)."""
+        from .ui import _sanitize_color
+        updates: Dict[str, Dict[str, Any]] = getattr(self, "_ui_updates", {})
+        payload: Dict[str, Any] = {"type": "text", "content": str(content)}
+        if color is not None:
+            payload["color"] = _sanitize_color(color)
+        updates[str(key)] = payload
+        self._ui_updates = updates
+
+    def set_ui_progress(
+        self,
+        key: str,
+        value: float,
+        overlay: Optional[str] = None,
+    ) -> None:
+        """Update a keyed ``ui.progress_bar(key, ...)`` widget live (0.0..1.0 + optional overlay)."""
+        updates: Dict[str, Dict[str, Any]] = getattr(self, "_ui_updates", {})
+        payload: Dict[str, Any] = {"type": "progress_bar", "value": float(max(0.0, min(1.0, float(value))))}
+        if overlay is not None:
+            payload["overlay"] = str(overlay)
+        updates[str(key)] = payload
+        self._ui_updates = updates
+
+    def set_ui_combo_items(
+        self,
+        key: str,
+        items: Sequence[str],
+        value: Optional[str] = None,
+    ) -> None:
+        """Dynamically replace the choices of a ``ui.combo(key, ...)`` widget."""
+        updates: Dict[str, Dict[str, Any]] = getattr(self, "_ui_updates", {})
+        item_list = [str(it) for it in items]
+        payload: Dict[str, Any] = {"type": "combo", "items": item_list}
+        if value is not None:
+            payload["value"] = str(value)
+        updates[str(key)] = payload
+        self._ui_updates = updates
+
+    def request_ui_rebuild(self) -> None:
+        """Signal the host viewer to re-run ``setup_ui(ui)`` and re-render Scene Controls."""
+        self._ui_dirty = True
+
+    def get_ui_updates(self) -> Dict[str, Dict[str, Any]]:
+        """Return live widget updates (text, progress_bar, combo items) accumulated by the scene."""
+        return dict(getattr(self, "_ui_updates", {}))
+
+    def consume_ui_dirty(self) -> bool:
+        """Return True (and clear flag) if the scene requested a full ``SceneUI`` rebuild."""
+        dirty = bool(getattr(self, "_ui_dirty", False))
+        self._ui_dirty = False
+        return dirty
 
     def apply_params(self, params: Dict[str, Any], rebuild: bool = True) -> Optional[MeshObject]:
         """Apply a dictionary of validated parameter values to this scene."""
