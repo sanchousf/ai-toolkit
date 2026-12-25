@@ -3457,9 +3457,40 @@ class PreviewRenderer:
                 self.scratchpad.eraser_cursor_pos = None
                 self.is_dirty = True
 
+        # 0. Interactive 3D Scene HUD Handles (drag/rotate custom scene handles directly on the model)
+        if hud_mgr is not None:
+            local_pos_hud = (mouse_pos[0] - vx, mouse_pos[1] - vy)
+            if hud_mgr.is_dragging_handle:
+                if left_down:
+                    if hud_mgr.on_mouse_drag(local_pos_hud, self.camera, self.width, self.height):
+                        self.is_dirty = True
+                else:
+                    hud_mgr.on_mouse_up()
+                    self.is_dirty = True
+                self._was_left_down = left_down
+                self._was_right_down = right_down
+                self._was_middle_down = middle_down
+                self.last_mouse_pos = mouse_pos
+                return
+            if not any_down and is_in_viewport:
+                if hud_mgr.on_mouse_hover(local_pos_hud):
+                    self.is_dirty = True
+            elif not is_in_viewport:
+                if hud_mgr.on_mouse_hover(None):
+                    self.is_dirty = True
+
         # 1. Left Mouse Down - Record click origin
         if left_just_pressed:
             if is_in_viewport:
+                if hud_mgr is not None and not alt_down:
+                    local_pos_hud = (mouse_pos[0] - vx, mouse_pos[1] - vy)
+                    if hud_mgr.on_mouse_down(local_pos_hud, self.camera, self.width, self.height):
+                        self._was_left_down = True
+                        self._was_right_down = right_down
+                        self._was_middle_down = middle_down
+                        self.last_mouse_pos = mouse_pos
+                        self.is_dirty = True
+                        return
                 self._click_start_pos = mouse_pos
                 self._click_max_drag = 0.0
                 self._left_click_alt = bool(alt_down)

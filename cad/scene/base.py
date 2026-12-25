@@ -185,6 +185,7 @@ class BaseScene:
         level: Optional[str] = None,
         title: Optional[str] = None,
         position: Optional[Sequence[Union[int, float]]] = None,
+        center: Optional[Sequence[Union[int, float]]] = None,
         start: Optional[Sequence[Union[int, float]]] = None,
         end: Optional[Sequence[Union[int, float]]] = None,
     ) -> None:
@@ -222,6 +223,8 @@ class BaseScene:
             patch["title"] = str(title)
         if position is not None:
             patch["position"] = _normalize_vec3(position, "position")
+        if center is not None:
+            patch["center"] = _normalize_vec3(center, "center")
         if start is not None:
             patch["start"] = _normalize_vec3(start, "start")
         if end is not None:

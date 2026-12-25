@@ -11,6 +11,7 @@ Showcases:
 
 from __future__ import annotations
 
+import math
 from typing import Any, List
 
 from cad.scene import (
@@ -38,6 +39,7 @@ class HUDInteractiveDemoScene(BaseScene):
         self.boss_radius: float = 10.0
         self.boss_height: float = 12.0
         self.with_rib: bool = True
+        self.rib_angle: float = 0.0
         self.show_dims: bool = True
         self.model: Any = None
         self.construct_model()
@@ -55,6 +57,19 @@ class HUDInteractiveDemoScene(BaseScene):
         flange_x = -self.length * 0.5 + self.thickness * 0.5
         return (flange_x, 0.0, self.flange_height)
 
+    def _rib_pivot(self) -> tuple[float, float, float]:
+        return (-self.length * 0.5 + self.thickness, 0.0, self.thickness)
+
+    def _rib_handle_pos(self) -> tuple[float, float, float]:
+        px, py, pz = self._rib_pivot()
+        wall_h = max(4.0, self.flange_height - self.thickness)
+        rib_len = max(8.0, min(self.length * 0.38, wall_h * 0.85))
+        rad = math.radians(self.rib_angle)
+        return (px + rib_len * math.cos(rad), py + rib_len * math.sin(rad), pz + 6.0)
+
+    def _corner_handle_pos(self) -> tuple[float, float, float]:
+        return (self.length * 0.5, self.width * 0.5, self.thickness)
+
     def _sync_hud_geometry(self) -> None:
         bx, by, bz = self._boss_anchor()
         fx, fy, fz = self._flange_anchor()
@@ -64,7 +79,9 @@ class HUDInteractiveDemoScene(BaseScene):
         self.set_hud_position("boss_hud", (bx, by, bz))
         self.set_hud_position("boss_marker", (bx, by, bz))
         self.set_hud_position("flange_hud", (fx, fy, fz))
-        self.set_hud_position("rib_badge", (-half_l + self.thickness + 12.0, 0.0, self.thickness + 10.0))
+        self.set_hud_position("rib_badge", self._rib_handle_pos())
+        self.set_ui("drag_rib_angle", position=self._rib_handle_pos(), center=self._rib_pivot())
+        self.set_hud_position("drag_corner", self._corner_handle_pos())
 
         self.set_ui(
             "dim_length",
@@ -130,20 +147,25 @@ class HUDInteractiveDemoScene(BaseScene):
         boss.color = (95, 205, 165)
         parts.append(boss)
 
-        # 4. Optional triangular stiffening rib
+        # 4. Optional triangular stiffening rib (rotatable around its Z pivot via 3D handle or sidebar!)
         if self.with_rib:
             rib_len = max(8.0, min(self.length * 0.38, wall_h * 0.85))
             rib_h = max(8.0, wall_h * 0.72)
             rib_thick = max(3.0, min(8.0, self.thickness * 0.65))
+            px, py, pz = self._rib_pivot()
             rib = WedgeModel(
                 dx=rib_len,
                 dy=rib_thick,
                 dz=rib_h,
                 ltx=1.5,
                 name="Stiffening_Rib",
-            ).translate(-half_l + self.thickness + rib_len * 0.5, 0.0, self.thickness)
+            ).translate(rib_len * 0.5, 0.0, 0.0)
             rib.color = (235, 175, 75)
-            parts.append(rib)
+            rib_pivot = ObjectGroup(name="Stiffening_Rib_Pivot", objects=[rib])
+            if abs(self.rib_angle) > 1e-3:
+                rib_pivot.rotate_z(self.rib_angle)
+            rib_pivot.translate(px, py, pz)
+            parts.append(rib_pivot)
 
         self.model = ObjectGroup(name="HUD_L_Bracket", objects=parts)
         self._sync_hud_geometry()
@@ -160,6 +182,7 @@ class HUDInteractiveDemoScene(BaseScene):
         self.set_ui_value("boss_radius", 10.0)
         self.set_ui_value("boss_height", 12.0)
         self.set_ui_value("with_rib", True)
+        self.set_ui_value("rib_angle", 0.0)
         self.construct_model()
 
     def setup_ui(self, ui: SceneUI) -> None:
@@ -181,6 +204,7 @@ class HUDInteractiveDemoScene(BaseScene):
         with ui.section("Vertical Flange & Display", default_open=True):
             ui.slider_float("flange_height", label="Flange Height (mm)", min=20.0, max=80.0)
             ui.checkbox("with_rib", label="Stiffening Rib")
+            ui.slider_float("rib_angle", label="Rib Angle (deg)", min=-60.0, max=60.0, visible_when={"with_rib": True})
             ui.checkbox("show_dims", label="Show 3D Dimensions", rebuild=False)
             ui.button("reset_all", label="Reset Defaults", action=self._reset_defaults)
 
@@ -218,6 +242,40 @@ class HUDInteractiveDemoScene(BaseScene):
         ):
             ui.slider_float("flange_height", label="Height", min=20.0, max=80.0)
             ui.checkbox("with_rib", label="Stiffening Rib")
+            ui.slider_float("rib_angle", label="Rib Angle", min=-60.0, max=60.0, visible_when={"with_rib": True})
+
+        # 3b. Directly Draggable 3D Scene Handles!
+        # - Golden ring on the stiffening rib: drag around Z to rotate rib_angle live
+        ui.hud_handle(
+            "drag_rib_angle",
+            position=self._rib_handle_pos(),
+            mode="rotate",
+            axis=(0.0, 0.0, 1.0),
+            center=self._rib_pivot(),
+            params={"rib_angle": {"axis": "angle", "scale": 1.0, "min": -60.0, "max": 60.0}},
+            label="Rotate Rib",
+            color=(255, 195, 65, 255),
+            radius=10.0,
+            shape="ring",
+            visible_when={"with_rib": True},
+        )
+        # - Cyan diamond on the front-right base corner: drag in XY to resize BOTH length & width simultaneously!
+        ui.hud_handle(
+            "drag_corner",
+            position=self._corner_handle_pos(),
+            mode="plane",
+            axis=(0.0, 0.0, 1.0),
+            u_axis=(1.0, 0.0, 0.0),
+            v_axis=(0.0, 1.0, 0.0),
+            params={
+                "length": {"axis": "u", "scale": 2.0, "min": 45.0, "max": 130.0},
+                "width": {"axis": "v", "scale": 2.0, "min": 26.0, "max": 80.0},
+            },
+            label="Resize Corner (L x W)",
+            color=(0, 225, 255, 255),
+            radius=9.5,
+            shape="diamond",
+        )
 
         # 4. Lightweight 60 FPS 3D Dimension Lines, Marker & Badges
         half_l = self.length * 0.5

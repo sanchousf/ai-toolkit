@@ -51,6 +51,7 @@ VALID_WIDGET_TYPES = frozenset({
     "hud_badge",
     "hud_line",
     "hud_marker",
+    "hud_handle",
     "separator",
     "spacer",
 })
@@ -73,6 +74,9 @@ VALID_HUD_ANCHORS = frozenset({
     "top-center",
     "bottom-center",
 })
+
+VALID_HUD_HANDLE_MODES = frozenset({"axis", "plane", "rotate"})
+VALID_HUD_HANDLE_SHAPES = frozenset({"diamond", "circle", "arrow", "ring"})
 
 VALUE_WIDGET_TYPES = frozenset({
     "slider_float",
@@ -1519,6 +1523,96 @@ class SceneUI:
         self._register_hud(spec)
         return spec.get("key")
 
+    def hud_handle(
+        self,
+        key: str,
+        position: Sequence[Union[int, float]],
+        *,
+        params: Dict[str, Dict[str, Any]],
+        mode: str = "plane",
+        axis: Sequence[Union[int, float]] = (0.0, 0.0, 1.0),
+        u_axis: Optional[Sequence[Union[int, float]]] = None,
+        v_axis: Optional[Sequence[Union[int, float]]] = None,
+        center: Optional[Sequence[Union[int, float]]] = None,
+        label: Optional[str] = None,
+        color: Optional[Sequence[Union[int, float]]] = None,
+        radius: float = 9.0,
+        shape: str = "diamond",
+        rebuild: bool = True,
+        visible_when: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        """
+        Add a directly draggable 3D viewport handle that updates one or more scene parameters live.
+
+        Args:
+            key: Unique handle identifier (updatable via ``set_hud_position(key, pos)`` / ``set_ui(key, center=...)``).
+            position: 3D world-space handle position ``(x, y, z)`` in mm.
+            params: Mapping of ``param_key -> {"axis": "u"|"v"|"angle", "scale": 1.0, "min": ..., "max": ...}``.
+                Multiple entries let a single 2D ``"plane"`` drag update several parameters simultaneously!
+            mode: ``"axis"`` (1D linear drag along ``axis``), ``"plane"`` (2D drag in plane perpendicular to ``axis``),
+                or ``"rotate"`` (angular drag around ``axis`` pivoted at ``center``).
+            axis: Drag direction (for ``"axis"``) or plane/rotation normal (for ``"plane"``/``"rotate"``).
+            u_axis: Optional explicit first tangent axis for ``"plane"`` mode.
+            v_axis: Optional explicit second tangent axis for ``"plane"`` mode.
+            center: Optional 3D rotation pivot ``(x, y, z)`` for ``"rotate"`` mode.
+            label: Optional hover/drag tooltip label.
+            color: Optional RGBA accent color.
+            radius: Screen-space handle radius in pixels.
+            shape: ``"diamond"``, ``"circle"``, ``"arrow"``, or ``"ring"``.
+            rebuild: Whether dragging triggers ``construct_model()`` live (default ``True``).
+        """
+        key_s = str(key).strip()
+        if not key_s:
+            raise ValueError("HUD handle 'key' must be a non-empty string.")
+        mode_s = str(mode).strip().lower()
+        if mode_s not in VALID_HUD_HANDLE_MODES:
+            raise ValueError(f"Unsupported HUD handle mode {mode!r}; expected one of {sorted(VALID_HUD_HANDLE_MODES)}.")
+        shape_s = str(shape).strip().lower()
+        if shape_s not in VALID_HUD_HANDLE_SHAPES:
+            raise ValueError(f"Unsupported HUD handle shape {shape!r}; expected one of {sorted(VALID_HUD_HANDLE_SHAPES)}.")
+        if not isinstance(params, dict) or not params:
+            raise ValueError("HUD handle 'params' must be a non-empty dict mapping param keys to drag configs.")
+
+        norm_params: Dict[str, Dict[str, Any]] = {}
+        for pk, cfg in params.items():
+            pk_s = str(pk).strip()
+            if not pk_s or not isinstance(cfg, dict):
+                raise ValueError(f"Invalid HUD handle param mapping for {pk!r}.")
+            entry: Dict[str, Any] = {
+                "axis": str(cfg.get("axis", "angle" if mode_s == "rotate" else "u")).strip().lower(),
+                "scale": float(cfg.get("scale", 1.0)),
+            }
+            if cfg.get("min") is not None:
+                entry["min"] = float(cfg["min"])
+            if cfg.get("max") is not None:
+                entry["max"] = float(cfg["max"])
+            norm_params[pk_s] = entry
+
+        spec: Dict[str, Any] = {
+            "type": "hud_handle",
+            "key": key_s,
+            "position": _normalize_vec3(position, "position"),
+            "mode": mode_s,
+            "axis": _normalize_vec3(axis, "axis"),
+            "params": norm_params,
+            "radius": float(max(4.0, min(28.0, float(radius)))),
+            "shape": shape_s,
+            "rebuild": bool(rebuild),
+        }
+        if u_axis is not None:
+            spec["u_axis"] = _normalize_vec3(u_axis, "u_axis")
+        if v_axis is not None:
+            spec["v_axis"] = _normalize_vec3(v_axis, "v_axis")
+        if center is not None:
+            spec["center"] = _normalize_vec3(center, "center")
+        if label:
+            spec["label"] = str(label)
+        if color is not None:
+            spec["color"] = _sanitize_color(color)
+        _attach_reactive_fields(spec, visible_when=visible_when)
+        self._register_hud(spec)
+        return key_s
+
     # ------------------------------------------------------------------
     # Serialization & Validation
     # ------------------------------------------------------------------
@@ -1599,6 +1693,16 @@ class SceneUI:
                     _normalize_vec3(node.get("end", []), "end")
                 elif wtype == "hud_marker":
                     _normalize_vec3(node.get("position", []), "position")
+                elif wtype == "hud_handle":
+                    hk = node.get("key")
+                    if not isinstance(hk, str) or not hk.strip():
+                        raise ValueError("HUD handle requires a non-empty string 'key'.")
+                    _normalize_vec3(node.get("position", []), "position")
+                    _normalize_vec3(node.get("axis", [0.0, 0.0, 1.0]), "axis")
+                    if node.get("mode", "plane") not in VALID_HUD_HANDLE_MODES:
+                        raise ValueError(f"Unsupported HUD handle mode: {node.get('mode')!r}")
+                    if not isinstance(node.get("params"), dict) or not node["params"]:
+                        raise ValueError("HUD handle requires a non-empty 'params' dict.")
                 if wtype in CONTAINER_WIDGET_TYPES:
                     children = node.get("children", [])
                     if not isinstance(children, list):

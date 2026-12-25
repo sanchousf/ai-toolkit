@@ -141,18 +141,24 @@ class SceneParamsMixin:
                         if hasattr(self, "renderer"):
                             self.renderer.mark_dirty(reload_geometry=False)
 
-                def _on_param(key: str, val: Any, rebuild: bool) -> None:
+                def _on_params_batch(updates_dict: Dict[str, Any], rebuild: bool) -> None:
+                    if not updates_dict:
+                        return
                     was_anim = bool(getattr(scene, "is_animated", False))
-                    scene.apply_params({key: val}, rebuild=rebuild)
+                    scene.apply_params(updates_dict, rebuild=rebuild)
                     _sync_widgets_from_scene()
                     b = getattr(self, "bridge", None)
                     if b is not None:
-                        try:
-                            b.record_tweak(scene_key, str(key), val)
-                        except Exception:
-                            pass
+                        for k_i, v_i in updates_dict.items():
+                            try:
+                                b.record_tweak(scene_key, str(k_i), v_i)
+                            except Exception:
+                                pass
                     if rebuild or bool(getattr(scene, "is_animated", False)) != was_anim:
                         self.on_model_modified()
+
+                def _on_param(key: str, val: Any, rebuild: bool) -> None:
+                    _on_params_batch({key: val}, rebuild)
 
                 def _on_action(key: str) -> None:
                     handle = ui_handle_box[0]
@@ -226,6 +232,7 @@ class SceneParamsMixin:
                         spec.get("hud") or [],
                         viewport_tag="viewport_container",
                         on_param_change=_on_param,
+                        on_params_change=_on_params_batch,
                         on_action=_on_action,
                         on_async_action=_on_async_action,
                         on_async_complete=_on_async_complete,

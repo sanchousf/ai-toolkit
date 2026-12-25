@@ -1012,6 +1012,83 @@ def test_scene_ui_same_key_auto_sync_and_type_guard():
         assert synced_ids == {entry[1] for entry in handle._key_items["length"]}
 
 
+def test_scene_ui_draggable_3d_hud_handles_plane_and_rotate():
+    """Verify ui.hud_handle 2D multi-param plane drag and 3D rotation drag."""
+    from unittest.mock import MagicMock, patch
+    import numpy as np
+    from cad.viewer.scene.hud_renderer import SceneHUDManager
+
+    ui = SceneUI()
+    ui.hud_handle(
+        "corner",
+        position=(30.0, 20.0, 0.0),
+        mode="plane",
+        axis=(0.0, 0.0, 1.0),
+        u_axis=(1.0, 0.0, 0.0),
+        v_axis=(0.0, 1.0, 0.0),
+        params={
+            "length": {"axis": "u", "scale": 2.0, "min": 20.0, "max": 200.0},
+            "width": {"axis": "v", "scale": 2.0, "min": 20.0, "max": 200.0},
+        },
+        label="Resize",
+        shape="diamond",
+    )
+    ui.hud_handle(
+        "rot",
+        position=(10.0, 0.0, 0.0),
+        mode="rotate",
+        axis=(0.0, 0.0, 1.0),
+        center=(0.0, 0.0, 0.0),
+        params={"angle": {"axis": "angle", "scale": 1.0, "min": -90.0, "max": 90.0}},
+        label="Rotate",
+        shape="ring",
+    )
+    spec = SceneUI.validate_spec(json.loads(json.dumps(ui.to_dict())))
+    assert len(spec["hud"]) == 2
+
+    # Top-down orthographic-like mock camera: screen (x, y) maps directly to world (x - 400, y - 300, 0)
+    mock_cam = MagicMock()
+    mock_cam.project_points.side_effect = lambda pts, w, h, ox, oy: (
+        np.array([[ox + 400.0 + float(p[0]), oy + 300.0 + float(p[1])] for p in pts], dtype=np.float64),
+        np.ones(len(pts), dtype=np.float64),
+        np.ones(len(pts), dtype=bool),
+    )
+    mock_cam.screen_point_to_ray.side_effect = lambda sx, sy, w, h, ox=0.0, oy=0.0: (
+        np.array([sx - 400.0, sy - 300.0, 100.0], dtype=np.float64),
+        np.array([0.0, 0.0, -1.0], dtype=np.float64),
+    )
+
+    received = []
+    mock_dpg = MagicMock()
+    mock_dpg.does_item_exist.return_value = True
+
+    mgr = SceneHUDManager()
+    with patch("cad.viewer.scene.hud_renderer.dpg", mock_dpg):
+        mgr.build(
+            spec["hud"],
+            viewport_tag="viewport_container",
+            on_params_change=lambda upd, reb: received.append(dict(upd)),
+            initial_params={"length": 60.0, "width": 40.0, "angle": 0.0},
+        )
+        mgr.update_and_draw(mock_cam, 800.0, 600.0, "vp_draw", 0.0, 0.0)
+
+        # 1. Drag corner handle by (+10, +5) in XY -> length += 20, width += 10 simultaneously!
+        assert mgr.on_mouse_hover((430.0, 320.0)) is True
+        assert mgr.on_mouse_down((430.0, 320.0), mock_cam, 800.0, 600.0) is True
+        assert mgr.is_dragging_handle is True
+        assert mgr.on_mouse_drag((440.0, 325.0), mock_cam, 800.0, 600.0) is True
+        assert received[-1] == {"length": 80.0, "width": 50.0}
+        mgr.on_mouse_up()
+        assert mgr.is_dragging_handle is False
+
+        # 2. Drag rotate handle from (10, 0) to (0, 10) around Z -> +90 degrees!
+        assert mgr.on_mouse_down((410.0, 300.0), mock_cam, 800.0, 600.0) is True
+        assert mgr.on_mouse_drag((400.0, 310.0), mock_cam, 800.0, 600.0) is True
+        assert received[-1] == {"angle": 90.0}
+        mgr.on_mouse_up()
+
+
+
 
 
 
