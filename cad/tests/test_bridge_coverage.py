@@ -354,6 +354,7 @@ def test_bridge_actions_edge_cases(tmp_path):
 
 
 def test_bridge_main_error_handling_and_collab_bridge_helpers():
+    from pathlib import Path
     import urllib.error
     from cad.core.bridge.bridge import query_object, run_commands, send_command
 
@@ -410,3 +411,92 @@ def test_bridge_main_error_handling_and_collab_bridge_helpers():
     cb.clear_tweaks()
     cb.update_status_message("Ready")
     cb.refresh_scene_objects(box_b)
+
+
+def test_collab_bridge_csrf_dns_rebinding_and_bearer_auth(tmp_path, monkeypatch):
+    """Verify CollabBridge blocks browser CSRF/CORS, DNS rebinding, and enforces per-session Bearer tokens."""
+    from pathlib import Path
+    import urllib.error
+    import urllib.request
+    from cad.core.bridge import CollabBridge, query_status, send_command
+    from cad.core.bridge.collab_bridge import bridge_token_file
+
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.delenv("CAD_BRIDGE_TOKEN", raising=False)
+
+    # Pre-seed a stale crashed-viewer token file (dead PID) and verify startup prunes it
+    stale_tok = bridge_token_file(18829)
+    stale_tok.parent.mkdir(parents=True, exist_ok=True)
+    stale_tok.write_text('{"port": 18829, "token": "old", "pid": 99999999}', encoding="utf-8")
+
+    bridge = CollabBridge(port=18820, require_auth=True)
+    assert bridge.start() is True
+    assert not stale_tok.exists()
+    port = bridge.port
+    token_path = bridge_token_file(port)
+    try:
+        assert token_path.is_file()
+        assert bridge.auth_token is not None
+
+        # 1. Missing Bearer token -> 401 Unauthorized
+        with pytest.raises(urllib.error.HTTPError) as exc_unauth:
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/status", timeout=2.0)
+        assert exc_unauth.value.code == 401
+        assert exc_unauth.value.headers.get("Access-Control-Allow-Origin") is None
+
+        # 2. Wrong Bearer token -> 401 Unauthorized
+        req_bad_tok = urllib.request.Request(
+            f"http://127.0.0.1:{port}/status",
+            headers={"Authorization": "Bearer wrong-token"},
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_bad_tok:
+            urllib.request.urlopen(req_bad_tok, timeout=2.0)
+        assert exc_bad_tok.value.code == 401
+
+        # 3. Cross-origin browser request (Origin header) -> 403 Forbidden (even with valid token!)
+        req_origin = urllib.request.Request(
+            f"http://127.0.0.1:{port}/status",
+            headers={
+                "Origin": "https://evil.example",
+                "Authorization": f"Bearer {bridge.auth_token}",
+            },
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_origin:
+            urllib.request.urlopen(req_origin, timeout=2.0)
+        assert exc_origin.value.code == 403
+
+        # 4. Cross-site browser Sec-Fetch-Site -> 403 Forbidden
+        req_fetch = urllib.request.Request(
+            f"http://127.0.0.1:{port}/status",
+            headers={
+                "Sec-Fetch-Site": "cross-site",
+                "Authorization": f"Bearer {bridge.auth_token}",
+            },
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_fetch:
+            urllib.request.urlopen(req_fetch, timeout=2.0)
+        assert exc_fetch.value.code == 403
+
+        # 5. DNS-rebinding Host header -> 403 Forbidden
+        req_dns = urllib.request.Request(
+            f"http://127.0.0.1:{port}/status",
+            headers={
+                "Host": f"attacker.rebind.example:{port}",
+                "Authorization": f"Bearer {bridge.auth_token}",
+            },
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_dns:
+            urllib.request.urlopen(req_dns, timeout=2.0)
+        assert exc_dns.value.code == 403
+
+        # 6. Legitimate local client auto-reads the 0o600 token file and succeeds!
+        st = query_status(port=port)
+        assert st["app"] == "3D CAD & Scene Viewer"
+        res = send_command("reload", {}, port=port)
+        assert isinstance(res, dict)
+    finally:
+        bridge.stop()
+
+    # Token file is cleaned up on stop()
+    assert not token_path.exists()
+

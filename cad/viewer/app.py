@@ -267,6 +267,7 @@ class SceneViewerApp(
                 port=self._bridge_port,
                 config_dir=self._config_dir,
                 config_file=self._config_file,
+                require_auth=True,
             )
             self.bridge.start()
             entry = self.scene_entries.get(self.active_scene_name)
