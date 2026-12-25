@@ -19,6 +19,7 @@ from cad.viewer._compat import dpg
 ParamChangeHandler = Callable[[str, Any, bool], None]
 ActionHandler = Callable[[str], None]
 AsyncActionHandler = Callable[[str, Callable[[Optional[float], Optional[str]], None]], None]
+FilePickHandler = Callable[[str, str, List[str], bool], Optional[str]]
 
 
 def _format_busy_label(template: str, progress: float, elapsed: float, stage: str) -> str:
@@ -219,6 +220,7 @@ def render_scene_ui(
     on_action: Optional[ActionHandler] = None,
     on_async_action: Optional[AsyncActionHandler] = None,
     on_async_complete: Optional[Callable[[], None]] = None,
+    on_file_pick: Optional[FilePickHandler] = None,
     initial_params: Optional[Dict[str, Any]] = None,
     initial_ui_updates: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> SceneUIHandle:
@@ -634,6 +636,72 @@ def render_scene_ui(
                 _attach_tooltip(item_id, node.get("tooltip"))
                 _bind_reactive(item_id, node)
                 created_items[key] = item_id
+
+            elif wtype == "file_picker":
+                key = node["key"]
+                exts = [str(e) for e in (node.get("extensions") or [])]
+                rebuild_flag = bool(node.get("rebuild", True))
+                lbl = str(node.get("label", key))
+                btn_lbl = str(node.get("button_label", "Browse..."))
+                default_raw = str(node.get("default", "") or "")
+                from pathlib import Path as _Path
+                disp_name = _Path(default_raw).name if default_raw else "<No file selected>"
+
+                row_id = dpg.add_group(horizontal=True, parent=container, **_layout_kwargs(node, allow_width=False))
+                btn_id = dpg.add_button(label=btn_lbl, user_data=key, parent=row_id)
+                name_id = dpg.add_text(f"{lbl}: {disp_name}", color=(185, 210, 235, 255), parent=row_id)
+
+                def _make_picker_cb(
+                    _k: str = key,
+                    _exts: List[str] = exts,
+                    _reb: bool = rebuild_flag,
+                    _lbl: str = lbl,
+                    _nid: Any = name_id,
+                ):
+                    def _open_dialog(_s: Any = None, _a: Any = None, _u: Any = None) -> None:
+                        dlg_tag = f"scene_file_picker_dlg_{_k}"
+                        try:
+                            if dpg.does_item_exist(dlg_tag):
+                                dpg.delete_item(dlg_tag)
+
+                            def _on_chosen(_ds: Any, app_data: Any) -> None:
+                                chosen = ""
+                                if isinstance(app_data, dict):
+                                    chosen = str(app_data.get("file_path_name") or "")
+                                if not chosen:
+                                    return
+                                if on_file_pick is not None:
+                                    staged = on_file_pick(_k, chosen, _exts, _reb)
+                                    if staged is not None and dpg.does_item_exist(_nid):
+                                        dpg.set_value(_nid, f"{_lbl}: {_Path(chosen).name}")
+                                elif on_param_change is not None:
+                                    on_param_change(_k, chosen, _reb)
+                                    if dpg.does_item_exist(_nid):
+                                        dpg.set_value(_nid, f"{_lbl}: {_Path(chosen).name}")
+
+                            with dpg.file_dialog(
+                                tag=dlg_tag,
+                                label=f"Select {_lbl}",
+                                directory_selector=False,
+                                show=True,
+                                callback=_on_chosen,
+                                width=640,
+                                height=400,
+                            ):
+                                if _exts:
+                                    filt = ",".join(_exts)
+                                    wild = " ".join(f"*{e}" for e in _exts)
+                                    dpg.add_file_extension(f"Allowed ({wild}){{{filt}}}", color=(120, 240, 175, 255))
+                                    for e in _exts:
+                                        dpg.add_file_extension(e)
+                        except Exception:
+                            pass
+                    return _open_dialog
+
+                dpg.set_item_callback(btn_id, _make_picker_cb())
+                _attach_tooltip(btn_id, node.get("tooltip"))
+                _bind_reactive(row_id, node)
+                created_items[key] = btn_id
 
             elif wtype == "color_edit":
                 key = node["key"]

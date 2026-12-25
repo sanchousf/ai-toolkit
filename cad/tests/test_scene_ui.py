@@ -648,3 +648,47 @@ def test_scene_ui_v2_widgets_vectors_lists_hierarchy_and_callout():
         mock_dpg.set_value.assert_any_call(handle._callout_items["notice_box"]["title_id"], "Warning")
 
 
+def test_scene_ui_safe_file_picker_staging_and_security_guards(tmp_path):
+    """Verify ui.file_picker allowlist, executable magic-byte blocking, size cap, and sandboxed staging."""
+    from cad.scene.ui import stage_file_for_scene
+
+    # 1. Disallowed / sensitive extensions rejected at UI declaration & validation time
+    ui = SceneUI()
+    ui.file_picker("logo", label="Logo", extensions=[".svg", ".stl"])
+    spec = ui.to_dict()
+    SceneUI.validate_spec(spec)
+
+    for bad_ext in (".exe", ".dll", ".py", ".env", ".pem", ".key", ".ps1"):
+        with pytest.raises(ValueError, match="not allowed"):
+            SceneUI().file_picker("bad", extensions=[bad_ext])
+
+    # 2. Disguised executables (Windows PE 'MZ', Linux ELF, shebang) renamed to .stl are rejected!
+    staging = tmp_path / "staged"
+    for name, magic in [
+        ("fake_pe.stl", b"MZ\x90\x00\x03\x00\x00\x00"),
+        ("fake_elf.stl", b"\x7fELF\x02\x01\x01\x00"),
+        ("fake_macho.stl", b"\xcf\xfa\xed\xfe\x07\x00\x00\x01"),
+        ("fake_sh.txt", b"#!/bin/sh\nrm -rf /\n"),
+    ]:
+        bad_f = tmp_path / name
+        bad_f.write_bytes(magic)
+        with pytest.raises(ValueError, match="executable/binary"):
+            stage_file_for_scene(bad_f, "logo", dest_dir=staging, allowed_extensions=[".stl", ".txt"])
+
+    # 3. Oversized file is rejected
+    big_f = tmp_path / "big.stl"
+    big_f.write_bytes(b"solid big\n" + b" " * 1024 + b"endsolid big\n")
+    with pytest.raises(ValueError, match="exceeds"):
+        stage_file_for_scene(big_f, "logo", dest_dir=staging, allowed_extensions=[".stl"], max_bytes=128)
+
+    # 4. Valid STL stages cleanly without exposing original filename/directory
+    good_f = tmp_path / "my_secret_dir_part.stl"
+    good_f.write_bytes(b"solid box\nendsolid box\n")
+    staged = stage_file_for_scene(good_f, "logo", dest_dir=staging, allowed_extensions=[".stl", ".svg"])
+    assert staged.is_file()
+    assert staged.parent == staging.resolve()
+    assert staged.name == "logo.stl"
+    assert staged.read_bytes() == b"solid box\nendsolid box\n"
+
+
+

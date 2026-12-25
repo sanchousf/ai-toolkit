@@ -169,6 +169,34 @@ class SceneParamsMixin:
                     _sync_widgets_from_scene()
                     self.on_model_modified()
 
+                def _on_file_pick(key: str, chosen_path: str, allowed_exts: List[str], rebuild: bool) -> Optional[str]:
+                    from pathlib import Path as _Path
+                    import tempfile as _tempfile
+                    from cad.scene.ui import stage_file_for_scene
+
+                    staging_dir = (
+                        scene.get_file_picker_staging_dir()
+                        if hasattr(scene, "get_file_picker_staging_dir")
+                        else None
+                    )
+                    if staging_dir is None:
+                        staging_dir = _Path(_tempfile.mkdtemp(prefix="cad_picked_"))
+                    try:
+                        staged = stage_file_for_scene(
+                            chosen_path,
+                            key,
+                            dest_dir=staging_dir,
+                            allowed_extensions=allowed_exts,
+                        )
+                    except Exception as exc:
+                        self.status_message = f"File picker rejected '{_Path(chosen_path).name}': {exc}"
+                        if dpg.does_item_exist("text_status"):
+                            dpg.set_value("text_status", self.status_message)
+                            dpg.configure_item("text_status", color=(255, 110, 90, 255))
+                        return None
+                    _on_param(key, str(staged), rebuild)
+                    return str(staged)
+
                 init_params = self._snapshot_scene_params(scene)
                 init_updates = scene.get_ui_updates() if hasattr(scene, "get_ui_updates") else {}
                 ui_handle_box[0] = render_scene_ui(
@@ -178,6 +206,7 @@ class SceneParamsMixin:
                     on_action=_on_action,
                     on_async_action=_on_async_action,
                     on_async_complete=_on_async_complete,
+                    on_file_pick=_on_file_pick,
                     initial_params=init_params,
                     initial_ui_updates=init_updates,
                 )

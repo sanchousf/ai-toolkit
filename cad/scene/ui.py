@@ -9,6 +9,10 @@ can safely cross the sandbox IPC boundary and be rendered by the trusted host vi
 from __future__ import annotations
 
 from contextlib import contextmanager
+import os
+from pathlib import Path
+import re
+import shutil
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 
 SCENE_UI_SCHEMA_VERSION = 1
@@ -35,6 +39,7 @@ VALID_WIDGET_TYPES = frozenset({
     "listbox",
     "selectable",
     "input_text",
+    "file_picker",
     "color_edit",
     "button",
     "async_button",
@@ -68,6 +73,7 @@ VALUE_WIDGET_TYPES = frozenset({
     "listbox",
     "selectable",
     "input_text",
+    "file_picker",
     "color_edit",
 })
 
@@ -79,6 +85,109 @@ ACTION_WIDGET_TYPES = frozenset({
 VALID_CALLOUT_LEVELS = frozenset({"info", "success", "warning", "error"})
 
 VALID_CONDITION_OPS = frozenset({"$eq", "$ne", "$in", "$not_in", "$gt", "$gte", "$lt", "$lte"})
+
+DEFAULT_FILE_PICKER_MAX_BYTES = 256 * 1024 * 1024  # 256 MiB
+
+# Safe non-executable CAD, image, and data extensions permitted by `ui.file_picker`.
+# Explicitly excludes scripts, executables, keys, and secrets (.py, .exe, .dll, .env, .cadkey.json, .pem, .key, ...).
+SAFE_FILE_PICKER_EXTENSIONS = frozenset({
+    ".stl", ".obj", ".glb", ".gltf", ".3mf", ".ply", ".fbx",
+    ".step", ".stp", ".iges", ".igs", ".brep", ".dxf", ".svg", ".blend",
+    ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff",
+    ".csv", ".json", ".txt",
+})
+
+_EXECUTABLE_MAGIC_PREFIXES: Tuple[bytes, ...] = (
+    b"MZ",                  # Windows PE (.exe / .dll)
+    b"\x7fELF",             # Linux ELF binary / .so
+    b"\xfe\xed\xfa\xce",    # macOS Mach-O 32-bit BE
+    b"\xce\xfa\xed\xfe",    # macOS Mach-O 32-bit LE
+    b"\xfe\xed\xfa\xcf",    # macOS Mach-O 64-bit BE
+    b"\xcf\xfa\xed\xfe",    # macOS Mach-O 64-bit LE
+    b"\xca\xfe\xba\xbe",    # macOS Universal / Java class
+    b"#!",                  # POSIX shebang script
+)
+
+
+def _normalize_picker_extensions(extensions: Optional[Sequence[str]]) -> List[str]:
+    """Validate and normalize ``ui.file_picker`` extensions against ``SAFE_FILE_PICKER_EXTENSIONS``."""
+    if not extensions:
+        return sorted(SAFE_FILE_PICKER_EXTENSIONS)
+    out: List[str] = []
+    for raw in extensions:
+        ext = str(raw).strip().lower()
+        if not ext:
+            continue
+        if not ext.startswith("."):
+            ext = f".{ext}"
+        if ext not in SAFE_FILE_PICKER_EXTENSIONS:
+            raise ValueError(
+                f"Extension {ext!r} is not allowed in ui.file_picker "
+                "(only safe 3D/CAD, image, and data formats are permitted)."
+            )
+        if ext not in out:
+            out.append(ext)
+    if not out:
+        raise ValueError("ui.file_picker requires at least one valid extension.")
+    return out
+
+
+def validate_staged_file_header(path: Path) -> None:
+    """Reject files whose leading magic bytes indicate a native executable or script."""
+    with open(path, "rb") as f:
+        head = f.read(8)
+    for magic in _EXECUTABLE_MAGIC_PREFIXES:
+        if head.startswith(magic):
+            raise ValueError(
+                f"Refusing to stage '{path.name}': file header matches an executable/binary format."
+            )
+
+
+def stage_file_for_scene(
+    src_path: Union[str, Path],
+    key: str,
+    *,
+    dest_dir: Path,
+    allowed_extensions: Optional[Sequence[str]] = None,
+    max_bytes: int = DEFAULT_FILE_PICKER_MAX_BYTES,
+) -> Path:
+    """
+    Host-side safe staging for ``ui.file_picker``: validates extension, file size, and
+    non-executable header, then copies only the single chosen file into ``dest_dir``
+    with non-executable permissions so the sandbox never sees the original host path.
+    """
+    src = Path(src_path).expanduser().resolve()
+    if not src.is_file():
+        raise FileNotFoundError(f"Selected file does not exist: {src}")
+
+    allowed = set(_normalize_picker_extensions(allowed_extensions))
+    ext = src.suffix.lower()
+    if ext not in allowed:
+        raise ValueError(f"File extension {ext!r} is not allowed for picker '{key}' (allowed: {sorted(allowed)}).")
+
+    size_b = int(src.stat().st_size)
+    if max_bytes > 0 and size_b > max_bytes:
+        raise ValueError(f"Selected file '{src.name}' ({size_b} bytes) exceeds {max_bytes} bytes limit.")
+
+    validate_staged_file_header(src)
+
+    safe_key = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(key).strip()) or "file"
+    target_dir = Path(dest_dir).resolve()
+    target_dir.mkdir(parents=True, exist_ok=True)
+    for old in target_dir.glob(f"{safe_key}.*"):
+        try:
+            if old.is_file():
+                old.unlink()
+        except OSError:
+            pass
+
+    staged = target_dir / f"{safe_key}{ext}"
+    shutil.copyfile(src, staged)
+    try:
+        os.chmod(staged, 0o600)
+    except OSError:
+        pass
+    return staged
 
 
 def _normalize_condition(cond: Optional[Dict[str, Any]], field_name: str) -> Optional[Dict[str, Any]]:
@@ -874,6 +983,8 @@ class SceneUI:
         visible_when: Optional[Dict[str, Any]] = None,
         enabled_when: Optional[Dict[str, Any]] = None,
         disabled: bool = False,
+        width: Optional[int] = None,
+        indent: int = 0,
     ) -> str:
         val = str(self._resolve_default(key, default, ""))
         spec: Dict[str, Any] = {
@@ -885,9 +996,50 @@ class SceneUI:
         }
         if tooltip:
             spec["tooltip"] = str(tooltip)
-        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when, disabled=disabled)
+        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when, disabled=disabled, width=width, indent=indent)
         self._register_control(spec)
         self._register_param(key, "input_text", spec, on_change=on_change)
+        return str(key)
+
+    def file_picker(
+        self,
+        key: str,
+        label: Optional[str] = None,
+        extensions: Optional[Sequence[str]] = None,
+        default: Optional[str] = None,
+        button_label: str = "Browse...",
+        tooltip: Optional[str] = None,
+        rebuild: bool = True,
+        on_change: Optional[Callable[[str], Any]] = None,
+        visible_when: Optional[Dict[str, Any]] = None,
+        enabled_when: Optional[Dict[str, Any]] = None,
+        disabled: bool = False,
+        width: Optional[int] = None,
+        indent: int = 0,
+    ) -> str:
+        """
+        Host-mediated safe file picker.
+
+        Only opens on an explicit user click in the host viewer; the host validates the
+        extension, size, and non-executable header and stages a copy of that single file
+        inside the worker's isolated temp folder without exposing host paths.
+        """
+        exts = _normalize_picker_extensions(extensions)
+        val = str(self._resolve_default(key, default, ""))
+        spec: Dict[str, Any] = {
+            "type": "file_picker",
+            "key": str(key),
+            "label": str(label if label is not None else key),
+            "extensions": exts,
+            "button_label": str(button_label),
+            "default": val,
+            "rebuild": bool(rebuild),
+        }
+        if tooltip:
+            spec["tooltip"] = str(tooltip)
+        _attach_reactive_fields(spec, visible_when=visible_when, enabled_when=enabled_when, disabled=disabled, width=width, indent=indent)
+        self._register_control(spec)
+        self._register_param(key, "file_picker", spec, on_change=on_change)
         return str(key)
 
     def color_edit(
@@ -1139,6 +1291,8 @@ class SceneUI:
                     key = node.get("key")
                     if not isinstance(key, str) or not key.strip():
                         raise ValueError(f"Widget '{wtype}' requires a non-empty string 'key'.")
+                    if wtype == "file_picker":
+                        _normalize_picker_extensions(node.get("extensions"))
 
         _walk(controls, 0)
         return spec
@@ -1247,7 +1401,7 @@ class SceneUI:
             if items and v_s not in items:
                 raise ValueError(f"Value {v_s!r} not in allowed {ptype} items {items!r}")
             return v_s
-        if ptype == "input_text":
+        if ptype in ("input_text", "file_picker"):
             return str(value)
         if ptype == "color_edit":
             col = _sanitize_color(value)
@@ -1267,5 +1421,9 @@ __all__ = [
     "ACTION_WIDGET_TYPES",
     "VALID_CALLOUT_LEVELS",
     "VALID_CONDITION_OPS",
+    "DEFAULT_FILE_PICKER_MAX_BYTES",
+    "SAFE_FILE_PICKER_EXTENSIONS",
+    "validate_staged_file_header",
+    "stage_file_for_scene",
     "SceneUI",
 ]

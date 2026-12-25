@@ -89,6 +89,13 @@ class SandboxSceneProxy(BaseScene):
     def get_ui_updates(self) -> Dict[str, Dict[str, Any]]:
         return dict(self._ui_updates)
 
+    def get_file_picker_staging_dir(self) -> Optional[Path]:
+        """Return the worker-accessible isolated staging directory for ``ui.file_picker``."""
+        sd = getattr(self._runner.policy, "scratch_dir", None)
+        if sd is None:
+            return None
+        return Path(sd) / "picked"
+
     def consume_ui_dirty(self) -> bool:
         dirty = bool(self._ui_dirty)
         self._ui_dirty = False

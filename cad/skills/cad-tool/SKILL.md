@@ -82,7 +82,7 @@ pip install -U sanchousf-ai-toolkit-cad
 | **Skeletal Rigging & Auto-Rigging** | `Bone`, `compute_bone_weights` (`voxel`, `heat`, `geodesic`, `distance`), `RigGuideSet` / `auto_rig_humanoid`, `solve_two_bone_ik` / `solve_fabrik_ik`, `cad-bridge rig-guides` / `auto-rig` (`cad-rigging` skill) | `cad.core.rigging` / `cad.core.geometry` |
 | **Visual X-Ray, Rulers & Multi-View QA** | `render_multiview_to_file()`, `cad save -i ... --xray-bones --rulers --views --focus --param`, `cad-bridge screenshot` | `cad.core.rendering` / `cad.save` / `cad-bridge` |
 | **In-Memory Scene Evaluation** | `load_scene_from_code(code, name)` | `cad.scene` or `cad.scene.loader` |
-| **Declarative Sandbox-Safe Scene UI** | `SceneUI` (`ui.section`, `ui.slider_float`, `ui.checkbox`, `ui.combo`, `ui.button`, `ui.async_button`) | `cad.scene` |
+| **Declarative Sandbox-Safe Scene UI** | `SceneUI` (`section`, `group`, `tree_node`, `tabs`/`tab`, `slider_*`, `drag_*`, `vec2`/`vec3`, `input_*`, `checkbox`, `combo`, `radio_buttons`, `listbox`, `selectable`, `color_edit`, `file_picker`, `button`, `async_button`, `text`, `progress_bar`, `callout`; `visible_when`/`enabled_when`, `set_ui_text`/`set_ui_progress`/`set_ui_callout`/`request_ui_rebuild`) | `cad.scene` |
 | **Scene Sandbox, Projects & Packaging** | `cad project init\|pack\|unpack`, `cad trust add\|remove\|list`, `.cadpkg`, `--sandbox-strict`, `--sandbox-config` | `cad.scene.sandbox` / `cad.scene.package` / `cad.scene.trust` |
 | **Live 60 FPS Animation** | `is_animated = True`, dynamic VBO invalidation | `cad.scene.BaseScene` |
 | **Multi-Scene Management** | `register_in_memory_scene`, `switch_scene` | `cad.view` / `CollabBridge` |
