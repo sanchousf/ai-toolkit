@@ -109,6 +109,7 @@ class PreviewRenderer:
         self.show_bbox: bool = True
         self.show_hud: bool = True
         self.scene_hud_manager: Optional[Any] = None
+        self._drawlist_ready: bool = False
         self.selection_highlight_mode: str = "AABB Box"  # "AABB Box", "Silhouette", "Corner Brackets", "Origin Halo", "None"
         self.show_selection_badge: bool = True
         self._silhouette_edge_cache: Optional[Tuple[Any, Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]] = None
@@ -3166,6 +3167,41 @@ class PreviewRenderer:
             self.camera.recompute_angles_from_eye_target()
             self.is_dirty = True
 
+    def _is_modal_or_dialog_blocking_viewport(self) -> bool:
+        """Return True if a file dialog, modal window, or hovered floating popup is open over the viewport."""
+        if not getattr(self, "_drawlist_ready", False):
+            return False
+        try:
+            for known_tag in ("cad_file_dialog", "win_bridge_loading_popup"):
+                if dpg.does_item_exist(known_tag) and dpg.is_item_shown(known_tag):
+                    return True
+            if not hasattr(dpg, "get_windows"):
+                return False
+            main_id = dpg.get_alias_id("main_window") if (hasattr(dpg, "get_alias_id") and dpg.does_item_exist("main_window")) else None
+            windows = dpg.get_windows()
+            if not isinstance(windows, (list, tuple)):
+                return False
+            for win in windows:
+                if win == "main_window" or (main_id is not None and win == main_id):
+                    continue
+                try:
+                    if not dpg.is_item_shown(win):
+                        continue
+                    info = dpg.get_item_info(win) or {}
+                    wtype = str(info.get("type", ""))
+                    if "FileDialog" in wtype:
+                        return True
+                    cfg = dpg.get_item_configuration(win) or {}
+                    if cfg.get("modal") or cfg.get("popup"):
+                        return True
+                    if dpg.is_item_hovered(win):
+                        return True
+                except Exception:
+                    continue
+        except Exception:
+            pass
+        return False
+
     def handle_mouse_input(self) -> None:
         """Process mouse input each frame for smooth 60fps orbit, pan, and cursor object selection."""
         try:
@@ -3174,6 +3210,16 @@ class PreviewRenderer:
             right_down = dpg.is_mouse_button_down(1)
             middle_down = dpg.is_mouse_button_down(2)
         except Exception:
+            return
+        if self._is_modal_or_dialog_blocking_viewport():
+            self.is_dragging = False
+            self.drag_button = -1
+            self._click_start_pos = None
+            self._middle_click_start_pos = None
+            self._was_left_down = left_down
+            self._was_right_down = right_down
+            self._was_middle_down = middle_down
+            self.last_mouse_pos = mouse_pos
             return
         any_down = left_down or right_down or middle_down
 
@@ -3670,6 +3716,8 @@ class PreviewRenderer:
 
     def on_mouse_wheel(self, delta: float) -> None:
         """Handle mouse wheel zoom when viewport region is hovered."""
+        if self._is_modal_or_dialog_blocking_viewport():
+            return
         mouse_pos = dpg.get_mouse_pos(local=False)
         hud_mgr = getattr(self, "scene_hud_manager", None)
         if hud_mgr is not None and dpg.does_item_exist("viewport_container"):
@@ -3692,6 +3740,7 @@ class PreviewRenderer:
             dpg.add_drawlist(tag=self.drawlist_tag, width=self.width, height=self.height, parent=parent)
         else:
             dpg.configure_item(self.drawlist_tag, width=self.width, height=self.height)
+        self._drawlist_ready = True
 
     def get_last_frame_rgba(self) -> Optional[np.ndarray]:
         """Return a copy of the most recently rendered viewport RGBA uint8 frame (H, W, 4), if available."""

@@ -77,6 +77,7 @@ class FileManagerPanelMixin(PanelSection):
             label="Import / Export CAD File",
             directory_selector=False,
             show=False,
+            modal=True,
             callback=self._file_selected,
             width=700,
             height=450,

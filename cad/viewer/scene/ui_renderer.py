@@ -771,6 +771,7 @@ def render_scene_ui(
                                 label=f"Select {_lbl}",
                                 directory_selector=False,
                                 show=True,
+                                modal=True,
                                 callback=_on_chosen,
                                 width=640,
                                 height=400,

@@ -1364,3 +1364,34 @@ def test_cross_section_cap_generation_and_rendering():
     _, _, _, pr_cap_v, pr_cap_f = pr_cap
     assert len(pr_cap_v) == len(cap_verts)
     assert len(pr_cap_f) == len(cap_faces)
+
+
+def test_preview_blocks_viewport_input_when_file_dialog_open():
+    """Verify clicks, drags, and scroll wheel do not leak to the 3D viewport while a file dialog is open."""
+    pr = PreviewRenderer(width=800, height=600, use_opengl=False)
+    pr._drawlist_ready = True
+    eye_before = pr.camera.eye.copy()
+
+    mock_dpg = MagicMock()
+    mock_dpg.get_mouse_pos.return_value = (600.0, 300.0)
+    mock_dpg.is_mouse_button_down.side_effect = lambda btn: btn == 0
+    mock_dpg.does_item_exist.side_effect = lambda tag: tag in ("cad_file_dialog", "viewport_container")
+    mock_dpg.is_item_shown.side_effect = lambda tag: tag == "cad_file_dialog"
+
+    with patch("cad.core.rendering.preview.dpg", mock_dpg):
+        assert pr._is_modal_or_dialog_blocking_viewport() is True
+        pr.handle_mouse_input()
+        assert pr.is_dragging is False
+        pr.on_mouse_wheel(3.0)
+        assert np.allclose(pr.camera.eye, eye_before)
+
+    # Also verify dynamic mvFileDialog (e.g. from ui.file_picker) blocks viewport input
+    mock_dpg2 = MagicMock()
+    mock_dpg2.does_item_exist.side_effect = lambda tag: tag == "main_window"
+    mock_dpg2.get_alias_id.return_value = 10
+    mock_dpg2.get_windows.return_value = [10, 99]
+    mock_dpg2.is_item_shown.side_effect = lambda w: w == 99
+    mock_dpg2.get_item_info.return_value = {"type": "mvAppItemType::mvFileDialog"}
+    mock_dpg2.get_item_configuration.return_value = {}
+    with patch("cad.core.rendering.preview.dpg", mock_dpg2):
+        assert pr._is_modal_or_dialog_blocking_viewport() is True
