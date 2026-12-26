@@ -123,6 +123,7 @@ def build_minimal_env(
         sd_str = str(sd)
         env["TEMP"] = sd_str
         env["TMP"] = sd_str
+        env["TMPDIR"] = sd_str
         if strict:
             env["PROGRAMDATA"] = sd_str
             env["LOCALAPPDATA"] = sd_str

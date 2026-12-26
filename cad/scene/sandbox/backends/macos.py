@@ -23,6 +23,7 @@ def _build_seatbelt_profile(policy: SandboxPolicy, cwd: Optional[Path] = None) -
     lines: List[str] = [
         "(version 1)",
         "(deny default)",
+        '(import "bsd.sb")',
         "(allow process-fork)" if policy.allow_subprocesses else "(deny process-fork)",
         "(allow process-exec)",
         "(allow process-info* (target self))",
@@ -45,6 +46,7 @@ def _build_seatbelt_profile(policy: SandboxPolicy, cwd: Optional[Path] = None) -
     ro_candidates: List[Path] = [
         Path(sys.prefix),
         Path(sys.base_prefix),
+        Path(sys.executable).parent.parent,
         Path(sys.executable).resolve().parent.parent,
         cad_pkg_root,
         *policy.read_only_dirs,

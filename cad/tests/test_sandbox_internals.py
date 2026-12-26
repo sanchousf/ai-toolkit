@@ -231,6 +231,7 @@ def test_macos_seatbelt_backend_profile_and_spawn(tmp_path, monkeypatch):
         allow_subprocesses=False,
     )
     prof_deny = _build_seatbelt_profile(pol_deny, cwd=tmp_path)
+    assert '(import "bsd.sb")' in prof_deny
     assert "(deny network*)" in prof_deny
     assert "(deny process-fork)" in prof_deny
     assert "(allow file-map-executable)" in prof_deny
