@@ -5,13 +5,28 @@ set -e
 # Usage: scripts/setup_base.sh <runtime|developer>
 
 MODE="${1:-runtime}"
+if [ $# -gt 0 ]; then
+    shift
+fi
 
-for arg in "$@"; do
-    case "$arg" in
+while [ $# -gt 0 ]; do
+    case "$1" in
         --retest-gl|--retest-opengl)
             export CAD_RETEST_GL=1
             ;;
+        -env|--env)
+            if [ $# -lt 2 ]; then
+                echo "ERROR: $1 requires a virtual environment name or path." >&2
+                exit 1
+            fi
+            export CAD_VENV_NAME="$2"
+            shift
+            ;;
+        -env=*|--env=*)
+            export CAD_VENV_NAME="${1#*=}"
+            ;;
     esac
+    shift
 done
 
 SCRIPTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -65,17 +80,50 @@ echo ""
 echo "[2/5] Creating virtual environment..."
 
 if [ -n "$VENV_PYTHON" ] && [ -f "$VENV_PYTHON" ]; then
-    if ! "$VENV_PYTHON" --version >/dev/null 2>&1; then
-        echo "Existing virtual environment is broken. Recreating it..."
+    if ! "$VENV_PYTHON" --version >/dev/null 2>&1 || ! "$VENV_PYTHON" -m pip --version >/dev/null 2>&1; then
+        echo "Existing virtual environment is incomplete or broken. Recreating it..."
         rm -rf "$VENV_DIR"
         VENV_PYTHON=""
     fi
 fi
 
+# Auto-detect Python major.minor version for OS package installation if needed
+PY_MAJOR_MINOR="$("$SYSTEM_PYTHON" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")' 2>/dev/null || true)"
+
+_run_as_root() {
+    if [ "$(id -u 2>/dev/null || echo 1)" = "0" ]; then
+        "$@"
+    elif command -v sudo >/dev/null 2>&1; then
+        sudo "$@"
+    else
+        return 1
+    fi
+}
+
 if [ -z "$VENV_PYTHON" ] || [ ! -f "$VENV_PYTHON" ]; then
+    if ! "$SYSTEM_PYTHON" -c "import ensurepip" >/dev/null 2>&1; then
+        if command -v apt-get >/dev/null 2>&1; then
+            VENV_PKG="python${PY_MAJOR_MINOR}-venv"
+            echo "Python venv/ensurepip is missing. Installing $VENV_PKG via apt..."
+            _run_as_root apt-get update && (_run_as_root apt-get install -y "$VENV_PKG" || _run_as_root apt-get install -y python3-venv) || true
+        fi
+    fi
+
     if ! "$SYSTEM_PYTHON" -m venv "$VENV_DIR"; then
-        echo "ERROR: Virtual environment creation failed." >&2
-        failed
+        rm -rf "$VENV_DIR"
+        if command -v apt-get >/dev/null 2>&1; then
+            VENV_PKG="python${PY_MAJOR_MINOR}-venv"
+            echo "Retrying after installing $VENV_PKG..."
+            if _run_as_root apt-get update && (_run_as_root apt-get install -y "$VENV_PKG" || _run_as_root apt-get install -y python3-venv); then
+                "$SYSTEM_PYTHON" -m venv "$VENV_DIR" || { rm -rf "$VENV_DIR"; echo "ERROR: Virtual environment creation failed." >&2; failed; }
+            else
+                echo "ERROR: Virtual environment creation failed." >&2
+                failed
+            fi
+        else
+            echo "ERROR: Virtual environment creation failed." >&2
+            failed
+        fi
     fi
 
     if [ -f "$VENV_DIR/bin/python" ]; then
@@ -88,6 +136,44 @@ if [ -z "$VENV_PYTHON" ] || [ ! -f "$VENV_PYTHON" ]; then
     fi
 else
     echo "Existing virtual environment found."
+fi
+
+# On Linux, ensure bubblewrap (bwrap) is installed for full OS-level scene sandboxing
+if [ "$(uname -s 2>/dev/null || true)" = "Linux" ] && ! command -v bwrap >/dev/null 2>&1; then
+    echo "Installing bubblewrap (bwrap) for Linux OS scene sandboxing..."
+    if command -v apt-get >/dev/null 2>&1; then
+        _run_as_root apt-get install -y bubblewrap || echo "[WARNING] Could not install bubblewrap automatically. Install it with: sudo apt install -y bubblewrap"
+    elif command -v dnf >/dev/null 2>&1; then
+        _run_as_root dnf install -y bubblewrap || echo "[WARNING] Could not install bubblewrap automatically. Install it with: sudo dnf install -y bubblewrap"
+    elif command -v pacman >/dev/null 2>&1; then
+        _run_as_root pacman -S --noconfirm bubblewrap || echo "[WARNING] Could not install bubblewrap automatically. Install it with: sudo pacman -S bubblewrap"
+    fi
+fi
+
+# On Linux, ensure libGLU (libglu1-mesa) is installed for OpenGL preview rendering
+if [ "$(uname -s 2>/dev/null || true)" = "Linux" ]; then
+    if ! (command -v ldconfig >/dev/null 2>&1 && ldconfig -p 2>/dev/null | grep -q "libGLU\.so\.1"); then
+        echo "Installing OpenGL GLU library (libglu1-mesa) for Linux 3D viewport rendering..."
+        if command -v apt-get >/dev/null 2>&1; then
+            _run_as_root apt-get install -y libglu1-mesa || echo "[WARNING] Could not install libglu1-mesa automatically. Install it with: sudo apt install -y libglu1-mesa"
+        elif command -v dnf >/dev/null 2>&1; then
+            _run_as_root dnf install -y mesa-libGLU || echo "[WARNING] Could not install mesa-libGLU automatically. Install it with: sudo dnf install -y mesa-libGLU"
+        elif command -v pacman >/dev/null 2>&1; then
+            _run_as_root pacman -S --noconfirm glu || echo "[WARNING] Could not install glu automatically. Install it with: sudo pacman -S glu"
+        fi
+    fi
+fi
+
+# On Linux developer setup, ensure xvfb-run is installed for headless GUI/OpenGL tests
+if [ "$MODE" = "developer" ] && [ "$(uname -s 2>/dev/null || true)" = "Linux" ] && ! command -v xvfb-run >/dev/null 2>&1; then
+    echo "Installing xvfb for headless Linux GUI/OpenGL testing..."
+    if command -v apt-get >/dev/null 2>&1; then
+        _run_as_root apt-get install -y xvfb || echo "[WARNING] Could not install xvfb automatically. Install it with: sudo apt install -y xvfb"
+    elif command -v dnf >/dev/null 2>&1; then
+        _run_as_root dnf install -y xorg-x11-server-Xvfb || echo "[WARNING] Could not install xvfb automatically. Install it with: sudo dnf install -y xorg-x11-server-Xvfb"
+    elif command -v pacman >/dev/null 2>&1; then
+        _run_as_root pacman -S --noconfirm xorg-server-xvfb || echo "[WARNING] Could not install xvfb automatically. Install it with: sudo pacman -S xorg-server-xvfb"
+    fi
 fi
 
 echo ""

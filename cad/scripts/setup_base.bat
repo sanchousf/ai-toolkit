@@ -1,11 +1,37 @@
 @echo off
 setlocal EnableExtensions
 
+set "MODE=%~1"
+shift
+:parse_args
+if "%~1"=="" goto done_args
+if /I "%~1"=="-env" (
+    if "%~2"=="" (
+        echo ERROR: %~1 requires a virtual environment name or path.
+        exit /b 1
+    )
+    set "CAD_VENV_NAME=%~2"
+    shift
+    shift
+    goto parse_args
+)
+if /I "%~1"=="--env" (
+    if "%~2"=="" (
+        echo ERROR: %~1 requires a virtual environment name or path.
+        exit /b 1
+    )
+    set "CAD_VENV_NAME=%~2"
+    shift
+    shift
+    goto parse_args
+)
+shift
+goto parse_args
+:done_args
+
 call "%~dp0env.bat"
 
 cd /d "%CAD_ROOT_DIR%"
-
-set "MODE=%~1"
 if "%MODE%"=="developer" (
     set "SETUP_REQ_FILE=%DEV_REQUIREMENTS_FILE%"
     set "REQ_LABEL=development and test dependencies from requirements-dev.txt"

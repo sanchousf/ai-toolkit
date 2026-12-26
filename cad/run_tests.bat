@@ -1,22 +1,36 @@
 @echo off
 setlocal EnableExtensions
 
-call "%~dp0scripts\env.bat"
-
-cd /d "%CAD_ROOT_DIR%"
-
 set "RUN_LINT=1"
 set "PYTEST_ARGS="
 :parse_args
 if "%~1"=="" goto done_args
 if /I "%~1"=="--no-lint" (
     set "RUN_LINT=0"
+) else if /I "%~1"=="-env" (
+    if "%~2"=="" (
+        echo ERROR: %~1 requires a virtual environment name or path.
+        exit /b 1
+    )
+    set "CAD_VENV_NAME=%~2"
+    shift
+) else if /I "%~1"=="--env" (
+    if "%~2"=="" (
+        echo ERROR: %~1 requires a virtual environment name or path.
+        exit /b 1
+    )
+    set "CAD_VENV_NAME=%~2"
+    shift
 ) else (
     set "PYTEST_ARGS=%PYTEST_ARGS% %1"
 )
 shift
 goto parse_args
 :done_args
+
+call "%~dp0scripts\env.bat"
+
+cd /d "%CAD_ROOT_DIR%"
 
 if "%RUN_LINT%"=="1" (
     if exist "%VENV_DIR%\Scripts\ruff.exe" (

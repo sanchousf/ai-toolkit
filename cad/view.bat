@@ -20,6 +20,26 @@ if /i "%ARG%"=="--retest-opengl" (
     shift
     goto parse_args
 )
+if /i "%ARG%"=="-env" (
+    if "%~2"=="" (
+        echo ERROR: %~1 requires a virtual environment name or path.
+        exit /b 1
+    )
+    set "CAD_VENV_NAME=%~2"
+    shift
+    shift
+    goto parse_args
+)
+if /i "%ARG%"=="--env" (
+    if "%~2"=="" (
+        echo ERROR: %~1 requires a virtual environment name or path.
+        exit /b 1
+    )
+    set "CAD_VENV_NAME=%~2"
+    shift
+    shift
+    goto parse_args
+)
 
 set "PASSTHRU_ARGS=%PASSTHRU_ARGS% %1"
 shift

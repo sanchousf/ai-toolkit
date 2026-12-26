@@ -4,9 +4,17 @@
 # Resolve project root directory (parent directory of scripts/)
 CAD_ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-# Virtual environment configuration (allows override via CAD_VENV_NAME or CAD_VENV_DIR)
+# Virtual environment configuration (allows override via CAD_VENV_NAME, CAD_VENV_DIR, or -env/--env)
 VENV_NAME="${CAD_VENV_NAME:-.venv}"
-VENV_DIR="${CAD_VENV_DIR:-$CAD_ROOT_DIR/$VENV_NAME}"
+if [ -n "${CAD_VENV_DIR:-}" ]; then
+    VENV_DIR="$CAD_VENV_DIR"
+elif [[ "$VENV_NAME" == /* ]]; then
+    VENV_DIR="$VENV_NAME"
+elif [[ "$VENV_NAME" == "~/"* ]]; then
+    VENV_DIR="$HOME/${VENV_NAME#~/}"
+else
+    VENV_DIR="$CAD_ROOT_DIR/$VENV_NAME"
+fi
 REQUIREMENTS_FILE="$CAD_ROOT_DIR/requirements.txt"
 DEV_REQUIREMENTS_FILE="$CAD_ROOT_DIR/requirements-dev.txt"
 
