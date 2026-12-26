@@ -467,8 +467,8 @@ def test_cad_save_and_cad_check_run_cadpkg_and_static_asset_sandboxed(tmp_path, 
     rc = check_main(["validate", str(out_stl), "--json"])
     assert rc == 0
 
-    # Reset sandbox mode so in-process tests are unaffected
-    set_sandbox_mode(False)
+    # Restore default sandbox mode (enabled)
+    set_sandbox_mode(True)
 
 
 def test_cad_project_inspect_clean_and_suspicious_packages(tmp_path, capsys):
@@ -664,7 +664,9 @@ def test_cadignore_exclude_negation_and_post_pack_warnings(tmp_path, capsys):
 
 
 def test_sandboxed_trusted_project_watches_helper_modules_for_live_reload(tmp_path, monkeypatch):
-    """Verify SceneEntry.has_file_changed() detects helper .py edits inside sandboxed Trusted Project Folders."""
+    """Verify sandboxed Trusted Project Folders detect helper .py edits and hot-reload geometry."""
+    import os
+    import numpy as np
     from cad.scene.loader import load_scene_from_file
 
     reg = tmp_path / "watch_trusted.json"
@@ -672,29 +674,60 @@ def test_sandboxed_trusted_project_watches_helper_modules_for_live_reload(tmp_pa
 
     proj = tmp_path / "live_proj"
     init_trusted_project(proj, name="LiveProj", trust=True, registry_path=reg)
+    (proj / "parts").mkdir(parents=True, exist_ok=True)
+    (proj / "parts" / "__init__.py").write_text("", encoding="utf-8")
     helper = proj / "parts" / "helper.py"
-    helper.parent.mkdir(parents=True, exist_ok=True)
     helper.write_text("SIZE = 10.0\n", encoding="utf-8")
+
+    scene_file = proj / "scenes" / "main.py"
+    scene_file.write_text(
+        "from parts import helper\n"
+        "from cad.scene import BaseScene, BoxModel\n"
+        "class LiveProjScene(BaseScene):\n"
+        "    name = 'LiveProj'\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.model = self.construct_model()\n"
+        "    def construct_model(self):\n"
+        "        return BoxModel(helper.SIZE, 10.0, 10.0)\n",
+        encoding="utf-8",
+    )
 
     # Ignored .agents helper should NOT be watched
     agent_py = proj / ".agents" / "tool.py"
     agent_py.parent.mkdir(parents=True, exist_ok=True)
     agent_py.write_text("X = 1\n", encoding="utf-8")
 
-    entry = load_scene_from_file(proj / "scenes" / "main.py", sandbox=True)
+    entry = load_scene_from_file(scene_file, sandbox=True)
     assert entry.sandboxed is True
     assert entry.has_file_changed() is False
+
+    # Initial sandboxed build reflects helper.SIZE == 10.0
+    scene1 = entry.factory()
+    try:
+        assert scene1.sandbox_tier == "trusted_project"
+        v1 = scene1.get_model().get_vertices()
+        assert np.ptp(v1[:, 0]) == pytest.approx(10.0, abs=0.1)
+    finally:
+        scene1.close()
 
     # Editing ignored .agents/tool.py does not trigger reload
     agent_py.write_text("X = 22222\n", encoding="utf-8")
     assert entry.has_file_changed() is False
 
-    # Editing parts/helper.py triggers reload!
+    # Editing parts/helper.py triggers reload and updates geometry inside the sandbox!
     helper.write_text("SIZE = 42.0  # updated\n", encoding="utf-8")
+    new_mtime = helper.stat().st_mtime + 2.0
+    os.utime(helper, (new_mtime, new_mtime))
     assert entry.has_file_changed() is True
 
-    # After mark_file_seen(), it resets cleanly
-    entry.mark_file_seen()
+    scene2 = entry.reload()
+    try:
+        assert scene2.sandbox_tier == "trusted_project"
+        v2 = scene2.get_model().get_vertices()
+        assert np.ptp(v2[:, 0]) == pytest.approx(42.0, abs=0.1)
+    finally:
+        scene2.close()
     assert entry.has_file_changed() is False
 
 

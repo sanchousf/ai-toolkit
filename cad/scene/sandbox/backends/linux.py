@@ -14,7 +14,13 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from .base import SandboxBackend, SandboxPolicy, SandboxedProcess, build_minimal_env
+from .base import (
+    SandboxBackend,
+    SandboxPolicy,
+    SandboxedProcess,
+    build_minimal_env,
+    collect_runtime_site_dirs,
+)
 
 
 class LinuxBubblewrapBackend(SandboxBackend):
@@ -112,6 +118,7 @@ class LinuxBubblewrapBackend(SandboxBackend):
             Path(sys.prefix).resolve(),
             Path(sys.base_prefix).resolve(),
             cad_pkg_root,
+            *collect_runtime_site_dirs(cad_pkg_root),
             *(p.resolve() for p in policy.read_only_dirs),
             *(p.resolve() for p in policy.cache_ro_dirs),
             *(p.resolve() for p in policy.read_only_files),

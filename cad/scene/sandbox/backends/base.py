@@ -5,6 +5,7 @@ Abstract OS sandbox backend interface and ``SandboxPolicy`` definition.
 from __future__ import annotations
 
 import os
+import site
 import subprocess
 import sys
 from abc import ABC, abstractmethod
@@ -75,6 +76,47 @@ class SandboxPolicy:
             "strict": bool(self.strict),
             "scratch_dir": str(self.scratch_dir.resolve()) if self.scratch_dir else None,
         }
+
+
+def collect_runtime_site_dirs(cad_pkg_dir: Path) -> List[Path]:
+    """
+    Return existing Python ``site-packages`` / ``dist-packages`` directories
+    required to import ``cad`` and its installed dependencies inside an isolated
+    worker (covering venvs, ``pip install --user``, and Microsoft Store Python's
+    ``LocalCache\\local-packages\\Python3xx\\site-packages``).
+    """
+    candidates: List[Path] = []
+    parent = cad_pkg_dir.resolve().parent
+    if parent.name.lower() in ("site-packages", "dist-packages") and parent.is_dir():
+        candidates.append(parent)
+    try:
+        for sp in site.getsitepackages():
+            p = Path(sp)
+            if p.is_dir():
+                candidates.append(p)
+    except Exception:
+        pass
+    try:
+        us = site.getusersitepackages()
+        if us:
+            p = Path(us)
+            if p.is_dir():
+                candidates.append(p)
+    except Exception:
+        pass
+
+    result: List[Path] = []
+    seen: set[str] = set()
+    for p in candidates:
+        try:
+            res = p.resolve()
+        except OSError:
+            res = p
+        key = os.path.normcase(str(res))
+        if key not in seen:
+            seen.add(key)
+            result.append(res)
+    return result
 
 
 def build_minimal_env(
@@ -328,4 +370,5 @@ __all__ = [
     "SandboxBackend",
     "ProcessFallbackBackend",
     "build_minimal_env",
+    "collect_runtime_site_dirs",
 ]

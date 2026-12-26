@@ -222,13 +222,36 @@ class BRepEdge:
         """
         adaptor = BRepAdaptor_Curve(self._edge)
         if num_points is not None and num_points >= 2:
-            algo = GCPnts_UniformAbscissa(adaptor, int(num_points))
-            if algo.IsDone() and algo.NbPoints() > 0:
+            n_pts = int(num_points)
+            algo = GCPnts_UniformAbscissa(adaptor, n_pts)
+            if algo.IsDone() and algo.NbPoints() == n_pts:
                 pts = []
                 for i in range(1, algo.NbPoints() + 1):
                     p = adaptor.Value(algo.Parameter(i))
                     pts.append([p.X(), p.Y(), p.Z()])
                 return np.asarray(pts, dtype=np.float64)
+
+            # OCCT 8.0+ binds GCPnts_UniformAbscissa(C, float) ahead of (C, int),
+            # so integer num_points can be interpreted as an abscissa step. Fall back
+            # to exact arc-length sampling via GCPnts_AbscissaPoint (or uniform u).
+            from OCP.GCPnts import GCPnts_AbscissaPoint
+
+            u0 = adaptor.FirstParameter()
+            u1 = adaptor.LastParameter()
+            total_len = self.length
+            pts = []
+            for i in range(n_pts):
+                if i == 0:
+                    u = u0
+                elif i == n_pts - 1:
+                    u = u1
+                else:
+                    target_s = total_len * (i / (n_pts - 1))
+                    ap = GCPnts_AbscissaPoint(adaptor, float(target_s), float(u0))
+                    u = ap.Parameter() if ap.IsDone() else (u0 + (u1 - u0) * (i / (n_pts - 1)))
+                p = adaptor.Value(u)
+                pts.append([p.X(), p.Y(), p.Z()])
+            return np.asarray(pts, dtype=np.float64)
 
         algo_def = GCPnts_QuasiUniformDeflection(adaptor, float(max(1e-5, deflection)))
         if algo_def.IsDone() and algo_def.NbPoints() > 0:

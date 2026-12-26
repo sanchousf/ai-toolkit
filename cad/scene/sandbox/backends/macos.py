@@ -11,7 +11,13 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
-from .base import SandboxBackend, SandboxPolicy, SandboxedProcess, build_minimal_env
+from .base import (
+    SandboxBackend,
+    SandboxPolicy,
+    SandboxedProcess,
+    build_minimal_env,
+    collect_runtime_site_dirs,
+)
 
 
 def _escape_sbpl(path: Path) -> str:
@@ -49,6 +55,7 @@ def _build_seatbelt_profile(policy: SandboxPolicy, cwd: Optional[Path] = None) -
         Path(sys.executable).parent.parent,
         Path(sys.executable).resolve().parent.parent,
         cad_pkg_root,
+        *collect_runtime_site_dirs(cad_pkg_root),
         *policy.read_only_dirs,
         *policy.cache_ro_dirs,
     ]

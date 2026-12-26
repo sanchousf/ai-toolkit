@@ -737,3 +737,52 @@ def test_worker_load_scene_and_loop_in_process(tmp_path):
     with patch("cad.scene.sandbox.worker._run_worker_loop", return_value=0) as mock_loop:
         assert worker.main(["--cad-root", str(cad_root), "--user-site", str(tmp_path)]) == 0
         mock_loop.assert_called_once()
+
+
+def test_loader_inside_sandbox_worker_skips_nested_spawn_and_warning(tmp_path, monkeypatch, capsys):
+    from cad.scene.loader import (
+        is_inside_sandbox_worker,
+        is_sandbox_enabled,
+        load_scene_from_code,
+        load_scene_from_file,
+    )
+
+    monkeypatch.setenv("CAD_SANDBOX_WORKER", "1")
+    monkeypatch.setenv("CAD_SANDBOX", "1")
+    assert is_inside_sandbox_worker() is True
+    assert is_sandbox_enabled() is False
+
+    code = "from cad.scene import BoxModel\nmodel = BoxModel(5, 5, 5)\n"
+    entry_code = load_scene_from_code(code, name="NestedCode", sandbox=True)
+    assert entry_code.sandboxed is False
+    assert entry_code.factory().get_model() is not None
+
+    scene_file = tmp_path / "nested_scene.py"
+    scene_file.write_text(code, encoding="utf-8")
+    entry_file = load_scene_from_file(scene_file, sandbox=True)
+    assert entry_file.sandboxed is False
+    assert entry_file.factory().get_model() is not None
+
+    captured = capsys.readouterr()
+    assert "safety sandbox OFF" not in captured.err
+
+
+def test_collect_runtime_site_dirs_includes_store_python_site_packages(tmp_path, monkeypatch):
+    from cad.scene.sandbox.backends.base import collect_runtime_site_dirs
+
+    # Simulate Microsoft Store Python layout where cad is installed in
+    # LocalCache\local-packages\Python311\site-packages\cad (outside sys.base_prefix)
+    store_sp = tmp_path / "LocalCache" / "local-packages" / "Python311" / "site-packages"
+    cad_dir = store_sp / "cad"
+    cad_dir.mkdir(parents=True)
+    monkeypatch.setattr("site.getsitepackages", lambda: [])
+    monkeypatch.setattr("site.getusersitepackages", lambda: str(tmp_path / "nonexistent_user_site"))
+
+    dirs = collect_runtime_site_dirs(cad_dir)
+    assert store_sp.resolve() in dirs
+
+    # Editable repo checkout parent (not named site-packages) must NOT be included
+    repo_cad = tmp_path / "ai-toolkit" / "cad"
+    repo_cad.mkdir(parents=True)
+    dirs_repo = collect_runtime_site_dirs(repo_cad)
+    assert (tmp_path / "ai-toolkit").resolve() not in dirs_repo

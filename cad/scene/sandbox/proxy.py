@@ -119,7 +119,9 @@ class SandboxSceneProxy(BaseScene):
             params: Dictionary mapping parameter keys to values.
             rebuild: Whether to call ``construct_model()`` after applying the change.
         """
-        new_params, new_model, is_anim = self._runner.set_params(params, rebuild=rebuild)
+        new_params, new_model, is_anim = self._runner.set_params(
+            params, rebuild=rebuild, progress_cb=self._progress_callback
+        )
         self._params = new_params
         self.is_animated = is_anim
         self._sync_runner_ui_delta()
@@ -147,7 +149,9 @@ class SandboxSceneProxy(BaseScene):
             action_key: Action/button key registered in ``SceneUI``.
             rebuild: Whether to call ``construct_model()`` after applying the change.
         """
-        new_params, new_model, is_anim = self._runner.invoke_action(action_key, rebuild=rebuild)
+        new_params, new_model, is_anim = self._runner.invoke_action(
+            action_key, rebuild=rebuild, progress_cb=self._progress_callback
+        )
         self._params = new_params
         self.is_animated = is_anim
         self._sync_runner_ui_delta()
@@ -165,7 +169,9 @@ class SandboxSceneProxy(BaseScene):
 
     def construct_model(self) -> MeshObject:
         """Request a full 3D model rebuild from the sandboxed worker."""
-        new_params, new_model, is_anim = self._runner.build_model()
+        new_params, new_model, is_anim = self._runner.build_model(
+            progress_cb=self._progress_callback
+        )
         self._params = new_params
         self.is_animated = is_anim
         self._sync_runner_ui_delta()

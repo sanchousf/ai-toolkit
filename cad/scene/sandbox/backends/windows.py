@@ -31,7 +31,13 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple, Union
 
 from cad.core.common.sandbox_config import resolve_cpu_limits
-from .base import SandboxBackend, SandboxPolicy, SandboxedProcess, build_minimal_env
+from .base import (
+    SandboxBackend,
+    SandboxPolicy,
+    SandboxedProcess,
+    build_minimal_env,
+    collect_runtime_site_dirs,
+)
 
 
 # Win32 Job Object constants
@@ -361,8 +367,13 @@ def _get_or_create_appcontainer_sid(profile_name: str = APPCONTAINER_PROFILE_NAM
         return None
 
 
-def _dacl_has_sid_access(dacl_ptr: int, psid: int, required_mask: int) -> bool:
-    """Fast in-memory check whether ``dacl_ptr`` already grants ``required_mask`` to ``psid``."""
+def _dacl_has_sid_access(
+    dacl_ptr: int,
+    psid: int,
+    required_mask: int,
+    required_inherit: int = 0,
+) -> bool:
+    """Fast in-memory check whether ``dacl_ptr`` already grants ``required_mask`` (and inheritance) to ``psid``."""
     if not dacl_ptr or not psid:
         return False
     try:
@@ -381,6 +392,8 @@ def _dacl_has_sid_access(dacl_ptr: int, psid: int, required_mask: int) -> bool:
             if ace.Header.AceType != ACCESS_ALLOWED_ACE_TYPE:
                 continue
             if (int(ace.Mask) & required_mask) != required_mask:
+                continue
+            if required_inherit and (int(ace.Header.AceFlags) & required_inherit) != required_inherit:
                 continue
             ace_sid_ptr = wt.LPVOID(int(ace_ptr.value) + sid_offset)
             if advapi32.EqualSid(ace_sid_ptr, wt.LPVOID(psid)):
@@ -430,7 +443,9 @@ def _grant_object_acl(
         if rc != 0:
             return False
         try:
-            if check_existing and old_dacl.value and _dacl_has_sid_access(int(old_dacl.value), psid, perms):
+            if check_existing and old_dacl.value and _dacl_has_sid_access(
+                int(old_dacl.value), psid, perms, required_inherit=inherit
+            ):
                 return True
             ea = _EXPLICIT_ACCESS_W()
             ea.grfAccessPermissions = perms
@@ -511,33 +526,27 @@ def _prepare_appcontainer(
     if not _ensure_path_acl(cad_pkg_dir, psid, write=False, inherit=True, cache_runtime=True):
         return None
     # Non-inherited RX on parent directory so Python's FileFinder can see the 'cad' package
-    if not _ensure_path_acl(cad_pkg_dir.parent, psid, write=False, inherit=False, cache_runtime=True):
-        return None
+    # (when installed directly in site-packages/dist-packages, inherited RX is granted below).
+    if cad_pkg_dir.parent.name.lower() not in ("site-packages", "dist-packages"):
+        if not _ensure_path_acl(cad_pkg_dir.parent, psid, write=False, inherit=False, cache_runtime=True):
+            return None
 
     # Base Python installation (best-effort: Program Files / WindowsApps already grant
     # ALL APPLICATION PACKAGES RX and deny non-admin ACL edits, whereas custom/CI installs
     # like C:\hostedtoolcache\... or %LOCALAPPDATA%\Programs\Python need explicit RX).
-    base_prefix_p = Path(sys.base_prefix)
+    base_prefix_p = Path(sys.base_prefix).resolve()
+    base_prefix_norm = os.path.normcase(str(base_prefix_p))
     if base_prefix_p.is_dir():
         _ensure_path_acl(base_prefix_p, psid, write=False, inherit=True, cache_runtime=True)
 
-    # Host venv site-packages / user site-packages
-    if sys.prefix != sys.base_prefix:
-        try:
-            for sp in site.getsitepackages():
-                sp_p = Path(sp)
-                if sp_p.is_dir() and str(sp_p).lower().startswith(str(Path(sys.prefix)).lower()):
-                    if not _ensure_path_acl(sp_p, psid, write=False, inherit=True, cache_runtime=True):
-                        return None
-        except Exception:
-            pass
-    try:
-        us = site.getusersitepackages()
-        if us and Path(us).is_dir():
-            if not _ensure_path_acl(Path(us), psid, write=False, inherit=True, cache_runtime=True):
-                return None
-    except Exception:
-        pass
+    # All installed site-packages (venv, user site-packages, and Microsoft Store Python's
+    # LocalCache\local-packages\Python3xx\site-packages where cad + scipy/numpy live).
+    for sp_p in collect_runtime_site_dirs(cad_pkg_dir):
+        sp_norm = os.path.normcase(str(sp_p))
+        in_base = sp_norm == base_prefix_norm or sp_norm.startswith(base_prefix_norm + os.sep)
+        ok = _ensure_path_acl(sp_p, psid, write=False, inherit=True, cache_runtime=True)
+        if not ok and not in_base:
+            return None
 
     # 2. Scoped read-only & read-write policy paths (fails cleanly on non-NTFS / virtual drives)
     for ro_dir in (*policy.read_only_dirs, *policy.cache_ro_dirs):
