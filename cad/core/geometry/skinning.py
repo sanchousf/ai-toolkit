@@ -17,6 +17,7 @@ import numpy as np
 
 from .object import MeshObject, DEFAULT_CAD_COLOR
 from .bone import Bone
+from .vector import vec3_to_pos4, pos4_to_vec3
 from .transform import Transform, combine_transforms, quat_slerp, quat_nlerp, matrix_to_quat, quat_to_matrix, quat_multiply
 
 
@@ -368,7 +369,7 @@ class SkinBinding:
         for j, b in enumerate(self.bones):
             tails_loc = b.get_bone_tails_local()
             tail_loc = tails_loc[0] if len(tails_loc) > 0 else np.array([0.0, 0.0, float(b.length)], dtype=np.float32)
-            t_w = (self.bind_matrices[j] @ np.append(tail_loc, 1.0))[:3]
+            t_w = (self.bind_matrices[j] @ vec3_to_pos4(tail_loc))[:3]
             bone_tails_bind.append(t_w)
 
         for i in range(N):
@@ -379,7 +380,7 @@ class SkinBinding:
             for j, b in enumerate(self.bones):
                 # Vertex in bone reference local coordinate frame
                 B_inv = self.inverse_bind_matrices[j]
-                bone_pos = (B_inv @ np.append(w_pos, 1.0))[:3].astype(np.float32)
+                bone_pos = pos4_to_vec3(B_inv @ vec3_to_pos4(w_pos))
 
                 # Bone 1D barycentric coordinate t along this bone
                 head_w = bone_heads_bind[j]
@@ -451,12 +452,12 @@ class SkinBinding:
 
         for j, b in enumerate(self.bones):
             B_inv = self.inverse_bind_matrices[j]
-            bone_pos = (B_inv @ np.append(obj_pos, 1.0))[:3].astype(np.float32)
+            bone_pos = pos4_to_vec3(B_inv @ vec3_to_pos4(obj_pos))
 
             head_w = self.bind_matrices[j][:3, 3]
             tails_loc = b.get_bone_tails_local()
             tail_loc = tails_loc[0] if len(tails_loc) > 0 else np.array([0.0, 0.0, float(b.length)], dtype=np.float32)
-            tail_w = (self.bind_matrices[j] @ np.append(tail_loc, 1.0))[:3]
+            tail_w = (self.bind_matrices[j] @ vec3_to_pos4(tail_loc))[:3]
             seg = tail_w - head_w
             seg_len_sq = float(np.dot(seg, seg))
             if seg_len_sq < 1e-8:
@@ -506,7 +507,7 @@ class SkinBinding:
             head_w = M[:3, 3]
             tails_loc = bone.get_bone_tails_local()
             tail_loc = tails_loc[0] if len(tails_loc) > 0 else np.array([0.0, 0.0, float(bone.length)], dtype=np.float32)
-            tail_w = (M @ np.append(tail_loc, 1.0))[:3]
+            tail_w = (M @ vec3_to_pos4(tail_loc))[:3]
 
             seg = tail_w - head_w
             seg_len_sq = float(np.dot(seg, seg))

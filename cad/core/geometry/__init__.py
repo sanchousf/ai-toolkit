@@ -38,7 +38,15 @@ from .transform import (
     world_to_local,
     transform_normals,
 )
-from .vector import Vector3, Axis
+from .vector import (
+    Vector3,
+    Axis,
+    vec3_to_pos4,
+    vec3_to_vec4,
+    pos4_normalize,
+    pos4_to_vec3,
+    vec4_to_vec3,
+)
 from .stl_helper import STLHelper
 from .part import CADPart, CADAssembly
 from .object import MeshObject
@@ -122,5 +130,10 @@ __all__ = [
     "FileGroup",
     "Vector3",
     "Axis",
+    "vec3_to_pos4",
+    "vec3_to_vec4",
+    "pos4_normalize",
+    "pos4_to_vec3",
+    "vec4_to_vec3",
 ]
 

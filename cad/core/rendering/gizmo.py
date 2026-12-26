@@ -15,6 +15,7 @@ import dearpygui.dearpygui as dpg
 from .camera import FlyingCamera
 from ..geometry.object import MeshObject
 from ..geometry.transform import quat_to_matrix, euler_to_matrix, axis_angle_to_matrix
+from ..geometry.vector import vec3_to_pos4, pos4_to_vec3
 from ..common.constants import GEOMETRIC_TOLERANCE
 
 
@@ -126,8 +127,8 @@ class TransformGizmo:
             parent_mat = parent.world_transform_matrix
             try:
                 inv_parent_mat = np.linalg.inv(parent_mat)
-                local_pos_4 = inv_parent_mat @ np.append(new_world_pos, 1.0)
-                target.position = local_pos_4[:3].astype(np.float32)
+                local_pos_4 = inv_parent_mat @ vec3_to_pos4(new_world_pos)
+                target.position = pos4_to_vec3(local_pos_4)
                 return
             except np.linalg.LinAlgError:
                 pass

@@ -444,3 +444,57 @@ class TestEulerOrder:
         box.set_euler([30, 45, 60], order=EulerOrder.ZXY)
         assert box.euler_order == EulerOrder.ZXY
         np.testing.assert_allclose(box.get_euler_angles(), [30, 45, 60], atol=1e-4)
+
+
+def test_homogeneous_vec_helpers_and_debug_assertions():
+    from cad.core.geometry.vector import (
+        DEBUG_MATH,
+        _pos4_normalize_fast,
+        _pos4_to_vec3_fast,
+        _vec4_to_vec3_fast,
+        pos4_normalize,
+        pos4_to_vec3,
+        vec3_to_pos4,
+        vec3_to_vec4,
+        vec4_to_vec3,
+    )
+
+    assert DEBUG_MATH is True  # automatically enabled under pytest
+
+    p4 = vec3_to_pos4([1.0, 2.0, 3.0])
+    assert p4.dtype == np.float64
+    np.testing.assert_allclose(p4, [1.0, 2.0, 3.0, 1.0])
+
+    v4 = vec3_to_vec4([1.0, 2.0, 3.0])
+    assert v4.dtype == np.float64
+    np.testing.assert_allclose(v4, [1.0, 2.0, 3.0, 0.0])
+
+    p3 = pos4_to_vec3(p4)
+    assert p3.dtype == np.float32
+    np.testing.assert_allclose(p3, [1.0, 2.0, 3.0])
+
+    v3 = vec4_to_vec3(v4)
+    assert v3.dtype == np.float32
+    np.testing.assert_allclose(v3, [1.0, 2.0, 3.0])
+
+    # Perspective divide / normalize w -> 1.0
+    proj = np.array([2.0, 4.0, 6.0, 2.0], dtype=np.float64)
+    normed = pos4_normalize(proj)
+    assert normed.dtype == np.float64
+    np.testing.assert_allclose(normed, [1.0, 2.0, 3.0, 1.0])
+    np.testing.assert_allclose(pos4_to_vec3(normed), [1.0, 2.0, 3.0])
+
+    # Debug assertions catch mismatched w
+    with pytest.raises(AssertionError, match="w≈1.0"):
+        pos4_to_vec3(v4)
+    with pytest.raises(AssertionError, match="w≈1.0"):
+        pos4_to_vec3(proj)
+    with pytest.raises(AssertionError, match="w≈0.0"):
+        vec4_to_vec3(p4)
+    with pytest.raises(AssertionError, match="non-zero w"):
+        pos4_normalize([1.0, 2.0, 3.0, 0.0])
+
+    # Unchecked fast paths work without assertion overhead
+    np.testing.assert_allclose(_pos4_to_vec3_fast(p4), [1.0, 2.0, 3.0])
+    np.testing.assert_allclose(_vec4_to_vec3_fast(v4), [1.0, 2.0, 3.0])
+    np.testing.assert_allclose(_pos4_normalize_fast(proj), [1.0, 2.0, 3.0, 1.0])
