@@ -500,6 +500,7 @@ def _run_worker_loop(
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    """CLI entrypoint for the isolated out-of-process CAD scene sandbox worker."""
     parser = argparse.ArgumentParser(description="Isolated CAD Scene Sandbox Worker")
     parser.add_argument("--cad-root", required=True, help="Path to parent directory containing the 'cad' package.")
     parser.add_argument("--user-site", default=None, help="Optional host user site-packages directory.")

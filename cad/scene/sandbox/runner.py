@@ -69,6 +69,9 @@ def cleanup_stale_tmp_dirs(tmp_root: Path) -> int:
     """
     Sweep stale ``run_<pid>_*`` leftover directories inside ``.cad/tmp/`` whose
     owning host PID is no longer alive. Returns the number of directories removed.
+
+    Args:
+        tmp_root: Root ``.cad/tmp`` directory to prune stale sandbox run directories from.
     """
     removed = 0
     if not tmp_root.is_dir():
@@ -239,10 +242,12 @@ class SceneSandboxRunner:
 
     @property
     def backend_name(self) -> str:
+        """Identifier of the active OS sandbox backend (e.g. ``windows_appcontainer``, ``linux_bwrap``)."""
         return self._proc.backend_name if self._proc is not None else self.backend.name
 
     @property
     def isolation_warning(self) -> Optional[str]:
+        """Plain-English warning if OS isolation was degraded or weakened, else ``None``."""
         return self._proc.isolation_warning if self._proc is not None else None
 
     def _ensure_ephemeral_cache(self) -> None:
@@ -430,6 +435,17 @@ class SceneSandboxRunner:
         initial_params: Optional[Dict[str, Any]] = None,
         progress_cb: Optional[Callable[[Optional[float], Optional[str]], None]] = None,
     ) -> Dict[str, Any]:
+        """
+        Start the worker, load the scene, and return initial UI spec, params, and 3D model.
+
+        Args:
+            mode: Worker load mode (``"code"``, ``"file"``, or ``"asset"``).
+            scene_name: Display name assigned to the sandboxed scene.
+            code: Python scene source code string.
+            file_path: Path to a scene file, asset file, or config file.
+            initial_params: Optional dictionary of initial parameter overrides applied before first build.
+            progress_cb: Optional callback receiving ``(progress, stage)`` updates during execution.
+        """
         # Ensure worker & ephemeral scratch/cache dirs are created before serializing policy
         with self._lock:
             self._start_worker()
@@ -478,6 +494,14 @@ class SceneSandboxRunner:
         rebuild: bool = True,
         progress_cb: Optional[Callable[[Optional[float], Optional[str]], None]] = None,
     ) -> Tuple[Dict[str, Any], Optional[MeshObject], bool]:
+        """
+        Apply parameter updates in the worker and optionally rebuild and return the 3D model.
+
+        Args:
+            params: Dictionary mapping parameter keys to values.
+            rebuild: Whether to call ``construct_model()`` after applying the change.
+            progress_cb: Optional callback receiving ``(progress, stage)`` updates during execution.
+        """
         msg, bufs = self._request(
             {"type": "set_params", "params": dict(params), "rebuild": bool(rebuild)},
             progress_cb=progress_cb,
@@ -493,6 +517,14 @@ class SceneSandboxRunner:
         rebuild: bool = True,
         progress_cb: Optional[Callable[[Optional[float], Optional[str]], None]] = None,
     ) -> Tuple[Dict[str, Any], Optional[MeshObject], bool]:
+        """
+        Invoke a scene UI button/action callback in the worker and optionally rebuild the model.
+
+        Args:
+            action_key: Action/button key registered in ``SceneUI``.
+            rebuild: Whether to call ``construct_model()`` after applying the change.
+            progress_cb: Optional callback receiving ``(progress, stage)`` updates during execution.
+        """
         msg, bufs = self._request(
             {"type": "invoke_action", "action_key": str(action_key), "rebuild": bool(rebuild)},
             progress_cb=progress_cb,
@@ -505,12 +537,19 @@ class SceneSandboxRunner:
         self,
         progress_cb: Optional[Callable[[Optional[float], Optional[str]], None]] = None,
     ) -> Tuple[Dict[str, Any], Optional[MeshObject], bool]:
+        """
+        Request a full 3D model rebuild from the running sandbox worker.
+
+        Args:
+            progress_cb: Optional callback receiving ``(progress, stage)`` updates during execution.
+        """
         msg, bufs = self._request({"type": "build_model"}, progress_cb=progress_cb)
         self._capture_ui_delta(msg)
         model = deserialize_model(msg.get("model"), bufs)
         return dict(msg.get("params") or {}), model, bool(msg.get("is_animated", False))
 
     def close(self) -> None:
+        """Gracefully shut down the worker process and clean up ephemeral sandbox directories."""
         with self._lock:
             self._closed = True
             proc = self._proc

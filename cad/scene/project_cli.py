@@ -81,6 +81,12 @@ def init_trusted_project(
     """
     Create a brand-new CAD project skeleton in ``target_dir`` (must not exist or must be empty)
     and optionally register it in the central Trusted Project Folder registry.
+
+    Args:
+        target_dir: Directory to initialize as a new CAD project.
+        name: Display name for the project, package, scene, or trusted key.
+        trust: If ``True``, register the newly initialized directory as a Trusted Project Folder.
+        registry_path: Optional override path to the host-owned trust or approvals registry JSON file.
     """
     dest = Path(target_dir).resolve()
     if dest.exists():
@@ -131,6 +137,9 @@ def init_cadignore(project_dir: Path) -> Path:
     Raises:
         FileNotFoundError: If ``project_dir`` does not exist or is not a directory.
         FileExistsError: If ``.cadignore`` already exists in ``project_dir``.
+
+    Args:
+        project_dir: Path to the CAD project directory.
     """
     dest = Path(project_dir).expanduser().resolve()
     if not dest.is_dir():
@@ -146,6 +155,12 @@ def init_cadignore(project_dir: Path) -> Path:
 
 
 def run_project_cli(argv: Sequence[str]) -> int:
+    """
+    Execute the ``cad project`` subcommand CLI (init, pack, unpack, inspect, init-ignore).
+
+    Args:
+        argv: Command-line argument sequence (excluding program name).
+    """
     parser = argparse.ArgumentParser(
         prog="cad project",
         description=(
@@ -400,6 +415,12 @@ def run_project_cli(argv: Sequence[str]) -> int:
 
 
 def run_trust_cli(argv: Sequence[str]) -> int:
+    """
+    Execute the ``cad trust`` subcommand CLI (add, remove, list, new-signature, keygen, key-add/list/remove).
+
+    Args:
+        argv: Command-line argument sequence (excluding program name).
+    """
     parser = argparse.ArgumentParser(
         prog="cad trust",
         description=(

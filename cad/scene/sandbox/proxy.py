@@ -58,7 +58,12 @@ class SandboxSceneProxy(BaseScene):
             self.add_warning(self.isolation_warning)
 
     def add_warning(self, message: Optional[str]) -> None:
-        """Append a visible warning banner message without overwriting existing warnings."""
+        """
+        Append a visible warning banner message without overwriting existing warnings.
+
+        Args:
+            message: Warning message text to append to ``self.warning_banner`` (ignored if empty or duplicate).
+        """
         if not message:
             return
         if not self.warning_banner:
@@ -70,12 +75,15 @@ class SandboxSceneProxy(BaseScene):
         return True
 
     def get_ui_spec(self) -> Dict[str, Any]:
+        """Return the cached declarative ``SceneUI`` specification from the sandboxed worker."""
         return self._ui_spec
 
     def build_ui_spec(self) -> Dict[str, Any]:
+        """Return the declarative ``SceneUI`` specification (alias for ``get_ui_spec``)."""
         return self._ui_spec
 
     def get_params(self) -> Dict[str, Any]:
+        """Return a shallow copy of the current scene parameter dictionary."""
         return dict(self._params)
 
     def _sync_runner_ui_delta(self) -> None:
@@ -87,6 +95,7 @@ class SandboxSceneProxy(BaseScene):
             self._ui_dirty = True
 
     def get_ui_updates(self) -> Dict[str, Dict[str, Any]]:
+        """Return the latest live ``set_ui_*`` widget mutation map from the worker."""
         return dict(self._ui_updates)
 
     def get_file_picker_staging_dir(self) -> Optional[Path]:
@@ -97,11 +106,19 @@ class SandboxSceneProxy(BaseScene):
         return Path(sd) / "picked"
 
     def consume_ui_dirty(self) -> bool:
+        """Return True if the scene requested a structural UI rebuild, resetting the flag."""
         dirty = bool(self._ui_dirty)
         self._ui_dirty = False
         return dirty
 
     def apply_params(self, params: Dict[str, Any], rebuild: bool = True) -> Optional[MeshObject]:
+        """
+        Send a batch of parameter updates to the worker and optionally rebuild the 3D model.
+
+        Args:
+            params: Dictionary mapping parameter keys to values.
+            rebuild: Whether to call ``construct_model()`` after applying the change.
+        """
         new_params, new_model, is_anim = self._runner.set_params(params, rebuild=rebuild)
         self._params = new_params
         self.is_animated = is_anim
@@ -111,10 +128,25 @@ class SandboxSceneProxy(BaseScene):
         return self.model
 
     def set_param(self, param_name: str, value: Any, trigger_callback: bool = True) -> MeshObject:
+        """
+        Update a single parameter in the sandboxed worker and rebuild the model.
+
+        Args:
+            param_name: Parameter attribute or control name to update.
+            value: New parameter or control value.
+            trigger_callback: Whether to invoke any legacy widget callback after setting the value.
+        """
         res = self.apply_params({param_name: value}, rebuild=True)
         return res if res is not None else self.get_model()
 
     def invoke_action(self, action_key: str, *, rebuild: bool = True) -> Optional[MeshObject]:
+        """
+        Invoke a declarative UI button/action callback in the sandboxed worker.
+
+        Args:
+            action_key: Action/button key registered in ``SceneUI``.
+            rebuild: Whether to call ``construct_model()`` after applying the change.
+        """
         new_params, new_model, is_anim = self._runner.invoke_action(action_key, rebuild=rebuild)
         self._params = new_params
         self.is_animated = is_anim
@@ -124,6 +156,7 @@ class SandboxSceneProxy(BaseScene):
         return new_model if not rebuild else self.model
 
     def get_model(self) -> MeshObject:
+        """Return the current 3D model, rebuilding automatically for animated scenes."""
         if self.is_animated:
             return self.construct_model()
         if self.model is not None:
@@ -131,6 +164,7 @@ class SandboxSceneProxy(BaseScene):
         return self.construct_model()
 
     def construct_model(self) -> MeshObject:
+        """Request a full 3D model rebuild from the sandboxed worker."""
         new_params, new_model, is_anim = self._runner.build_model()
         self._params = new_params
         self.is_animated = is_anim
@@ -140,9 +174,11 @@ class SandboxSceneProxy(BaseScene):
         return self.model if self.model is not None else MeshObject(self.name)
 
     def cleanup_ui(self) -> None:
+        """Release UI resources and shut down the underlying sandbox worker."""
         self.close()
 
     def close(self) -> None:
+        """Terminate the underlying sandbox worker process and clean up temporary files."""
         if self._runner is not None:
             self._runner.close()
 

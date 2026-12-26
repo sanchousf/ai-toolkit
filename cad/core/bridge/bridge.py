@@ -141,6 +141,7 @@ def run_commands(
 
 
 def main(argv: Optional[List[str]] = None) -> None:
+    """CLI entrypoint for ``cad-bridge`` commands against a running CAD viewer."""
     from .cli_parser import parse_bridge_args
     from .commands import get_command_map
 

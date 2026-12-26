@@ -18,11 +18,22 @@ from .runner import SceneSandboxRunner
 
 
 def is_package_file(path: Path) -> bool:
+    """
+    Return True if ``path`` has the ``.cadpkg`` package extension.
+
+    Args:
+        path: Filesystem path to inspect.
+    """
     return path.suffix.lower() == CADPaths.PACKAGE_EXT
 
 
 def is_static_3d_asset(path: Path) -> bool:
-    """Return True if ``path`` has an importable 3D/B-rep asset extension from ``cad.core.io.formats``."""
+    """
+    Return True if ``path`` has an importable 3D/B-rep asset extension from ``cad.core.io.formats``.
+
+    Args:
+        path: Filesystem path to inspect.
+    """
     ext = path.suffix.lower()
     if not ext:
         return False
@@ -46,7 +57,18 @@ def load_sandboxed_scene_from_code(
     backend: Optional[SandboxBackend] = None,
     progress_cb: Optional[Callable[[Optional[float], Optional[str]], None]] = None,
 ) -> SandboxSceneProxy:
-    """Execute standalone Python scene code in a zero-FS OS-sandboxed worker."""
+    """
+    Execute standalone Python scene code in a zero-FS OS-sandboxed worker.
+
+    Args:
+        code: Python scene source code string.
+        name: Display name for the project, package, scene, or trusted key.
+        initial_params: Optional dictionary of initial parameter overrides applied before first build.
+        timeout_s: Optional wall-clock timeout in seconds (``None`` uses the active sandbox profile).
+        strict: Optional strict-mode override (``None`` uses global sandbox configuration).
+        backend: Optional explicit ``SandboxBackend`` instance (defaults to auto-detected OS backend).
+        progress_cb: Optional callback receiving ``(progress, stage)`` updates during execution.
+    """
     from cad.scene.loader import is_sandbox_strict
     eff_strict = is_sandbox_strict() if strict is None else bool(strict)
     policy = SandboxPolicy(tier="untrusted_py", timeout_s=timeout_s, strict=eff_strict)
@@ -76,7 +98,19 @@ def load_sandboxed_scene_from_package(
     backend: Optional[SandboxBackend] = None,
     progress_cb: Optional[Callable[[Optional[float], Optional[str]], None]] = None,
 ) -> SandboxSceneProxy:
-    """Load a scene from a ``.cadpkg`` archive inside an isolated package sandbox."""
+    """
+    Load a scene from a ``.cadpkg`` archive inside an isolated package sandbox.
+
+    Args:
+        pkg_path: Path to the ``.cadpkg`` archive.
+        scene_rel: Optional relative path of a specific scene inside a project or ``.cadpkg`` archive.
+        initial_params: Optional dictionary of initial parameter overrides applied before first build.
+        extracted: Optional already-extracted ``ExtractedPackage`` session to reuse.
+        timeout_s: Optional wall-clock timeout in seconds (``None`` uses the active sandbox profile).
+        strict: Optional strict-mode override (``None`` uses global sandbox configuration).
+        backend: Optional explicit ``SandboxBackend`` instance (defaults to auto-detected OS backend).
+        progress_cb: Optional callback receiving ``(progress, stage)`` updates during execution.
+    """
     from cad.scene.loader import is_sandbox_strict
     eff_strict = is_sandbox_strict() if strict is None else bool(strict)
     owns_extracted = extracted is None
@@ -155,6 +189,16 @@ def load_sandboxed_scene_from_file(
     - Static 3D asset (``.fbx``, ``.stl``, ``.step``, ...) -> Single-file RO sandbox
     - ``.py`` inside Trusted Project Folder -> Project-scoped sandbox (unless Mark-of-the-Web downgrades it)
     - ``.py`` outside Trusted Project Folder -> Zero-FS untrusted sandbox
+
+    Args:
+        file_path: Path to a scene file, asset file, or config file.
+        scene_rel: Optional relative path of a specific scene inside a project or ``.cadpkg`` archive.
+        initial_params: Optional dictionary of initial parameter overrides applied before first build.
+        registry_path: Optional override path to the host-owned trust or approvals registry JSON file.
+        timeout_s: Optional wall-clock timeout in seconds (``None`` uses the active sandbox profile).
+        strict: Optional strict-mode override (``None`` uses global sandbox configuration).
+        backend: Optional explicit ``SandboxBackend`` instance (defaults to auto-detected OS backend).
+        progress_cb: Optional callback receiving ``(progress, stage)`` updates during execution.
     """
     from cad.scene.loader import is_sandbox_strict
     eff_strict = is_sandbox_strict() if strict is None else bool(strict)

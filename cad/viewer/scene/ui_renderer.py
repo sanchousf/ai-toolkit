@@ -114,6 +114,7 @@ class SceneUIHandle(dict):
         container_id: Optional[Any] = None,
         rebuild: Optional[bool] = None,
     ) -> None:
+        """Register a rendered DearPyGui widget under ``key`` for sync and live updates."""
         k = str(key)
         self[k] = item_id
         self._item_types[k] = str(wtype)
@@ -150,6 +151,7 @@ class SceneUIHandle(dict):
         title_id: Optional[Any],
         wrap: int,
     ) -> None:
+        """Register a rendered callout card so ``set_ui_callout()`` can update it live."""
         self._callout_items[str(key)] = {
             "box_id": box_id,
             "text_id": text_id,
@@ -167,6 +169,7 @@ class SceneUIHandle(dict):
         enabled_when: Optional[Dict[str, Any]] = None,
         disabled: bool = False,
     ) -> None:
+        """Register a declarative ``visible_when`` / ``enabled_when`` binding for an item."""
         if visible_when is not None or enabled_when is not None or disabled:
             self._reactive_bindings.append({
                 "item_id": item_id,
@@ -176,6 +179,7 @@ class SceneUIHandle(dict):
             })
 
     def register_display(self, key: str, wtype: str, item_id: Any) -> None:
+        """Register a read-only display widget (text or progress bar) for live updates."""
         self._display_items[str(key)] = (wtype, item_id)
         self[str(key)] = item_id
         self._item_types[str(key)] = str(wtype)

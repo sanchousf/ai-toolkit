@@ -110,6 +110,7 @@ class PackageFileEntry:
     is_entry: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
+        """Serialize this archive entry to a JSON-friendly dictionary."""
         return {
             "path": self.path,
             "category": self.category,
@@ -131,6 +132,7 @@ class PackageSecurityFinding:
     detail: str
 
     def to_dict(self) -> Dict[str, Any]:
+        """Serialize this archive entry to a JSON-friendly dictionary."""
         return {
             "file": self.file,
             "line": self.line,
@@ -170,6 +172,7 @@ class PackageInspectionReport:
 
     @property
     def risk_level(self) -> str:
+        """Highest severity across all static security findings (``clean``, ``low``, ``medium``, or ``high``)."""
         highest = "clean"
         for f in self.findings:
             if _SEVERITY_RANK.get(f.severity, 0) > _SEVERITY_RANK[highest]:
@@ -182,6 +185,7 @@ class PackageInspectionReport:
         return self.risk_level in ("medium", "high")
 
     def to_dict(self) -> Dict[str, Any]:
+        """Serialize this archive entry to a JSON-friendly dictionary."""
         return {
             "package_path": str(self.package_path),
             "name": self.name,
@@ -207,6 +211,12 @@ class PackageInspectionReport:
         }
 
     def format_text(self, *, show_files: bool = True) -> str:
+        """
+        Render a human-readable plain-text inspection summary.
+
+        Args:
+            show_files: If ``True``, include the full per-file listing in the formatted report.
+        """
         lines: List[str] = [
             f"=== CAD Package Inspection (Zero-Execution): {self.package_path.name} ===",
             f"  Name:             {self.name}",
@@ -252,6 +262,10 @@ def scan_python_source_ast(source: str, rel_path: str) -> List[PackageSecurityFi
     Flags suspicious imports (``ctypes``, ``subprocess``, ``socket``, ``urllib``,
     ``requests``, ``pickle``, etc.) and calls (``eval``, ``exec``, ``__import__``,
     ``os.system``, ``os.popen``, etc.).
+
+    Args:
+        source: Python source code text to statically analyze via ``ast.parse``.
+        rel_path: Relative path of the source file used in reported findings.
     """
     findings: List[PackageSecurityFinding] = []
     try:
@@ -366,6 +380,11 @@ def inspect_package(
     Lists every file, computes scene/asset/cache sizes, validates archive safety,
     manifest signature, SHA-256 ``file_hashes`` integrity, optional author signature,
     and runs static AST analysis on every ``.py`` file.
+
+    Args:
+        package_path: Path to the ``.cadpkg`` archive to inspect.
+        verify_signature_fn: Optional custom signature verifier callable ``(content_digest, signature) -> (status, signer)``.
+        keyring_path: Optional override path to the host-owned trusted public keyring JSON file.
     """
     pkg = Path(package_path).expanduser().resolve()
     if not pkg.is_file():
@@ -610,7 +629,13 @@ def _scan_py_file_on_disk(py_path: Path, rel_label: str) -> Tuple[int, List[Pack
 
 
 def inspect_project_dir(project_dir: Path, *, max_py_files: int = 200) -> PackageInspectionReport:
-    """Zero-execution static AST inspection of all non-ignored ``.py`` files in a project directory."""
+    """
+    Zero-execution static AST inspection of all non-ignored ``.py`` files in a project directory.
+
+    Args:
+        project_dir: Path to the CAD project directory.
+        max_py_files: Maximum number of Python files to scan inside the directory.
+    """
     from .package import is_ignored_by_patterns, load_pack_ignore_rules
 
     root = Path(project_dir).expanduser().resolve()
@@ -679,7 +704,12 @@ def inspect_project_dir(project_dir: Path, *, max_py_files: int = 200) -> Packag
 
 
 def inspect_python_file(py_path: Path) -> PackageInspectionReport:
-    """Zero-execution static AST inspection of a standalone ``.py`` scene (or its Trusted Project Folder)."""
+    """
+    Zero-execution static AST inspection of a standalone ``.py`` scene (or its Trusted Project Folder).
+
+    Args:
+        py_path: Path to a standalone ``.py`` scene file.
+    """
     from .trust import find_trusted_project_root
 
     resolved = Path(py_path).expanduser().resolve()
@@ -724,6 +754,9 @@ def inspect_scene_target(target: Union[str, Path]) -> Optional[PackageInspection
     """
     Run zero-execution pre-flight inspection on a ``.cadpkg``, ``.py`` scene, or project directory.
     Returns ``None`` for static 3D asset formats (``.stl``, ``.glb``, ``.fbx``, etc.) or missing paths.
+
+    Args:
+        target: Path to a ``.cadpkg`` archive, project directory, or ``.py`` scene file.
     """
     p = Path(target).expanduser()
     if not p.exists():
@@ -769,6 +802,9 @@ def check_target_isolation_mode(target: Union[str, Path]) -> Tuple[str, Optional
 
     Returns ``(mode, warning_message)`` where ``mode`` is ``"full"``, ``"reduced"``,
     or ``"disabled"``.
+
+    Args:
+        target: Path to a ``.cadpkg`` archive, project directory, or ``.py`` scene file.
     """
     from cad.scene.loader import is_sandbox_enabled
 
@@ -820,6 +856,9 @@ def compute_target_fingerprint(target: Union[str, Path]) -> str:
     """
     Compute a deterministic SHA-256 content fingerprint for a ``.cadpkg``, ``.py`` file,
     or project directory so approvals automatically invalidate if any code/package changes.
+
+    Args:
+        target: Path to a ``.cadpkg`` archive, project directory, or ``.py`` scene file.
     """
     p = Path(target).expanduser().resolve()
     h = hashlib.sha256()
@@ -890,6 +929,12 @@ def is_target_approved(
     """
     Return True if ``target`` was previously approved with the exact same ``fingerprint``
     and at an equal or weaker ``isolation_mode`` (so weakening isolation re-prompts).
+
+    Args:
+        target: Path to a ``.cadpkg`` archive, project directory, or ``.py`` scene file.
+        fingerprint: SHA-256 content fingerprint representing the exact inspected state of ``target``.
+        isolation_mode: Isolation tier string (e.g. ``"full"`` or ``"reduced"``).
+        registry_path: Optional override path to the host-owned trust or approvals registry JSON file.
     """
     if not fingerprint:
         return False
@@ -910,7 +955,15 @@ def approve_target(
     *,
     registry_path: Optional[Path] = None,
 ) -> Path:
-    """Persist a content-hashed approval in host-owned app-data (never inside the project)."""
+    """
+    Persist a content-hashed approval in host-owned app-data (never inside the project).
+
+    Args:
+        target: Path to a ``.cadpkg`` archive, project directory, or ``.py`` scene file.
+        fingerprint: SHA-256 content fingerprint representing the exact inspected state of ``target``.
+        isolation_mode: Isolation tier string (e.g. ``"full"`` or ``"reduced"``).
+        registry_path: Optional override path to the host-owned trust or approvals registry JSON file.
+    """
     path = registry_path or CADPaths.approvals_registry_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     store = _load_approvals_store(registry_path=path)
@@ -939,6 +992,11 @@ def confirm_risky_target_cli(
       approved (or if files changed / isolation weakened), prints flagged findings
       AND any Reduced Safety Mode / Sandbox OFF warning upfront, then prompts
       ``[y=once / a=always until changed / N=cancel]`` when running interactively.
+
+    Args:
+        target: Path to a ``.cadpkg`` archive, project directory, or ``.py`` scene file.
+        assume_yes: If ``True``, automatically accept confirmation prompts without blocking for input.
+        registry_path: Optional override path to the host-owned trust or approvals registry JSON file.
     """
     try:
         report = inspect_scene_target(target)

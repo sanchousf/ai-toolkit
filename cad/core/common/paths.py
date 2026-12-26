@@ -160,10 +160,12 @@ class CADPaths:
 
     @classmethod
     def scenes_dir(cls, root: Union[str, Path]) -> Path:
+        """Return ``<root>/scenes`` for a CAD project directory."""
         return Path(root) / cls.SCENES_SUBDIR
 
     @classmethod
     def assets_dir(cls, root: Union[str, Path]) -> Path:
+        """Return ``<root>/assets`` for a CAD project directory."""
         return Path(root) / cls.ASSETS_SUBDIR
 
     # ------------------------------------------------------------------
@@ -187,26 +189,32 @@ class CADPaths:
 
     @classmethod
     def manifest_path(cls, root: Union[str, Path]) -> Path:
+        """Return ``<root>/manifest.json`` for a CAD package or project."""
         return Path(root) / cls.MANIFEST_FILE
 
     @classmethod
     def params_path(cls, root: Union[str, Path]) -> Path:
+        """Return ``<root>/params.json`` for persisted scene parameters."""
         return Path(root) / cls.PARAMS_FILE
 
     @classmethod
     def project_file_path(cls, root: Union[str, Path]) -> Path:
+        """Return ``<root>/cad_project.json`` for project metadata."""
         return Path(root) / cls.PROJECT_FILE
 
     @classmethod
     def ignore_file_path(cls, root: Union[str, Path]) -> Path:
+        """Return ``<root>/.cadignore`` for packaging exclusion rules."""
         return Path(root) / cls.IGNORE_FILE
 
     @classmethod
     def default_entry_scene_relpath(cls) -> str:
+        """Return default relative entry scene path (``scenes/main.py``)."""
         return f"{cls.SCENES_SUBDIR}/{cls.DEFAULT_ENTRY_SCENE_FILE}"
 
     @classmethod
     def cache_file_name(cls, key_hash: str) -> str:
+        """Return the filename for a cached geometry entry (``<key_hash>.npz``)."""
         return f"{key_hash}{cls.CACHE_FILE_EXT}"
 
     @classmethod

@@ -161,10 +161,12 @@ class SceneHUDManager:
 
     @property
     def has_elements(self) -> bool:
+        """Return True if any floating HUD panels, 2D/3D overlays, or draggable handles are active."""
         return bool(self._panels or self._draw_items or self._handles)
 
     @property
     def is_dragging_handle(self) -> bool:
+        """Return True while the user is actively dragging a 3D interactive HUD handle."""
         return self._active_handle is not None
 
     def clear(self) -> None:

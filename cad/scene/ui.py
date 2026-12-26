@@ -153,7 +153,12 @@ def _normalize_picker_extensions(extensions: Optional[Sequence[str]]) -> List[st
 
 
 def validate_staged_file_header(path: Path) -> None:
-    """Reject files whose leading magic bytes indicate a native executable or script."""
+    """
+    Reject files whose leading magic bytes indicate a native executable or script.
+
+    Args:
+        path: Filesystem path to the staged file to inspect.
+    """
     with open(path, "rb") as f:
         head = f.read(8)
     for magic in _EXECUTABLE_MAGIC_PREFIXES:
@@ -175,6 +180,13 @@ def stage_file_for_scene(
     Host-side safe staging for ``ui.file_picker``: validates extension, file size, and
     non-executable header, then copies only the single chosen file into ``dest_dir``
     with non-executable permissions so the sandbox never sees the original host path.
+
+    Args:
+        src_path: Host path to the file chosen by the user.
+        key: Parameter key associated with the file picker (used in the staged filename).
+        dest_dir: Private sandbox-accessible directory where the validated copy will be written.
+        allowed_extensions: Optional subset of safe extensions permitted for this picker.
+        max_bytes: Maximum permitted file size in bytes.
     """
     src = Path(src_path).expanduser().resolve()
     if not src.is_file():
@@ -416,7 +428,16 @@ class SceneUI:
         visible_when: Optional[Dict[str, Any]] = None,
         enabled_when: Optional[Dict[str, Any]] = None,
     ) -> Iterator[None]:
-        """Create a collapsible section container."""
+        """
+        Create a collapsible section container.
+
+        Args:
+            label: Section header title.
+            default_open: Whether the collapsible section, tree node, or HUD panel starts expanded.
+            key: Optional container key for live ``set_ui_visible()`` / ``set_ui_open()`` mutations.
+            visible_when: Declarative visibility condition dict evaluated against current scene parameters.
+            enabled_when: Declarative enabled-state condition dict evaluated against current scene parameters.
+        """
         if len(self._container_stack) >= MAX_NESTING_DEPTH:
             raise ValueError(f"SceneUI exceeded maximum nesting depth of {MAX_NESTING_DEPTH}.")
         children: List[Dict[str, Any]] = []
@@ -446,7 +467,16 @@ class SceneUI:
         enabled_when: Optional[Dict[str, Any]] = None,
         indent: int = 0,
     ) -> Iterator[None]:
-        """Create a vertical or horizontal layout group."""
+        """
+        Create a vertical or horizontal layout group.
+
+        Args:
+            horizontal: Lay out child controls or radio options horizontally in a single row.
+            key: Optional container key for live ``set_ui_visible()`` / ``set_ui_enabled()`` mutations.
+            visible_when: Declarative visibility condition dict evaluated against current scene parameters.
+            enabled_when: Declarative enabled-state condition dict evaluated against current scene parameters.
+            indent: Left indentation offset in pixels.
+        """
         if len(self._container_stack) >= MAX_NESTING_DEPTH:
             raise ValueError(f"SceneUI exceeded maximum nesting depth of {MAX_NESTING_DEPTH}.")
         children: List[Dict[str, Any]] = []
@@ -476,7 +506,17 @@ class SceneUI:
         enabled_when: Optional[Dict[str, Any]] = None,
         indent: int = 0,
     ) -> Iterator[None]:
-        """Create an expandable hierarchical tree node container."""
+        """
+        Create an expandable hierarchical tree node container.
+
+        Args:
+            label: Tree node header title.
+            default_open: Whether the collapsible section, tree node, or HUD panel starts expanded.
+            key: Optional container key for live ``set_ui_visible()`` / ``set_ui_open()`` mutations.
+            visible_when: Declarative visibility condition dict evaluated against current scene parameters.
+            enabled_when: Declarative enabled-state condition dict evaluated against current scene parameters.
+            indent: Left indentation offset in pixels.
+        """
         if len(self._container_stack) >= MAX_NESTING_DEPTH:
             raise ValueError(f"SceneUI exceeded maximum nesting depth of {MAX_NESTING_DEPTH}.")
         children: List[Dict[str, Any]] = []
@@ -504,7 +544,14 @@ class SceneUI:
         visible_when: Optional[Dict[str, Any]] = None,
         indent: int = 0,
     ) -> Iterator[None]:
-        """Create a horizontal tab bar container (use ``with ui.tab("Label"):`` inside)."""
+        """
+        Create a horizontal tab bar container (use ``with ui.tab("Label"):`` inside).
+
+        Args:
+            key: Optional tab-bar key for live ``set_ui_visible()`` mutations.
+            visible_when: Declarative visibility condition dict evaluated against current scene parameters.
+            indent: Left indentation offset in pixels.
+        """
         if len(self._container_stack) >= MAX_NESTING_DEPTH:
             raise ValueError(f"SceneUI exceeded maximum nesting depth of {MAX_NESTING_DEPTH}.")
         children: List[Dict[str, Any]] = []
@@ -530,7 +577,14 @@ class SceneUI:
         key: Optional[str] = None,
         visible_when: Optional[Dict[str, Any]] = None,
     ) -> Iterator[None]:
-        """Create a single tab page inside a ``with ui.tabs():`` container."""
+        """
+        Create a single tab page inside a ``with ui.tabs():`` container.
+
+        Args:
+            label: Tab title displayed in the tab bar.
+            key: Optional tab key for live ``set_ui_visible()`` / ``set_ui_label()`` mutations.
+            visible_when: Declarative visibility condition dict evaluated against current scene parameters.
+        """
         if len(self._container_stack) >= MAX_NESTING_DEPTH:
             raise ValueError(f"SceneUI exceeded maximum nesting depth of {MAX_NESTING_DEPTH}.")
         children: List[Dict[str, Any]] = []
@@ -570,7 +624,25 @@ class SceneUI:
         width: Optional[int] = None,
         indent: int = 0,
     ) -> str:
-        """Add a bounded horizontal floating-point slider bound to ``self.<key>``."""
+        """
+        Add a bounded horizontal floating-point slider bound to ``self.<key>``.
+
+        Args:
+            key: Parameter/widget identifier bound to ``self.<key>`` (or optional key for ``set_ui_*`` mutations).
+            label: Display label shown next to or on the control (defaults to ``key`` when omitted).
+            default: Initial value (defaults to ``getattr(self, key)`` if present on the scene).
+            min: Minimum slider value (default ``0.0``).
+            max: Maximum slider value (default ``100.0``).
+            format: Printf-style numeric display format string (e.g. ``"%.2f"``).
+            tooltip: Optional hover tooltip text.
+            rebuild: Whether changing this control or clicking this button triggers ``construct_model()``.
+            on_change: Optional callback invoked with the new value whenever the control changes.
+            visible_when: Declarative visibility condition dict evaluated against current scene parameters.
+            enabled_when: Declarative enabled-state condition dict evaluated against current scene parameters.
+            disabled: If ``True``, render the control initially disabled (read-only).
+            width: Optional fixed widget width in pixels.
+            indent: Left indentation offset in pixels.
+        """
         val = float(self._resolve_default(key, default, min))
         spec: Dict[str, Any] = {
             "type": "slider_float",
@@ -605,7 +677,24 @@ class SceneUI:
         width: Optional[int] = None,
         indent: int = 0,
     ) -> str:
-        """Add a bounded horizontal integer slider bound to ``self.<key>``."""
+        """
+        Add a bounded horizontal integer slider bound to ``self.<key>``.
+
+        Args:
+            key: Parameter/widget identifier bound to ``self.<key>`` (or optional key for ``set_ui_*`` mutations).
+            label: Display label shown next to or on the control (defaults to ``key`` when omitted).
+            default: Initial value (defaults to ``getattr(self, key)`` if present on the scene).
+            min: Minimum integer slider value (default ``0``).
+            max: Maximum integer slider value (default ``100``).
+            tooltip: Optional hover tooltip text.
+            rebuild: Whether changing this control or clicking this button triggers ``construct_model()``.
+            on_change: Optional callback invoked with the new value whenever the control changes.
+            visible_when: Declarative visibility condition dict evaluated against current scene parameters.
+            enabled_when: Declarative enabled-state condition dict evaluated against current scene parameters.
+            disabled: If ``True``, render the control initially disabled (read-only).
+            width: Optional fixed widget width in pixels.
+            indent: Left indentation offset in pixels.
+        """
         val = int(self._resolve_default(key, default, min))
         spec: Dict[str, Any] = {
             "type": "slider_int",
@@ -641,7 +730,26 @@ class SceneUI:
         width: Optional[int] = None,
         indent: int = 0,
     ) -> str:
-        """Add a click-and-drag floating-point input bound to ``self.<key>``."""
+        """
+        Add a click-and-drag floating-point input bound to ``self.<key>``.
+
+        Args:
+            key: Parameter/widget identifier bound to ``self.<key>`` (or optional key for ``set_ui_*`` mutations).
+            label: Display label shown next to or on the control (defaults to ``key`` when omitted).
+            default: Initial value (defaults to ``getattr(self, key)`` if present on the scene).
+            min: Optional lower bound for the numeric value.
+            max: Optional upper bound for the numeric value.
+            speed: Drag sensitivity per pixel of mouse movement.
+            format: Printf-style numeric display format string (e.g. ``"%.2f"``).
+            tooltip: Optional hover tooltip text.
+            rebuild: Whether changing this control or clicking this button triggers ``construct_model()``.
+            on_change: Optional callback invoked with the new value whenever the control changes.
+            visible_when: Declarative visibility condition dict evaluated against current scene parameters.
+            enabled_when: Declarative enabled-state condition dict evaluated against current scene parameters.
+            disabled: If ``True``, render the control initially disabled (read-only).
+            width: Optional fixed widget width in pixels.
+            indent: Left indentation offset in pixels.
+        """
         val = float(self._resolve_default(key, default, 0.0))
         spec: Dict[str, Any] = {
             "type": "drag_float",
@@ -678,7 +786,25 @@ class SceneUI:
         width: Optional[int] = None,
         indent: int = 0,
     ) -> str:
-        """Add a click-and-drag integer input bound to ``self.<key>``."""
+        """
+        Add a click-and-drag integer input bound to ``self.<key>``.
+
+        Args:
+            key: Parameter/widget identifier bound to ``self.<key>`` (or optional key for ``set_ui_*`` mutations).
+            label: Display label shown next to or on the control (defaults to ``key`` when omitted).
+            default: Initial value (defaults to ``getattr(self, key)`` if present on the scene).
+            min: Optional lower bound for the numeric value.
+            max: Optional upper bound for the numeric value.
+            speed: Drag sensitivity per pixel of mouse movement.
+            tooltip: Optional hover tooltip text.
+            rebuild: Whether changing this control or clicking this button triggers ``construct_model()``.
+            on_change: Optional callback invoked with the new value whenever the control changes.
+            visible_when: Declarative visibility condition dict evaluated against current scene parameters.
+            enabled_when: Declarative enabled-state condition dict evaluated against current scene parameters.
+            disabled: If ``True``, render the control initially disabled (read-only).
+            width: Optional fixed widget width in pixels.
+            indent: Left indentation offset in pixels.
+        """
         val = int(self._resolve_default(key, default, 0))
         spec: Dict[str, Any] = {
             "type": "drag_int",
@@ -716,7 +842,27 @@ class SceneUI:
         width: Optional[int] = None,
         indent: int = 0,
     ) -> str:
-        """Multi-component float drag input (2–4 components, e.g. XYZ position/rotation/scale)."""
+        """
+        Multi-component float drag input (2–4 components, e.g. XYZ position/rotation/scale).
+
+        Args:
+            key: Parameter/widget identifier bound to ``self.<key>`` (or optional key for ``set_ui_*`` mutations).
+            label: Display label shown next to or on the control (defaults to ``key`` when omitted).
+            default: Initial value (defaults to ``getattr(self, key)`` if present on the scene).
+            size: Number of vector components (clamped to ``2``–``4``).
+            min: Optional lower bound for the numeric value.
+            max: Optional upper bound for the numeric value.
+            speed: Drag sensitivity per pixel of mouse movement.
+            format: Printf-style numeric display format string (e.g. ``"%.2f"``).
+            tooltip: Optional hover tooltip text.
+            rebuild: Whether changing this control or clicking this button triggers ``construct_model()``.
+            on_change: Optional callback invoked with the new value whenever the control changes.
+            visible_when: Declarative visibility condition dict evaluated against current scene parameters.
+            enabled_when: Declarative enabled-state condition dict evaluated against current scene parameters.
+            disabled: If ``True``, render the control initially disabled (read-only).
+            width: Optional fixed widget width in pixels.
+            indent: Left indentation offset in pixels.
+        """
         n = 2 if int(size) < 2 else (4 if int(size) > 4 else int(size))
         raw_val = self._resolve_default(key, default, [0.0] * n)
         val = _normalize_vector_default(raw_val, n, as_int=False)
@@ -757,7 +903,26 @@ class SceneUI:
         width: Optional[int] = None,
         indent: int = 0,
     ) -> str:
-        """2-component float vector input (alias for ``drag_floatx(..., size=2)``)."""
+        """
+        2-component float vector input (alias for ``drag_floatx(..., size=2)``).
+
+        Args:
+            key: Parameter/widget identifier bound to ``self.<key>`` (or optional key for ``set_ui_*`` mutations).
+            label: Display label shown next to or on the control (defaults to ``key`` when omitted).
+            default: Initial value (defaults to ``getattr(self, key)`` if present on the scene).
+            min: Optional lower bound for the numeric value.
+            max: Optional upper bound for the numeric value.
+            speed: Drag sensitivity per pixel of mouse movement.
+            format: Printf-style numeric display format string (e.g. ``"%.2f"``).
+            tooltip: Optional hover tooltip text.
+            rebuild: Whether changing this control or clicking this button triggers ``construct_model()``.
+            on_change: Optional callback invoked with the new value whenever the control changes.
+            visible_when: Declarative visibility condition dict evaluated against current scene parameters.
+            enabled_when: Declarative enabled-state condition dict evaluated against current scene parameters.
+            disabled: If ``True``, render the control initially disabled (read-only).
+            width: Optional fixed widget width in pixels.
+            indent: Left indentation offset in pixels.
+        """
         return self.drag_floatx(
             key, label=label, default=default, size=2, min=min, max=max,
             speed=speed, format=format, tooltip=tooltip, rebuild=rebuild,
@@ -783,7 +948,26 @@ class SceneUI:
         width: Optional[int] = None,
         indent: int = 0,
     ) -> str:
-        """3-component XYZ float vector input (alias for ``drag_floatx(..., size=3)``)."""
+        """
+        3-component XYZ float vector input (alias for ``drag_floatx(..., size=3)``).
+
+        Args:
+            key: Parameter/widget identifier bound to ``self.<key>`` (or optional key for ``set_ui_*`` mutations).
+            label: Display label shown next to or on the control (defaults to ``key`` when omitted).
+            default: Initial value (defaults to ``getattr(self, key)`` if present on the scene).
+            min: Optional lower bound for the numeric value.
+            max: Optional upper bound for the numeric value.
+            speed: Drag sensitivity per pixel of mouse movement.
+            format: Printf-style numeric display format string (e.g. ``"%.2f"``).
+            tooltip: Optional hover tooltip text.
+            rebuild: Whether changing this control or clicking this button triggers ``construct_model()``.
+            on_change: Optional callback invoked with the new value whenever the control changes.
+            visible_when: Declarative visibility condition dict evaluated against current scene parameters.
+            enabled_when: Declarative enabled-state condition dict evaluated against current scene parameters.
+            disabled: If ``True``, render the control initially disabled (read-only).
+            width: Optional fixed widget width in pixels.
+            indent: Left indentation offset in pixels.
+        """
         return self.drag_floatx(
             key, label=label, default=default, size=3, min=min, max=max,
             speed=speed, format=format, tooltip=tooltip, rebuild=rebuild,
@@ -809,7 +993,26 @@ class SceneUI:
         width: Optional[int] = None,
         indent: int = 0,
     ) -> str:
-        """Multi-component integer drag input (2–4 components, e.g. grid resolution)."""
+        """
+        Multi-component integer drag input (2–4 components, e.g. grid resolution).
+
+        Args:
+            key: Parameter/widget identifier bound to ``self.<key>`` (or optional key for ``set_ui_*`` mutations).
+            label: Display label shown next to or on the control (defaults to ``key`` when omitted).
+            default: Initial value (defaults to ``getattr(self, key)`` if present on the scene).
+            size: Number of vector components (clamped to ``2``–``4``).
+            min: Optional lower bound for the numeric value.
+            max: Optional upper bound for the numeric value.
+            speed: Drag sensitivity per pixel of mouse movement.
+            tooltip: Optional hover tooltip text.
+            rebuild: Whether changing this control or clicking this button triggers ``construct_model()``.
+            on_change: Optional callback invoked with the new value whenever the control changes.
+            visible_when: Declarative visibility condition dict evaluated against current scene parameters.
+            enabled_when: Declarative enabled-state condition dict evaluated against current scene parameters.
+            disabled: If ``True``, render the control initially disabled (read-only).
+            width: Optional fixed widget width in pixels.
+            indent: Left indentation offset in pixels.
+        """
         n = 2 if int(size) < 2 else (4 if int(size) > 4 else int(size))
         raw_val = self._resolve_default(key, default, [0] * n)
         val = _normalize_vector_default(raw_val, n, as_int=True)
@@ -849,7 +1052,26 @@ class SceneUI:
         width: Optional[int] = None,
         indent: int = 0,
     ) -> str:
-        """Exact numeric float input box with +/- step buttons."""
+        """
+        Exact numeric float input box with +/- step buttons.
+
+        Args:
+            key: Parameter/widget identifier bound to ``self.<key>`` (or optional key for ``set_ui_*`` mutations).
+            label: Display label shown next to or on the control (defaults to ``key`` when omitted).
+            default: Initial value (defaults to ``getattr(self, key)`` if present on the scene).
+            min: Optional lower bound for the numeric value.
+            max: Optional upper bound for the numeric value.
+            step: Increment/decrement step size for the ``+/-`` buttons.
+            format: Printf-style numeric display format string (e.g. ``"%.2f"``).
+            tooltip: Optional hover tooltip text.
+            rebuild: Whether changing this control or clicking this button triggers ``construct_model()``.
+            on_change: Optional callback invoked with the new value whenever the control changes.
+            visible_when: Declarative visibility condition dict evaluated against current scene parameters.
+            enabled_when: Declarative enabled-state condition dict evaluated against current scene parameters.
+            disabled: If ``True``, render the control initially disabled (read-only).
+            width: Optional fixed widget width in pixels.
+            indent: Left indentation offset in pixels.
+        """
         val = float(self._resolve_default(key, default, 0.0))
         spec: Dict[str, Any] = {
             "type": "input_float",
@@ -886,7 +1108,25 @@ class SceneUI:
         width: Optional[int] = None,
         indent: int = 0,
     ) -> str:
-        """Exact numeric integer input box with +/- step buttons."""
+        """
+        Exact numeric integer input box with +/- step buttons.
+
+        Args:
+            key: Parameter/widget identifier bound to ``self.<key>`` (or optional key for ``set_ui_*`` mutations).
+            label: Display label shown next to or on the control (defaults to ``key`` when omitted).
+            default: Initial value (defaults to ``getattr(self, key)`` if present on the scene).
+            min: Optional lower bound for the numeric value.
+            max: Optional upper bound for the numeric value.
+            step: Increment/decrement step size for the ``+/-`` buttons.
+            tooltip: Optional hover tooltip text.
+            rebuild: Whether changing this control or clicking this button triggers ``construct_model()``.
+            on_change: Optional callback invoked with the new value whenever the control changes.
+            visible_when: Declarative visibility condition dict evaluated against current scene parameters.
+            enabled_when: Declarative enabled-state condition dict evaluated against current scene parameters.
+            disabled: If ``True``, render the control initially disabled (read-only).
+            width: Optional fixed widget width in pixels.
+            indent: Left indentation offset in pixels.
+        """
         val = int(self._resolve_default(key, default, 0))
         spec: Dict[str, Any] = {
             "type": "input_int",
@@ -917,7 +1157,20 @@ class SceneUI:
         enabled_when: Optional[Dict[str, Any]] = None,
         disabled: bool = False,
     ) -> str:
-        """Add a boolean on/off checkbox toggle bound to ``self.<key>``."""
+        """
+        Add a boolean on/off checkbox toggle bound to ``self.<key>``.
+
+        Args:
+            key: Parameter/widget identifier bound to ``self.<key>`` (or optional key for ``set_ui_*`` mutations).
+            label: Display label shown next to or on the control (defaults to ``key`` when omitted).
+            default: Initial value (defaults to ``getattr(self, key)`` if present on the scene).
+            tooltip: Optional hover tooltip text.
+            rebuild: Whether changing this control or clicking this button triggers ``construct_model()``.
+            on_change: Optional callback invoked with the new value whenever the control changes.
+            visible_when: Declarative visibility condition dict evaluated against current scene parameters.
+            enabled_when: Declarative enabled-state condition dict evaluated against current scene parameters.
+            disabled: If ``True``, render the control initially disabled (read-only).
+        """
         val = bool(self._resolve_default(key, default, False))
         spec: Dict[str, Any] = {
             "type": "checkbox",
@@ -948,7 +1201,23 @@ class SceneUI:
         width: Optional[int] = None,
         indent: int = 0,
     ) -> str:
-        """Add a dropdown combo box selector bound to ``self.<key>``."""
+        """
+        Add a dropdown combo box selector bound to ``self.<key>``.
+
+        Args:
+            key: Parameter/widget identifier bound to ``self.<key>`` (or optional key for ``set_ui_*`` mutations).
+            items: Sequence of selectable string choices.
+            label: Display label shown next to or on the control (defaults to ``key`` when omitted).
+            default: Initial value (defaults to ``getattr(self, key)`` if present on the scene).
+            tooltip: Optional hover tooltip text.
+            rebuild: Whether changing this control or clicking this button triggers ``construct_model()``.
+            on_change: Optional callback invoked with the new value whenever the control changes.
+            visible_when: Declarative visibility condition dict evaluated against current scene parameters.
+            enabled_when: Declarative enabled-state condition dict evaluated against current scene parameters.
+            disabled: If ``True``, render the control initially disabled (read-only).
+            width: Optional fixed widget width in pixels.
+            indent: Left indentation offset in pixels.
+        """
         item_list = [str(it) for it in items]
         fallback = item_list[0] if item_list else ""
         val = str(self._resolve_default(key, default, fallback))
@@ -982,7 +1251,23 @@ class SceneUI:
         disabled: bool = False,
         indent: int = 0,
     ) -> str:
-        """Mutually-exclusive radio button group."""
+        """
+        Mutually-exclusive radio button group.
+
+        Args:
+            key: Parameter/widget identifier bound to ``self.<key>`` (or optional key for ``set_ui_*`` mutations).
+            items: Sequence of selectable string choices.
+            label: Display label shown next to or on the control (defaults to ``key`` when omitted).
+            default: Initial value (defaults to ``getattr(self, key)`` if present on the scene).
+            horizontal: Lay out child controls or radio options horizontally in a single row.
+            tooltip: Optional hover tooltip text.
+            rebuild: Whether changing this control or clicking this button triggers ``construct_model()``.
+            on_change: Optional callback invoked with the new value whenever the control changes.
+            visible_when: Declarative visibility condition dict evaluated against current scene parameters.
+            enabled_when: Declarative enabled-state condition dict evaluated against current scene parameters.
+            disabled: If ``True``, render the control initially disabled (read-only).
+            indent: Left indentation offset in pixels.
+        """
         item_list = [str(it) for it in items]
         fallback = item_list[0] if item_list else ""
         val = str(self._resolve_default(key, default, fallback))
@@ -1018,7 +1303,24 @@ class SceneUI:
         width: Optional[int] = None,
         indent: int = 0,
     ) -> str:
-        """Scrollable single-select list box."""
+        """
+        Scrollable single-select list box.
+
+        Args:
+            key: Parameter/widget identifier bound to ``self.<key>`` (or optional key for ``set_ui_*`` mutations).
+            items: Sequence of selectable string choices.
+            label: Display label shown next to or on the control (defaults to ``key`` when omitted).
+            default: Initial value (defaults to ``getattr(self, key)`` if present on the scene).
+            num_items: Number of visible rows in the scrollable list box.
+            tooltip: Optional hover tooltip text.
+            rebuild: Whether changing this control or clicking this button triggers ``construct_model()``.
+            on_change: Optional callback invoked with the new value whenever the control changes.
+            visible_when: Declarative visibility condition dict evaluated against current scene parameters.
+            enabled_when: Declarative enabled-state condition dict evaluated against current scene parameters.
+            disabled: If ``True``, render the control initially disabled (read-only).
+            width: Optional fixed widget width in pixels.
+            indent: Left indentation offset in pixels.
+        """
         item_list = [str(it) for it in items]
         fallback = item_list[0] if item_list else ""
         val = str(self._resolve_default(key, default, fallback))
@@ -1052,7 +1354,22 @@ class SceneUI:
         width: Optional[int] = None,
         indent: int = 0,
     ) -> str:
-        """Clickable/toggleable row item (great inside ``ui.tree_node`` or lists)."""
+        """
+        Clickable/toggleable row item (great inside ``ui.tree_node`` or lists).
+
+        Args:
+            key: Parameter/widget identifier bound to ``self.<key>`` (or optional key for ``set_ui_*`` mutations).
+            label: Display label shown next to or on the control (defaults to ``key`` when omitted).
+            default: Initial value (defaults to ``getattr(self, key)`` if present on the scene).
+            tooltip: Optional hover tooltip text.
+            rebuild: Whether changing this control or clicking this button triggers ``construct_model()``.
+            on_change: Optional callback invoked with the new value whenever the control changes.
+            visible_when: Declarative visibility condition dict evaluated against current scene parameters.
+            enabled_when: Declarative enabled-state condition dict evaluated against current scene parameters.
+            disabled: If ``True``, render the control initially disabled (read-only).
+            width: Optional fixed widget width in pixels.
+            indent: Left indentation offset in pixels.
+        """
         val = bool(self._resolve_default(key, default, False))
         spec: Dict[str, Any] = {
             "type": "selectable",
@@ -1082,7 +1399,22 @@ class SceneUI:
         width: Optional[int] = None,
         indent: int = 0,
     ) -> str:
-        """Add a single-line text input box bound to ``self.<key>``."""
+        """
+        Add a single-line text input box bound to ``self.<key>``.
+
+        Args:
+            key: Parameter/widget identifier bound to ``self.<key>`` (or optional key for ``set_ui_*`` mutations).
+            label: Display label shown next to or on the control (defaults to ``key`` when omitted).
+            default: Initial value (defaults to ``getattr(self, key)`` if present on the scene).
+            tooltip: Optional hover tooltip text.
+            rebuild: Whether changing this control or clicking this button triggers ``construct_model()``.
+            on_change: Optional callback invoked with the new value whenever the control changes.
+            visible_when: Declarative visibility condition dict evaluated against current scene parameters.
+            enabled_when: Declarative enabled-state condition dict evaluated against current scene parameters.
+            disabled: If ``True``, render the control initially disabled (read-only).
+            width: Optional fixed widget width in pixels.
+            indent: Left indentation offset in pixels.
+        """
         val = str(self._resolve_default(key, default, ""))
         spec: Dict[str, Any] = {
             "type": "input_text",
@@ -1120,6 +1452,21 @@ class SceneUI:
         Only opens on an explicit user click in the host viewer; the host validates the
         extension, size, and non-executable header and stages a copy of that single file
         inside the worker's isolated temp folder without exposing host paths.
+
+        Args:
+            key: Parameter/widget identifier bound to ``self.<key>`` (or optional key for ``set_ui_*`` mutations).
+            label: Display label shown next to or on the control (defaults to ``key`` when omitted).
+            extensions: Allowed file extensions (e.g. ``[".stl", ".obj"]``); restricted to the safe non-executable allowlist.
+            default: Initial value (defaults to ``getattr(self, key)`` if present on the scene).
+            button_label: Caption displayed on the browse button.
+            tooltip: Optional hover tooltip text.
+            rebuild: Whether changing this control or clicking this button triggers ``construct_model()``.
+            on_change: Optional callback invoked with the new value whenever the control changes.
+            visible_when: Declarative visibility condition dict evaluated against current scene parameters.
+            enabled_when: Declarative enabled-state condition dict evaluated against current scene parameters.
+            disabled: If ``True``, render the control initially disabled (read-only).
+            width: Optional fixed widget width in pixels.
+            indent: Left indentation offset in pixels.
         """
         exts = _normalize_picker_extensions(extensions)
         val = str(self._resolve_default(key, default, ""))
@@ -1151,7 +1498,20 @@ class SceneUI:
         enabled_when: Optional[Dict[str, Any]] = None,
         disabled: bool = False,
     ) -> str:
-        """Add an RGBA color picker (0–255) bound to ``self.<key>``."""
+        """
+        Add an RGBA color picker (0–255) bound to ``self.<key>``.
+
+        Args:
+            key: Parameter/widget identifier bound to ``self.<key>`` (or optional key for ``set_ui_*`` mutations).
+            label: Display label shown next to or on the control (defaults to ``key`` when omitted).
+            default: Initial value (defaults to ``getattr(self, key)`` if present on the scene).
+            tooltip: Optional hover tooltip text.
+            rebuild: Whether changing this control or clicking this button triggers ``construct_model()``.
+            on_change: Optional callback invoked with the new value whenever the control changes.
+            visible_when: Declarative visibility condition dict evaluated against current scene parameters.
+            enabled_when: Declarative enabled-state condition dict evaluated against current scene parameters.
+            disabled: If ``True``, render the control initially disabled (read-only).
+        """
         raw_val = self._resolve_default(key, default, (200, 200, 200, 255))
         val = _sanitize_color(raw_val) or [200, 200, 200, 255]
         spec: Dict[str, Any] = {
@@ -1185,7 +1545,21 @@ class SceneUI:
         width: Optional[int] = None,
         indent: int = 0,
     ) -> str:
-        """Add a synchronous action button (pass ``rebuild=False`` for UI-only actions)."""
+        """
+        Add a synchronous action button (pass ``rebuild=False`` for UI-only actions).
+
+        Args:
+            key: Unique action identifier (also passed to ``on_action(key)`` if ``action`` is omitted).
+            label: Display label shown next to or on the control (defaults to ``key`` when omitted).
+            tooltip: Optional hover tooltip text.
+            action: Optional zero-argument callback executed when the button is clicked.
+            rebuild: Whether changing this control or clicking this button triggers ``construct_model()``.
+            visible_when: Declarative visibility condition dict evaluated against current scene parameters.
+            enabled_when: Declarative enabled-state condition dict evaluated against current scene parameters.
+            disabled: If ``True``, render the control initially disabled (read-only).
+            width: Optional fixed widget width in pixels.
+            indent: Left indentation offset in pixels.
+        """
         key_s = str(key).strip()
         if not key_s:
             raise ValueError("Button key must be a non-empty string.")
@@ -1215,7 +1589,21 @@ class SceneUI:
         width: Optional[int] = None,
         indent: int = 0,
     ) -> str:
-        """Declarative non-blocking button for heavy rebuilds with live progress."""
+        """
+        Declarative non-blocking button for heavy rebuilds with live progress.
+
+        Args:
+            key: Unique action identifier for the background task.
+            label: Display label shown next to or on the control (defaults to ``key`` when omitted).
+            busy_label: Label template shown while an async action runs (supports ``{percent}``, ``{pct}``, ``{progress}``, ``{elapsed}``, ``{time}``, ``{stage}``).
+            tooltip: Optional hover tooltip text.
+            action: Optional zero-argument callback executed when the button is clicked.
+            visible_when: Declarative visibility condition dict evaluated against current scene parameters.
+            enabled_when: Declarative enabled-state condition dict evaluated against current scene parameters.
+            disabled: If ``True``, render the control initially disabled (read-only).
+            width: Optional fixed widget width in pixels.
+            indent: Left indentation offset in pixels.
+        """
         key_s = str(key).strip()
         if not key_s:
             raise ValueError("Async button key must be a non-empty string.")
@@ -1242,7 +1630,17 @@ class SceneUI:
         visible_when: Optional[Dict[str, Any]] = None,
         indent: int = 0,
     ) -> Optional[str]:
-        """Add a static or live-updatable text line (updatable via ``self.set_ui_text()``)."""
+        """
+        Add a static or live-updatable text line (updatable via ``self.set_ui_text()``).
+
+        Args:
+            content: Text message to display.
+            color: Optional RGB or RGBA color tuple (``0–255``).
+            wrap: Text wrap width in pixels.
+            key: Optional widget key required for live updates via ``self.set_ui_text()``.
+            visible_when: Declarative visibility condition dict evaluated against current scene parameters.
+            indent: Left indentation offset in pixels.
+        """
         spec: Dict[str, Any] = {
             "type": "text",
             "content": str(content),
@@ -1266,7 +1664,18 @@ class SceneUI:
         width: Optional[int] = None,
         indent: int = 0,
     ) -> str:
-        """Read-only progress/meter bar (0.0..1.0) updatable live via ``self.set_ui_progress()``."""
+        """
+        Read-only progress/meter bar (0.0..1.0) updatable live via ``self.set_ui_progress()``.
+
+        Args:
+            key: Parameter/widget identifier bound to ``self.<key>`` (or optional key for ``set_ui_*`` mutations).
+            default: Initial progress fraction in ``[0.0, 1.0]``.
+            overlay: Optional text overlaid on top of the progress bar.
+            tooltip: Optional hover tooltip text.
+            visible_when: Declarative visibility condition dict evaluated against current scene parameters.
+            width: Optional fixed widget width in pixels.
+            indent: Left indentation offset in pixels.
+        """
         key_s = str(key).strip()
         if not key_s:
             raise ValueError("Progress bar key must be a non-empty string.")
@@ -1294,7 +1703,19 @@ class SceneUI:
         width: Optional[int] = None,
         indent: int = 0,
     ) -> Optional[str]:
-        """Styled bordered info/success/warning/error box (updatable live via ``self.set_ui_callout()``)."""
+        """
+        Styled bordered info/success/warning/error box (updatable live via ``self.set_ui_callout()``).
+
+        Args:
+            content: Text message to display.
+            level: Visual severity style: ``"info"``, ``"success"``, ``"warning"``, or ``"error"``.
+            title: Optional heading title displayed at the top of the card or HUD panel.
+            key: Optional widget key required for live updates via ``self.set_ui_callout()``.
+            wrap: Text wrap width in pixels.
+            visible_when: Declarative visibility condition dict evaluated against current scene parameters.
+            width: Optional fixed widget width in pixels.
+            indent: Left indentation offset in pixels.
+        """
         lvl = str(level).strip().lower()
         if lvl not in VALID_CALLOUT_LEVELS:
             raise ValueError(f"Unsupported callout level {level!r}; expected one of {sorted(VALID_CALLOUT_LEVELS)}.")
@@ -1313,7 +1734,13 @@ class SceneUI:
         return spec.get("key")
 
     def separator(self, *, key: Optional[str] = None, visible_when: Optional[Dict[str, Any]] = None) -> Optional[str]:
-        """Add a horizontal visual divider line."""
+        """
+        Add a horizontal visual divider line.
+
+        Args:
+            key: Optional widget key for live ``set_ui_visible()`` mutations.
+            visible_when: Declarative visibility condition dict evaluated against current scene parameters.
+        """
         spec: Dict[str, Any] = {"type": "separator"}
         if key is not None and str(key).strip():
             spec["key"] = str(key).strip()
@@ -1322,7 +1749,14 @@ class SceneUI:
         return spec.get("key")
 
     def spacer(self, height: int = 4, *, key: Optional[str] = None, visible_when: Optional[Dict[str, Any]] = None) -> Optional[str]:
-        """Add vertical spacing of ``height`` pixels."""
+        """
+        Add vertical spacing of ``height`` pixels.
+
+        Args:
+            height: Height in pixels (or optional fixed height for HUD panels).
+            key: Optional widget key for live ``set_ui_visible()`` mutations.
+            visible_when: Declarative visibility condition dict evaluated against current scene parameters.
+        """
         spec: Dict[str, Any] = {"type": "spacer", "height": int(max(0, height))}
         if key is not None and str(key).strip():
             spec["key"] = str(key).strip()
@@ -1356,6 +1790,19 @@ class SceneUI:
         Any ``SceneUI`` widgets placed inside ``with ui.hud_panel(...):`` (sliders, drags,
         buttons, checkboxes, combos, text, progress bars, callouts) become live interactive
         tweak controls floating over the viewport.
+
+        Args:
+            title: Optional heading title displayed at the top of the card or HUD panel.
+            key: Optional HUD panel key for live ``set_ui_visible()`` / ``set_ui_open()`` mutations.
+            anchor: Screen-space corner/edge anchor (``"top-left"``, ``"top-right"``, ``"bottom-left"``, ``"bottom-right"``, ``"top-center"``, ``"bottom-center"``).
+            offset: Screen-space ``(dx, dy)`` pixel offset from the anchor or projected 3D point.
+            width: Optional fixed widget width in pixels.
+            height: Height in pixels (or optional fixed height for HUD panels).
+            collapsible: If ``True``, render a fold toggle on the HUD title bar that collapses the panel cleanly.
+            default_open: Whether the collapsible section, tree node, or HUD panel starts expanded.
+            bg_alpha: Background opacity (``40–255``).
+            visible_when: Declarative visibility condition dict evaluated against current scene parameters.
+            enabled_when: Declarative enabled-state condition dict evaluated against current scene parameters.
         """
         anc = str(anchor).strip().lower()
         if anc not in VALID_HUD_ANCHORS:
@@ -1409,6 +1856,21 @@ class SceneUI:
 
         Follows the 3D point as the camera orbits/pans/zooms and supports any interactive
         ``SceneUI`` controls (sliders, buttons, checkboxes, readouts) directly on the model.
+
+        Args:
+            position: 3D world-space anchor point ``(x, y, z)`` in mm.
+            title: Optional heading title displayed at the top of the card or HUD panel.
+            key: Optional HUD card key for live ``set_hud_position()`` / ``set_ui_visible()`` mutations.
+            offset: Screen-space ``(dx, dy)`` pixel offset from the anchor or projected 3D point.
+            width: Optional fixed widget width in pixels.
+            height: Height in pixels (or optional fixed height for HUD panels).
+            collapsible: If ``True``, render a fold toggle on the HUD title bar that collapses the panel cleanly.
+            default_open: Whether the collapsible section, tree node, or HUD panel starts expanded.
+            leader_line: If ``True``, draw a leader line connecting the 3D anchor point to the card or badge.
+            color: Optional RGB or RGBA color tuple (``0–255``).
+            bg_alpha: Background opacity (``40–255``).
+            visible_when: Declarative visibility condition dict evaluated against current scene parameters.
+            enabled_when: Declarative enabled-state condition dict evaluated against current scene parameters.
         """
         if len(self._container_stack) >= MAX_NESTING_DEPTH:
             raise ValueError(f"SceneUI exceeded maximum nesting depth of {MAX_NESTING_DEPTH}.")
@@ -1453,7 +1915,21 @@ class SceneUI:
         leader_line: bool = True,
         visible_when: Optional[Dict[str, Any]] = None,
     ) -> Optional[str]:
-        """Draw a compact HUD text pill in screen space (``position=None``) or 3D world space (``position=(x,y,z)``)."""
+        """
+        Draw a compact HUD text pill in screen space (``position=None``) or 3D world space (``position=(x,y,z)``).
+
+        Args:
+            content: Text message to display.
+            key: Optional badge key for live ``set_ui_text()`` / ``set_hud_position()`` mutations.
+            position: 3D world-space anchor coordinates ``(x, y, z)`` in mm (or ``None`` for screen-space).
+            anchor: Screen-space corner/edge anchor (``"top-left"``, ``"top-right"``, ``"bottom-left"``, ``"bottom-right"``, ``"top-center"``, ``"bottom-center"``).
+            offset: Screen-space ``(dx, dy)`` pixel offset from the anchor or projected 3D point.
+            color: Optional RGB or RGBA color tuple (``0–255``).
+            bg_color: Optional RGBA background color tuple (``0–255``).
+            dot: If ``True``, draw a colored indicator dot at the 3D anchor point.
+            leader_line: If ``True``, draw a leader line connecting the 3D anchor point to the card or badge.
+            visible_when: Declarative visibility condition dict evaluated against current scene parameters.
+        """
         anc = str(anchor).strip().lower()
         if position is None and anc not in VALID_HUD_ANCHORS:
             raise ValueError(f"Unsupported HUD anchor {anchor!r}; expected one of {sorted(VALID_HUD_ANCHORS)}.")
@@ -1490,7 +1966,20 @@ class SceneUI:
         arrow_end: bool = False,
         visible_when: Optional[Dict[str, Any]] = None,
     ) -> Optional[str]:
-        """Draw a 3D world-space callout/dimension line between ``start`` and ``end`` with optional midpoint label."""
+        """
+        Draw a 3D world-space callout/dimension line between ``start`` and ``end`` with optional midpoint label.
+
+        Args:
+            start: 3D start point ``(x, y, z)`` in mm.
+            end: 3D end point ``(x, y, z)`` in mm.
+            key: Optional line key for live ``set_ui(key, start=..., end=..., label=...)`` mutations.
+            label: Optional text label rendered at the midpoint of the line.
+            color: Optional RGB or RGBA color tuple (``0–255``).
+            thickness: Line stroke thickness in pixels.
+            arrow_start: If ``True``, draw an arrowhead at ``start``.
+            arrow_end: If ``True``, draw an arrowhead at ``end``.
+            visible_when: Declarative visibility condition dict evaluated against current scene parameters.
+        """
         spec: Dict[str, Any] = {
             "type": "hud_line",
             "start": _normalize_vec3(start, "start"),
@@ -1519,7 +2008,17 @@ class SceneUI:
         color: Optional[Sequence[Union[int, float]]] = None,
         visible_when: Optional[Dict[str, Any]] = None,
     ) -> Optional[str]:
-        """Draw a 3D world-space point marker/crosshair with optional label at ``position=(x, y, z)``."""
+        """
+        Draw a 3D world-space point marker/crosshair with optional label at ``position=(x, y, z)``.
+
+        Args:
+            position: 3D world-space marker coordinates ``(x, y, z)`` in mm.
+            key: Optional marker key for live ``set_hud_position()`` / ``set_ui_label()`` mutations.
+            label: Optional text label rendered beside the marker.
+            radius: Screen-space marker radius in pixels.
+            color: Optional RGB or RGBA color tuple (``0–255``).
+            visible_when: Declarative visibility condition dict evaluated against current scene parameters.
+        """
         spec: Dict[str, Any] = {
             "type": "hud_marker",
             "position": _normalize_vec3(position, "position"),
@@ -1572,6 +2071,7 @@ class SceneUI:
             radius: Screen-space handle radius in pixels.
             shape: ``"diamond"``, ``"circle"``, ``"arrow"``, or ``"ring"``.
             rebuild: Whether dragging triggers ``construct_model()`` live (default ``True``).
+            visible_when: Declarative visibility condition dict evaluated against current scene parameters.
         """
         key_s = str(key).strip()
         if not key_s:
@@ -1659,6 +2159,9 @@ class SceneUI:
         """
         Validate an untrusted ``SceneUI`` dictionary (e.g. received from a sandboxed worker).
         Returns the validated spec or raises ``ValueError``.
+
+        Args:
+            spec: Raw declarative ``SceneUI`` dictionary to validate and normalize.
         """
         if not isinstance(spec, dict):
             raise ValueError("SceneUI spec must be a dict.")
@@ -1746,6 +2249,10 @@ class SceneUI:
         Supports exact matches (``{"shape": "Sphere"}``), list/set membership
         (``{"shape": ["Sphere", "Box"]}``), and operator dicts
         (``{"radius": {"$gt": 5.0}}``, ``{"mode": {"$ne": "Off"}}``, ``$in``, ``$not_in``, ``$gte``, ``$lt``, ``$lte``).
+
+        Args:
+            condition: Declarative condition dict (exact match, list membership, or operator dict).
+            params: Current scene parameter dictionary to evaluate against.
         """
         if not condition:
             return True
@@ -1784,7 +2291,13 @@ class SceneUI:
 
     @classmethod
     def coerce_param_value(cls, param_spec: Dict[str, Any], value: Any) -> Any:
-        """Validate, coerce, and clamp a parameter value against its ``SceneUI`` parameter spec."""
+        """
+        Validate, coerce, and clamp a parameter value against its ``SceneUI`` parameter spec.
+
+        Args:
+            param_spec: Normalized parameter metadata dict from ``SceneUI.params``.
+            value: Incoming raw parameter value to coerce and clamp.
+        """
         ptype = param_spec.get("type")
         if ptype in ("slider_float", "drag_float", "input_float"):
             v = float(value)

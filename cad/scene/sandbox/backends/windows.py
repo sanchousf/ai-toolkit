@@ -800,6 +800,7 @@ class WindowsSandboxBackend(SandboxBackend):
 
     @classmethod
     def is_available(cls) -> bool:
+        """Return True on Windows hosts."""
         return sys.platform == "win32"
 
     def spawn(
@@ -809,6 +810,7 @@ class WindowsSandboxBackend(SandboxBackend):
         cwd: Optional[Path] = None,
         env: Optional[Dict[str, str]] = None,
     ) -> SandboxedProcess:
+        """Launch the worker inside a Windows AppContainer, hidden desktop, and resource-capped Job Object."""
         worker_env = build_minimal_env(
             env,
             strict=bool(policy.strict),

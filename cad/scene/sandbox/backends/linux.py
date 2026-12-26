@@ -23,6 +23,7 @@ class LinuxBubblewrapBackend(SandboxBackend):
 
     @classmethod
     def is_available(cls) -> bool:
+        """Return True on Linux when the ``bwrap`` (bubblewrap) executable is on ``PATH``."""
         return sys.platform.startswith("linux") and shutil.which("bwrap") is not None
 
     def spawn(
@@ -32,6 +33,7 @@ class LinuxBubblewrapBackend(SandboxBackend):
         cwd: Optional[Path] = None,
         env: Optional[Dict[str, str]] = None,
     ) -> SandboxedProcess:
+        """Launch the worker inside isolated Linux mount, PID, IPC, and network namespaces."""
         bwrap_cmd: List[str] = [
             "bwrap",
             "--die-with-parent",

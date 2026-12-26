@@ -61,6 +61,9 @@ def validate_trustable_directory(directory: Path) -> Path:
     Validate that ``directory`` is a safe, dedicated project directory that may be trusted.
     Raises ``ValueError`` for filesystem roots, home dir, Downloads/Desktop/Documents, or
     directories containing sensitive credential subfolders.
+
+    Args:
+        directory: Path to a project directory.
     """
     resolved = directory.resolve()
     if not resolved.exists() or not resolved.is_dir():
@@ -114,6 +117,12 @@ def _save_registry(data: Dict[str, Any], registry_path: Optional[Path] = None) -
 
 
 def list_trusted_projects(registry_path: Optional[Path] = None) -> List[Path]:
+    """
+    Return all registered Trusted Project Folder paths from the host trust registry.
+
+    Args:
+        registry_path: Optional override path to the host-owned trust or approvals registry JSON file.
+    """
     data = _load_registry(registry_path)
     result: List[Path] = []
     for entry in data.get("trusted_projects", []):
@@ -123,7 +132,13 @@ def list_trusted_projects(registry_path: Optional[Path] = None) -> List[Path]:
 
 
 def add_trusted_project(directory: Path, registry_path: Optional[Path] = None) -> Path:
-    """Validate and register ``directory`` as a Trusted Project Folder."""
+    """
+    Validate and register ``directory`` as a Trusted Project Folder.
+
+    Args:
+        directory: Path to a project directory.
+        registry_path: Optional override path to the host-owned trust or approvals registry JSON file.
+    """
     resolved = validate_trustable_directory(directory)
     data = _load_registry(registry_path)
     entries = list(data.get("trusted_projects", []))
@@ -136,7 +151,13 @@ def add_trusted_project(directory: Path, registry_path: Optional[Path] = None) -
 
 
 def remove_trusted_project(directory: Path, registry_path: Optional[Path] = None) -> bool:
-    """Remove ``directory`` from the Trusted Project Folder registry."""
+    """
+    Remove ``directory`` from the Trusted Project Folder registry.
+
+    Args:
+        directory: Path to a project directory.
+        registry_path: Optional override path to the host-owned trust or approvals registry JSON file.
+    """
     resolved = directory.resolve()
     norm_target = _norm_path(resolved)
     data = _load_registry(registry_path)
@@ -153,6 +174,10 @@ def find_trusted_project_root(target_path: Path, registry_path: Optional[Path] =
     """
     If ``target_path`` resides inside a registered Trusted Project Folder,
     return the most specific (deepest) trusted project root; otherwise ``None``.
+
+    Args:
+        target_path: Path to a file or directory to check against registered Trusted Project Folders.
+        registry_path: Optional override path to the host-owned trust or approvals registry JSON file.
     """
     resolved = target_path.resolve()
     norm_target = _norm_path(resolved)
@@ -176,6 +201,9 @@ def has_mark_of_the_web(file_path: Path) -> bool:
     """
     Detect Windows Mark of the Web (NTFS ``Zone.Identifier`` stream with ``ZoneId >= 3``).
     Returns False on non-Windows or if the file has no internet download marker.
+
+    Args:
+        file_path: Path to a scene file, asset file, or config file.
     """
     if sys.platform != "win32":
         return False

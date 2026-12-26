@@ -111,7 +111,12 @@ def _secret_expand(seed: bytes) -> Tuple[int, bytes]:
 
 
 def ed25519_public_key_from_seed(seed: bytes) -> bytes:
-    """Derive the 32-byte Ed25519 public key from a 32-byte private seed."""
+    """
+    Derive the 32-byte Ed25519 public key from a 32-byte private seed.
+
+    Args:
+        seed: 32-byte Ed25519 private seed.
+    """
     a, _ = _secret_expand(seed)
     return _point_compress(_point_mul(a, _B))
 
@@ -123,7 +128,13 @@ def ed25519_keygen() -> Tuple[bytes, bytes]:
 
 
 def ed25519_sign(seed: bytes, message: bytes) -> bytes:
-    """Produce a deterministic 64-byte RFC 8032 Ed25519 signature."""
+    """
+    Produce a deterministic 64-byte RFC 8032 Ed25519 signature.
+
+    Args:
+        seed: 32-byte Ed25519 private seed.
+        message: Raw message bytes (or warning message string).
+    """
     a, prefix = _secret_expand(seed)
     pub = _point_compress(_point_mul(a, _B))
     r = int.from_bytes(hashlib.sha512(prefix + message).digest(), "little") % _L
@@ -134,7 +145,14 @@ def ed25519_sign(seed: bytes, message: bytes) -> bytes:
 
 
 def ed25519_verify(public_key: bytes, message: bytes, signature: bytes) -> bool:
-    """Verify a 64-byte RFC 8032 Ed25519 signature against a 32-byte public key."""
+    """
+    Verify a 64-byte RFC 8032 Ed25519 signature against a 32-byte public key.
+
+    Args:
+        public_key: 32-byte compressed Ed25519 public key.
+        message: Raw message bytes (or warning message string).
+        signature: 64-byte raw Ed25519 signature to verify.
+    """
     if len(public_key) != 32 or len(signature) != 64:
         return False
     a_pt = _point_decompress(public_key)
@@ -165,17 +183,34 @@ def _b64u_decode(text: str) -> bytes:
 
 
 def compute_key_id(public_key: bytes) -> str:
-    """Return a short deterministic 16-hex-char fingerprint for a 32-byte public key."""
+    """
+    Return a short deterministic 16-hex-char fingerprint for a 32-byte public key.
+
+    Args:
+        public_key: 32-byte compressed Ed25519 public key.
+    """
     return hashlib.sha256(public_key).hexdigest()[:16]
 
 
 def encode_public_key(public_key: bytes) -> str:
+    """
+    Encode a 32-byte Ed25519 public key into ``cadpub1:<base64url>`` format.
+
+    Args:
+        public_key: 32-byte compressed Ed25519 public key.
+    """
     if len(public_key) != 32:
         raise ValueError("Ed25519 public key must be 32 bytes.")
     return f"{PUBLIC_KEY_PREFIX}{_b64u_encode(public_key)}"
 
 
 def decode_public_key(text: str) -> bytes:
+    """
+    Decode and validate a ``cadpub1:<base64url>`` (or raw base64url) Ed25519 public key.
+
+    Args:
+        text: Encoded public key string (``cadpub1:<base64url>`` or raw base64url).
+    """
     s = text.strip()
     if s.startswith(PUBLIC_KEY_PREFIX):
         s = s[len(PUBLIC_KEY_PREFIX):]
@@ -194,6 +229,9 @@ def resolve_keypair_paths(
     When ``output_prefix`` is ``None``, returns ``<app_data>/.cadkey.json`` and ``<app_data>/.cadpub``.
     Otherwise strips any trailing ``.cadkey.json`` / ``.cadpub`` suffix and returns
     ``(<prefix>.cadkey.json, <prefix>.cadpub)``.
+
+    Args:
+        output_prefix: Optional base path prefix without extension (defaults to ``~/.cad/.cadkey.json`` and ``~/.cad/.cadpub``).
     """
     if output_prefix is None or not str(output_prefix).strip():
         return CADPaths.default_private_key_path(), CADPaths.default_public_key_path()
@@ -211,7 +249,12 @@ def resolve_keypair_paths(
 
 
 def resolve_signing_key_file(key_arg: Optional[Union[str, Path]] = None) -> Path:
-    """Resolve a signing key argument (``None`` -> default app-data ``.cadkey.json``; prefix or full file path)."""
+    """
+    Resolve a signing key argument (``None`` -> default app-data ``.cadkey.json``; prefix or full file path).
+
+    Args:
+        key_arg: Optional CLI key path argument (or ``None`` to resolve the default signing key).
+    """
     if key_arg is None or not str(key_arg).strip():
         return CADPaths.default_private_key_path()
     cand = Path(key_arg).expanduser().resolve()
@@ -237,6 +280,11 @@ def generate_keypair_files(
     and ``<prefix>.cadpub``. Fails with ``FileExistsError`` unless ``overwrite=True``.
 
     Returns ``(private_key_path, public_key_path, key_id, encoded_public_key)``.
+
+    Args:
+        output_prefix: Optional base path prefix without extension (defaults to ``~/.cad/.cadkey.json`` and ``~/.cad/.cadpub``).
+        name: Display name for the project, package, scene, or trusted key.
+        overwrite: If ``True``, overwrite existing keypair files; otherwise raise ``FileExistsError``.
     """
     priv_path, pub_path = resolve_keypair_paths(output_prefix)
     if not overwrite:
@@ -279,7 +327,13 @@ def sign_content_digest(
     content_digest: str,
     private_key_path: Optional[Union[str, Path]] = None,
 ) -> Dict[str, Any]:
-    """Sign a ``manifest.json`` ``content_digest`` hex string using a ``.cadkey.json`` private key."""
+    """
+    Sign a ``manifest.json`` ``content_digest`` hex string using a ``.cadkey.json`` private key.
+
+    Args:
+        content_digest: Canonical SHA-256 hex digest of the package's ``file_hashes``.
+        private_key_path: Path to a ``.cadkey.json`` private key file (or ``None`` to use the default key).
+    """
     kp = resolve_signing_key_file(private_key_path)
     if not kp.is_file():
         hint = " Run `cad trust new-signature` to create your default signing key." if private_key_path is None else ""
@@ -328,7 +382,14 @@ def add_trusted_key(
     *,
     keyring_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """Add an author or community library Ed25519 public key to the host-owned keyring."""
+    """
+    Add an author or community library Ed25519 public key to the host-owned keyring.
+
+    Args:
+        name: Display name for the project, package, scene, or trusted key.
+        public_key_or_file: Path to a ``.cadpub`` file or a raw ``cadpub1:<base64url>`` public key string.
+        keyring_path: Optional override path to the host-owned trusted public keyring JSON file.
+    """
     label = str(name).strip()
     if not label:
         raise ValueError("Key name must be non-empty.")
@@ -366,7 +427,13 @@ def remove_trusted_key(
     *,
     keyring_path: Optional[Path] = None,
 ) -> bool:
-    """Remove a trusted public key by ``key_id`` or ``name``."""
+    """
+    Remove a trusted public key by ``key_id`` or ``name``.
+
+    Args:
+        name_or_key_id: Display name or 16-char ``key_id`` fingerprint of the trusted key to remove.
+        keyring_path: Optional override path to the host-owned trusted public keyring JSON file.
+    """
     query = str(name_or_key_id).strip()
     keys = _load_keyring(keyring_path=keyring_path)
     if query in keys:
@@ -382,7 +449,12 @@ def remove_trusted_key(
 
 
 def list_trusted_keys(*, keyring_path: Optional[Path] = None) -> List[Dict[str, Any]]:
-    """Return all trusted public keys sorted by name."""
+    """
+    Return all trusted public keys sorted by name.
+
+    Args:
+        keyring_path: Optional override path to the host-owned trusted public keyring JSON file.
+    """
     keys = _load_keyring(keyring_path=keyring_path)
     return sorted(keys.values(), key=lambda e: (str(e.get("name", "")).lower(), str(e.get("key_id", ""))))
 
@@ -401,6 +473,11 @@ def verify_manifest_signature(
     - ``"verified"``: valid Ed25519 signature from a trusted key in the host keyring
     - ``"signed_unverified"``: well-formed signature, but ``key_id`` is not in the host keyring
     - ``"invalid"``: malformed signature, wrong algorithm, or cryptographic verification failed
+
+    Args:
+        content_digest: Canonical SHA-256 hex digest of the package's ``file_hashes``.
+        signature: Signature metadata dictionary from ``manifest.json`` (or ``None`` if unsigned).
+        keyring_path: Optional override path to the host-owned trusted public keyring JSON file.
     """
     if not signature:
         return "unsigned", None

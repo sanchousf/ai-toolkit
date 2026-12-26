@@ -40,7 +40,13 @@ CADPKG_FORMAT_SIGNATURE = "sanchousf/ai-toolkit/cad/cadpkg"
 
 
 def validate_package_manifest(manifest: Any, pkg_name: str) -> Dict[str, Any]:
-    """Validate that ``manifest`` is a dict carrying the CAD package signature and schema version."""
+    """
+    Validate that ``manifest`` is a dict carrying the CAD package signature and schema version.
+
+    Args:
+        manifest: Parsed ``manifest.json`` dictionary.
+        pkg_name: Archive filename used in error messages.
+    """
     if not isinstance(manifest, dict):
         raise ValueError(f"Invalid {CADPaths.PACKAGE_EXT} manifest in {pkg_name}")
     if manifest.get("format") != CADPKG_FORMAT_SIGNATURE:
@@ -88,7 +94,12 @@ Thumbs.db
 
 
 def parse_ignore_patterns(lines: Sequence[str]) -> List[Tuple[bool, bool, str]]:
-    """Parse ``.cadignore`` / ``--exclude`` lines into ``(is_negated, dir_only, pattern)`` tuples."""
+    """
+    Parse ``.cadignore`` / ``--exclude`` lines into ``(is_negated, dir_only, pattern)`` tuples.
+
+    Args:
+        lines: Iterable of ``.cadignore`` or glob rule lines.
+    """
     rules: List[Tuple[bool, bool, str]] = []
     for raw in lines:
         line = str(raw).strip()
@@ -136,7 +147,14 @@ def is_ignored_by_patterns(
     is_dir: bool,
     rules: Sequence[Tuple[bool, bool, str]],
 ) -> bool:
-    """Evaluate gitignore-style rules in order (last matching rule wins, supporting ``!`` negation)."""
+    """
+    Evaluate gitignore-style rules in order (last matching rule wins, supporting ``!`` negation).
+
+    Args:
+        rel_posix: Forward-slash relative path inside the project root.
+        is_dir: Whether ``rel_posix`` refers to a directory.
+        rules: Parsed ignore rules returned by ``parse_ignore_patterns()``.
+    """
     ignored = False
     for negated, dir_only, pat in rules:
         if _rule_matches_path(rel_posix, is_dir, dir_only, pat):
@@ -155,6 +173,11 @@ def load_pack_ignore_rules(
 
     Returns ``(rules, used_defaults)`` where ``used_defaults`` is True when no
     ``.cadignore`` file existed and default exclusions were applied.
+
+    Args:
+        proj_root: Resolved root directory of the CAD project.
+        exclude: Optional extra glob patterns to exclude from packaging.
+        use_default_ignore: If ``True``, apply built-in default exclusions when no ``.cadignore`` exists.
     """
     ignore_file = CADPaths.ignore_file_path(proj_root)
     used_defaults = False
@@ -186,6 +209,7 @@ class ExtractedPackage:
     signature_signer: Optional[str] = None
 
     def cleanup(self) -> None:
+        """Delete the ephemeral extraction and session cache directories."""
         shutil.rmtree(self.extract_dir, ignore_errors=True)
         shutil.rmtree(self.session_cache_dir, ignore_errors=True)
 
@@ -333,7 +357,12 @@ def _is_mutable_package_member(rel_posix: str) -> bool:
 
 
 def compute_content_digest(file_hashes: Dict[str, str]) -> str:
-    """Compute a deterministic SHA-256 digest over the sorted ``file_hashes`` map (signing target)."""
+    """
+    Compute a deterministic SHA-256 digest over the sorted ``file_hashes`` map (signing target).
+
+    Args:
+        file_hashes: Mapping of archive-relative POSIX paths to lowercase hex SHA-256 digests.
+    """
     canonical = json.dumps(file_hashes, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(canonical).hexdigest()
 
@@ -348,6 +377,10 @@ def verify_zip_package_hashes(
     Returns ``(status, issues)`` where ``status`` is ``"verified"``, ``"tampered"``,
     or ``"unhashed"`` (legacy package without ``file_hashes``), and each issue is
     ``(rel_path, symbol, detail)``.
+
+    Args:
+        zf: Open ``zipfile.ZipFile`` handle for the ``.cadpkg`` archive.
+        manifest: Parsed ``manifest.json`` dictionary.
     """
     recorded = manifest.get("file_hashes")
     if recorded is None:
@@ -402,7 +435,13 @@ def verify_zip_package_hashes(
 
 
 def verify_extracted_package_hashes(extract_dir: Path, manifest: Dict[str, Any]) -> List[str]:
-    """Verify SHA-256 ``file_hashes`` on an extracted ``.cadpkg`` directory; returns error strings."""
+    """
+    Verify SHA-256 ``file_hashes`` on an extracted ``.cadpkg`` directory; returns error strings.
+
+    Args:
+        extract_dir: Directory where the package contents were extracted.
+        manifest: Parsed ``manifest.json`` dictionary.
+    """
     recorded = manifest.get("file_hashes")
     if recorded is None:
         return []
@@ -458,6 +497,16 @@ def pack_project(
     ``.cadignore`` exists and ``use_default_ignore=True``) plus any ``exclude`` globs.
     Records SHA-256 ``file_hashes`` (excluding mutable ``params.json`` and ``.cad/cache/``)
     and ``content_digest`` in ``manifest.json``, with optional signing via ``sign_fn``.
+
+    Args:
+        project_dir: Path to the CAD project directory.
+        output_path: Optional destination path for the generated ``.cadpkg`` file.
+        include_cache: If ``True``, include precomputed ``.cad/cache/`` entries inside the package.
+        entry_scene: Optional relative path to the default entry scene (e.g. ``"scenes/main.py"``).
+        name: Display name for the project, package, scene, or trusted key.
+        exclude: Optional extra glob patterns to exclude from packaging.
+        use_default_ignore: If ``True``, apply built-in default exclusions when no ``.cadignore`` exists.
+        sign_fn: Optional callback ``(content_digest: str) -> dict`` that signs the manifest digest.
     """
     proj_root = project_dir.resolve()
     if not proj_root.is_dir():
@@ -581,6 +630,10 @@ def extract_package_to_session(
     """
     Safely extract a ``.cadpkg`` archive into an isolated ephemeral session directory
     and validate its manifest, params, and optional prepacked ``.cad/cache/``.
+
+    Args:
+        pkg_path: Path to the ``.cadpkg`` archive.
+        session_root: Optional parent directory for ephemeral extraction and cache folders.
     """
     resolved_pkg = pkg_path.resolve()
     if not resolved_pkg.is_file():
@@ -681,7 +734,13 @@ def extract_package_to_session(
 
 
 def unpack_package(pkg_path: Path, dest_dir: Path) -> Path:
-    """Safely unpack a ``.cadpkg`` archive into a clean local project directory."""
+    """
+    Safely unpack a ``.cadpkg`` archive into a clean local project directory.
+
+    Args:
+        pkg_path: Path to the ``.cadpkg`` archive.
+        dest_dir: Destination directory into which the package will be unpacked.
+    """
     resolved_pkg = pkg_path.resolve()
     dest = dest_dir.resolve()
     if dest.exists() and any(dest.iterdir()):
@@ -715,6 +774,13 @@ def save_package_tweaks(
     """
     Host-side update of a ``.cadpkg`` archive's ``params.json`` (and optionally its
     ``.cad/cache/`` from ``session_cache_dir``) without modifying any ``.py`` source files.
+
+    Args:
+        pkg_path: Path to the ``.cadpkg`` archive.
+        scene_key: Scene identifier under which parameter tweaks are stored in ``params.json``.
+        params: Dictionary mapping parameter keys to values.
+        session_cache_dir: Optional session cache directory to copy back into the saved package.
+        output_path: Optional destination path for the generated ``.cadpkg`` file.
     """
     src_pkg = pkg_path.resolve()
     if not src_pkg.is_file():

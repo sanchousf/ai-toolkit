@@ -65,6 +65,7 @@ class MacOSSandboxBackend(SandboxBackend):
 
     @classmethod
     def is_available(cls) -> bool:
+        """Return True on macOS when ``sandbox-exec`` is available."""
         return sys.platform == "darwin" and shutil.which("sandbox-exec") is not None
 
     def spawn(
@@ -74,6 +75,7 @@ class MacOSSandboxBackend(SandboxBackend):
         cwd: Optional[Path] = None,
         env: Optional[Dict[str, str]] = None,
     ) -> SandboxedProcess:
+        """Launch the worker under a generated macOS Seatbelt (SBPL) sandbox profile."""
         profile = _build_seatbelt_profile(policy)
         full_cmd = ["sandbox-exec", "-p", profile, *list(cmd)]
         worker_env = build_minimal_env(

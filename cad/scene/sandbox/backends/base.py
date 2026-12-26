@@ -58,6 +58,7 @@ class SandboxPolicy:
             self.max_processes = resolved.max_processes
 
     def to_worker_dict(self) -> Dict[str, object]:
+        """Serialize this sandbox policy into a JSON-safe dictionary for the worker process."""
         return {
             "tier": self.tier,
             "read_only_dirs": [str(p.resolve()) for p in self.read_only_dirs],
@@ -171,17 +172,21 @@ class SandboxedProcess:
 
     @property
     def stdin(self):
+        """Standard input stream of the sandboxed worker process."""
         return self.popen.stdin
 
     @property
     def stdout(self):
+        """Standard output stream of the sandboxed worker process."""
         return self.popen.stdout
 
     @property
     def stderr(self):
+        """Standard error stream of the sandboxed worker process."""
         return self.popen.stderr
 
     def poll(self) -> Optional[int]:
+        """Return the worker's exit code if terminated, or ``None`` if still running."""
         return self.popen.poll()
 
     def _close_pipes(self) -> None:
@@ -193,6 +198,7 @@ class SandboxedProcess:
                     pass
 
     def terminate(self) -> None:
+        """Gracefully terminate the worker process (falling back to kill) and run cleanup hooks."""
         try:
             if self.popen.poll() is None:
                 self.popen.terminate()
@@ -208,6 +214,7 @@ class SandboxedProcess:
             self._close_pipes()
 
     def kill(self) -> None:
+        """Force-kill the worker process and run cleanup hooks."""
         try:
             if self.popen.poll() is None:
                 self.popen.kill()
@@ -222,6 +229,7 @@ class SandboxedProcess:
             self._close_pipes()
 
     def cleanup(self) -> None:
+        """Invoke and clear any OS resource cleanup callback attached to this process."""
         fn = self._cleanup_fn
         self._cleanup_fn = None
         if callable(fn):
@@ -264,6 +272,7 @@ class ProcessFallbackBackend(SandboxBackend):
 
     @classmethod
     def is_available(cls) -> bool:
+        """Return True (the process fallback backend is always available)."""
         return True
 
     def spawn(
@@ -273,6 +282,7 @@ class ProcessFallbackBackend(SandboxBackend):
         cwd: Optional[Path] = None,
         env: Optional[Dict[str, str]] = None,
     ) -> SandboxedProcess:
+        """Launch the worker using stripped environment isolation without an OS container."""
         worker_env = build_minimal_env(
             env,
             strict=bool(policy.strict),
