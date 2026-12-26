@@ -41,4 +41,4 @@ Toggle visibility anytime via **HUD** in [Flying Camera & Display](properties-pa
 
 ## Custom Scene HUDs & Draggable 3D Handles
 
-Scenes can also render their own foldable screen-space panels (`ui.hud_panel`), 3D-pinned interactive cards (`ui.world_hud`), 3D dimension lines/badges/markers (`ui.hud_line`, `ui.hud_badge`, `ui.hud_marker`), and directly draggable 3D parameter handles (`ui.hud_handle`) directly on the viewport — see [Custom Scene UI & HUDs](../projects-and-scenes/custom-ui.md) and try `cad -f cad/scenes/hud_interactive_demo.py`.
+Scenes can also render their own foldable screen-space panels (`ui.hud_panel`), 3D-pinned interactive cards (`ui.world_hud`), 3D dimension lines/badges/markers (`ui.hud_line`, `ui.hud_badge`, `ui.hud_marker`), and directly draggable 3D parameter handles (`ui.hud_handle`) directly on the viewport — see [Custom Scene UI & HUDs](../projects-and-scenes/custom-ui/index.md) and try `cad -f cad/scenes/hud_interactive_demo.py`.

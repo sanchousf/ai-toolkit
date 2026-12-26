@@ -123,7 +123,14 @@ nav:
       - Projects & Scenes:
           - cad/projects-and-scenes/index.md
           - Scenes & Multi-Module: cad/projects-and-scenes/scenes.md
-          - Custom Scene UI & Async Buttons: cad/projects-and-scenes/custom-ui.md
+          - Custom Scene UI & HUDs:
+              - cad/projects-and-scenes/custom-ui/index.md
+              - UI Elements Reference: cad/projects-and-scenes/custom-ui/ui-elements.md
+              - Dynamic & Code-Driven UI: cad/projects-and-scenes/custom-ui/dynamic-ui.md
+              - Async Buttons & Progress: cad/projects-and-scenes/custom-ui/async-buttons.md
+              - Viewport HUD Elements: cad/projects-and-scenes/custom-ui/hud-elements.md
+              - Interactive HUDs & 3D Handles: cad/projects-and-scenes/custom-ui/interactive-hud.md
+              - Syncing Sidebar UI & HUDs: cad/projects-and-scenes/custom-ui/syncing-ui-and-hud.md
           - Loading Progress & Stages: cad/projects-and-scenes/progress.md
           - ObjectGroup vs. SDFGroup: cad/projects-and-scenes/groups.md
           - Caching & Performance: cad/projects-and-scenes/caching.md

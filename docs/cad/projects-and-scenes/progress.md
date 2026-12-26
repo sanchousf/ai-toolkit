@@ -94,4 +94,4 @@ def build_heavy_terrain_helper(noise, radius: float):
 ```
 
 !!! tip "Integration With Async Buttons"
-    Calling `self.report_progress(...)` or `report_scene_progress(...)` automatically updates **both** the scene loading progress bar and any [`ui.async_button(...)`](custom-ui.md#example-2-non-blocking-async-buttons-uiasync_button-progress-reporting) buttons in your custom UI.
+    Calling `self.report_progress(...)` or `report_scene_progress(...)` automatically updates **both** the scene loading progress bar and any [`ui.async_button(...)`](custom-ui/async-buttons.md) buttons in your custom UI.

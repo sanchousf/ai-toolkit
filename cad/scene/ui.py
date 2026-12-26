@@ -570,6 +570,7 @@ class SceneUI:
         width: Optional[int] = None,
         indent: int = 0,
     ) -> str:
+        """Add a bounded horizontal floating-point slider bound to ``self.<key>``."""
         val = float(self._resolve_default(key, default, min))
         spec: Dict[str, Any] = {
             "type": "slider_float",
@@ -604,6 +605,7 @@ class SceneUI:
         width: Optional[int] = None,
         indent: int = 0,
     ) -> str:
+        """Add a bounded horizontal integer slider bound to ``self.<key>``."""
         val = int(self._resolve_default(key, default, min))
         spec: Dict[str, Any] = {
             "type": "slider_int",
@@ -639,6 +641,7 @@ class SceneUI:
         width: Optional[int] = None,
         indent: int = 0,
     ) -> str:
+        """Add a click-and-drag floating-point input bound to ``self.<key>``."""
         val = float(self._resolve_default(key, default, 0.0))
         spec: Dict[str, Any] = {
             "type": "drag_float",
@@ -675,6 +678,7 @@ class SceneUI:
         width: Optional[int] = None,
         indent: int = 0,
     ) -> str:
+        """Add a click-and-drag integer input bound to ``self.<key>``."""
         val = int(self._resolve_default(key, default, 0))
         spec: Dict[str, Any] = {
             "type": "drag_int",
@@ -913,6 +917,7 @@ class SceneUI:
         enabled_when: Optional[Dict[str, Any]] = None,
         disabled: bool = False,
     ) -> str:
+        """Add a boolean on/off checkbox toggle bound to ``self.<key>``."""
         val = bool(self._resolve_default(key, default, False))
         spec: Dict[str, Any] = {
             "type": "checkbox",
@@ -943,6 +948,7 @@ class SceneUI:
         width: Optional[int] = None,
         indent: int = 0,
     ) -> str:
+        """Add a dropdown combo box selector bound to ``self.<key>``."""
         item_list = [str(it) for it in items]
         fallback = item_list[0] if item_list else ""
         val = str(self._resolve_default(key, default, fallback))
@@ -1076,6 +1082,7 @@ class SceneUI:
         width: Optional[int] = None,
         indent: int = 0,
     ) -> str:
+        """Add a single-line text input box bound to ``self.<key>``."""
         val = str(self._resolve_default(key, default, ""))
         spec: Dict[str, Any] = {
             "type": "input_text",
@@ -1144,6 +1151,7 @@ class SceneUI:
         enabled_when: Optional[Dict[str, Any]] = None,
         disabled: bool = False,
     ) -> str:
+        """Add an RGBA color picker (0–255) bound to ``self.<key>``."""
         raw_val = self._resolve_default(key, default, (200, 200, 200, 255))
         val = _sanitize_color(raw_val) or [200, 200, 200, 255]
         spec: Dict[str, Any] = {
@@ -1177,6 +1185,7 @@ class SceneUI:
         width: Optional[int] = None,
         indent: int = 0,
     ) -> str:
+        """Add a synchronous action button (pass ``rebuild=False`` for UI-only actions)."""
         key_s = str(key).strip()
         if not key_s:
             raise ValueError("Button key must be a non-empty string.")
@@ -1233,6 +1242,7 @@ class SceneUI:
         visible_when: Optional[Dict[str, Any]] = None,
         indent: int = 0,
     ) -> Optional[str]:
+        """Add a static or live-updatable text line (updatable via ``self.set_ui_text()``)."""
         spec: Dict[str, Any] = {
             "type": "text",
             "content": str(content),
@@ -1303,6 +1313,7 @@ class SceneUI:
         return spec.get("key")
 
     def separator(self, *, key: Optional[str] = None, visible_when: Optional[Dict[str, Any]] = None) -> Optional[str]:
+        """Add a horizontal visual divider line."""
         spec: Dict[str, Any] = {"type": "separator"}
         if key is not None and str(key).strip():
             spec["key"] = str(key).strip()
@@ -1311,6 +1322,7 @@ class SceneUI:
         return spec.get("key")
 
     def spacer(self, height: int = 4, *, key: Optional[str] = None, visible_when: Optional[Dict[str, Any]] = None) -> Optional[str]:
+        """Add vertical spacing of ``height`` pixels."""
         spec: Dict[str, Any] = {"type": "spacer", "height": int(max(0, height))}
         if key is not None and str(key).strip():
             spec["key"] = str(key).strip()
@@ -1619,14 +1631,17 @@ class SceneUI:
 
     @property
     def params(self) -> Dict[str, Dict[str, Any]]:
+        """Shallow copy of registered parameter specs keyed by parameter name."""
         return dict(self._params)
 
     @property
     def param_callbacks(self) -> Dict[str, Callable[[Any], Any]]:
+        """Shallow copy of registered per-parameter ``on_change`` callbacks."""
         return dict(self._param_callbacks)
 
     @property
     def action_callbacks(self) -> Dict[str, Optional[Callable[[], Any]]]:
+        """Shallow copy of registered button/action callbacks."""
         return dict(self._action_callbacks)
 
     def to_dict(self) -> Dict[str, Any]:

@@ -99,7 +99,7 @@ All scene execution (`cad`, `cad save`, `cad check`, `cad-bridge push-code`) and
 ## In This Section
 
 - **[Scenes & Multi-Module Composition](scenes.md)** — `CadScene` lifecycle, simple single-box example, and parent + child scenes across modules.
-- **[Custom Scene UI & Async Buttons](custom-ui.md)** — Sandbox-safe declarative `SceneUI` controls in `Scene Controls` and `ui.async_button()`.
+- **[Custom Scene UI & HUDs](custom-ui/index.md)** — Sandbox-safe `SceneUI` widgets, dynamic code-driven UI, `ui.async_button()`, custom viewport HUDs, draggable 3D handles, and sidebar ↔ HUD syncing.
 - **[Loading Progress & Stages](progress.md)** — Scene loading progress bar, default output, `report_progress()`, and custom stages.
 - **[ObjectGroup vs. SDFGroup](groups.md)** — Choosing between hierarchical assemblies and volumetric SDF fusion.
 - **[Scene Caching & Performance](caching.md)** — Automatic `get_model()` / GPU VBO caching, `@memoize_geometry`, and good vs. bad practices.
