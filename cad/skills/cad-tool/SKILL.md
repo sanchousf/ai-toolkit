@@ -53,6 +53,17 @@ pip install -U sanchousf-ai-toolkit-cad
 >    > *"I have verified the changes in memory. Would you like me to store these latest changes to `<filename>`?"*
 >    Only save or write to the file after the user confirms.
 
+## 🛡️ CRITICAL AGENT DIRECTIVE: Never Bypass the CAD Sandbox
+
+> [!CAUTION]
+> **Mandatory Security Rule**:
+> **Never execute CAD scene files or user-provided/downloaded `.py` / `.cadpkg` scenes outside the CAD OS sandbox.**
+>
+> 1. **Never run scene code directly on the host**: Do **not** run `python scene.py`, `exec()`, `importlib`, or `load_scene_from_file(..., sandbox=False)` / `load_scene_from_code(..., sandbox=False)` to test, inspect, or tweak a scene.
+> 2. **Always use sandboxed entrypoints**: Validate and run scenes through `cad check`, `cad save`, `cad view`, the `ai-toolkit-cad` MCP tools, or `load_scene_from_file()` / `load_scene_from_code()` with sandboxing enabled (the default).
+> 3. **Never disable safety flags unprompted**: Never pass `--unsafe-no-sandbox`, `CAD_UNSAFE_NO_SANDBOX=1`, or `sandbox=False` unless the user explicitly asks you to do so.
+> 4. **Inspect before executing**: For downloaded `.cadpkg` packages or unfamiliar scenes, run `cad project inspect <path>` (or `cad_project_inspect`) first — it inspects files statically without executing any Python code.
+
 ---
 
 ## 🚀 Quick Reference: Core Capabilities

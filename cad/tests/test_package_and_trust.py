@@ -467,8 +467,8 @@ def test_cad_save_and_cad_check_run_cadpkg_and_static_asset_sandboxed(tmp_path, 
     rc = check_main(["validate", str(out_stl), "--json"])
     assert rc == 0
 
-    # Reset sandbox mode so in-process tests are unaffected
-    set_sandbox_mode(False)
+    # Restore default sandbox mode (enabled)
+    set_sandbox_mode(True)
 
 
 def test_cad_project_inspect_clean_and_suspicious_packages(tmp_path, capsys):

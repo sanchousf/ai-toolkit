@@ -22,7 +22,7 @@ _CAD_PACKAGE_ROOT = Path(__file__).resolve().parent.parent
 _CAD_CORE_PREFIX = os.path.normcase(str((_CAD_PACKAGE_ROOT / "core").resolve())) + os.sep
 _CAD_SCENE_PREFIX = os.path.normcase(str((_CAD_PACKAGE_ROOT / "scene").resolve())) + os.sep
 
-_SANDBOX_MODE_ENABLED: bool = False
+_SANDBOX_MODE_ENABLED: bool = True
 _SANDBOX_STRICT_ENABLED: bool = False
 
 

@@ -428,7 +428,7 @@ def test_sandbox_config_global_appdata_explicit_file_env_and_cli(tmp_path, monke
         assert get_sandbox_config().max_memory_mb == 640
     finally:
         reset_sandbox_config()
-        set_sandbox_mode(False)
+        set_sandbox_mode(True)
         set_sandbox_strict(False)
 
 
@@ -687,7 +687,7 @@ def test_sandbox_config_toml_env_and_edge_cases(tmp_path, monkeypatch):
         assert get_sandbox_config().strict is True  # from env CAD_SANDBOX_STRICT=true
     finally:
         reset_sandbox_config()
-        set_sandbox_mode(False)
+        set_sandbox_mode(True)
         set_sandbox_strict(False)
 
 
