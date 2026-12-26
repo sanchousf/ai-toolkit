@@ -37,7 +37,7 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: video-${{ github.workflow }}-${{ github.ref }}
+  group: video-${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 jobs:
