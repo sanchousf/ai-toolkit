@@ -220,18 +220,24 @@ def test_macos_seatbelt_backend_profile_and_spawn(tmp_path, monkeypatch):
     ro_dir.mkdir()
     ro_file.write_text("solid", encoding="utf-8")
 
+    scratch_dir = tmp_path / "scratch"
     pol_deny = SandboxPolicy(
         read_only_dirs=(ro_dir,),
         read_only_files=(ro_file,),
         read_write_dirs=(rw_dir,),
         cache_rw_dir=cache_rw,
+        scratch_dir=scratch_dir,
         allow_network=False,
         allow_subprocesses=False,
     )
-    prof_deny = _build_seatbelt_profile(pol_deny)
+    prof_deny = _build_seatbelt_profile(pol_deny, cwd=tmp_path)
     assert "(deny network*)" in prof_deny
     assert "(deny process-fork)" in prof_deny
+    assert "(allow file-map-executable)" in prof_deny
+    assert '(literal "/dev/urandom")' in prof_deny
     assert "file-read* file-write*" in prof_deny
+    assert scratch_dir.name in prof_deny
+    assert tmp_path.name in prof_deny
 
     pol_allow = SandboxPolicy(allow_network=True, allow_subprocesses=True)
     prof_allow = _build_seatbelt_profile(pol_allow)

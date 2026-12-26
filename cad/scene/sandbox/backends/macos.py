@@ -4,6 +4,7 @@ macOS OS-level sandbox backend using Seatbelt (``sandbox-exec``).
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -17,33 +18,57 @@ def _escape_sbpl(path: Path) -> str:
     return str(path.resolve()).replace("\\", "\\\\").replace('"', '\\"')
 
 
-def _build_seatbelt_profile(policy: SandboxPolicy) -> str:
+def _build_seatbelt_profile(policy: SandboxPolicy, cwd: Optional[Path] = None) -> str:
     cad_pkg_root = Path(__file__).resolve().parent.parent.parent.parent
     lines: List[str] = [
         "(version 1)",
         "(deny default)",
         "(allow process-fork)" if policy.allow_subprocesses else "(deny process-fork)",
         "(allow process-exec)",
+        "(allow process-info* (target self))",
+        "(allow signal (target self))",
         "(allow sysctl-read)",
         "(allow mach-lookup)",
+        "(allow ipc-posix-shm*)",
+        "(allow file-map-executable)",
         "(allow file-read-metadata)",
-        '(allow file-read* (subpath "/System") (subpath "/usr") (subpath "/Library") (subpath "/private/var/db"))',
+        '(allow file-read* (literal "/dev/urandom") (literal "/dev/random") (literal "/dev/null") (literal "/dev/zero") (literal "/dev/dtracehelper"))',
+        '(allow file-write* (literal "/dev/null") (literal "/dev/dtracehelper"))',
+        '(allow file-ioctl (literal "/dev/null") (literal "/dev/dtracehelper"))',
+        '(allow file-read* (subpath "/System") (subpath "/usr") (subpath "/Library") (subpath "/private/var/db") (subpath "/private/etc"))',
     ]
     if policy.allow_network:
         lines.append("(allow network*)")
     else:
         lines.append("(deny network*)")
 
-    ro_paths = [
+    ro_candidates: List[Path] = [
         Path(sys.prefix),
         Path(sys.base_prefix),
+        Path(sys.executable).resolve().parent.parent,
         cad_pkg_root,
         *policy.read_only_dirs,
         *policy.cache_ro_dirs,
     ]
-    for p in ro_paths:
+    homebrew_root = Path("/opt/homebrew")
+    if homebrew_root.exists():
+        ro_candidates.append(homebrew_root)
+    for dyld_var in ("DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH"):
+        dyld_val = os.environ.get(dyld_var)
+        if dyld_val:
+            for entry in dyld_val.split(":"):
+                if entry.strip():
+                    ro_candidates.append(Path(entry.strip()))
+    if cwd is not None:
+        ro_candidates.append(cwd)
+
+    seen_ro: set[str] = set()
+    for p in ro_candidates:
         if p.exists():
-            lines.append(f'(allow file-read* (subpath "{_escape_sbpl(p)}"))')
+            escaped = _escape_sbpl(p)
+            if escaped not in seen_ro:
+                seen_ro.add(escaped)
+                lines.append(f'(allow file-read* (subpath "{escaped}"))')
     for f in policy.read_only_files:
         if f.exists():
             lines.append(f'(allow file-read* (literal "{_escape_sbpl(f)}"))')
@@ -51,9 +76,15 @@ def _build_seatbelt_profile(policy: SandboxPolicy) -> str:
     rw_paths = list(policy.read_write_dirs)
     if policy.cache_rw_dir is not None:
         rw_paths.append(policy.cache_rw_dir)
+    if policy.scratch_dir is not None:
+        rw_paths.append(policy.scratch_dir)
+    seen_rw: set[str] = set()
     for p in rw_paths:
         p.mkdir(parents=True, exist_ok=True)
-        lines.append(f'(allow file-read* file-write* (subpath "{_escape_sbpl(p)}"))')
+        escaped = _escape_sbpl(p)
+        if escaped not in seen_rw:
+            seen_rw.add(escaped)
+            lines.append(f'(allow file-read* file-write* (subpath "{escaped}"))')
 
     return "\n".join(lines)
 
@@ -76,7 +107,7 @@ class MacOSSandboxBackend(SandboxBackend):
         env: Optional[Dict[str, str]] = None,
     ) -> SandboxedProcess:
         """Launch the worker under a generated macOS Seatbelt (SBPL) sandbox profile."""
-        profile = _build_seatbelt_profile(policy)
+        profile = _build_seatbelt_profile(policy, cwd=cwd)
         full_cmd = ["sandbox-exec", "-p", profile, *list(cmd)]
         worker_env = build_minimal_env(
             env,
