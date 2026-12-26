@@ -103,6 +103,7 @@ cad = "cad.view:main"
 [tool.setuptools]
 packages = [
     "cad",
+    "cad.assets",
     "cad.check",
     "cad.check.commands",
     "cad.core",
