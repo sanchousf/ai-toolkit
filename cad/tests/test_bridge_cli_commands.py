@@ -440,7 +440,7 @@ def test_scene_reloads_when_py_module_or_local_helper_changes(tmp_path):
     )
 
     try:
-        entry = load_scene_from_file(scene_file)
+        entry = load_scene_from_file(scene_file, sandbox=False)
         assert entry.has_file_changed() is False
         assert entry.factory().get_model().length == pytest.approx(10.0)
 
@@ -470,7 +470,7 @@ def test_scene_reloads_when_py_module_or_local_helper_changes(tmp_path):
         os.utime(scene_file, (new_scene_mtime, new_scene_mtime))
 
         assert entry.has_file_changed() is True
-        fresh_entry = load_scene_from_file(scene_file)
+        fresh_entry = load_scene_from_file(scene_file, sandbox=False)
         assert fresh_entry.factory().get_model().length == pytest.approx(77.0)
 
         # 3. Core framework class identity must remain untouched
