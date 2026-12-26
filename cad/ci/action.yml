@@ -21,7 +21,8 @@ runs:
           libxcursor1 \
           libxi6 \
           libxrandr2 \
-          xvfb
+          xvfb \
+          bubblewrap
 
     - name: Install Python dependencies
       shell: bash

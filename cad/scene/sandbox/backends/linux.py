@@ -70,6 +70,14 @@ class LinuxBubblewrapBackend(SandboxBackend):
         rw_mounts = {*(p.resolve() for p in policy.read_write_dirs)}
         if policy.cache_rw_dir is not None:
             rw_mounts.add(policy.cache_rw_dir.resolve())
+        if policy.scratch_dir is not None:
+            rw_mounts.add(policy.scratch_dir.resolve())
+        if cwd is not None:
+            cwd_res = cwd.resolve()
+            if cwd_res not in ro_mounts and cwd_res not in rw_mounts:
+                ro_mounts.add(cwd_res)
+                if cwd_res.exists():
+                    bwrap_cmd.extend(["--ro-bind", str(cwd_res), str(cwd_res)])
         for p in rw_mounts:
             p.mkdir(parents=True, exist_ok=True)
             bwrap_cmd.extend(["--bind", str(p), str(p)])
