@@ -1,0 +1,402 @@
+"""
+Pickle-free binary-framed IPC protocol for sandboxed CAD scene workers.
+
+Frame wire format:
+
+```text
+[4 bytes big-endian uint32 header_len]
+[header_len bytes UTF-8 JSON dict]
+[concatenated raw C-contiguous binary buffers described in header["_buffers"]]
+```
+
+All arrays are validated against an explicit dtype allowlist and size caps.
+"""
+
+from __future__ import annotations
+
+import json
+import struct
+from typing import Any, BinaryIO, Dict, List, Optional, Tuple
+import numpy as np
+
+from cad.core.common.sandbox_config import (
+    DEFAULT_IPC_MAX_HEADER_BYTES as MAX_HEADER_BYTES,
+    DEFAULT_IPC_MAX_PAYLOAD_BYTES as MAX_PAYLOAD_BYTES,
+)
+from cad.core.geometry.object import MeshObject
+from cad.core.geometry.object_group import ObjectGroup
+from cad.core.geometry.part import CADPart
+
+ALLOWED_DTYPES = frozenset({
+    "float32",
+    "float64",
+    "int32",
+    "int64",
+    "uint8",
+    "uint16",
+    "uint32",
+    "bool",
+})
+
+
+def _read_exact(stream: BinaryIO, n: int) -> bytes:
+    """Read exactly ``n`` bytes from ``stream`` or raise ``EOFError``."""
+    if n == 0:
+        return b""
+    chunks: List[bytes] = []
+    remaining = n
+    while remaining > 0:
+        chunk = stream.read(remaining)
+        if not chunk:
+            raise EOFError("IPC stream closed unexpectedly.")
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+
+def send_frame(
+    stream: BinaryIO,
+    message: Dict[str, Any],
+    buffers: Optional[Dict[str, np.ndarray]] = None,
+) -> None:
+    """Write a length-prefixed JSON header + raw contiguous numpy buffers to ``stream``."""
+    payload = dict(message)
+    raw_chunks: List[bytes] = []
+    buf_meta: List[Dict[str, Any]] = []
+    total_bytes = 0
+
+    if buffers:
+        for name, arr in buffers.items():
+            np_arr = np.ascontiguousarray(arr)
+            dtype_str = str(np_arr.dtype)
+            if dtype_str not in ALLOWED_DTYPES:
+                raise ValueError(f"Unsupported IPC array dtype: {dtype_str!r}")
+            raw = np_arr.tobytes()
+            total_bytes += len(raw)
+            if total_bytes > MAX_PAYLOAD_BYTES:
+                raise ValueError(f"IPC payload exceeds {MAX_PAYLOAD_BYTES} bytes limit.")
+            buf_meta.append({
+                "name": str(name),
+                "dtype": dtype_str,
+                "shape": [int(s) for s in np_arr.shape],
+                "nbytes": len(raw),
+            })
+            raw_chunks.append(raw)
+
+    if buf_meta:
+        payload["_buffers"] = buf_meta
+
+    header_bytes = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    if len(header_bytes) > MAX_HEADER_BYTES:
+        raise ValueError(f"IPC header exceeds {MAX_HEADER_BYTES} bytes limit.")
+
+    stream.write(struct.pack(">I", len(header_bytes)))
+    stream.write(header_bytes)
+    for chunk in raw_chunks:
+        stream.write(chunk)
+    stream.flush()
+
+
+def recv_frame(stream: BinaryIO) -> Tuple[Dict[str, Any], Dict[str, np.ndarray]]:
+    """Read and validate one IPC frame from ``stream``."""
+    len_bytes = _read_exact(stream, 4)
+    (header_len,) = struct.unpack(">I", len_bytes)
+    if header_len == 0 or header_len > MAX_HEADER_BYTES:
+        raise ValueError(f"Invalid IPC header length: {header_len}")
+
+    header_raw = _read_exact(stream, header_len)
+    message = json.loads(header_raw.decode("utf-8"))
+    if not isinstance(message, dict):
+        raise ValueError("IPC header must decode to a JSON object.")
+
+    buffers: Dict[str, np.ndarray] = {}
+    buf_meta = message.pop("_buffers", [])
+    if not isinstance(buf_meta, list):
+        raise ValueError("IPC '_buffers' metadata must be a list.")
+
+    total_bytes = 0
+    for entry in buf_meta:
+        name = str(entry["name"])
+        dtype_str = str(entry["dtype"])
+        if dtype_str not in ALLOWED_DTYPES:
+            raise ValueError(f"Disallowed IPC buffer dtype: {dtype_str!r}")
+        shape = tuple(int(s) for s in entry["shape"])
+        nbytes = int(entry["nbytes"])
+        if nbytes < 0 or total_bytes + nbytes > MAX_PAYLOAD_BYTES:
+            raise ValueError(f"IPC buffer size exceeds limit: {nbytes}")
+        total_bytes += nbytes
+        raw = _read_exact(stream, nbytes)
+        arr = np.frombuffer(raw, dtype=np.dtype(dtype_str)).reshape(shape).copy()
+        buffers[name] = arr
+
+    return message, buffers
+
+
+# ----------------------------------------------------------------------
+# Pickle-free MeshObject / ObjectGroup / Bone / Skinning Serialization
+# ----------------------------------------------------------------------
+
+
+def _color_to_rgba_list(color: Any) -> List[int]:
+    if color is None:
+        return [64, 150, 240, 255]
+    vals = list(color)
+    if len(vals) == 3:
+        vals.append(255)
+    if len(vals) < 4:
+        return [64, 150, 240, 255]
+    vals = vals[:4]
+    if any(isinstance(v, float) for v in vals) and all(0.0 <= float(v) <= 1.0 for v in vals):
+        return [int(max(0, min(255, round(float(v) * 255.0)))) for v in vals]
+    return [int(max(0, min(255, round(float(v))))) for v in vals]
+
+
+def _serialize_transform(obj: Any) -> Dict[str, List[float]]:
+    tf = getattr(obj, "_transform", None) or getattr(obj, "transform", None)
+    if tf is None:
+        return {
+            "position": [0.0, 0.0, 0.0],
+            "quaternion": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0],
+        }
+    pos = np.asarray(getattr(tf, "position", [0.0, 0.0, 0.0]), dtype=np.float64).reshape(3)
+    quat = np.asarray(getattr(tf, "quaternion", [0.0, 0.0, 0.0, 1.0]), dtype=np.float64).reshape(4)
+    scale = np.asarray(getattr(tf, "scale", [1.0, 1.0, 1.0]), dtype=np.float64).reshape(3)
+    return {
+        "position": [float(x) for x in pos],
+        "quaternion": [float(x) for x in quat],
+        "scale": [float(x) for x in scale],
+    }
+
+
+def _apply_transform(obj: Any, tf_dict: Optional[Dict[str, Any]]) -> None:
+    if not tf_dict:
+        return
+    tf = getattr(obj, "_transform", None) or getattr(obj, "transform", None)
+    if tf is None:
+        return
+    if "position" in tf_dict:
+        tf.position = np.asarray(tf_dict["position"], dtype=np.float32)
+    if "quaternion" in tf_dict:
+        tf.quaternion = np.asarray(tf_dict["quaternion"], dtype=np.float32)
+    if "scale" in tf_dict:
+        tf.scale = np.asarray(tf_dict["scale"], dtype=np.float32)
+
+
+def serialize_model(model: Optional[MeshObject]) -> Tuple[Optional[Dict[str, Any]], Dict[str, np.ndarray]]:
+    """
+    Serialize a ``MeshObject`` / ``ObjectGroup`` / ``CADPart`` / ``Bone`` tree
+    into a JSON-safe tree dict plus raw NumPy buffers (zero pickle).
+    """
+    if model is None:
+        return None, {}
+
+    from cad.core.geometry.bone import Bone
+
+    buffers: Dict[str, np.ndarray] = {}
+    counter = [0]
+
+    def _add_buf(prefix: str, arr: np.ndarray, dtype: Any) -> str:
+        idx = counter[0]
+        counter[0] += 1
+        key = f"{prefix}_{idx}"
+        buffers[key] = np.ascontiguousarray(arr, dtype=dtype)
+        return key
+
+    def _walk(node: Any) -> Dict[str, Any]:
+        is_bone = isinstance(node, Bone)
+        children = getattr(node, "children", None)
+        is_group = isinstance(node, ObjectGroup) and not is_bone
+
+        if is_bone:
+            kind = "bone"
+        elif is_group:
+            kind = "group"
+        elif isinstance(node, CADPart):
+            kind = "part"
+        else:
+            kind = "mesh"
+
+        entry: Dict[str, Any] = {
+            "kind": kind,
+            "name": str(getattr(node, "name", "Object")),
+            "visible": bool(getattr(node, "visible", getattr(node, "_visible", True))),
+            "color": _color_to_rgba_list(getattr(node, "color", getattr(node, "_color", None))),
+            "transform": _serialize_transform(node),
+        }
+
+        if is_bone:
+            entry["bone_length"] = float(getattr(node, "length", 10.0))
+
+        # Extract local mesh geometry for leaf meshes/parts (or groups that carry baked mesh without children)
+        if not is_bone and (not is_group or not children):
+            try:
+                if hasattr(node, "ensure_mesh"):
+                    node.ensure_mesh()
+            except Exception:
+                pass
+            verts = getattr(node, "_vertices", None)
+            faces = getattr(node, "_faces", None)
+            if (verts is None or len(verts) == 0) and hasattr(node, "get_vertices"):
+                try:
+                    # Fallback for procedural objects that override get_vertices/get_faces
+                    verts = node.get_vertices()
+                    faces = node.get_faces()
+                    # If world transform was baked by get_vertices, reset transform on wire to identity
+                    if verts is not None and len(verts) > 0:
+                        entry["transform"] = {
+                            "position": [0.0, 0.0, 0.0],
+                            "quaternion": [0.0, 0.0, 0.0, 1.0],
+                            "scale": [1.0, 1.0, 1.0],
+                        }
+                except Exception:
+                    verts, faces = None, None
+
+            if verts is not None and faces is not None and len(verts) > 0 and len(faces) > 0:
+                entry["verts_buf"] = _add_buf("v", verts, np.float32)
+                entry["faces_buf"] = _add_buf("f", faces, np.int32)
+
+                # Optional skin binding (supports both per-vertex skinning and rigid accessory transform_weights)
+                binding = getattr(node, "_skin_binding", None)
+                if binding is not None and getattr(binding, "bones", None):
+                    skin_info: Dict[str, Any] = {
+                        "bone_names": [str(getattr(b, "name", "")) for b in binding.bones],
+                        "method": str(getattr(getattr(binding, "skin_method", None), "value", getattr(binding, "skin_method", "dual_quaternion"))),
+                    }
+                    weights = getattr(binding, "weights", None)
+                    if weights is not None:
+                        skin_info["weights_buf"] = _add_buf("w", weights, np.float32)
+                    tf_weights = getattr(binding, "transform_weights", None)
+                    if tf_weights is not None:
+                        skin_info["tf_weights_buf"] = _add_buf("tw", np.asarray(tf_weights, dtype=np.float32), np.float32)
+                    rest_v = getattr(binding, "rest_vertices", None)
+                    if rest_v is None or len(rest_v) == 0:
+                        rest_v = getattr(node, "_rest_vertices", None)
+                    if rest_v is not None and len(rest_v) > 0:
+                        skin_info["rest_verts_buf"] = _add_buf("rv", rest_v, np.float32)
+                    bind_tfs = getattr(binding, "bind_transforms", None)
+                    if bind_tfs is not None and len(bind_tfs) > 0:
+                        bind_mats = np.stack([
+                            tf.to_matrix() if hasattr(tf, "to_matrix") else np.asarray(tf, dtype=np.float32)
+                            for tf in bind_tfs
+                        ], axis=0)
+                        skin_info["bind_mats_buf"] = _add_buf("bm", bind_mats, np.float32)
+                    mesh_bind_tf = getattr(binding, "mesh_bind_transform", None)
+                    if mesh_bind_tf is not None:
+                        mb_mat = mesh_bind_tf.to_matrix() if hasattr(mesh_bind_tf, "to_matrix") else np.asarray(mesh_bind_tf, dtype=np.float32)
+                        skin_info["mesh_bind_buf"] = _add_buf("mb", mb_mat, np.float32)
+                    entry["skin"] = skin_info
+
+        if children:
+            entry["children"] = [_walk(c) for c in children]
+
+        return entry
+
+    return _walk(model), buffers
+
+
+def deserialize_model(
+    tree: Optional[Dict[str, Any]],
+    buffers: Dict[str, np.ndarray],
+) -> Optional[MeshObject]:
+    """Reconstruct a ``MeshObject`` / ``ObjectGroup`` / ``CADPart`` / ``Bone`` tree from IPC data."""
+    if tree is None:
+        return None
+
+    from cad.core.geometry.bone import Bone
+
+    bones_by_name: Dict[str, Bone] = {}
+    pending_skins: List[Tuple[MeshObject, Dict[str, Any]]] = []
+
+    def _build(node_dict: Dict[str, Any]) -> MeshObject:
+        kind = node_dict.get("kind", "part")
+        name = str(node_dict.get("name", "Object"))
+        visible = bool(node_dict.get("visible", True))
+        color = tuple(int(c) for c in node_dict.get("color", [64, 150, 240, 255])[:4])
+
+        verts = buffers.get(node_dict["verts_buf"]) if "verts_buf" in node_dict else None
+        faces = buffers.get(node_dict["faces_buf"]) if "faces_buf" in node_dict else None
+
+        if kind == "bone":
+            obj: MeshObject = Bone(
+                name=name,
+                length=float(node_dict.get("bone_length", 10.0)),
+                color=color,
+                visible=visible,
+            )
+            bones_by_name[name] = obj
+        elif kind == "group":
+            obj = ObjectGroup(name=name, objects=[], color=color, visible=visible)
+        else:
+            obj = CADPart(
+                name=name,
+                vertices=verts,
+                faces=faces,
+                color=color,
+                visible=visible,
+            )
+
+        _apply_transform(obj, node_dict.get("transform"))
+
+        if "skin" in node_dict:
+            pending_skins.append((obj, node_dict["skin"]))
+
+        for child_dict in node_dict.get("children", []):
+            child_obj = _build(child_dict)
+            if isinstance(obj, ObjectGroup):
+                obj.add(child_obj)
+
+        return obj
+
+    root = _build(tree)
+
+    # Re-attach skin bindings once all Bones are constructed
+    if pending_skins and bones_by_name:
+        try:
+            from cad.core.geometry.skinning import SkinBinding, SkinMethod
+
+            for mesh_obj, skin_info in pending_skins:
+                matched_bones = [bones_by_name[bn] for bn in skin_info.get("bone_names", []) if bn in bones_by_name]
+                weights = buffers.get(skin_info["weights_buf"]) if "weights_buf" in skin_info else None
+                tf_weights = buffers.get(skin_info["tf_weights_buf"]) if "tf_weights_buf" in skin_info else None
+                if not matched_bones or (weights is None and tf_weights is None):
+                    continue
+                if weights is not None and weights.shape[1] != len(matched_bones):
+                    continue
+                method_str = str(skin_info.get("method", "dual_quaternion")).lower()
+                method = SkinMethod.CLASSIC_LINEAR if ("linear" in method_str or "lbs" in method_str) else SkinMethod.DUAL_QUATERNION
+                bind_mats = None
+                if "bind_mats_buf" in skin_info:
+                    bm_arr = buffers[skin_info["bind_mats_buf"]]
+                    if len(bm_arr) == len(matched_bones):
+                        bind_mats = [bm_arr[i] for i in range(len(bm_arr))]
+                mesh_bind_mat = buffers.get(skin_info["mesh_bind_buf"]) if "mesh_bind_buf" in skin_info else None
+                rest_v = buffers.get(skin_info["rest_verts_buf"]) if "rest_verts_buf" in skin_info else None
+                binding = SkinBinding(
+                    bones=matched_bones,
+                    target_mesh=mesh_obj,
+                    rest_vertices=rest_v,
+                    weights=weights,
+                    transform_weights=tf_weights.tolist() if tf_weights is not None else None,
+                    bind_matrices=bind_mats,
+                    mesh_bind_matrix=mesh_bind_mat,
+                    skin_method=method,
+                )
+                mesh_obj._skin_binding = binding
+                if rest_v is not None:
+                    mesh_obj._rest_vertices = rest_v.copy()
+        except Exception:
+            pass
+
+    return root
+
+
+__all__ = [
+    "MAX_HEADER_BYTES",
+    "MAX_PAYLOAD_BYTES",
+    "ALLOWED_DTYPES",
+    "send_frame",
+    "recv_frame",
+    "serialize_model",
+    "deserialize_model",
+]

@@ -9,9 +9,8 @@ from __future__ import annotations
 import math
 from typing import Optional, Dict, Any, Callable, List, Tuple
 import numpy as np
-import dearpygui.dearpygui as dpg
 
-from cad.scene import BaseScene
+from cad.scene import BaseScene, SceneUI
 from cad.core.geometry import MeshObject, OriginMode
 from cad.core.primitives import PolylineModel
 
@@ -100,23 +99,29 @@ class PolylineScene(BaseScene):
 
     def __init__(self):
         super().__init__()
-        try:
-            dpg.create_context()
-        except Exception:
-            pass
-
         self.current_preset: str = "3D Helix / Spring"
         pts_gen, def_closed = self.PRESETS[self.current_preset]
         init_pts = pts_gen()
 
         self.radius: float = 3.5
         self.closed: bool = def_closed
-        self.cap_style: str = "round"
+        self.cap_style: Any = "round"
+        self.cap_label: str = "Round (Spherical Cap)"
         self.mesh_mode: str = "sdf"
+        self.mesh_mode_label: str = "SDF Mesher (Signed Distance to Core)"
         self.resolution: int = 32
         self.radial_segments: int = 20
         self.simplify: bool = True
         self.origin_mode: OriginMode = OriginMode.GROUND
+        self.origin_label: str = "Ground (Z=0 Base)"
+
+        self.pos_x: float = 0.0
+        self.pos_y: float = 0.0
+        self.pos_z: float = 0.0
+        self.rot_x: float = 0.0
+        self.rot_y: float = 0.0
+        self.rot_z: float = 0.0
+        self.scale_val: float = 1.0
 
         self.model: PolylineModel = PolylineModel(
             points=init_pts,
@@ -131,236 +136,104 @@ class PolylineScene(BaseScene):
             color=(52, 168, 235, 255),
         )
 
-        self._on_change: Optional[Callable[[], None]] = None
-
     def get_model(self) -> MeshObject:
         return self.model
 
-    def on_preset_changed(self, sender: Optional[str] = None, app_data: Optional[str] = None, user_data: Optional[Any] = None) -> None:
-        """Switch preset curve and update polyline points."""
-        if app_data and app_data in self.PRESETS:
-            self.current_preset = app_data
-            pts_fn, is_closed = self.PRESETS[self.current_preset]
-            new_pts = pts_fn()
+    def construct_model(self) -> MeshObject:
+        self.rebuild_model()
+        return self.model
+
+    def _on_preset_selected(self, preset_name: str) -> None:
+        if preset_name in self.PRESETS:
+            self.current_preset = preset_name
+            _, is_closed = self.PRESETS[preset_name]
             self.closed = is_closed
 
-            if dpg.does_item_exist("chk_poly_scene_closed"):
-                dpg.set_value("chk_poly_scene_closed", self.closed)
-
-            self.rebuild_model(points=new_pts)
-
-    def on_param_changed(self, sender: Optional[str] = None, app_data: Optional[Any] = None, user_data: Optional[Any] = None) -> None:
-        """Callback for real-time widget updates."""
-        self.rebuild_model()
-
     def rebuild_model(self, points: Optional[np.ndarray] = None) -> None:
-        """Read UI values and rebuild polyline geometry."""
-        if dpg.does_item_exist("sld_poly_radius"):
-            self.radius = float(dpg.get_value("sld_poly_radius") or 3.5)
-
-        if dpg.does_item_exist("chk_poly_scene_closed"):
-            self.closed = bool(dpg.get_value("chk_poly_scene_closed"))
-
-        if dpg.does_item_exist("combo_poly_mesh_mode"):
-            mode_sel = dpg.get_value("combo_poly_mesh_mode") or ""
-            self.mesh_mode = "sdf" if "sdf" in mode_sel.lower() else "sweep"
-
-        if dpg.does_item_exist("combo_poly_caps"):
-            cap_sel = dpg.get_value("combo_poly_caps") or ""
-            if "flat" in cap_sel.lower():
-                self.cap_style = "flat"
-            elif "open" in cap_sel.lower():
-                self.cap_style = False
-            else:
-                self.cap_style = "round"
-
-        if dpg.does_item_exist("sld_poly_res"):
-            self.resolution = int(dpg.get_value("sld_poly_res") or 32)
-
-        if dpg.does_item_exist("sld_poly_rad_segs"):
-            self.radial_segments = int(dpg.get_value("sld_poly_rad_segs") or 20)
-
-        if dpg.does_item_exist("chk_poly_simplify"):
-            self.simplify = bool(dpg.get_value("chk_poly_simplify"))
-
-        if dpg.does_item_exist("combo_poly_origin"):
-            self.origin_mode = OriginMode.from_value(dpg.get_value("combo_poly_origin"))
+        """Rebuild polyline geometry from current scene attributes."""
+        self.mesh_mode = "sdf" if "sdf" in str(self.mesh_mode_label).lower() else "sweep"
+        cap_l = str(self.cap_label).lower()
+        if "flat" in cap_l:
+            self.cap_style = "flat"
+        elif "open" in cap_l:
+            self.cap_style = False
+        else:
+            self.cap_style = "round"
+        self.origin_mode = OriginMode.from_value(self.origin_label)
 
         if points is None:
             pts_fn, _ = self.PRESETS[self.current_preset]
             points = pts_fn()
 
-        # Update visibility of resolution vs radial segments
-        is_sdf = (self.mesh_mode == "sdf")
-        if dpg.does_item_exist("group_sdf_res"):
-            dpg.configure_item("group_sdf_res", show=is_sdf)
-        if dpg.does_item_exist("group_sweep_segs"):
-            dpg.configure_item("group_sweep_segs", show=not is_sdf)
-
         self.model.update_parameters(
             points=points,
-            radius=self.radius,
-            closed=self.closed,
+            radius=float(self.radius),
+            closed=bool(self.closed),
             capped=self.cap_style,
             mesh_mode=self.mesh_mode,
-            resolution=self.resolution,
-            radial_segments=self.radial_segments,
-            simplify=self.simplify,
+            resolution=int(self.resolution),
+            radial_segments=int(self.radial_segments),
+            simplify=bool(self.simplify),
             origin_mode=self.origin_mode,
         )
-
         self.apply_transforms()
-
-        if self._on_change is not None:
-            self._on_change()
 
     def apply_transforms(self) -> None:
-        """Apply transformation sliders to model."""
-        if dpg.does_item_exist("trans_pos_x"):
-            px = float(dpg.get_value("trans_pos_x") or 0.0)
-            py = float(dpg.get_value("trans_pos_y") or 0.0)
-            pz = float(dpg.get_value("trans_pos_z") or 0.0)
-            self.model.position = np.array([px, py, pz], dtype=np.float32)
+        """Apply current transformation attributes to the model."""
+        self.model.position = np.array([self.pos_x, self.pos_y, self.pos_z], dtype=np.float32)
+        self.model.set_euler(self.rot_x, self.rot_y, self.rot_z, degrees=True)
+        s = float(self.scale_val)
+        self.model.scale = np.array([s, s, s], dtype=np.float32)
 
-        if dpg.does_item_exist("trans_rot_x"):
-            rx = float(dpg.get_value("trans_rot_x") or 0.0)
-            ry = float(dpg.get_value("trans_rot_y") or 0.0)
-            rz = float(dpg.get_value("trans_rot_z") or 0.0)
-            self.model.set_euler(rx, ry, rz, degrees=True)
-
-        if dpg.does_item_exist("trans_scale_x"):
-            sx = float(dpg.get_value("trans_scale_x") or 1.0)
-            sy = float(dpg.get_value("trans_scale_y") or 1.0)
-            sz = float(dpg.get_value("trans_scale_z") or 1.0)
-            self.model.scale = np.array([sx, sy, sz], dtype=np.float32)
-
-    def on_transform_changed(self, sender: Optional[str] = None, app_data: Optional[Any] = None, user_data: Optional[Any] = None) -> None:
-        self.apply_transforms()
-        if self._on_change is not None:
-            self._on_change()
-
-    def reset_transforms(self, sender: Optional[str] = None, app_data: Optional[Any] = None, user_data: Optional[Any] = None) -> None:
-        for tag in ["trans_pos_x", "trans_pos_y", "trans_pos_z", "trans_rot_x", "trans_rot_y", "trans_rot_z"]:
-            if dpg.does_item_exist(tag):
-                dpg.set_value(tag, 0.0)
-        for tag in ["trans_scale_x", "trans_scale_y", "trans_scale_z"]:
-            if dpg.does_item_exist(tag):
-                dpg.set_value(tag, 1.0)
+    def reset_transforms(self) -> MeshObject:
+        self.pos_x = self.pos_y = self.pos_z = 0.0
+        self.rot_x = self.rot_y = self.rot_z = 0.0
+        self.scale_val = 1.0
         self.model.reset_transform()
-        if self._on_change is not None:
-            self._on_change()
+        return self.model
 
-    def setup_ui(self, parent_tag: str, on_change_callback: Callable[[], None]) -> None:
-        """Create DearPyGui controls for the Polyline scene."""
-        self._on_change = on_change_callback
+    def setup_ui(self, ui: SceneUI) -> None:
+        """Declare SceneUI controls for the Polyline scene."""
+        ui.text("3D Polyline & Signed Distance Field", color=(52, 168, 235, 255))
+        ui.separator()
+        ui.combo(
+            "current_preset",
+            items=list(self.PRESETS.keys()),
+            label="Preset Geometry",
+            on_change=lambda v: self._on_preset_selected(str(v)),
+        )
+        ui.spacer(height=4)
 
-        with dpg.group(parent=parent_tag):
-            dpg.add_text("3D Polyline & Signed Distance Field", color=(52, 168, 235))
-            dpg.add_separator()
-
-            # Preset selector
-            dpg.add_text("Preset Geometry:")
-            dpg.add_combo(
-                items=list(self.PRESETS.keys()),
-                default_value=self.current_preset,
-                tag="combo_poly_preset",
-                callback=self.on_preset_changed,
+        with ui.section("Polyline & Core Line Parameters", default_open=True):
+            ui.slider_float("radius", label="Tube Radius (r)", min=0.5, max=20.0, format="%.1f mm")
+            ui.checkbox("closed", label="Closed Loop")
+            ui.combo("cap_label", items=self.CAP_OPTIONS, label="End Caps")
+            ui.combo(
+                "origin_label",
+                items=["Ground (Z=0 Base)", "Center", "Raw (Original Path)"],
+                label="Origin Alignment",
             )
 
-            dpg.add_spacer(height=4)
+        with ui.section("Meshing & Signed Distance Engine", default_open=True):
+            ui.combo("mesh_mode_label", items=self.MESH_MODES, label="Meshing Mode")
+            ui.slider_int("resolution", label="SDF Grid Res", min=16, max=64)
+            ui.checkbox("simplify", label="Mesh Simplification")
+            ui.slider_int("radial_segments", label="Radial Segments (Sweep)", min=6, max=48)
 
-            # Core Line Parameters
-            with dpg.collapsing_header(label="Polyline & Core Line Parameters", default_open=True):
-                dpg.add_slider_float(
-                    label="Tube Radius (r)",
-                    tag="sld_poly_radius",
-                    default_value=self.radius,
-                    min_value=0.5,
-                    max_value=20.0,
-                    format="%.1f mm",
-                    callback=self.on_param_changed,
-                )
+        with ui.section("Spatial Transformations (TRS)", default_open=False):
+            ui.text("Position (X, Y, Z) mm:")
+            ui.slider_float("pos_x", label="Pos X", min=-100.0, max=100.0, format="%.1f")
+            ui.slider_float("pos_y", label="Pos Y", min=-100.0, max=100.0, format="%.1f")
+            ui.slider_float("pos_z", label="Pos Z", min=-100.0, max=100.0, format="%.1f")
+            ui.text("Rotation (X, Y, Z) deg:")
+            ui.slider_float("rot_x", label="Rot X", min=-180.0, max=180.0, format="%.1f deg")
+            ui.slider_float("rot_y", label="Rot Y", min=-180.0, max=180.0, format="%.1f deg")
+            ui.slider_float("rot_z", label="Rot Z", min=-180.0, max=180.0, format="%.1f deg")
+            ui.slider_float("scale_val", label="Scale", min=0.1, max=4.0, format="%.2f")
+            ui.button("reset_transform", label="Reset Transform", action=self.reset_transforms)
 
-                dpg.add_checkbox(
-                    label="Closed Loop",
-                    tag="chk_poly_scene_closed",
-                    default_value=self.closed,
-                    callback=self.on_param_changed,
-                )
-
-                dpg.add_combo(
-                    label="End Caps",
-                    items=self.CAP_OPTIONS,
-                    default_value="Round (Spherical Cap)",
-                    tag="combo_poly_caps",
-                    callback=self.on_param_changed,
-                )
-
-                dpg.add_combo(
-                    label="Origin Alignment",
-                    items=["Ground (Z=0 Base)", "Center", "Raw (Original Path)"],
-                    default_value="Ground (Z=0 Base)",
-                    tag="combo_poly_origin",
-                    callback=self.on_param_changed,
-                )
-
-            # Meshing Engine & Resolution
-            with dpg.collapsing_header(label="Meshing & Signed Distance Engine", default_open=True):
-                dpg.add_combo(
-                    label="Meshing Mode",
-                    items=self.MESH_MODES,
-                    default_value="SDF Mesher (Signed Distance to Core)",
-                    tag="combo_poly_mesh_mode",
-                    callback=self.on_param_changed,
-                )
-
-                with dpg.group(tag="group_sdf_res", show=(self.mesh_mode == "sdf")):
-                    dpg.add_slider_int(
-                        label="SDF Grid Res",
-                        tag="sld_poly_res",
-                        default_value=self.resolution,
-                        min_value=16,
-                        max_value=64,
-                        callback=self.on_param_changed,
-                    )
-                    dpg.add_checkbox(
-                        label="Mesh Simplification",
-                        tag="chk_poly_simplify",
-                        default_value=self.simplify,
-                        callback=self.on_param_changed,
-                    )
-                    dpg.add_text("SDF evaluates exact Euclidean distance to line segments.", color=(160, 160, 160))
-
-                with dpg.group(tag="group_sweep_segs", show=(self.mesh_mode == "sweep")):
-                    dpg.add_slider_int(
-                        label="Radial Segments",
-                        tag="sld_poly_rad_segs",
-                        default_value=self.radial_segments,
-                        min_value=6,
-                        max_value=48,
-                        callback=self.on_param_changed,
-                    )
-                    dpg.add_text("Analytical tubular sweep with Rotation-Minimizing Frames.", color=(160, 160, 160))
-
-            # Spatial Transformations
-            with dpg.collapsing_header(label="Spatial Transformations (TRS)", default_open=False):
-                dpg.add_text("Position (X, Y, Z) mm:")
-                dpg.add_slider_float(label="Pos X", tag="trans_pos_x", default_value=0.0, min_value=-100.0, max_value=100.0, format="%.1f", callback=self.on_transform_changed)
-                dpg.add_slider_float(label="Pos Y", tag="trans_pos_y", default_value=0.0, min_value=-100.0, max_value=100.0, format="%.1f", callback=self.on_transform_changed)
-                dpg.add_slider_float(label="Pos Z", tag="trans_pos_z", default_value=0.0, min_value=-100.0, max_value=100.0, format="%.1f", callback=self.on_transform_changed)
-
-                dpg.add_text("Rotation (X, Y, Z) deg:")
-                dpg.add_slider_float(label="Rot X", tag="trans_rot_x", default_value=0.0, min_value=-180.0, max_value=180.0, format="%.1f deg", callback=self.on_transform_changed)
-                dpg.add_slider_float(label="Rot Y", tag="trans_rot_y", default_value=0.0, min_value=-180.0, max_value=180.0, format="%.1f deg", callback=self.on_transform_changed)
-                dpg.add_slider_float(label="Rot Z", tag="trans_rot_z", default_value=0.0, min_value=-180.0, max_value=180.0, format="%.1f deg", callback=self.on_transform_changed)
-
-                dpg.add_text("Scale:")
-                dpg.add_slider_float(label="Scale", tag="trans_scale_x", default_value=1.0, min_value=0.1, max_value=4.0, format="%.2f", callback=self.on_transform_changed)
-
-                dpg.add_button(label="Reset Transform", width=-1, callback=self.reset_transforms)
-
-            dpg.add_spacer(height=8)
-            dpg.add_button(label="Reconstruct Polyline", width=-1, height=28, callback=self.on_param_changed)
+        ui.spacer(height=6)
+        ui.button("reconstruct", label="Reconstruct Polyline", action=self.construct_model)
 
 
 Scene = PolylineScene

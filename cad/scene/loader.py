@@ -15,11 +15,46 @@ from pathlib import Path
 import types
 from typing import Dict, Any, Optional, Type, Callable, List, Tuple, Sequence, Union
 
+from cad.core.common.paths import CADPaths
 from .base import BaseScene, EmptyScene, ErrorScene, ModelWrapperScene
 
 _CAD_PACKAGE_ROOT = Path(__file__).resolve().parent.parent
 _CAD_CORE_PREFIX = os.path.normcase(str((_CAD_PACKAGE_ROOT / "core").resolve())) + os.sep
 _CAD_SCENE_PREFIX = os.path.normcase(str((_CAD_PACKAGE_ROOT / "scene").resolve())) + os.sep
+
+_SANDBOX_MODE_ENABLED: bool = False
+_SANDBOX_STRICT_ENABLED: bool = False
+
+
+def set_sandbox_mode(enabled: bool) -> None:
+    """Enable or disable out-of-process OS sandboxing for scene/asset loading."""
+    global _SANDBOX_MODE_ENABLED
+    _SANDBOX_MODE_ENABLED = bool(enabled)
+
+
+def set_sandbox_strict(enabled: bool) -> None:
+    """Enable or disable strict sandbox containment (all temp/env isolated inside .cad/tmp)."""
+    global _SANDBOX_STRICT_ENABLED
+    _SANDBOX_STRICT_ENABLED = bool(enabled)
+
+
+def is_sandbox_strict() -> bool:
+    """Return True if strict sandbox containment is active."""
+    env_strict = os.environ.get("CAD_SANDBOX_STRICT", "").strip().lower()
+    if env_strict in ("1", "true", "yes"):
+        return True
+    return _SANDBOX_STRICT_ENABLED
+
+
+def is_sandbox_enabled() -> bool:
+    """Return True if sandboxed scene loading is currently active."""
+    env_unsafe = os.environ.get("CAD_UNSAFE_NO_SANDBOX", "").strip().lower()
+    if env_unsafe in ("1", "true", "yes"):
+        return False
+    env_force = os.environ.get("CAD_SANDBOX", "").strip().lower()
+    if env_force in ("1", "true", "yes"):
+        return True
+    return _SANDBOX_MODE_ENABLED
 
 
 def _normalize_dir_prefixes(directories: Sequence[Path]) -> Tuple[str, ...]:
@@ -202,6 +237,67 @@ def _extract_scene_from_module(
     return scene_cls, factory, display_name
 
 
+def _snapshot_sandbox_project_py_mtimes(
+    file_path: Path,
+    *,
+    max_files: int = 500,
+) -> Dict[str, Tuple[Path, Tuple[int, int]]]:
+    """
+    Snapshot ``rel_path -> (path, (mtime_ns, size))`` for helper ``.py`` files inside a
+    sandboxed Trusted Project Folder (respecting ``.cadignore`` / default exclusions).
+    """
+    resolved = file_path.resolve()
+    if resolved.suffix.lower() != CADPaths.PYTHON_EXT:
+        return {}
+    try:
+        from .trust import find_trusted_project_root
+        from .package import is_ignored_by_patterns, load_pack_ignore_rules
+
+        trusted_root = find_trusted_project_root(resolved)
+        if trusted_root is None or not trusted_root.is_dir():
+            return {}
+        ignore_rules, _ = load_pack_ignore_rules(trusted_root)
+        has_negations = any(neg for neg, _, _ in ignore_rules)
+    except Exception:
+        return {}
+
+    snapshot: Dict[str, Tuple[Path, Tuple[int, int]]] = {}
+    for dirpath, dirnames, filenames in os.walk(trusted_root, followlinks=False):
+        cur_dir = Path(dirpath)
+        kept_dirs: List[str] = []
+        for d in dirnames:
+            d_path = cur_dir / d
+            if d_path.is_symlink() or d == CADPaths.DIR_NAME:
+                continue
+            d_rel = d_path.relative_to(trusted_root).as_posix()
+            if not has_negations and is_ignored_by_patterns(d_rel, True, ignore_rules):
+                continue
+            kept_dirs.append(d)
+        dirnames[:] = kept_dirs
+
+        for fname in filenames:
+            if not fname.endswith(CADPaths.PYTHON_EXT):
+                continue
+            fpath = cur_dir / fname
+            if fpath.is_symlink():
+                continue
+            try:
+                f_res = fpath.resolve()
+            except OSError:
+                continue
+            if f_res == resolved:
+                continue
+            rel = f_res.relative_to(trusted_root).as_posix()
+            if is_ignored_by_patterns(rel, False, ignore_rules):
+                continue
+            sig = _file_signature(f_res)
+            if sig is not None:
+                snapshot[rel] = (f_res, sig)
+                if len(snapshot) >= max_files:
+                    return snapshot
+    return snapshot
+
+
 class SceneEntry:
     """Metadata container and dynamic module reloader for a loaded CAD scene."""
 
@@ -215,6 +311,7 @@ class SceneEntry:
         factory: Callable[[], BaseScene],
         scene_cls: Optional[Type[BaseScene]] = None,
         code: Optional[str] = None,
+        sandboxed: bool = False,
     ):
         self.key: str = key
         self.display_name: str = display_name
@@ -224,6 +321,7 @@ class SceneEntry:
         self.factory: Callable[[], BaseScene] = factory
         self.scene_cls: Optional[Type[BaseScene]] = scene_cls
         self.code: Optional[str] = code
+        self.sandboxed: bool = bool(sandboxed)
         self.last_mtime: float = (
             file_path.stat().st_mtime
             if (file_path and file_path.exists())
@@ -233,12 +331,19 @@ class SceneEntry:
             _file_signature(file_path) if (file_path and file_path.exists()) else None
         )
         self._dependency_mtimes: Dict[str, Tuple[Path, Tuple[int, int]]] = (
-            _snapshot_local_module_mtimes(
-                _scene_watch_dirs(file_path),
-                exclude_files={file_path.resolve()},
-            )
+            self._capture_dependency_mtimes()
             if (file_path and file_path.exists())
             else {}
+        )
+
+    def _capture_dependency_mtimes(self) -> Dict[str, Tuple[Path, Tuple[int, int]]]:
+        if not self.file_path or not self.file_path.exists():
+            return {}
+        if self.sandboxed:
+            return _snapshot_sandbox_project_py_mtimes(self.file_path)
+        return _snapshot_local_module_mtimes(
+            _scene_watch_dirs(self.file_path),
+            exclude_files={self.file_path.resolve()},
         )
 
     def mark_file_seen(self) -> None:
@@ -250,10 +355,7 @@ class SceneEntry:
                 self._last_file_sig = (st.st_mtime_ns, st.st_size)
             except OSError:
                 pass
-            self._dependency_mtimes = _snapshot_local_module_mtimes(
-                _scene_watch_dirs(self.file_path),
-                exclude_files={self.file_path.resolve()},
-            )
+            self._dependency_mtimes = self._capture_dependency_mtimes()
 
     def has_file_changed(self) -> bool:
         """Return True if this scene's .py file or any tracked local helper .py module changed on disk."""
@@ -296,6 +398,13 @@ class SceneEntry:
 
     def reload(self) -> BaseScene:
         """Reload underlying python module from disk or in-memory code and return a fresh scene instance."""
+        if getattr(self, "sandboxed", False):
+            self.mark_file_seen()
+            if self.code is not None:
+                from .sandbox.entry import load_sandboxed_scene_from_code
+                return load_sandboxed_scene_from_code(self.code, name=self.stem)
+            return self.factory()
+
         if self.code is not None:
             mod = sys.modules.get(self.module_name)
             if mod is None:
@@ -377,7 +486,36 @@ class SceneEntry:
         return self.factory()
 
 
-def load_scene_from_file(file_path: Union[str, Path]) -> SceneEntry:
+def _extract_display_name_via_ast(py_path: Path, fallback: str) -> str:
+    """Safely inspect a .py scene file with AST (zero execution) to extract ``class ...: name = '...'``."""
+    try:
+        import ast
+        tree = ast.parse(py_path.read_text(encoding="utf-8"), filename=str(py_path))
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef):
+                for item in node.body:
+                    if isinstance(item, ast.Assign):
+                        for tgt in item.targets:
+                            if isinstance(tgt, ast.Name) and tgt.id == "name":
+                                if isinstance(item.value, ast.Constant) and isinstance(item.value.value, str):
+                                    val = item.value.value.strip()
+                                    if val:
+                                        return val
+                    elif isinstance(item, ast.AnnAssign):
+                        if isinstance(item.target, ast.Name) and item.target.id == "name":
+                            if isinstance(item.value, ast.Constant) and isinstance(item.value.value, str):
+                                val = item.value.value.strip()
+                                if val:
+                                    return val
+    except Exception:
+        pass
+    return fallback
+
+
+def load_scene_from_file(
+    file_path: Union[str, Path],
+    sandbox: Optional[bool] = None,
+) -> SceneEntry:
     """
     Load an arbitrary standalone scene Python file from anywhere on disk.
     
@@ -394,12 +532,49 @@ def load_scene_from_file(file_path: Union[str, Path]) -> SceneEntry:
     stem = p.stem
     ext = p.suffix.lower()
 
+    use_sandbox = (ext == CADPaths.PACKAGE_EXT) or (sandbox if sandbox is not None else is_sandbox_enabled())
+    if use_sandbox:
+        from .sandbox.entry import load_sandboxed_scene_from_file
+
+        display_name = stem
+        if ext == CADPaths.PACKAGE_EXT:
+            try:
+                import json, zipfile
+                with zipfile.ZipFile(p, "r") as zf:
+                    if CADPaths.MANIFEST_FILE in zf.namelist():
+                        m = json.loads(zf.read(CADPaths.MANIFEST_FILE).decode("utf-8"))
+                        if isinstance(m, dict) and m.get("name"):
+                            display_name = str(m["name"])
+            except Exception:
+                pass
+        elif ext == CADPaths.PYTHON_EXT:
+            display_name = _extract_display_name_via_ast(p, stem)
+
+        key = f"{display_name} ({p.name})" if ext != CADPaths.PYTHON_EXT else f"{display_name} ({stem})"
+
+        def _sandbox_factory(target: Path = p) -> BaseScene:
+            return load_sandboxed_scene_from_file(target)
+
+        return SceneEntry(
+            key=key,
+            display_name=display_name,
+            stem=stem,
+            module_name=f"sandbox_{stem}_{abs(hash(str(p))) % 100000}",
+            file_path=p,
+            factory=_sandbox_factory,
+            sandboxed=True,
+        )
+
     # Direct 3D / B-rep model loading into a scene (derived from central format registry)
     from ..core.io.formats import get_supported_extensions
     model_exts = set(get_supported_extensions(available_only=False, can_import=True, categories=("3d", "brep")))
     if ext in model_exts:
         from ..core.io.loader import CADLoader
+        from .sandbox.backends.base import emit_sandbox_warning
 
+        emit_sandbox_warning(
+            f"Opening 3D model '{p.name}' with safety sandbox OFF. Avoid opening untrusted files in this mode."
+        )
         model = CADLoader.load(p)
         display_name = getattr(model, "name", stem) or stem
         key = f"{display_name} ({p.name})"
@@ -411,6 +586,12 @@ def load_scene_from_file(file_path: Union[str, Path]) -> SceneEntry:
             file_path=p,
             factory=lambda: ModelWrapperScene(CADLoader.load(p), name=display_name),
         )
+
+    from .sandbox.backends.base import emit_sandbox_warning
+    emit_sandbox_warning(
+        f"Opening scene '{p.name}' with safety sandbox OFF — it has full access to your files and internet. "
+        "Avoid opening untrusted scenes."
+    )
 
     parent_dir = str(p.parent)
     if parent_dir not in sys.path:
@@ -494,6 +675,7 @@ def load_scene_from_code(
     code: str,
     name: str = "in_memory_scene",
     module_name: Optional[str] = None,
+    sandbox: Optional[bool] = None,
 ) -> SceneEntry:
     """
     Compile and load a standalone scene from an in-memory Python script string.
@@ -503,10 +685,35 @@ def load_scene_from_code(
               or a model object.
         name: Logical name/stem for the in-memory scene.
         module_name: Optional custom module name in sys.modules.
+        sandbox: Override whether to run inside an isolated OS-sandboxed worker.
         
     Returns:
         SceneEntry wrapping the in-memory scene with live reload capability.
     """
+    use_sandbox = sandbox if sandbox is not None else is_sandbox_enabled()
+    if use_sandbox:
+        from .sandbox.entry import load_sandboxed_scene_from_code
+
+        stem = name
+        mod_name = module_name or f"sandbox_mem_{stem}_{abs(hash(code + stem)) % 1000000}"
+        key = f"{stem} ({stem})"
+        return SceneEntry(
+            key=key,
+            display_name=stem,
+            stem=stem,
+            module_name=mod_name,
+            file_path=None,
+            factory=lambda c=code, n=stem: load_sandboxed_scene_from_code(c, name=n),
+            code=code,
+            sandboxed=True,
+        )
+
+    from .sandbox.backends.base import emit_sandbox_warning
+    emit_sandbox_warning(
+        f"Running scene '{name}' with safety sandbox OFF — it has full access to your files and internet. "
+        "Avoid running untrusted scenes."
+    )
+
     stem = name
     mod_name = module_name or f"in_memory_{stem}_{abs(hash(code + stem)) % 1000000}"
     mod = types.ModuleType(mod_name)
@@ -532,6 +739,133 @@ def load_scene_from_code(
     )
 
 
+def _extract_display_name_from_source(source: str, fallback: str) -> str:
+    """Safely extract a BaseScene subclass ``name = '...'`` attribute from Python source text via AST."""
+    import ast
+    try:
+        tree = ast.parse(source)
+        for node in tree.body:
+            if isinstance(node, ast.ClassDef):
+                for stmt in node.body:
+                    if isinstance(stmt, ast.Assign):
+                        for target in stmt.targets:
+                            if isinstance(target, ast.Name) and target.id == "name":
+                                if isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str):
+                                    val = stmt.value.value.strip()
+                                    if val:
+                                        return val
+    except Exception:
+        pass
+    return fallback
+
+
+def _read_zip_member_bounded(zf: Any, member_name: str, max_bytes: int) -> bytes:
+    """Read at most ``max_bytes`` from a ZIP member to prevent host OOM on zip bombs."""
+    chunks: List[bytes] = []
+    total = 0
+    with zf.open(member_name, "r") as src:
+        while True:
+            chunk = src.read(65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(
+                    f"Package entry {member_name!r} exceeds {max_bytes} bytes inspection limit."
+                )
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def load_scenes_from_package(pkg_path: Union[str, Path]) -> List[SceneEntry]:
+    """
+    Inspect a ``.cadpkg`` archive and return a ``SceneEntry`` for every scene inside it,
+    with the package's ``entry_scene`` ordered first.
+    """
+    import json
+    import zipfile
+    from .package import validate_package_manifest
+    from .sandbox.entry import load_sandboxed_scene_from_package
+
+    p = Path(pkg_path).expanduser().resolve()
+    if not p.is_file():
+        raise FileNotFoundError(f"Package file not found: {p}")
+
+    entry_rel: Optional[str] = None
+    scene_rels: List[str] = []
+    source_by_rel: Dict[str, str] = {}
+
+    with zipfile.ZipFile(p, "r") as zf:
+        names = zf.namelist()
+        if CADPaths.MANIFEST_FILE not in names:
+            raise ValueError(f"Invalid {CADPaths.PACKAGE_EXT} archive (missing {CADPaths.MANIFEST_FILE}): {p.name}")
+        try:
+            raw_manifest = json.loads(
+                _read_zip_member_bounded(zf, CADPaths.MANIFEST_FILE, max_bytes=1024 * 1024).decode("utf-8")
+            )
+        except Exception as exc:
+            raise ValueError(f"Invalid {CADPaths.PACKAGE_EXT} archive (corrupt {CADPaths.MANIFEST_FILE}): {p.name}") from exc
+        manifest = validate_package_manifest(raw_manifest, p.name)
+
+        if isinstance(manifest.get("entry_scene"), str) and manifest["entry_scene"].strip():
+            entry_rel = manifest["entry_scene"].replace("\\", "/").lstrip("/")
+        raw_scenes = manifest.get("scenes")
+        if isinstance(raw_scenes, list):
+            for s in raw_scenes:
+                if isinstance(s, str) and s.strip():
+                    norm_s = s.replace("\\", "/").lstrip("/")
+                    if norm_s in names and norm_s not in scene_rels:
+                        scene_rels.append(norm_s)
+
+        if not scene_rels:
+            for n in sorted(names):
+                norm_n = n.replace("\\", "/")
+                if norm_n.endswith(CADPaths.PYTHON_EXT) and not Path(norm_n).name.startswith("_"):
+                    scene_rels.append(norm_n)
+
+        if entry_rel and entry_rel in names:
+            if entry_rel in scene_rels:
+                scene_rels.remove(entry_rel)
+            scene_rels.insert(0, entry_rel)
+
+        for rel in scene_rels:
+            try:
+                source_by_rel[rel] = _read_zip_member_bounded(
+                    zf, rel, max_bytes=4 * 1024 * 1024
+                ).decode("utf-8", errors="replace")
+            except Exception:
+                pass
+
+    if not scene_rels:
+        raise ValueError(f"Invalid {CADPaths.PACKAGE_EXT} archive (contains no .py scene files): {p.name}")
+
+    entries: List[SceneEntry] = []
+    used_keys: set[str] = set()
+    for idx, rel in enumerate(scene_rels):
+        sc_stem = Path(rel).stem
+        display = _extract_display_name_from_source(source_by_rel.get(rel, ""), sc_stem)
+        key = f"{display} ({sc_stem})"
+        if key in used_keys:
+            key = f"{display} ({rel})"
+        used_keys.add(key)
+
+        def _pkg_scene_factory(target: Path = p, rel_path: str = rel) -> BaseScene:
+            return load_sandboxed_scene_from_package(target, scene_rel=rel_path)
+
+        entries.append(
+            SceneEntry(
+                key=key,
+                display_name=display,
+                stem=sc_stem,
+                module_name=f"cadpkg_{p.stem}_{idx}_{abs(hash(rel)) % 100000}",
+                file_path=p,
+                factory=_pkg_scene_factory,
+                sandboxed=True,
+            )
+        )
+    return entries
+
+
 def discover_scenes(
     directories: Optional[Sequence[Union[str, Path]]] = None,
     explicit_files: Optional[Sequence[Union[str, Path]]] = None,
@@ -554,8 +888,13 @@ def discover_scenes(
     if explicit_files:
         for f in explicit_files:
             try:
-                entry = load_scene_from_file(f)
-                scenes[entry.key] = entry
+                f_resolved = Path(f).expanduser().resolve()
+                if f_resolved.suffix.lower() == CADPaths.PACKAGE_EXT:
+                    for pkg_entry in load_scenes_from_package(f_resolved):
+                        scenes[pkg_entry.key] = pkg_entry
+                else:
+                    entry = load_scene_from_file(f)
+                    scenes[entry.key] = entry
             except Exception as e:
                 import traceback
                 tb = traceback.format_exc()
@@ -632,6 +971,36 @@ def resolve_scene(
         from ..core.io.formats import get_supported_extensions
         all_import_exts = tuple(get_supported_extensions(available_only=False, can_import=True))
         if q_path.is_file() or query.strip().lower().endswith(all_import_exts):
+            if q_path.suffix.lower() == CADPaths.PACKAGE_EXT:
+                # Reuse already-discovered package scenes (entry_scene is first)
+                for k, existing in scene_entries.items():
+                    if existing.file_path is not None and existing.file_path.resolve() == q_path:
+                        return k, existing
+                try:
+                    pkg_entries = load_scenes_from_package(q_path)
+                    for pe in pkg_entries:
+                        scene_entries[pe.key] = pe
+                    return pkg_entries[0].key, pkg_entries[0]
+                except Exception as e:
+                    import traceback
+                    tb = traceback.format_exc()
+                    print(f"[WARN] Failed to load package '{q_path}': {e}")
+                    err_entry = SceneEntry(
+                        key=f"[!] {q_path.stem} (broken)",
+                        display_name=f"[!] {q_path.stem}",
+                        stem=q_path.stem,
+                        module_name=f"error_{q_path.stem}",
+                        file_path=q_path,
+                        factory=lambda p=q_path, err=e, trace=tb: ErrorScene(
+                            scene_name=p.stem,
+                            error=err,
+                            traceback_str=trace,
+                            file_path=p,
+                        ),
+                        scene_cls=ErrorScene,
+                    )
+                    scene_entries[err_entry.key] = err_entry
+                    return err_entry.key, err_entry
             try:
                 entry = load_scene_from_file(q_path)
                 scene_entries[entry.key] = entry

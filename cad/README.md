@@ -55,10 +55,16 @@ See the full **[3D Scratchpad Guide](https://sanchousf.github.io/ai-toolkit/cad/
 - **Interactive 3D Viewport (`cad` / `cad-view`)**:
   - Built with [Dear PyGui](https://github.com/hoffstadt/DearPyGui) for a responsive, lightweight cross-platform GUI.
   - Hardware-accelerated OpenGL offscreen rendering with per-pixel depth buffering (Z-buffer), polygon-offset shaded-wireframe overlays, and automatic CPU rasterizer fallback.
-  - Adaptive camera speed, pickable 3D orbit/zoom pivot (`P` / `Alt+Click` / Middle-Click) or selected-object pivot, first-person fly mode (WASD + Q/E), 3D translate/rotate/scale manipulator gizmos (including a center origin handle for parallel camera-plane movement) for meshes, skeleton bones, and auto-rig Guide Pins, configurable selection highlight styles (`AABB Box`, `Silhouette`, `Corner Brackets`, `Origin Halo`, `None`), layered **Workspace + Global Editor Settings** persistence (`cad config set/get/reset`), global **Undo/Redo** (`Ctrl+Z` / `Ctrl+Y`), RGB coordinate axes, and build-plate grid.
+  - Adaptive camera speed, pickable 3D orbit/zoom pivot (`P` / `Alt+Click` / Middle-Click) or selected-object pivot, first-person fly mode (WASD + Q/E), 3D translate/rotate/scale manipulator gizmos (including center origin handles for parallel camera-plane movement in Translate mode and free screen-relative trackball rotation in Rotate mode) for meshes, skeleton bones, and auto-rig Guide Pins, configurable selection highlight styles (`AABB Box`, `Silhouette`, `Corner Brackets`, `Origin Halo`, `None`), layered **Workspace + Global Editor Settings** persistence (`cad config set/get/reset`), global **Undo/Redo** (`Ctrl+Z` / `Ctrl+Y`), RGB coordinate axes, and build-plate grid.
   - **Live Cross-Section Slicing**: Interactive Z/X/Y clipping planes with hollow-aware capped cuts, relative bounding-box centering, and `--slice` startup support.
   - **3D Scratchpad & Measurements**: Freehand 3D surface polyline annotations (`Ctrl+Left Drag`) with an 8-color palette, individual stroke **Eraser** (`Ctrl+Right Drag` or Eraser Mode toggle with adjustable brush radius), sweep-to-solid / stroke-to-polyline conversion, and interactive point-to-point distance, angle, and surface area calipers.
   - **In-Memory Multi-Scene Workspace & Responsive UI**: Edit and preview scenes with zero disk footprint (`--code`), switch seamlessly between on-disk and `[Memory]` tabs, resize the left properties panel via a draggable splitter with horizontal scrolling, track long scene builds & bridge updates with non-blocking progress bars (`BaseScene.report_progress()`), run non-blocking Print Checks with live elapsed time, and load/export all supported CAD formats from the sidebar.
+
+- **OS-Sandboxed Scene Isolation, `.cadpkg` Packaging & Declarative `SceneUI`**:
+  - Every scene (`cad`, `cad save`, `cad check`, `cad-bridge push-code`) and static 3D import (`.fbx`, `.stl`, `.glb`, `.step`, …) runs in an isolated out-of-process worker (`1 scene = 1 container`, pickle-free IPC, OS-enforced kernel isolation via Windows AppContainer + Hidden Desktop + Job Object / Linux `bwrap` / macOS Seatbelt — blocking network, child processes, unauthorized files, and GUI access even from native DLLs — plus RAM/CPU/timeout caps).
+  - **4-tier trust & packaging model**: zero-FS sandbox for standalone `.py` files, single-file RO sandbox for static 3D assets, shareable `.cadpkg` bundles (`cad project pack <dir> [-o out.cadpkg] [--include-cache] [--entry rel.py] [--name title] [--exclude glob]... [--sign [key]]`, `cad project init-ignore [dir]` for `.cadignore`, `cad project inspect <pkg> [--json]` for zero-execution pre-flight file/size/SHA-256/Ed25519/AST security scanning, `cad project unpack <pkg> <dir> [--trust]`), and scoped Trusted Project Folders + Ed25519 signing keyring (`cad project init <dir> [--name title] [--no-trust]`, `cad trust list|add <dir> [--yes]|remove <dir>`, `cad trust new-signature [--name AUTHOR] [--file PATH]` storing default keys in `~/.cad/` and auto-trusting, `cad trust keygen|key-add|key-list|key-remove`, `--sandbox-require-signed`, foldable Viewer `Security & Signature` badge card, and Windows Mark-of-the-Web auto-downgrade). Omitting `--name`, `-o`, or `--entry` defaults to the folder name, `<parent>/<folder>.cadpkg`, and the first `.py` scene alphabetically.
+  - **Declarative & Code-Driven `SceneUI` + Custom Viewport HUDs**: Pure-Python JSON-serializable sidebar widgets (`ui.section`, `ui.group`, `ui.tree_node`, `ui.tabs`/`ui.tab`, `ui.slider_*`, `ui.drag_*`, `ui.vec2`/`ui.vec3`, `ui.input_*`, `ui.checkbox`, `ui.combo`, `ui.radio_buttons`, `ui.listbox`, `ui.selectable`, `ui.color_edit`, host-staged `ui.file_picker`, `ui.button`, `ui.async_button`, `ui.progress_bar`, `ui.callout`) plus foldable screen-space & 3D world-space HUDs (`ui.hud_panel`, `ui.world_hud`, `ui.hud_badge`, `ui.hud_line`, `ui.hud_marker`, and directly draggable 3D `ui.hud_handle` manipulators) with automatic same-key sidebar ↔ HUD synchronization, `on_param_change()`, and live `set_ui_*()` / `set_hud_position()` / `request_ui_rebuild()` updates over sandbox IPC.
+  - **Host-Owned Sandbox Config**: Global app-data `sandbox.json` with per-profile defaults (`trusted`: 100% RAM/CPU & unlimited timeout; `untrusted`: 25% RAM, 50% CPU, 30 min; `strict`: 12.5% RAM, 25% CPU, 5 min) + CLI overrides (`--sandbox-config`, `--sandbox-strict`, `--sandbox-timeout`, `--sandbox-max-memory`, `--sandbox-max-cpu-percent`, `--sandbox-max-cpu-count`, `--sandbox-max-cpu-time`, `--sandbox-max-package-size`, `--unsafe-no-sandbox`), with all internal CAD storage kept under `.cad/` (`CADPaths`).
 
 - **AI Agent CollabBridge (HTTP API & Modular `cad-bridge` CLI)**:
   - Built-in HTTP JSON API (`port 8765`) and modular CLI (`cad-bridge`) built for autonomous AI agents and live pair-programming.
@@ -151,18 +157,26 @@ cad/
 │   ├── sdf/                 # Analytical & triangle mesh SDF models, solidify ops & Marching Cubes mesher
 │   └── spatial/             # Raycasting, BVH and screen-space object picking
 │
-├── scene/                   # Scene authoring framework
-│   ├── base.py              # `BaseScene` / `CadScene` lifecycle contract
+├── scene/                   # Scene authoring, sandbox & packaging framework
+│   ├── base.py              # `BaseScene` / `CadScene` lifecycle, live UI updates & hooks
+│   ├── ui.py                # Declarative sandbox-safe `SceneUI`, `file_picker` & viewport HUDs
+│   ├── sandbox/             # Out-of-process OS sandbox backends, binary IPC & proxy
+│   ├── package.py           # `.cadpkg` packing/unpacking, `.cadignore` & SHA-256 integrity
+│   ├── signing.py           # Zero-dependency RFC 8032 Ed25519 signing & verification
+│   ├── inspect.py           # Zero-execution pre-flight AST & archive security scanner
+│   ├── trust.py             # Host-owned Trusted Project Folders & signing keyring
 │   ├── cache.py             # Geometry memoization cache (`@memoize_geometry`)
 │   ├── loader.py            # Disk & in-memory (`load_scene_from_code`) scene loader
 │   └── mock_ui.py           # Headless Dear PyGui mock context for `cad check`
 │
 ├── scenes/                  # Ready-to-run demo scene definitions
 │   ├── assembly_demo.py     # Multi-part mechanical assembly with exploded view
+│   ├── hud_interactive_demo.py # Foldable screen/3D HUDs, same-key sync & draggable 3D handles
 │   ├── parametric_demo.py   # Live slider-driven parametric model
 │   ├── polyline.py          # Complex 3D swept path demonstrations
 │   ├── skinning_demo.py     # Articulated skeletal rigging & DQS/LBS skinning demo
 │   ├── terrain_diorama_demo.py # Procedural noise-driven terrain & faceted rocks diorama demo
+│   ├── ui_showcase_demo.py  # Dynamic SceneUI v2 widgets, tabs, tree nodes & code-driven UI
 │   └── test.py              # 3D primitives, text, and SDF CSG / Gyroid models
 │
 ├── skills/                  # Bundled AI agent skills & installer (`cad --install-skill`)

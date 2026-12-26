@@ -18,13 +18,9 @@ from typing import Any, Callable, List
 
 import numpy as np
 
-try:
-    import dearpygui.dearpygui as dpg
-except ImportError:
-    dpg = None
-
 from cad.scene import (
     BaseScene,
+    SceneUI,
     CompositeNoise,
     FBMNoise,
     ObjectGroup,
@@ -277,137 +273,21 @@ class TerrainDioramaDemoScene(BaseScene):
             groups.append(ObjectGroup("Crater_Rubble", rubble_objs))
         return ObjectGroup("Terrain_Rocks_Diorama", groups)
 
-    def setup_ui(self, parent_tag: str, on_change_callback: Callable[[], None]) -> None:
-        if dpg is None:
-            return
+    def setup_ui(self, ui: SceneUI) -> None:
+        with ui.section("Terrain & Noise Parameters", default_open=True):
+            ui.slider_float("deck_radius", label="Deck Radius", min=35.0, max=120.0)
+            ui.slider_float("deck_height", label="Deck Height", min=6.0, max=30.0)
+            ui.slider_float("relief_amplitude", label="Ridge Relief", min=0.0, max=8.0)
+            ui.slider_float("crack_depth", label="Crack Depth", min=0.0, max=6.0)
+            ui.slider_float("crater_depth", label="Crater Depth", min=0.0, max=10.0)
 
-        def _on_float(sender: Any, app_data: Any, user_data: str) -> None:
-            setattr(self, user_data, float(app_data))
-            self.model = self.construct_model()
-            on_change_callback()
-
-        def _on_int(sender: Any, app_data: Any, user_data: str) -> None:
-            setattr(self, user_data, int(app_data))
-            self.model = self.construct_model()
-            on_change_callback()
-
-        def _on_bool(sender: Any, app_data: Any, user_data: str) -> None:
-            setattr(self, user_data, bool(app_data))
-            self.model = self.construct_model()
-            on_change_callback()
-
-        dpg.add_text("Terrain & Noise Parameters", parent=parent_tag)
-        dpg.add_slider_float(
-            label="Deck Radius",
-            tag="td_deck_radius",
-            default_value=self.deck_radius,
-            min_value=35.0,
-            max_value=120.0,
-            callback=_on_float,
-            user_data="deck_radius",
-            parent=parent_tag,
-        )
-        dpg.add_slider_float(
-            label="Deck Height",
-            tag="td_deck_height",
-            default_value=self.deck_height,
-            min_value=6.0,
-            max_value=30.0,
-            callback=_on_float,
-            user_data="deck_height",
-            parent=parent_tag,
-        )
-        dpg.add_slider_float(
-            label="Ridge Relief",
-            tag="td_relief_amp",
-            default_value=self.relief_amplitude,
-            min_value=0.0,
-            max_value=8.0,
-            callback=_on_float,
-            user_data="relief_amplitude",
-            parent=parent_tag,
-        )
-        dpg.add_slider_float(
-            label="Crack Depth",
-            tag="td_crack_depth",
-            default_value=self.crack_depth,
-            min_value=0.0,
-            max_value=6.0,
-            callback=_on_float,
-            user_data="crack_depth",
-            parent=parent_tag,
-        )
-        dpg.add_slider_float(
-            label="Crater Depth",
-            tag="td_crater_depth",
-            default_value=self.crater_depth,
-            min_value=0.0,
-            max_value=10.0,
-            callback=_on_float,
-            user_data="crater_depth",
-            parent=parent_tag,
-        )
-
-        dpg.add_separator(parent=parent_tag)
-        dpg.add_text("Cleaved Rocks & Layout", parent=parent_tag)
-        dpg.add_slider_int(
-            label="Outer Shards",
-            tag="td_shard_count",
-            default_value=self.shard_count,
-            min_value=3,
-            max_value=18,
-            callback=_on_int,
-            user_data="shard_count",
-            parent=parent_tag,
-        )
-        dpg.add_slider_float(
-            label="Shard Flare (deg)",
-            tag="td_shard_flare",
-            default_value=self.shard_flare_deg,
-            min_value=-15.0,
-            max_value=55.0,
-            callback=_on_float,
-            user_data="shard_flare_deg",
-            parent=parent_tag,
-        )
-        dpg.add_slider_int(
-            label="Rubble Boulders",
-            tag="td_rubble_count",
-            default_value=self.rubble_count,
-            min_value=0,
-            max_value=16,
-            callback=_on_int,
-            user_data="rubble_count",
-            parent=parent_tag,
-        )
-        dpg.add_slider_float(
-            label="Rock Surface Detail",
-            tag="td_rock_detail_amp",
-            default_value=self.rock_detail_amplitude,
-            min_value=0.0,
-            max_value=2.5,
-            callback=_on_float,
-            user_data="rock_detail_amplitude",
-            parent=parent_tag,
-        )
-        dpg.add_slider_int(
-            label="Random Seed",
-            tag="td_seed",
-            default_value=self.seed,
-            min_value=1,
-            max_value=500,
-            callback=_on_int,
-            user_data="seed",
-            parent=parent_tag,
-        )
-        dpg.add_checkbox(
-            label="Boolean Fuse (Watertight STL)",
-            tag="td_boolean_fuse",
-            default_value=self.boolean_fuse,
-            callback=_on_bool,
-            user_data="boolean_fuse",
-            parent=parent_tag,
-        )
+        with ui.section("Cleaved Rocks & Layout", default_open=True):
+            ui.slider_int("shard_count", label="Outer Shards", min=3, max=18)
+            ui.slider_float("shard_flare_deg", label="Shard Flare (deg)", min=-15.0, max=55.0)
+            ui.slider_int("rubble_count", label="Rubble Boulders", min=0, max=16)
+            ui.slider_float("rock_detail_amplitude", label="Rock Surface Detail", min=0.0, max=2.5)
+            ui.slider_int("seed", label="Random Seed", min=1, max=500)
+            ui.checkbox("boolean_fuse", label="Boolean Fuse (Watertight STL)")
 
 
 __all__ = ["TerrainDioramaDemoScene"]

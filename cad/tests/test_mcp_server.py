@@ -54,7 +54,17 @@ def test_tools_list_exposes_all_bridge_commands_and_flags() -> None:
         assert expected_tool in tools_by_name, f"Missing MCP tool for bridge command '{cmd_name}'"
 
     # Static companion tools must also be present
-    assert {"cad_bridge_cli", "cad_open_viewer", "cad_list_skills"}.issubset(tools_by_name)
+    assert {
+        "cad_bridge_cli",
+        "cad_open_viewer",
+        "cad_list_skills",
+        "cad_project_init",
+        "cad_project_pack",
+        "cad_project_unpack",
+        "cad_trust_list",
+        "cad_trust_add",
+        "cad_trust_remove",
+    }.issubset(tools_by_name)
 
     # Every unique headless check command from cad.check.commands.get_command_map() must be exposed
     check_map = get_check_command_map()
@@ -419,6 +429,145 @@ def test_open_viewer_already_running_and_launch() -> None:
     assert "--bridge-port" in spawned[0] and "8799" in spawned[0]
     assert "--scene" in spawned[0] and "my_scene.py" in spawned[0]
     assert "--cpu" in spawned[0]
+
+
+def test_project_and_trust_mcp_tools(tmp_path, monkeypatch) -> None:
+    from pathlib import Path
+
+    reg_path = tmp_path / "trusted_projects.json"
+    server = CadMCPServer(trust_registry_path=reg_path)
+
+    def _call(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        resp = server.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": arguments},
+            }
+        )
+        assert resp is not None
+        result = resp["result"]
+        assert result.get("isError") is not True, f"Tool {name} failed: {result}"
+        return json.loads(result["content"][0]["text"])
+
+    # 1. Init a new trusted project
+    proj_dir = tmp_path / "demo_proj"
+    init_res = _call("cad_project_init", {"directory": str(proj_dir), "name": "DemoProj"})
+    assert init_res["status"] == "ok"
+    assert init_res["trusted"] is True
+    assert (proj_dir / "cad_project.json").exists()
+    assert (proj_dir / "scenes" / "main.py").exists()
+
+    # 2. List trusted projects
+    list_res = _call("cad_trust_list", {})
+    assert list_res["count"] == 1
+    assert str(proj_dir.resolve()) in list_res["trusted_projects"]
+
+    # 3. Remove and re-add trust
+    rm_res = _call("cad_trust_remove", {"directory": str(proj_dir)})
+    assert rm_res["removed"] is True
+    assert _call("cad_trust_list", {})["count"] == 0
+
+    add_res = _call("cad_trust_add", {"directory": str(proj_dir)})
+    assert add_res["trusted_dir"] == str(proj_dir.resolve())
+    assert _call("cad_trust_list", {})["count"] == 1
+
+    # 4. Pack into .cadpkg, inspect without executing code, and unpack into a clean folder
+    pkg_path = tmp_path / "demo_proj.cadpkg"
+    pack_res = _call(
+        "cad_project_pack",
+        {"directory": str(proj_dir), "output": str(pkg_path), "include_cache": False},
+    )
+    assert pack_res["status"] == "ok"
+    assert Path(pack_res["package_path"]).exists()
+
+    inspect_res = _call("cad_project_inspect", {"package": str(pkg_path)})
+    assert inspect_res["status"] == "ok"
+    assert inspect_res["risk_level"] == "clean"
+    assert inspect_res["summary"]["scenes"]["count"] == 1
+    assert inspect_res["findings"] == []
+
+    # `cad_project_init_ignore` errors when .cadignore already exists, succeeds when missing
+    dup_ignore_resp = server.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "tools/call",
+            "params": {"name": "cad_project_init_ignore", "arguments": {"directory": str(proj_dir)}},
+        }
+    )
+    assert dup_ignore_resp is not None
+    assert dup_ignore_resp["result"].get("isError") is True
+    (proj_dir / ".cadignore").unlink()
+    ign_res = _call("cad_project_init_ignore", {"directory": str(proj_dir)})
+    assert ign_res["status"] == "ok"
+    assert (proj_dir / ".cadignore").is_file()
+
+    unpacked_dir = tmp_path / "unpacked_proj"
+    unpack_res = _call(
+        "cad_project_unpack",
+        {"package": str(pkg_path), "directory": str(unpacked_dir), "trust": True},
+    )
+    assert unpack_res["status"] == "ok"
+    assert unpack_res["trusted"] is True
+    assert (unpacked_dir / "scenes" / "main.py").exists()
+    assert _call("cad_trust_list", {})["count"] == 2
+
+    # 5. Guardrail: refusing home directory returns isError=True
+    err_resp = server.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "cad_trust_add", "arguments": {"directory": str(Path.home())}},
+        }
+    )
+    assert err_resp is not None
+    assert err_resp["result"].get("isError") is True
+
+    # 6. Ed25519 keygen, signed pack, key_add, verified inspect, key_list, key_remove via MCP
+    keyring = tmp_path / "mcp_trusted_keys.json"
+    monkeypatch.setenv("CAD_TRUSTED_KEYS_PATH", str(keyring))
+
+    kg_res = _call("cad_trust_keygen", {"prefix": str(tmp_path / "mcp_author"), "name": "MCP Studio"})
+    assert kg_res["status"] == "ok"
+    assert Path(kg_res["private_key_path"]).is_file()
+    assert Path(kg_res["public_key_path"]).is_file()
+
+    signed_pkg = tmp_path / "mcp_signed.cadpkg"
+    sp_res = _call(
+        "cad_project_pack",
+        {"directory": str(proj_dir), "output": str(signed_pkg), "sign_key": kg_res["private_key_path"]},
+    )
+    assert sp_res["integrity_status"] == "verified"
+    assert sp_res["signature_status"] == "signed_unverified"
+
+    ka_res = _call("cad_trust_key_add", {"name": "MCP Studio", "public_key": kg_res["public_key_path"]})
+    assert ka_res["status"] == "ok"
+    assert ka_res["key"]["key_id"] == kg_res["key_id"]
+
+    insp_signed = _call("cad_project_inspect", {"package": str(signed_pkg)})
+    assert insp_signed["signature_status"] == "verified"
+    assert insp_signed["signature_signer"] == "MCP Studio"
+
+    kl_res = _call("cad_trust_key_list", {})
+    assert kl_res["count"] == 1
+    kr_res = _call("cad_trust_key_remove", {"target": "MCP Studio"})
+    assert kr_res["removed"] is True
+    assert _call("cad_trust_key_list", {})["count"] == 0
+
+    # 7. Simplified `cad_trust_new_signature` (auto-trusts) + `cad_project_pack(sign=True)`
+    default_key = tmp_path / "home_cad" / ".cadkey.json"
+    monkeypatch.setenv("CAD_DEFAULT_SIGNING_KEY_PATH", str(default_key))
+    ns_res = _call("cad_trust_new_signature", {"name": "AutoMCP Studio"})
+    assert ns_res["trusted"] is True
+    assert Path(ns_res["private_key_path"]) == default_key
+    auto_pkg = tmp_path / "mcp_auto_signed.cadpkg"
+    ap_res = _call("cad_project_pack", {"directory": str(proj_dir), "output": str(auto_pkg), "sign": True})
+    assert ap_res["signature_status"] == "verified"
+    assert ap_res["signature_signer"] == "AutoMCP Studio"
+
 
 
 

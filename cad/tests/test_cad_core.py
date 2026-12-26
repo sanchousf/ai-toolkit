@@ -226,16 +226,22 @@ class CustomHomeScene(BaseScene):
     # Test discover_scenes with ~/my_scenes
     discovered = discover_scenes(directories=["~/my_scenes"])
     assert len(discovered) >= 1
-    key = next(k for k in discovered if "Custom Home Scene" in k)
-    assert discovered[key].cls.name == "Custom Home Scene"
+    key = next(k for k in discovered if "Custom Home Scene" in k or "custom_home" in k)
+    assert discovered[key].file_path == scene_file.resolve()
+    inst = discovered[key].factory()
+    try:
+        assert inst.name == "Custom Home Scene"
+    finally:
+        if hasattr(inst, "close"):
+            inst.close()
 
     # Test load_scene_from_file with ~/my_scenes/custom_home.py
-    entry = load_scene_from_file("~/my_scenes/custom_home.py")
+    entry = load_scene_from_file("~/my_scenes/custom_home.py", sandbox=False)
     assert entry.cls.name == "Custom Home Scene"
 
     # Test resolve_scene with ~/my_scenes/custom_home.py
     _, resolved = resolve_scene({}, "~/my_scenes/custom_home.py")
-    assert resolved.cls.name == "Custom Home Scene"
+    assert resolved.file_path == scene_file.resolve()
 
     # Test SceneLoader init with ~/my_scenes
     loader = SceneLoader(directories=["~/my_scenes"])

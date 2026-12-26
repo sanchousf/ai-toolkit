@@ -356,6 +356,39 @@ def test_gizmo_render_all_modes():
         mock_dpg["draw_line"].assert_not_called()
 
 
+def test_gizmo_rotate_center_screen_relative():
+    """Verify grabbing the Rotate gizmo's center point rotates smoothly relative to the screen."""
+    box = BoxModel(10.0, 10.0, 10.0)
+    cam = FlyingCamera(eye=np.array([0.0, -150.0, 0.0]), target=np.array([0.0, 0.0, 0.0]))
+    gizmo = TransformGizmo(mode=GizmoMode.ROTATE)
+
+    center = gizmo.get_target_world_position(box)
+    sc_c, _, val_c = cam.project_points(np.array([center]), 800.0, 600.0)
+    assert bool(val_c[0])
+    cx, cy = float(sc_c[0][0]), float(sc_c[0][1])
+
+    # Hit-test at center grabs the screen-relative rotation handle
+    assert gizmo.hit_test((cx, cy), box, cam, 800.0, 600.0) == "rot_screen"
+    assert gizmo.on_mouse_down((cx, cy), box, cam, 800.0, 600.0) is True
+    assert gizmo.active_handle == "rot_screen"
+
+    # Dragging horizontally (+50px) and vertically (+25px) rotates around camera up & right
+    fb = gizmo.on_mouse_drag((cx + 50.0, cy + 25.0), box, cam, 800.0, 600.0)
+    assert fb is not None
+    assert fb["handle"] == "rot_screen"
+    assert fb["delta_deg"] == pytest.approx([15.0, 30.0])
+    assert not np.allclose(box.rotation, np.eye(3))
+
+    # Snap mode snaps both screen axes to snap_step_rotate
+    gizmo.snap_enabled = True
+    gizmo.snap_step_rotate = 15.0
+    fb_snap = gizmo.on_mouse_drag((cx + 42.0, cy + 19.0), box, cam, 800.0, 600.0)
+    assert fb_snap is not None
+    assert fb_snap["delta_deg"] == pytest.approx([15.0, 30.0])
+    gizmo.on_mouse_up()
+    assert gizmo.is_dragging is False
+
+
 # ==============================================================================
 # 4. SceneScratchpad & DrawStroke Tests
 # ==============================================================================
@@ -1331,3 +1364,34 @@ def test_cross_section_cap_generation_and_rendering():
     _, _, _, pr_cap_v, pr_cap_f = pr_cap
     assert len(pr_cap_v) == len(cap_verts)
     assert len(pr_cap_f) == len(cap_faces)
+
+
+def test_preview_blocks_viewport_input_when_file_dialog_open():
+    """Verify clicks, drags, and scroll wheel do not leak to the 3D viewport while a file dialog is open."""
+    pr = PreviewRenderer(width=800, height=600, use_opengl=False)
+    pr._drawlist_ready = True
+    eye_before = pr.camera.eye.copy()
+
+    mock_dpg = MagicMock()
+    mock_dpg.get_mouse_pos.return_value = (600.0, 300.0)
+    mock_dpg.is_mouse_button_down.side_effect = lambda btn: btn == 0
+    mock_dpg.does_item_exist.side_effect = lambda tag: tag in ("cad_file_dialog", "viewport_container")
+    mock_dpg.is_item_shown.side_effect = lambda tag: tag == "cad_file_dialog"
+
+    with patch("cad.core.rendering.preview.dpg", mock_dpg):
+        assert pr._is_modal_or_dialog_blocking_viewport() is True
+        pr.handle_mouse_input()
+        assert pr.is_dragging is False
+        pr.on_mouse_wheel(3.0)
+        assert np.allclose(pr.camera.eye, eye_before)
+
+    # Also verify dynamic mvFileDialog (e.g. from ui.file_picker) blocks viewport input
+    mock_dpg2 = MagicMock()
+    mock_dpg2.does_item_exist.side_effect = lambda tag: tag == "main_window"
+    mock_dpg2.get_alias_id.return_value = 10
+    mock_dpg2.get_windows.return_value = [10, 99]
+    mock_dpg2.is_item_shown.side_effect = lambda w: w == 99
+    mock_dpg2.get_item_info.return_value = {"type": "mvAppItemType::mvFileDialog"}
+    mock_dpg2.get_item_configuration.return_value = {}
+    with patch("cad.core.rendering.preview.dpg", mock_dpg2):
+        assert pr._is_modal_or_dialog_blocking_viewport() is True

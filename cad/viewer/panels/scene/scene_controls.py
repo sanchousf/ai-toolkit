@@ -18,9 +18,11 @@ class SceneControlsPanelMixin(PanelSection):
 
     def _setup_ui_scene_controls(self) -> None:
         """Build the collapsible container hosting the active scene's custom UI."""
+        # Populate header_scene_controls directly (without an intermediate dpg.group)
+        # to prevent Dear ImGui's BeginGroup + CollapsingHeader horizontal scrollbar
+        # runaway bug when a nested collapsing header is folded.
         with dpg.collapsing_header(label="Scene Controls", tag="header_scene_controls", default_open=True):
-            with dpg.group(tag="group_scene_controls"):
-                self._safe_setup_ui(self.active_scene, "group_scene_controls")
+            self._safe_setup_ui(self.active_scene, "header_scene_controls")
 
 
 __all__ = ["SceneControlsPanelMixin"]

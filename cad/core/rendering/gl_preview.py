@@ -7,19 +7,25 @@ and dynamic DPG raw texture streaming.
 
 from __future__ import annotations
 import math
+import os
 import time
 import threading
 import warnings
 from typing import Optional, Tuple, List, Dict, Any
 import numpy as np
 
-try:
-    import glfw
-    from OpenGL.GL import *
-    from OpenGL.GLU import *
-    HAS_OPENGL = True
-except ImportError:
+if os.environ.get("CAD_SANDBOX_WORKER") == "1":
+    # Sandbox workers only build geometry and never create OpenGL/GLFW contexts.
+    # Skipping glfw avoids macOS glfw.library spawning a subprocess to probe libglfw.
     HAS_OPENGL = False
+else:
+    try:
+        import glfw
+        from OpenGL.GL import *
+        from OpenGL.GLU import *
+        HAS_OPENGL = True
+    except (ImportError, OSError):
+        HAS_OPENGL = False
 
 from ..geometry.vector import Vector3
 from ..common.constants import (
@@ -212,8 +218,11 @@ class OpenGLOffscreenRenderer:
             glfw.window_hint(glfw.DEPTH_BITS, 24)
             # Note: Do not set DOUBLEBUFFER to FALSE as single-buffered visuals fail with BadMatch on X11/GLX
 
-            # Create a 1x1 dummy hidden window to host the WGL/GLX context
-            self.window = glfw.create_window(1, 1, "OffscreenViewport", None, None)
+            # Create a 1x1 dummy hidden window to host the WGL/GLX/NSGL context.
+            # Suppress redundant GLFWError warnings on headless systems (we check `not self.window` below).
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", getattr(glfw, "GLFWError", Warning))
+                self.window = glfw.create_window(1, 1, "OffscreenViewport", None, None)
             if not self.window:
                 raise RuntimeError("Failed to create offscreen GLFW dummy window")
 

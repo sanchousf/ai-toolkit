@@ -180,8 +180,11 @@ def validate_scene(
                     import_ok = True
                     scene = entry.factory()
                     instantiation_ok = True
-                    scene_name = entry.display_name
+                    scene_name = getattr(scene, "name", None) or entry.display_name
                 except Exception as e:
+                    err_type = str(getattr(e, "error_type", "") or type(e).__name__)
+                    if err_type in ("SyntaxError", "IndentationError", "TabError", "ImportError", "ModuleNotFoundError"):
+                        import_ok = False
                     loc = extract_location_from_exc(e)
                     cad_err = CADSceneError(code=101, title="Import / Instantiation Error", message=f"Error in {path_candidate.name}: {e}", location=loc, original_exc=e)
                     if debug:
@@ -213,35 +216,71 @@ def validate_scene(
                 else:
                     errors.append(f"Scene '{scene_source}' not found.")
 
-        # 2. Dry-run UI Setup inside headless_ui context
+        # 2. Dry-run UI Setup (declarative SceneUI or legacy headless_ui context)
         if scene is not None:
-            try:
-                with headless_ui(scene=scene) as mock_dpg:
-                    scene.setup_ui(parent_tag="headless_root", on_change_callback=lambda: None)
-                    scene._ui_controls = dict(mock_dpg.controls)
+            iso_warn = getattr(scene, "isolation_warning", None)
+            if iso_warn:
+                warnings.append(f"Sandbox isolation weakened: {iso_warn}")
+            uses_declarative = hasattr(scene, "build_ui_spec") and (
+                not hasattr(scene, "_uses_declarative_ui") or bool(scene._uses_declarative_ui())
+            )
+            if uses_declarative:
+                try:
+                    ui_spec = scene.build_ui_spec() or {}
                     ui_eval_ok = True
-                    # 3. Apply parameter overrides if provided (within active headless_ui context)
                     if params_override:
-                        for pk, pv in params_override.items():
-                            try:
-                                scene.set_param(pk, pv)
-                            except Exception as pe:
-                                warnings.append(f"Error applying param '{pk}={pv}': {pe}")
+                        try:
+                            if hasattr(scene, "apply_params"):
+                                scene.apply_params(params_override, rebuild=False)
+                            else:
+                                for pk, pv in params_override.items():
+                                    scene.set_param(pk, pv)
+                        except Exception as pe:
+                            warnings.append(f"Error applying param overrides: {pe}")
 
-                    for tag, ctrl in mock_dpg.controls.items():
-                        ui_controls_summary[ctrl.label or tag] = {
-                            "type": ctrl.control_type,
-                            "value": ctrl.value,
-                            "default": ctrl.default_value,
-                            "min": ctrl.min_value,
-                            "max": ctrl.max_value,
+                    current_params = scene.get_params() if hasattr(scene, "get_params") else {}
+                    for pkey, pspec in (ui_spec.get("params") or {}).items():
+                        ui_controls_summary[pkey] = {
+                            "type": pspec.get("type"),
+                            "value": current_params.get(pkey, pspec.get("default")),
+                            "default": pspec.get("default"),
+                            "min": pspec.get("min"),
+                            "max": pspec.get("max"),
                         }
-            except Exception as e:
-                loc = extract_location_from_exc(e)
-                cad_err = CADUIError(code=301, title="UI Setup Dry-Run Failed", message=str(e), location=loc, original_exc=e)
-                if debug:
-                    print(cad_err.format_diagnostic(show_traceback=True), file=sys.stderr)
-                warnings.append(f"UI setup dry-run encountered error: {e}")
+                except Exception as e:
+                    loc = extract_location_from_exc(e)
+                    cad_err = CADUIError(code=301, title="UI Setup Dry-Run Failed", message=str(e), location=loc, original_exc=e)
+                    if debug:
+                        print(cad_err.format_diagnostic(show_traceback=True), file=sys.stderr)
+                    warnings.append(f"UI setup dry-run encountered error: {e}")
+            else:
+                try:
+                    with headless_ui(scene=scene) as mock_dpg:
+                        scene.setup_ui(parent_tag="headless_root", on_change_callback=lambda: None)
+                        scene._ui_controls = dict(mock_dpg.controls)
+                        ui_eval_ok = True
+                        # 3. Apply parameter overrides if provided (within active headless_ui context)
+                        if params_override:
+                            for pk, pv in params_override.items():
+                                try:
+                                    scene.set_param(pk, pv)
+                                except Exception as pe:
+                                    warnings.append(f"Error applying param '{pk}={pv}': {pe}")
+
+                        for tag, ctrl in mock_dpg.controls.items():
+                            ui_controls_summary[ctrl.label or tag] = {
+                                "type": ctrl.control_type,
+                                "value": ctrl.value,
+                                "default": ctrl.default_value,
+                                "min": ctrl.min_value,
+                                "max": ctrl.max_value,
+                            }
+                except Exception as e:
+                    loc = extract_location_from_exc(e)
+                    cad_err = CADUIError(code=301, title="UI Setup Dry-Run Failed", message=str(e), location=loc, original_exc=e)
+                    if debug:
+                        print(cad_err.format_diagnostic(show_traceback=True), file=sys.stderr)
+                    warnings.append(f"UI setup dry-run encountered error: {e}")
 
             # Fallback for param overrides if UI setup failed
             if params_override and not ui_eval_ok:

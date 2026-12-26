@@ -20,6 +20,14 @@ class WindowLayoutMixin:
                 self._setup_properties_panel_splitter()
                 self._setup_viewport_panel()
 
+        # If initial scene UI ran before viewport_container existed (defer_initial_load=False),
+        # re-materialize floating HUD panels now that viewport_container is ready.
+        hud_mgr = getattr(self, "_scene_hud_manager", None)
+        if hud_mgr is not None and any(p.get("panel_id") is None for p in getattr(hud_mgr, "_panels", [])):
+            if dpg.does_item_exist("header_scene_controls"):
+                dpg.delete_item("header_scene_controls", children_only=True)
+                self._safe_setup_ui(self.active_scene, "header_scene_controls")
+
         self._setup_viewport_theme()
         self._setup_bridge_loading_popup()
         self._setup_input_handlers()
@@ -33,6 +41,7 @@ class WindowLayoutMixin:
             except Exception:
                 pass
         dpg.show_viewport()
+        self._viewport_ready = True
         dpg.set_primary_window("main_window", True)
         try:
             dpg.render_dearpygui_frame()

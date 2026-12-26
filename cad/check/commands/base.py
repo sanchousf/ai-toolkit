@@ -78,6 +78,8 @@ class CheckCommand(ABC):
             action="store_true",
             help="Alias for --debug.",
         )
+        from cad.core.common.sandbox_config import add_sandbox_cli_args
+        add_sandbox_cli_args(parser)
 
     @classmethod
     def register_all_arguments(cls, parser: Any) -> None:

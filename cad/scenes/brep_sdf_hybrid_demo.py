@@ -10,13 +10,9 @@ from __future__ import annotations
 from typing import Optional
 import numpy as np
 
-try:
-    import dearpygui.dearpygui as dpg
-except ImportError:
-    dpg = None
-
 from cad.scene import (
     BaseScene,
+    SceneUI,
     ObjectGroup,
     OriginMode,
     BoxModel,
@@ -111,31 +107,14 @@ class BRepSDFHybridDemoScene(BaseScene):
         self.report_progress(1.0, "Done")
         return self.model
 
-    def setup_ui(self, parent_tag: str, on_change_callback=None) -> None:
-        if dpg is None:
-            return
-
-        with dpg.group(parent=parent_tag) as grp_id:
-            dpg.add_text("B-rep <-> SDF Hybrid Interop", color=(100, 200, 255, 255))
-            dpg.add_slider_float(
-                label="Smooth Blend Radius (k)",
-                default_value=self.smooth_k,
-                min_value=0.5,
-                max_value=10.0,
-                callback=lambda s, v: setattr(self, "smooth_k", float(v)),
-            )
-            dpg.add_slider_int(
-                label="SDF Grid Resolution",
-                default_value=self.sdf_resolution,
-                min_value=12,
-                max_value=48,
-                callback=lambda s, v: setattr(self, "sdf_resolution", int(v)),
-            )
-            dpg.add_separator()
-            self.add_async_button(
-                parent_tag=grp_id,
-                on_change_callback=on_change_callback,
-                label="Apply Changes",
-                busy_label="Applying... {percent}% ({elapsed:.1f}s)",
-                action=self.construct_model,
-            )
+    def setup_ui(self, ui: SceneUI) -> None:
+        ui.text("B-rep <-> SDF Hybrid Interop", color=(100, 200, 255, 255))
+        ui.slider_float("smooth_k", label="Smooth Blend Radius (k)", min=0.5, max=10.0, rebuild=False)
+        ui.slider_int("sdf_resolution", label="SDF Grid Resolution", min=12, max=48, rebuild=False)
+        ui.separator()
+        ui.async_button(
+            "apply_changes",
+            label="Apply Changes",
+            busy_label="Applying... {percent}% ({elapsed:.1f}s)",
+            action=self.construct_model,
+        )

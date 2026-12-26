@@ -922,6 +922,7 @@ def test_async_print_check_running_indicator():
 def test_deferred_initial_scene_load_on_viewer_startup(tmp_path):
     """Verify defer_initial_load=True opens viewer with EmptyScene first, then loads target scene asynchronously."""
     import time
+    from cad.scene.loader import is_sandbox_enabled, set_sandbox_mode
     from cad.view import SceneViewerApp, EmptyScene
     from cad.viewer.cli import build_arg_parser, resolve_cli_launch_options
 
@@ -948,31 +949,37 @@ def test_deferred_initial_scene_load_on_viewer_startup(tmp_path):
     launch_opts = resolve_cli_launch_options(args)
     assert launch_opts["defer_initial_load"] is True
 
-    # 2. Instantiating with defer_initial_load=True does NOT build the heavy scene yet
-    app = SceneViewerApp(
-        scenes_dir=str(scenes_dir),
-        start_bridge=False,
-        use_opengl=False,
-        defer_initial_load=True,
-    )
-    assert isinstance(app.active_scene, EmptyScene)
-    assert not marker.exists()
-    assert app._pending_initial_scene_entry is not None
+    # Run in-process so the test's marker file write outside a trusted project is allowed
+    prev_sandbox = is_sandbox_enabled()
+    set_sandbox_mode(False)
+    try:
+        # 2. Instantiating with defer_initial_load=True does NOT build the heavy scene yet
+        app = SceneViewerApp(
+            scenes_dir=str(scenes_dir),
+            start_bridge=False,
+            use_opengl=False,
+            defer_initial_load=True,
+        )
+        assert isinstance(app.active_scene, EmptyScene)
+        assert not marker.exists()
+        assert app._pending_initial_scene_entry is not None
 
-    # 3. Triggering the deferred async load builds the scene in background and finalizes it
-    pending_name, pending_entry = app._pending_initial_scene_entry
-    app._pending_initial_scene_entry = None
-    app._apply_init_overrides_on_next_finalize = True
-    app._start_async_scene_load(pending_name, pending_entry, force_file_reload=False, reset_camera=True)
+        # 3. Triggering the deferred async load builds the scene in background and finalizes it
+        pending_name, pending_entry = app._pending_initial_scene_entry
+        app._pending_initial_scene_entry = None
+        app._apply_init_overrides_on_next_finalize = True
+        app._start_async_scene_load(pending_name, pending_entry, force_file_reload=False, reset_camera=True)
 
-    deadline = time.perf_counter() + 5.0
-    while app._scene_loading and time.perf_counter() < deadline:
-        app._poll_async_scene_load()
-        time.sleep(0.02)
+        deadline = time.perf_counter() + 5.0
+        while app._scene_loading and time.perf_counter() < deadline:
+            app._poll_async_scene_load()
+            time.sleep(0.02)
 
-    assert not app._scene_loading
-    assert marker.exists()
-    assert app.active_scene.__class__.__name__ == "HeavyScene"
-    assert app._apply_init_overrides_on_next_finalize is False
-    assert app.get_model_safe() is not None
+        assert not app._scene_loading
+        assert marker.exists()
+        assert app.active_scene.__class__.__name__ == "HeavyScene"
+        assert app._apply_init_overrides_on_next_finalize is False
+        assert app.get_model_safe() is not None
+    finally:
+        set_sandbox_mode(prev_sandbox)
 

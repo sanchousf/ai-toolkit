@@ -11,13 +11,9 @@ from __future__ import annotations
 from typing import Optional
 import numpy as np
 
-try:
-    import dearpygui.dearpygui as dpg
-except ImportError:
-    dpg = None
-
 from cad.scene import (
     BaseScene,
+    SceneUI,
     ObjectGroup,
     OriginMode,
     BoxModel,
@@ -126,44 +122,17 @@ class BRepDemoScene(BaseScene):
             objects=[ring_union, cut_group, cap_inter],
         )
 
-    def setup_ui(self, parent_tag: str, on_change_callback=None) -> None:
-        if dpg is None:
-            return
+    def setup_ui(self, ui: SceneUI) -> None:
+        ui.text("OpenCascade B-rep Showcase", color=(100, 200, 255, 255))
+        ui.slider_int("mesh_resolution", label="Triangulation Resolution", min=8, max=96)
+        ui.slider_float("bore_radius", label="Center Bore Radius", min=4.0, max=15.0)
+        ui.slider_float("fillet_pocket_radius", label="Spherical Pocket Radius", min=6.0, max=20.0)
 
-        def _update(_sender=None, _app_data=None):
-            self.construct_model()
-            if on_change_callback:
-                on_change_callback()
-
-        with dpg.group(parent=parent_tag):
-            dpg.add_text("OpenCascade B-rep Showcase", color=(100, 200, 255, 255))
-            dpg.add_slider_int(
-                label="Triangulation Resolution",
-                default_value=self.mesh_resolution,
-                min_value=8,
-                max_value=96,
-                callback=lambda s, v: (setattr(self, "mesh_resolution", int(v)), _update()),
+        if self._hero_brep is not None:
+            ui.separator()
+            ui.text(
+                f"Hero Faces: {self._hero_brep.num_faces} | Edges: {self._hero_brep.num_edges} | Verts: {self._hero_brep.num_vertices}",
             )
-            dpg.add_slider_float(
-                label="Center Bore Radius",
-                default_value=self.bore_radius,
-                min_value=4.0,
-                max_value=15.0,
-                callback=lambda s, v: (setattr(self, "bore_radius", float(v)), _update()),
+            ui.text(
+                f"Exact Volume: {self._hero_brep.volume():.1f} mm^3 | Mesh Tris: {len(self._hero_brep.faces)}",
             )
-            dpg.add_slider_float(
-                label="Spherical Pocket Radius",
-                default_value=self.fillet_pocket_radius,
-                min_value=6.0,
-                max_value=20.0,
-                callback=lambda s, v: (setattr(self, "fillet_pocket_radius", float(v)), _update()),
-            )
-
-            if self._hero_brep is not None:
-                dpg.add_separator()
-                dpg.add_text(
-                    f"Hero Faces: {self._hero_brep.num_faces} | Edges: {self._hero_brep.num_edges} | Verts: {self._hero_brep.num_vertices}",
-                )
-                dpg.add_text(
-                    f"Exact Volume: {self._hero_brep.volume():.1f} mm^3 | Mesh Tris: {len(self._hero_brep.faces)}",
-                )

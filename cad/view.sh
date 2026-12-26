@@ -3,17 +3,29 @@ set -e
 
 CAD_ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# Filter --retest-gl / --retest-opengl for OpenGL driver re-probing
+# Filter --retest-gl / --retest-opengl and -env / --env
 PASSTHRU_ARGS=()
-for arg in "$@"; do
-    case "$arg" in
+while [ $# -gt 0 ]; do
+    case "$1" in
         --retest-gl|--retest-opengl)
             export CAD_RETEST_GL=1
             ;;
+        -env|--env)
+            if [ $# -lt 2 ]; then
+                echo "ERROR: $1 requires a virtual environment name or path." >&2
+                exit 1
+            fi
+            export CAD_VENV_NAME="$2"
+            shift
+            ;;
+        -env=*|--env=*)
+            export CAD_VENV_NAME="${1#*=}"
+            ;;
         *)
-            PASSTHRU_ARGS+=("$arg")
+            PASSTHRU_ARGS+=("$1")
             ;;
     esac
+    shift
 done
 
 source "$CAD_ROOT_DIR/scripts/env.sh"

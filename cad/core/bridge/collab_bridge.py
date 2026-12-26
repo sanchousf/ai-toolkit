@@ -6,7 +6,10 @@ from __future__ import annotations
 
 import atexit
 import json
+import os
 import queue
+import secrets
+import sys
 import threading
 import time
 from http.server import HTTPServer, ThreadingHTTPServer
@@ -17,6 +20,70 @@ from .request_handler import _BridgeRequestHandler
 
 DEFAULT_PORT = 8765
 DEFAULT_HOST = "127.0.0.1"
+
+
+def _is_pid_alive(pid: int) -> bool:
+    """Return True if a process with ``pid`` currently exists on this host."""
+    if pid <= 0:
+        return False
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            STILL_ACTIVE = 259
+            h = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+            if not h:
+                return False
+            try:
+                exit_code = ctypes.c_ulong(0)
+                if ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(exit_code)):
+                    return int(exit_code.value) == STILL_ACTIVE
+                return True
+            finally:
+                ctypes.windll.kernel32.CloseHandle(h)
+        except Exception:
+            return True
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def prune_stale_bridge_tokens(token_dir: Optional[Path] = None) -> int:
+    """Delete leftover ``bridge_token_*.json`` files whose owning PID is no longer running."""
+    base = token_dir if token_dir is not None else (Path.home() / ".cad")
+    if not base.is_dir():
+        return 0
+    removed = 0
+    for tf in base.glob("bridge_token_*.json"):
+        try:
+            data = json.loads(tf.read_text(encoding="utf-8"))
+            pid = int(data.get("pid", 0))
+            if pid > 0 and _is_pid_alive(pid):
+                continue
+        except Exception:
+            pass
+        try:
+            tf.unlink()
+            removed += 1
+        except OSError:
+            pass
+    return removed
+
+
+def bridge_token_file(port: int) -> Path:
+    """Return the host-private token file path for a running CollabBridge on ``port``.
+
+    Stored under ``~/.cad/`` (rather than ``%LOCALAPPDATA%``) so Windows Store MSIX
+    Python and non-MSIX clients (such as MCP servers or system Python) always see
+    the exact same token file without LocalAppData virtualization mismatches.
+    """
+    return Path.home() / ".cad" / f"bridge_token_{int(port)}.json"
 
 
 def _json_serializable(val: Any) -> Any:
@@ -47,6 +114,8 @@ class CollabBridge:
         state_file: Optional[Path] = None,
         config_dir: Optional[Union[str, Path]] = None,
         config_file: Optional[Union[str, Path]] = None,
+        require_auth: bool = False,
+        auth_token: Optional[str] = None,
     ):
         self.app: Optional[Any] = app
         self.host: str = host
@@ -57,6 +126,13 @@ class CollabBridge:
         else:
             self.port = int(port)
         self.state_file: Optional[Path] = state_file
+        self.require_auth: bool = bool(require_auth or auth_token is not None)
+        self.auth_token: Optional[str] = (
+            str(auth_token)
+            if auth_token is not None
+            else (secrets.token_urlsafe(32) if self.require_auth else None)
+        )
+        self._token_file: Optional[Path] = None
         self.start_time: float = time.time()
 
         self._lock: threading.Lock = threading.Lock()
@@ -108,6 +184,8 @@ class CollabBridge:
             return False
 
         self._is_running = True
+        prune_stale_bridge_tokens()
+        self._write_token_file()
         self._server_thread = threading.Thread(
             target=self._run_server,
             name="CollabBridgeServerThread",
@@ -123,6 +201,32 @@ class CollabBridge:
         self._save_state_file()
         return True
 
+    def _write_token_file(self) -> None:
+        if not (self.require_auth and self.auth_token):
+            return
+        try:
+            tf = bridge_token_file(self.port)
+            tf.parent.mkdir(parents=True, exist_ok=True)
+            payload = json.dumps({"port": self.port, "token": self.auth_token, "pid": os.getpid()})
+            tf.write_text(payload, encoding="utf-8")
+            try:
+                os.chmod(tf, 0o600)
+            except OSError:
+                pass
+            self._token_file = tf
+        except Exception:
+            pass
+
+    def _remove_token_file(self) -> None:
+        tf = self._token_file
+        self._token_file = None
+        if tf is not None:
+            try:
+                if tf.is_file():
+                    tf.unlink()
+            except OSError:
+                pass
+
     def _run_server(self) -> None:
         """Daemon worker loop serving HTTP requests."""
         try:
@@ -134,6 +238,7 @@ class CollabBridge:
     def stop(self) -> None:
         """Stop HTTP server and worker thread."""
         self._is_running = False
+        self._remove_token_file()
         try:
             atexit.unregister(self.stop)
         except Exception:

@@ -19,8 +19,16 @@ name: Video CI
       - 'release/**'
   workflow_dispatch:
     inputs:
-      run_full:
-        description: 'Run full cross-platform matrix (Linux, Windows, macOS)'
+      run_linux:
+        description: 'Run Linux tests'
+        type: boolean
+        default: true
+      run_windows:
+        description: 'Run Windows tests'
+        type: boolean
+        default: false
+      run_macos:
+        description: 'Run macOS tests'
         type: boolean
         default: false
 
@@ -41,7 +49,9 @@ jobs:
       project_key: video
       coverage_html_path: 'video/htmlcov/'
       coverage_xml_path: 'video/coverage.xml'
-      run_full: ${{ inputs.run_full || false }}
+      run_linux: ${{ inputs.run_linux || false }}
+      run_windows: ${{ inputs.run_windows || false }}
+      run_macos: ${{ inputs.run_macos || false }}
       paths_filter: |
         changed:
           - 'video/**'

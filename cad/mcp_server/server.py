@@ -5,6 +5,7 @@ Aggregates dynamically registered tools from:
 - :mod:`cad.mcp_server.bridge_tools` (CollabBridge live viewer commands)
 - :mod:`cad.mcp_server.save_tools` (headless `cad-save` commands)
 - :mod:`cad.mcp_server.check_tools` (headless scene validation)
+- :mod:`cad.mcp_server.project_tools` (project init, `.cadpkg` pack/unpack, Trusted Project Folders)
 - :mod:`cad.mcp_server.skill_tools` (bundled `SKILL.md` tools & MCP resources)
 """
 
@@ -15,12 +16,14 @@ import contextlib
 import json
 import sys
 import traceback
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, TextIO, Tuple
 
 from cad.version import __version__
 
 from .bridge_tools import build_bridge_tools
 from .check_tools import build_check_tools
+from .project_tools import build_project_tools
 from .save_tools import build_save_tools
 from .schema import ToolHandler, json_text
 from .skill_tools import build_skill_tools, list_skill_resources, read_skill_resource
@@ -49,6 +52,7 @@ class CadMCPServer:
         run_commands_fn: Optional[Callable[..., List[Any]]] = None,
         save_command_map: Optional[Dict[str, Any]] = None,
         save_run_commands_fn: Optional[Callable[..., Any]] = None,
+        trust_registry_path: Optional[Path] = None,
     ) -> None:
         self.name = name
         self.version = version
@@ -56,6 +60,7 @@ class CadMCPServer:
         self._run_commands_fn = run_commands_fn
         self._save_command_map = save_command_map
         self._save_run_commands_fn = save_run_commands_fn
+        self._trust_registry_path = trust_registry_path
         self._tools: Optional[List[Dict[str, Any]]] = tools
         self._handlers: Optional[Dict[str, ToolHandler]] = handlers
 
@@ -72,14 +77,25 @@ class CadMCPServer:
             save_run_commands_fn=self._save_run_commands_fn,
         )
         check_tools, check_handlers = build_check_tools()
+        project_tools, project_handlers = build_project_tools(
+            registry_path=self._trust_registry_path,
+        )
         viewer_tools, viewer_handlers = build_viewer_tools()
         skill_tools, skill_handlers = build_skill_tools()
 
-        self._tools = [*bridge_tools, *save_tools, *check_tools, *viewer_tools, *skill_tools]
+        self._tools = [
+            *bridge_tools,
+            *save_tools,
+            *check_tools,
+            *project_tools,
+            *viewer_tools,
+            *skill_tools,
+        ]
         self._handlers = {
             **bridge_handlers,
             **save_handlers,
             **check_handlers,
+            **project_handlers,
             **viewer_handlers,
             **skill_handlers,
         }

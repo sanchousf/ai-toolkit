@@ -49,15 +49,8 @@ class AnimatedRobotArmScene(CadScene):
             self.arm.rotation = (0.0, 0.0, angle)
         return self.model
 
-    def setup_ui(self, parent_tag: str, on_change_callback=None):
-        import dearpygui.dearpygui as dpg
-
-        dpg.add_checkbox(
-            label="Play Animation",
-            default_value=self.is_animated,
-            parent=parent_tag,
-            callback=lambda s, v: setattr(self, "is_animated", bool(v)),
-        )
+    def setup_ui(self, ui):
+        ui.checkbox("is_animated", label="Play Animation")
 ```
 
 ![Live interactive skeletal animation and rigging in the CAD viewer](../../images/cad_viewer_rigging.png)

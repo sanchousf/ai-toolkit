@@ -127,9 +127,9 @@ class SceneLoaderMixin:
                 dpg.set_value("combo_render_mode", self.renderer.render_mode)
 
         # Re-populate dynamic scene controls safely
-        if dpg.does_item_exist("group_scene_controls"):
-            dpg.delete_item("group_scene_controls", children_only=True)
-            self._safe_setup_ui(self.active_scene, "group_scene_controls")
+        if dpg.does_item_exist("header_scene_controls"):
+            dpg.delete_item("header_scene_controls", children_only=True)
+            self._safe_setup_ui(self.active_scene, "header_scene_controls")
 
         # Reset camera if requested
         if model is not None and reset_camera:
@@ -152,10 +152,37 @@ class SceneLoaderMixin:
                 dpg.configure_item("text_status", color=(255, 90, 90, 255))
         else:
             timing_suffix = f" ({elapsed_s:.2f}s)" if elapsed_s >= 0.2 else ""
-            self.status_message = f"Active Scene: {self.active_scene_name}{timing_suffix}"
+            tier = getattr(new_scene, "sandbox_tier", None)
+            tier_badge = {
+                "untrusted_py": " [Sandboxed]",
+                "static_asset": " [Isolated 3D Asset]",
+                "package": " [Packaged]",
+                "trusted_project": " [Project Sandbox]",
+            }.get(tier, "")
+            sig_status = getattr(new_scene, "signature_status", None)
+            sig_signer = getattr(new_scene, "signature_signer", None)
+            if sig_status == "verified" and sig_signer:
+                tier_badge = f" [Verified: {sig_signer}]"
+            elif tier == "package" and sig_status == "signed_unverified":
+                tier_badge = " [Packaged / Unknown Signer]"
+            elif tier == "package":
+                tier_badge = " [Packaged / Unsigned]"
+            warning_banner = getattr(new_scene, "warning_banner", None)
+            if warning_banner:
+                self.status_message = warning_banner
+                status_color = (255, 200, 90, 255)
+            elif tier is None:
+                self.status_message = (
+                    "Security Warning: Safety sandbox is OFF. Scenes have full access to your files and internet."
+                )
+                status_color = (255, 150, 75, 255)
+            else:
+                self.status_message = f"Active Scene: {self.active_scene_name}{tier_badge}{timing_suffix}"
+                status_color = (180, 220, 255, 255)
             if dpg.does_item_exist("text_status"):
                 dpg.set_value("text_status", self.status_message)
-                dpg.configure_item("text_status", color=(180, 220, 255, 255))
+                dpg.configure_item("text_status", color=status_color)
+        self._update_sandbox_warning_banner(new_scene)
 
         self.check_scene_hierarchy_changes(model=model, force=True)
         if getattr(self, "bridge", None) is not None:
@@ -389,9 +416,9 @@ class SceneLoaderMixin:
             tb = traceback.format_exc()
             print(f"[ERROR] Failed to switch to scene '{app_data}': {e}\n{tb}")
             self.active_scene = ErrorScene(scene_name=app_data, error=e, traceback_str=tb)
-            if dpg.does_item_exist("group_scene_controls"):
-                dpg.delete_item("group_scene_controls", children_only=True)
-                self._safe_setup_ui(self.active_scene, "group_scene_controls")
+            if dpg.does_item_exist("header_scene_controls"):
+                dpg.delete_item("header_scene_controls", children_only=True)
+                self._safe_setup_ui(self.active_scene, "header_scene_controls")
             self.renderer.mark_dirty(reload_geometry=True)
 
     def register_in_memory_scene(self, entry: SceneEntry, reset_camera: bool = False) -> None:
@@ -541,8 +568,210 @@ class InMemScene(CadScene):
         entry = load_scene_from_code(code, name=f"memory_{idx}")
         self.register_in_memory_scene(entry)
 
+    def _set_viewport_unsafe_title(self, is_unsafe: bool) -> None:
+        """Update the native window title bar to include '[UNSAFE MODE]' when isolation is weakened or off."""
+        if not getattr(self, "_viewport_ready", False):
+            return
+        base_title = "3D CAD & Scene Viewer"
+        title = f"{base_title} [UNSAFE MODE]" if is_unsafe else base_title
+        try:
+            if dpg.is_dearpygui_running():
+                dpg.set_viewport_title(title)
+        except Exception:
+            pass
+
+    def _update_security_signature_panel(self, scene: Optional[BaseScene] = None) -> None:
+        """Update the foldable 'Security & Signature' panel with isolation, signature badge, and integrity."""
+        if not getattr(self, "_viewport_ready", False):
+            return
+        target = scene if scene is not None else getattr(self, "active_scene", None)
+        tier = getattr(target, "sandbox_tier", None) if target is not None else None
+        backend = getattr(target, "sandbox_backend", None) if target is not None else None
+        iso_warn = getattr(target, "isolation_warning", None) if target is not None else None
+        sig_status = getattr(target, "signature_status", None) if target is not None else None
+        sig_signer = getattr(target, "signature_signer", None) if target is not None else None
+        integrity = getattr(target, "integrity_status", None) if target is not None else None
+
+        # 1. Isolation line
+        if tier is None:
+            iso_txt = "Isolation: OFF (Unsafe Mode — host process)"
+            iso_col = (255, 115, 85, 255)
+        elif iso_warn:
+            iso_txt = f"Isolation: Reduced Safety ({backend or 'fallback'})"
+            iso_col = (255, 195, 85, 255)
+        else:
+            tier_label = {
+                "untrusted_py": "Zero-FS Sandbox",
+                "static_asset": "Isolated 3D Asset",
+                "package": "Package Sandbox",
+                "trusted_project": "Project Sandbox",
+            }.get(str(tier), "Sandboxed")
+            iso_txt = f"Isolation: Full OS Container ({tier_label})"
+            iso_col = (115, 225, 145, 255)
+
+        # 2. Signature badge card (title + subtitle + vivid background/border theme)
+        if sig_status == "verified":
+            badge_title = "[VERIFIED SIGNATURE]"
+            sig_txt = f"Trusted signer: {sig_signer or 'Verified Key'}"
+            title_col = (110, 255, 160, 255)
+            sig_col = (185, 245, 205, 255)
+            bg_col = (18, 56, 36, 240)
+            border_col = (60, 215, 125, 255)
+        elif sig_status == "invalid":
+            badge_title = "[INVALID SIGNATURE]"
+            sig_txt = "Signature verification FAILED (forged or corrupted)"
+            title_col = (255, 115, 115, 255)
+            sig_col = (255, 190, 190, 255)
+            bg_col = (72, 20, 24, 245)
+            border_col = (245, 70, 75, 255)
+        elif sig_status == "signed_unverified":
+            badge_title = "[SIGNED — UNKNOWN KEY]"
+            sig_txt = "Signed, but key is not in your trusted keyring"
+            title_col = (255, 215, 95, 255)
+            sig_col = (245, 225, 170, 255)
+            bg_col = (64, 46, 16, 240)
+            border_col = (240, 175, 45, 255)
+        else:
+            badge_title = "[UNSIGNED]"
+            sig_txt = "No cryptographic author signature"
+            title_col = (195, 205, 220, 255)
+            sig_col = (155, 165, 180, 255)
+            bg_col = (34, 38, 48, 235)
+            border_col = (95, 108, 130, 220)
+
+        # 3. Integrity line
+        if integrity == "verified":
+            int_txt = "Integrity: SHA-256 Verified"
+            int_col = (115, 225, 145, 255)
+        elif integrity == "tampered":
+            int_txt = "Integrity: TAMPERED / CORRUPTED"
+            int_col = (255, 95, 95, 255)
+        elif integrity == "unhashed":
+            int_txt = "Integrity: Unhashed (legacy package)"
+            int_col = (255, 205, 95, 255)
+        else:
+            int_txt = "Integrity: N/A (local file)"
+            int_col = (165, 175, 190, 255)
+
+        for tag, txt, col in (
+            ("text_security_badge_title", badge_title, title_col),
+            ("text_security_isolation", iso_txt, iso_col),
+            ("text_security_signature", sig_txt, sig_col),
+            ("text_security_integrity", int_txt, int_col),
+        ):
+            try:
+                if dpg.does_item_exist(tag):
+                    dpg.set_value(tag, txt)
+                    dpg.configure_item(tag, color=col)
+            except Exception:
+                pass
+
+        try:
+            if dpg.does_item_exist("box_security_badge"):
+                old_theme = getattr(self, "_security_badge_theme", None)
+                with dpg.theme() as new_theme:
+                    with dpg.theme_component(dpg.mvChildWindow):
+                        dpg.add_theme_color(dpg.mvThemeCol_ChildBg, bg_col)
+                        dpg.add_theme_color(dpg.mvThemeCol_Border, border_col)
+                        dpg.add_theme_style(dpg.mvStyleVar_ChildRounding, 6)
+                        dpg.add_theme_style(dpg.mvStyleVar_WindowPadding, 10, 6)
+                dpg.bind_item_theme("box_security_badge", new_theme)
+                self._security_badge_theme = new_theme
+                if old_theme is not None and dpg.does_item_exist(old_theme):
+                    dpg.delete_item(old_theme)
+        except Exception:
+            pass
+
+    def _update_sandbox_warning_banner(self, scene: Optional[BaseScene] = None) -> None:
+        """Show or hide the pinned top-of-sidebar sandbox isolation warning banner and title bar tag."""
+        target = scene if scene is not None else getattr(self, "active_scene", None)
+        self._update_security_signature_panel(target)
+        if target is None or isinstance(target, ErrorScene):
+            self._sandbox_warning_text = ""
+            if getattr(self, "_viewport_ready", False) and dpg.does_item_exist("group_sandbox_warning"):
+                dpg.configure_item("group_sandbox_warning", show=False)
+            self._set_viewport_unsafe_title(False)
+            return
+
+        tier = getattr(target, "sandbox_tier", None)
+        isolation_warning = getattr(target, "isolation_warning", None)
+        warning_banner = getattr(target, "warning_banner", None)
+        is_unsafe = (tier is None) or bool(isolation_warning)
+        self._set_viewport_unsafe_title(is_unsafe)
+
+        if warning_banner:
+            msg = warning_banner
+            color = (255, 205, 95, 255)
+        elif tier is None:
+            msg = (
+                "Security Warning: Safety sandbox is OFF. Scenes have full access to your files "
+                "and internet. Avoid opening downloaded or untrusted scenes. "
+                "To fix: restart without --unsafe-no-sandbox (or re-enable sandbox in settings)."
+            )
+            color = (255, 145, 75, 255)
+        else:
+            self._sandbox_warning_text = ""
+            if getattr(self, "_viewport_ready", False) and dpg.does_item_exist("group_sandbox_warning"):
+                dpg.configure_item("group_sandbox_warning", show=False)
+            return
+
+        self._sandbox_warning_text = msg
+        self.status_message = msg
+        if not getattr(self, "_viewport_ready", False):
+            return
+        if not dpg.does_item_exist("group_sandbox_warning"):
+            return
+        if dpg.does_item_exist("text_sandbox_warning"):
+            dpg.set_value("text_sandbox_warning", msg)
+            dpg.configure_item("text_sandbox_warning", color=color)
+        dpg.configure_item("group_sandbox_warning", show=True)
+        self._resize_sandbox_warning_box()
+        if dpg.does_item_exist("text_status"):
+            dpg.set_value("text_status", msg)
+            dpg.configure_item("text_status", color=color)
+
+    def _resize_sandbox_warning_box(self) -> None:
+        """Fit the pinned sandbox warning box width, word-wrap, and height snugly to its text."""
+        msg = str(getattr(self, "_sandbox_warning_text", "") or "")
+        if not msg or not getattr(self, "_viewport_ready", False):
+            return
+        if not dpg.does_item_exist("box_sandbox_warning") or not dpg.does_item_exist("text_sandbox_warning"):
+            return
+        box_w = self._get_properties_panel_inner_width(margin=28, min_width=160)
+        inner_w = max(120, box_w - 20)
+        line_h = 18.0
+        lines = 0
+        for para in (msg.splitlines() or [""]):
+            words = para.split()
+            if not words:
+                lines += 1
+                continue
+            cur = words[0]
+            for word in words[1:]:
+                cand = f"{cur} {word}"
+                try:
+                    sz = dpg.get_text_size(cand)
+                    cand_w = float(sz[0]) if sz and sz[0] > 0 else len(cand) * 7.5
+                    if sz and sz[1] > 0:
+                        line_h = max(line_h, float(sz[1]) + 3.0)
+                except Exception:
+                    cand_w = len(cand) * 7.5
+                if cand_w <= inner_w:
+                    cur = cand
+                else:
+                    lines += 1
+                    cur = word
+            lines += 1
+        target_h = int(round(max(1, lines) * line_h + 16))
+        try:
+            dpg.configure_item("text_sandbox_warning", wrap=inner_w)
+            dpg.configure_item("box_sandbox_warning", width=box_w, height=target_h)
+        except Exception:
+            pass
+
     def _apply_initial_scene_state(self) -> None:
         """Frame initial camera, populate scene tree/stats, and apply CLI startup overrides."""
+        self._update_sandbox_warning_banner(getattr(self, "active_scene", None))
         model = self.get_model_safe()
         if model is not None:
             try:

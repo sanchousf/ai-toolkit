@@ -76,9 +76,14 @@ class SceneViewerApp(
             print("[DEBUG] Initializing SceneViewerApp...")
 
         from cad.core.config import resolve_scene_and_dirs, _normalize_dir_entries
-        if scenes_dir and initial_scene:
-            self.scenes_dirs: List[Path] = _normalize_dir_entries(scenes_dir) or [WORKSPACE_ROOT]
-            self._scenes_dir: Optional[Path] = self.scenes_dirs[0]
+        if scene_file and not scenes_dir:
+            # Explicit file / .cadpkg / 3D asset launch: show only that target's scene(s),
+            # never mix in bundled repo demo scenes.
+            self.scenes_dirs = []
+            self._scenes_dir = Path(scene_file).expanduser().resolve().parent
+        elif scenes_dir and initial_scene:
+            self.scenes_dirs = _normalize_dir_entries(scenes_dir) or [WORKSPACE_ROOT]
+            self._scenes_dir = self.scenes_dirs[0]
         else:
             self.scenes_dirs, def_sc = resolve_scene_and_dirs(
                 scenes_dir=scenes_dir,
@@ -207,7 +212,7 @@ class SceneViewerApp(
         self.default_file_path: str = str((current_dir / "export.glb").resolve())
         self._last_browsed_dir: str = str(current_dir)
         if isinstance(self.active_scene, ErrorScene):
-            self.status_message = f"⚠️ Script Error in {self.active_scene_name}"
+            self.status_message = f"Script Error in {self.active_scene_name}: {self.active_scene.error_message}"
         else:
             self.status_message = f"Loaded scene: {self.active_scene_name}"
 
@@ -262,6 +267,7 @@ class SceneViewerApp(
                 port=self._bridge_port,
                 config_dir=self._config_dir,
                 config_file=self._config_file,
+                require_auth=True,
             )
             self.bridge.start()
             entry = self.scene_entries.get(self.active_scene_name)
@@ -276,6 +282,9 @@ class SceneViewerApp(
         self._last_scratchpad_count: int = 0
         if hasattr(self.renderer, "scratchpad"):
             self.renderer.scratchpad.set_active_scene(self.active_scene)
+        from cad.viewer.scene.hud_renderer import SceneHUDManager
+        self._scene_hud_manager: SceneHUDManager = SceneHUDManager()
+        self.renderer.scene_hud_manager = self._scene_hud_manager
 
     def get_model_safe(self, scene: Optional[BaseScene] = None) -> Optional[MeshObject]:
         """

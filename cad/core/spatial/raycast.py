@@ -165,7 +165,9 @@ def ray_triangles_intersection(
     Args:
         ray_origin: (3,) float32 world ray origin
         ray_dir: (3,) float32 world normalized ray direction
-        v0, v1, v2: (N, 3) float32 triangle vertices in world space
+        v0: (N, 3) float32 first triangle vertices in world space
+        v1: (N, 3) float32 second triangle vertices in world space
+        v2: (N, 3) float32 third triangle vertices in world space
         
     Returns:
         hit_distances: (N,) float32 distance along ray, or inf if no intersection

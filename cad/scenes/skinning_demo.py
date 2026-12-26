@@ -15,13 +15,9 @@ import time
 from typing import Callable, Optional, Tuple, Dict, Any, List, Union
 import numpy as np
 
-try:
-    import dearpygui.dearpygui as dpg
-except ImportError:
-    dpg = None
-
 from cad.scene import (
     BaseScene,
+    SceneUI,
     MeshObject,
     ObjectGroup,
     Bone,
@@ -484,88 +480,11 @@ class BoneSkinningDemoScene(BaseScene):
 
         self.construct_model()
 
-    def setup_ui(self, parent_tag: str, on_change_callback: Callable[[], None]) -> None:
-        """Construct interactive DearPyGui controls."""
-        if dpg is None:
-            return
-
-        for tag in (
-            "header_rigging_ui",
-            "slider_shoulder_pitch",
-            "slider_shoulder_yaw",
-            "slider_elbow_bend",
-            "slider_elbow_twist",
-            "slider_wrist_pitch",
-            "slider_wrist_yaw",
-            "slider_hand_pitch",
-            "slider_hand_yaw",
-            "slider_hand_roll",
-            "chk_show_accessories",
-            "chk_animate_rig",
-            "combo_pose_preset",
-        ):
-            if dpg.does_item_exist(tag):
-                try:
-                    dpg.delete_item(tag)
-                except Exception:
-                    pass
-
-        def on_angle_change(sender, val):
-            self.shoulder_pitch = float(dpg.get_value("slider_shoulder_pitch"))
-            self.shoulder_yaw = float(dpg.get_value("slider_shoulder_yaw"))
-            self.elbow_bend = float(dpg.get_value("slider_elbow_bend"))
-            self.elbow_twist = float(dpg.get_value("slider_elbow_twist"))
-            self.wrist_pitch = float(dpg.get_value("slider_wrist_pitch"))
-            self.wrist_yaw = float(dpg.get_value("slider_wrist_yaw"))
-            if dpg.does_item_exist("slider_hand_pitch"):
-                self.hand_pitch = float(dpg.get_value("slider_hand_pitch"))
-            if dpg.does_item_exist("slider_hand_yaw"):
-                self.hand_yaw = float(dpg.get_value("slider_hand_yaw"))
-            if dpg.does_item_exist("slider_hand_roll"):
-                self.hand_roll = float(dpg.get_value("slider_hand_roll"))
-            self.construct_model()
-            if on_change_callback:
-                on_change_callback()
-
-        def on_display_change(sender=None, val=None):
-            if dpg.does_item_exist("chk_show_accessories"):
-                self.show_accessories = bool(dpg.get_value("chk_show_accessories"))
-            self.construct_model()
-            if on_change_callback:
-                on_change_callback()
-
-        def on_anim_toggle(sender, val):
-            self.animate_rig = bool(val)
-            self.is_animated = bool(val)
-            if on_change_callback:
-                on_change_callback()
-
-        def on_preset_select(sender, val):
-            self.set_pose_preset(val)
-            dpg.set_value("slider_shoulder_pitch", self.shoulder_pitch)
-            dpg.set_value("slider_shoulder_yaw", self.shoulder_yaw)
-            dpg.set_value("slider_elbow_bend", self.elbow_bend)
-            dpg.set_value("slider_elbow_twist", self.elbow_twist)
-            dpg.set_value("slider_wrist_pitch", self.wrist_pitch)
-            dpg.set_value("slider_wrist_yaw", self.wrist_yaw)
-            if dpg.does_item_exist("slider_hand_pitch"):
-                dpg.set_value("slider_hand_pitch", self.hand_pitch)
-            if dpg.does_item_exist("slider_hand_yaw"):
-                dpg.set_value("slider_hand_yaw", self.hand_yaw)
-            if dpg.does_item_exist("slider_hand_roll"):
-                dpg.set_value("slider_hand_roll", self.hand_roll)
-            self.construct_model()
-            if on_change_callback:
-                on_change_callback()
-
-        with dpg.collapsing_header(
-            label="🦴  Skeletal Rigging & Skinning Controls",
-            tag="header_rigging_ui",
-            default_open=True,
-            parent=parent_tag,
-        ):
-            dpg.add_text("Pose Presets:", color=(180, 210, 255, 255))
-            dpg.add_combo(
+    def setup_ui(self, ui: SceneUI) -> None:
+        """Declare interactive SceneUI controls for rigging and skinning."""
+        with ui.section("Skeletal Rigging & Skinning Controls", default_open=True):
+            ui.combo(
+                "pose_preset",
                 items=[
                     "Rest Pose",
                     "Flex 90° (L-Bend)",
@@ -574,113 +493,35 @@ class BoneSkinningDemoScene(BaseScene):
                     "Reach Forward",
                     "Tentacle Wave (S-Curve)",
                 ],
-                default_value="Flex 90° (L-Bend)",
-                tag="combo_pose_preset",
-                width=355,
-                callback=on_preset_select,
+                label="Pose Presets",
+                default="Flex 90° (L-Bend)",
+                on_change=lambda v: self.set_pose_preset(str(v)),
             )
-            dpg.add_separator()
+            ui.separator()
 
-            dpg.add_text("Joint Posing Sliders (Degrees):", color=(220, 220, 220, 255))
-            dpg.add_slider_float(
-                label="Shoulder Pitch",
-                tag="slider_shoulder_pitch",
-                default_value=self.shoulder_pitch,
-                min_value=-90.0,
-                max_value=90.0,
-                format="%.1f°",
-                callback=on_angle_change,
-            )
-            dpg.add_slider_float(
-                label="Shoulder Yaw",
-                tag="slider_shoulder_yaw",
-                default_value=self.shoulder_yaw,
-                min_value=-90.0,
-                max_value=90.0,
-                format="%.1f°",
-                callback=on_angle_change,
-            )
-            dpg.add_slider_float(
-                label="Elbow Bend",
-                tag="slider_elbow_bend",
-                default_value=self.elbow_bend,
-                min_value=-120.0,
-                max_value=120.0,
-                format="%.1f°",
-                callback=on_angle_change,
-            )
-            dpg.add_slider_float(
-                label="Elbow Twist",
-                tag="slider_elbow_twist",
-                default_value=self.elbow_twist,
-                min_value=-90.0,
-                max_value=90.0,
-                format="%.1f°",
-                callback=on_angle_change,
-            )
-            dpg.add_slider_float(
-                label="Wrist Pitch",
-                tag="slider_wrist_pitch",
-                default_value=self.wrist_pitch,
-                min_value=-90.0,
-                max_value=90.0,
-                format="%.1f°",
-                callback=on_angle_change,
-            )
-            dpg.add_slider_float(
-                label="Wrist Yaw",
-                tag="slider_wrist_yaw",
-                default_value=self.wrist_yaw,
-                min_value=-90.0,
-                max_value=90.0,
-                format="%.1f°",
-                callback=on_angle_change,
-            )
-            dpg.add_slider_float(
-                label="Hand / Tentacle Pitch",
-                tag="slider_hand_pitch",
-                default_value=self.hand_pitch,
-                min_value=-90.0,
-                max_value=90.0,
-                format="%.1f°",
-                callback=on_angle_change,
-            )
-            dpg.add_slider_float(
-                label="Hand / Tentacle Yaw",
-                tag="slider_hand_yaw",
-                default_value=self.hand_yaw,
-                min_value=-90.0,
-                max_value=90.0,
-                format="%.1f°",
-                callback=on_angle_change,
-            )
-            dpg.add_slider_float(
-                label="Hand / Tentacle Roll",
-                tag="slider_hand_roll",
-                default_value=self.hand_roll,
-                min_value=-90.0,
-                max_value=90.0,
-                format="%.1f°",
-                callback=on_angle_change,
-            )
+            ui.text("Joint Posing Sliders (Degrees):", color=(220, 220, 220, 255))
+            ui.slider_float("shoulder_pitch", label="Shoulder Pitch", min=-90.0, max=90.0, format="%.1f°")
+            ui.slider_float("shoulder_yaw", label="Shoulder Yaw", min=-90.0, max=90.0, format="%.1f°")
+            ui.slider_float("elbow_bend", label="Elbow Bend", min=-120.0, max=120.0, format="%.1f°")
+            ui.slider_float("elbow_twist", label="Elbow Twist", min=-90.0, max=90.0, format="%.1f°")
+            ui.slider_float("wrist_pitch", label="Wrist Pitch", min=-90.0, max=90.0, format="%.1f°")
+            ui.slider_float("wrist_yaw", label="Wrist Yaw", min=-90.0, max=90.0, format="%.1f°")
+            ui.slider_float("hand_pitch", label="Hand / Tentacle Pitch", min=-90.0, max=90.0, format="%.1f°")
+            ui.slider_float("hand_yaw", label="Hand / Tentacle Yaw", min=-90.0, max=90.0, format="%.1f°")
+            ui.slider_float("hand_roll", label="Hand / Tentacle Roll", min=-90.0, max=90.0, format="%.1f°")
 
-            dpg.add_separator()
-            dpg.add_checkbox(
-                label="Show Accessories (Pauldron, Guard, Wrist Band & Watch)",
-                tag="chk_show_accessories",
-                default_value=self.show_accessories,
-                callback=on_display_change,
-            )
-            dpg.add_checkbox(
+            ui.separator()
+            ui.checkbox("show_accessories", label="Show Accessories (Pauldron, Guard, Wrist Band & Watch)")
+            ui.checkbox(
+                "animate_rig",
                 label="Animate Rig (60 FPS Sine Wave)",
-                tag="chk_animate_rig",
-                default_value=self.animate_rig,
-                callback=on_anim_toggle,
+                rebuild=False,
+                on_change=lambda v: setattr(self, "is_animated", bool(v)),
             )
 
-    def construct_ui(self, parent_tag: Union[int, str], request_render: Optional[Callable[[], None]] = None) -> None:
+    def construct_ui(self, ui: SceneUI) -> None:
         """Alias for setup_ui."""
-        self.setup_ui(parent_tag, request_render)
+        self.setup_ui(ui)
 
 
 # Scene factory exports

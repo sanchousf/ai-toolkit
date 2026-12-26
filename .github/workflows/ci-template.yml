@@ -30,8 +30,18 @@ name: CI Template
         type: string
         required: false
         default: ''
-      run_full:
-        description: 'Run full cross-platform matrix (Linux, Windows, macOS)'
+      run_linux:
+        description: 'Run Linux tests (workflow_dispatch)'
+        type: boolean
+        required: false
+        default: false
+      run_windows:
+        description: 'Run Windows tests (workflow_dispatch)'
+        type: boolean
+        required: false
+        default: false
+      run_macos:
+        description: 'Run macOS tests (workflow_dispatch)'
         type: boolean
         required: false
         default: false
@@ -48,7 +58,8 @@ jobs:
     name: Check Changes
     runs-on: ubuntu-24.04
     outputs:
-      should_run: ${{ github.event_name != 'pull_request' || steps.filter.outputs.changed == 'true' }}
+      should_run: ${{ steps.matrix.outputs.should_run }}
+      os_matrix: ${{ steps.matrix.outputs.os_matrix }}
     steps:
       - name: Detect changed files in PR
         if: github.event_name == 'pull_request'
@@ -56,6 +67,45 @@ jobs:
         uses: dorny/paths-filter@v3
         with:
           filters: ${{ inputs.paths_filter }}
+
+      - name: Resolve OS matrix
+        id: matrix
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
+            OS_LIST=()
+            if [ "${{ inputs.run_linux }}" == "true" ]; then
+              OS_LIST+=('"Linux"')
+            fi
+            if [ "${{ inputs.run_windows }}" == "true" ]; then
+              OS_LIST+=('"Windows"')
+            fi
+            if [ "${{ inputs.run_macos }}" == "true" ]; then
+              OS_LIST+=('"macOS"')
+            fi
+            if [ "${#OS_LIST[@]}" -eq 0 ]; then
+              echo "should_run=false" >> "$GITHUB_OUTPUT"
+              echo "os_matrix=[]" >> "$GITHUB_OUTPUT"
+            else
+              IFS=,
+              echo "should_run=true" >> "$GITHUB_OUTPUT"
+              echo "os_matrix=[${OS_LIST[*]}]" >> "$GITHUB_OUTPUT"
+            fi
+          elif [ "${{ github.event_name }}" == "pull_request" ]; then
+            if [ "${{ steps.filter.outputs.changed }}" != "true" ]; then
+              echo "should_run=false" >> "$GITHUB_OUTPUT"
+              echo "os_matrix=[]" >> "$GITHUB_OUTPUT"
+            elif [ "${{ github.base_ref }}" == "main" ]; then
+              echo "should_run=true" >> "$GITHUB_OUTPUT"
+              echo 'os_matrix=["Linux","Windows"]' >> "$GITHUB_OUTPUT"
+            else
+              echo "should_run=true" >> "$GITHUB_OUTPUT"
+              echo 'os_matrix=["Linux"]' >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            echo 'os_matrix=["Linux"]' >> "$GITHUB_OUTPUT"
+          fi
 
   test:
     name: Tests
@@ -66,22 +116,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: >-
-          ${{
-            inputs.run_full
-              && fromJSON('["Linux","Windows","macOS"]')
-            || github.base_ref == 'main'
-              && fromJSON('["Linux","Windows"]')
-            || fromJSON('["Linux"]')
-          }}
+        os: ${{ fromJSON(needs.changes.outputs.os_matrix) }}
         python-version: ['3.12']
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
           cache: ${{ inputs.cache_dependency_path != '' && 'pip' || '' }}
@@ -101,7 +144,7 @@ jobs:
 
       - name: Upload HTML coverage report artifact
         if: always() && inputs.coverage_html_path != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: coverage-report-${{ inputs.project_key }}-${{ matrix.os }}
           path: ${{ inputs.coverage_html_path }}
@@ -109,9 +152,11 @@ jobs:
 
       - name: Upload coverage to Codecov
         if: always() && inputs.coverage_xml_path != ''
-        uses: codecov/codecov-action@v4
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: codecov/codecov-action@v6
         with:
-          file: ${{ inputs.coverage_xml_path }}
+          files: ${{ inputs.coverage_xml_path }}
           fail_ci_if_error: false
           token: ${{ secrets.CODECOV_TOKEN }}
 
@@ -129,7 +174,7 @@ jobs:
             exit 1
           fi
           if [ "${{ needs.test.result }}" == "skipped" ]; then
-            echo "No matching files changed — skipping ${{ inputs.project_name }} tests."
+            echo "No platforms selected or no matching files changed — skipping ${{ inputs.project_name }} tests."
             exit 0
           fi
           if [ "${{ needs.test.result }}" == "success" ]; then

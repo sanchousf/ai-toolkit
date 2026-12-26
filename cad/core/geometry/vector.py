@@ -6,6 +6,8 @@ and versatile coercion from tuples, arrays, and string aliases.
 
 from __future__ import annotations
 import math
+import os
+import sys
 from typing import Tuple, Sequence, Union, Optional, Any
 import numpy as np
 
@@ -239,3 +241,99 @@ class Axis:
     def to_numpy(cls, v: Union[str, Sequence[float], np.ndarray, Vector3, None], dtype=np.float32) -> np.ndarray:
         """Alias for Axis.to_np_array."""
         return cls.to_np_array(v, dtype=dtype)
+
+
+DEBUG_MATH: bool = (
+    os.environ.get("CAD_DEBUG_MATH", "").strip().lower() in ("1", "true", "yes", "on")
+    or "pytest" in sys.modules
+)
+
+_HOMOGENEOUS_W_TOL: float = 1e-5
+
+
+def vec3_to_pos4(v: Union[Sequence[float], np.ndarray]) -> np.ndarray:
+    """
+    Convert a 3D position vector into a homogeneous 4D ``float64`` position ``[x, y, z, 1.0]``.
+
+    Args:
+        v: 3-element position vector (sequence, ``Vector3``, or NumPy array).
+    """
+    return np.array([v[0], v[1], v[2], 1.0], dtype=np.float64)
+
+
+def vec3_to_vec4(v: Union[Sequence[float], np.ndarray]) -> np.ndarray:
+    """
+    Convert a 3D direction vector into a homogeneous 4D ``float64`` vector ``[x, y, z, 0.0]``.
+
+    Args:
+        v: 3-element direction vector (sequence, ``Vector3``, or NumPy array).
+    """
+    return np.array([v[0], v[1], v[2], 0.0], dtype=np.float64)
+
+
+def _pos4_normalize_debug(v: Union[Sequence[float], np.ndarray]) -> np.ndarray:
+    w = float(v[3])
+    assert abs(w) > 1e-12, f"pos4_normalize expected non-zero w, got {w}"
+    return np.array([v[0] / w, v[1] / w, v[2] / w, 1.0], dtype=np.float64)
+
+
+def _pos4_normalize_fast(v: Union[Sequence[float], np.ndarray]) -> np.ndarray:
+    w = float(v[3])
+    return np.array([v[0] / w, v[1] / w, v[2] / w, 1.0], dtype=np.float64)
+
+
+def _pos4_to_vec3_debug(v: Union[Sequence[float], np.ndarray]) -> np.ndarray:
+    w = float(v[3])
+    assert abs(w - 1.0) <= _HOMOGENEOUS_W_TOL, (
+        f"pos4_to_vec3 expected homogeneous position with w≈1.0, got w={w}. "
+        "Use pos4_normalize() first for projective coordinates or vec4_to_vec3() for direction vectors."
+    )
+    return np.asarray(v[:3], dtype=np.float32)
+
+
+def _pos4_to_vec3_fast(v: Union[Sequence[float], np.ndarray]) -> np.ndarray:
+    return np.asarray(v[:3], dtype=np.float32)
+
+
+def _vec4_to_vec3_debug(v: Union[Sequence[float], np.ndarray]) -> np.ndarray:
+    w = float(v[3])
+    assert abs(w) <= _HOMOGENEOUS_W_TOL, (
+        f"vec4_to_vec3 expected homogeneous direction vector with w≈0.0, got w={w}. "
+        "Use pos4_to_vec3() for homogeneous positions."
+    )
+    return np.asarray(v[:3], dtype=np.float32)
+
+
+def _vec4_to_vec3_fast(v: Union[Sequence[float], np.ndarray]) -> np.ndarray:
+    return np.asarray(v[:3], dtype=np.float32)
+
+
+pos4_normalize = _pos4_normalize_debug if DEBUG_MATH else _pos4_normalize_fast
+pos4_normalize.__name__ = "pos4_normalize"
+pos4_normalize.__doc__ = """Perspective-divide a homogeneous 4D position ``[x, y, z, w]`` by ``w`` so ``w == 1.0``.
+
+Args:
+    v: 4-element homogeneous position vector with non-zero ``w``.
+"""
+
+pos4_to_vec3 = _pos4_to_vec3_debug if DEBUG_MATH else _pos4_to_vec3_fast
+pos4_to_vec3.__name__ = "pos4_to_vec3"
+pos4_to_vec3.__doc__ = """Extract the 3D ``float32`` position ``[x, y, z]`` from a homogeneous 4D position (``w == 1``).
+
+Asserts ``|w - 1.0| <= 1e-5`` when ``DEBUG_MATH`` is enabled (``pytest`` or ``CAD_DEBUG_MATH=1``);
+zero-overhead unchecked path in normal release runs.
+
+Args:
+    v: 4-element homogeneous position vector.
+"""
+
+vec4_to_vec3 = _vec4_to_vec3_debug if DEBUG_MATH else _vec4_to_vec3_fast
+vec4_to_vec3.__name__ = "vec4_to_vec3"
+vec4_to_vec3.__doc__ = """Extract the 3D ``float32`` direction vector ``[x, y, z]`` from a homogeneous 4D vector (``w == 0``).
+
+Asserts ``|w| <= 1e-5`` when ``DEBUG_MATH`` is enabled (``pytest`` or ``CAD_DEBUG_MATH=1``);
+zero-overhead unchecked path in normal release runs.
+
+Args:
+    v: 4-element homogeneous direction vector.
+"""

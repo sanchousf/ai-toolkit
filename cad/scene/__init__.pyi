@@ -1,6 +1,15 @@
 from typing import Dict, Any, Optional, Type, Callable, List, Tuple, Sequence, Union
 from pathlib import Path
-from .base import BaseScene, CadScene, EmptyScene, ErrorScene, ModelWrapperScene
+from .base import (
+    BaseScene as BaseScene,
+    CadScene as CadScene,
+    EmptyScene as EmptyScene,
+    ErrorScene as ErrorScene,
+    ModelWrapperScene as ModelWrapperScene,
+    bind_scene_progress_callback as bind_scene_progress_callback,
+    report_scene_progress as report_scene_progress,
+)
+from .ui import SceneUI as SceneUI
 from .mock_ui import MockDearPyGui, UIControlRecord, headless_ui
 from .cache import GeometryCache as GeometryCache, memoize_geometry as memoize_geometry
 from .loader import SceneEntry, SceneLoader, load_scene_from_file, load_scene_from_code, discover_scenes, resolve_scene

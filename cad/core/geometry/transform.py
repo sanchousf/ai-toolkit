@@ -229,8 +229,8 @@ def quat_to_dual_quat(
         
     Returns:
         Tuple of (qr, qd), where each is a float32 NumPy array of shape (4,):
-          - qr: Real unit quaternion [w_r, x_r, y_r, z_r] (rotation).
-          - qd: Dual quaternion [w_d, x_d, y_d, z_d] = 0.5 * (trans_quat * qr).
+            - qr: Real unit quaternion [w_r, x_r, y_r, z_r] (rotation).
+            - qd: Dual quaternion [w_d, x_d, y_d, z_d] = 0.5 * (trans_quat * qr).
     """
     qr = np.asarray(q_rot, dtype=np.float32).flatten()
     norm = float(np.linalg.norm(qr))

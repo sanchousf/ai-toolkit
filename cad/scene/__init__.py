@@ -13,6 +13,7 @@ from .base import (
     bind_scene_progress_callback,
     report_scene_progress,
 )
+from .ui import SceneUI
 from .mock_ui import MockDearPyGui, UIControlRecord, headless_ui
 from .cache import GeometryCache, memoize_geometry
 from .loader import (
@@ -152,6 +153,7 @@ __all__ = [
     "ModelWrapperScene",
     "bind_scene_progress_callback",
     "report_scene_progress",
+    "SceneUI",
     "MockDearPyGui",
     "UIControlRecord",
     "headless_ui",

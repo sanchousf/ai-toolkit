@@ -36,7 +36,7 @@ That is why every tool in this repository pairs **first-class manual & visual in
 | Module | PyPI Package | Description | Quick Links |
 |---|---|---|---|
 | **AI-Toolkit Manager** (`ai_toolkit/`) | `sanchousf-ai-toolkit` | Unified CLI (`ai-toolkit`) to install, update, inspect, uninstall subprojects, and install bundled AI agent skills. | [Installation](#installation--quick-start) • [CLI Manager](#ai-toolkit-cli-manager) |
-| **[3D CAD Toolkit](cad/README.md)** (`cad/`) | [`sanchousf-ai-toolkit-cad`](https://pypi.org/project/sanchousf-ai-toolkit-cad/) | Hardware-accelerated 3D CAD viewer with **3D Scratchpad** spatial annotations, procedural & parametric modeling, Manifold3D CSG booleans, SDF meshing, cavity solidification, skeletal rigging & FBX I/O, 3D printability analysis, and AI Agent CollabBridge. | [Documentation](cad/README.md) • [3D Scratchpad](https://sanchousf.github.io/ai-toolkit/cad/viewer/scratchpad/) • [Interactive Viewer](cad/README.md#3-launching-the-interactive-3d-viewer) • [AI Bridge](cad/README.md#5-ai-agent-collabbridge-cad-bridge) |
+| **[3D CAD Toolkit](cad/README.md)** (`cad/`) | [`sanchousf-ai-toolkit-cad`](https://pypi.org/project/sanchousf-ai-toolkit-cad/) | Hardware-accelerated 3D CAD viewer with **3D Scratchpad** spatial annotations, OS-sandboxed scene isolation & `.cadpkg` packaging/signing, declarative & code-driven `SceneUI` + custom screen/3D viewport HUDs & draggable 3D handles, procedural & parametric modeling, Manifold3D CSG booleans, SDF meshing, cavity solidification, skeletal rigging & FBX I/O, 3D printability analysis, and AI Agent CollabBridge. | [Documentation](cad/README.md) • [3D Scratchpad](https://sanchousf.github.io/ai-toolkit/cad/viewer/scratchpad/) • [Interactive Viewer](cad/README.md#3-launching-the-interactive-3d-viewer) • [AI Bridge](cad/README.md#5-ai-agent-collabbridge-cad-bridge) |
 | **[Video Toolkit](video/README.md)** (`video/`) | [`sanchousf-ai-toolkit-video`](https://pypi.org/project/sanchousf-ai-toolkit-video/) | Fast, lossless (**zero-reencode**) video container and audio/subtitle track manipulation CLI & Python API powered by MKVToolNix and FFmpeg. | [Documentation](video/README.md) • [Track Commands](video/README.md#quick-start) • [Backend Setup](video/README.md#installation--backend-setup) |
 
 ---
@@ -115,7 +115,7 @@ Both toolkits ship zero-dependency stdio **MCP servers** published to the Offici
 }
 ```
 
-- **`ai-toolkit-cad`** (`cad-mcp` / `sanchousf-ai-toolkit-cad`): Exposes `cad_open_viewer`, all CollabBridge commands (`cad_bridge_*`, `cad_bridge_cli`), headless export/rendering (`cad_save_*`), headless validation (`cad_check_*`), and all bundled `cad/skills/*/SKILL.md` guides as `skill://` MCP resources.
+- **`ai-toolkit-cad`** (`cad-mcp` / `sanchousf-ai-toolkit-cad`): Exposes `cad_open_viewer`, all CollabBridge commands (`cad_bridge_*`, `cad_bridge_cli`), project/package & trust management (`cad_project_*`, `cad_trust_*`), headless export/rendering (`cad_save_*`), headless validation (`cad_check_*`), and all bundled `cad/skills/*/SKILL.md` guides as `skill://` MCP resources.
 - **`ai-toolkit-video`** (`video-mcp` / `sanchousf-ai-toolkit-video`): Exposes lossless track & backend tools (`video_check_backends`, `video_tracks_info`, `video_tracks_cli`, `video_list_skills`) and `skill://video-tool` as an MCP resource.
 
 ---

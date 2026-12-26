@@ -108,6 +108,8 @@ class PreviewRenderer:
         self.show_axes: bool = True
         self.show_bbox: bool = True
         self.show_hud: bool = True
+        self.scene_hud_manager: Optional[Any] = None
+        self._drawlist_ready: bool = False
         self.selection_highlight_mode: str = "AABB Box"  # "AABB Box", "Silhouette", "Corner Brackets", "Origin Halo", "None"
         self.show_selection_badge: bool = True
         self._silhouette_edge_cache: Optional[Tuple[Any, Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]] = None
@@ -205,6 +207,8 @@ class PreviewRenderer:
         self._click_start_pos: Optional[Tuple[float, float]] = None
         self._click_max_drag: float = 0.0
         self._was_left_down: bool = False
+        self._was_right_down: bool = False
+        self._right_press_outside_viewport: bool = False
         self._left_click_alt: bool = False
         self._middle_click_start_pos: Optional[Tuple[float, float]] = None
         self._middle_click_max_drag: float = 0.0
@@ -2939,9 +2943,9 @@ class PreviewRenderer:
             self.scratchpad.set_model(model)
         self._sync_skinning_visualization(model)
 
-        # Update keyboard flight motion and mouse drag
-        self.handle_flight_input(dt)
+        # Update mouse drag first so viewport press-origin state is up to date for flight input
         self.handle_mouse_input()
+        self.handle_flight_input(dt)
 
         # Check if model changed
         if model is not self._cached_model_ref:
@@ -2956,6 +2960,10 @@ class PreviewRenderer:
                 cur_h = int(rect_size[1])
                 if cur_w != self.width or cur_h != self.height:
                     self.resize(cur_w, cur_h)
+
+        hud_mgr = getattr(self, "scene_hud_manager", None)
+        if hud_mgr is not None and hud_mgr.poll_collapsible_states():
+            self.is_dirty = True
 
         if not self.is_dirty:
             return
@@ -3065,6 +3073,17 @@ class PreviewRenderer:
         if self.show_hud:
             self.draw_hud(origin_x, origin_y, model)
 
+        # 10. Custom Scene HUD Overlays (screen-space & 3D world-space interactive/read-only)
+        if getattr(self, "scene_hud_manager", None) is not None:
+            self.scene_hud_manager.update_and_draw(
+                self.camera,
+                self.width,
+                self.height,
+                self.drawlist_tag,
+                origin_x,
+                origin_y,
+            )
+
 
         self._current_model = model
         self.is_dirty = False
@@ -3115,7 +3134,7 @@ class PreviewRenderer:
     def handle_flight_input(self, dt: float) -> None:
         """Poll keyboard for flying camera movement (active when holding right mouse button)."""
         try:
-            if not dpg.is_mouse_button_down(1):
+            if not dpg.is_mouse_button_down(1) or getattr(self, "_right_press_outside_viewport", False):
                 if self.fly_mode and not self.is_dragging:
                     self.fly_mode = False
                     self.is_dirty = True
@@ -3148,6 +3167,41 @@ class PreviewRenderer:
             self.camera.recompute_angles_from_eye_target()
             self.is_dirty = True
 
+    def _is_modal_or_dialog_blocking_viewport(self) -> bool:
+        """Return True if a file dialog, modal window, or hovered floating popup is open over the viewport."""
+        if not getattr(self, "_drawlist_ready", False):
+            return False
+        try:
+            for known_tag in ("cad_file_dialog", "win_bridge_loading_popup"):
+                if dpg.does_item_exist(known_tag) and dpg.is_item_shown(known_tag):
+                    return True
+            if not hasattr(dpg, "get_windows"):
+                return False
+            main_id = dpg.get_alias_id("main_window") if (hasattr(dpg, "get_alias_id") and dpg.does_item_exist("main_window")) else None
+            windows = dpg.get_windows()
+            if not isinstance(windows, (list, tuple)):
+                return False
+            for win in windows:
+                if win == "main_window" or (main_id is not None and win == main_id):
+                    continue
+                try:
+                    if not dpg.is_item_shown(win):
+                        continue
+                    info = dpg.get_item_info(win) or {}
+                    wtype = str(info.get("type", ""))
+                    if "FileDialog" in wtype:
+                        return True
+                    cfg = dpg.get_item_configuration(win) or {}
+                    if cfg.get("modal") or cfg.get("popup"):
+                        return True
+                    if dpg.is_item_hovered(win):
+                        return True
+                except Exception:
+                    continue
+        except Exception:
+            pass
+        return False
+
     def handle_mouse_input(self) -> None:
         """Process mouse input each frame for smooth 60fps orbit, pan, and cursor object selection."""
         try:
@@ -3157,7 +3211,25 @@ class PreviewRenderer:
             middle_down = dpg.is_mouse_button_down(2)
         except Exception:
             return
+        if self._is_modal_or_dialog_blocking_viewport():
+            self.is_dragging = False
+            self.drag_button = -1
+            self._click_start_pos = None
+            self._middle_click_start_pos = None
+            self._was_left_down = left_down
+            self._was_right_down = right_down
+            self._was_middle_down = middle_down
+            self.last_mouse_pos = mouse_pos
+            return
         any_down = left_down or right_down or middle_down
+
+        was_left_down = bool(getattr(self, "_was_left_down", False))
+        was_right_down = bool(getattr(self, "_was_right_down", False))
+        was_middle_down = bool(getattr(self, "_was_middle_down", False))
+
+        left_just_pressed = left_down and not was_left_down
+        right_just_pressed = right_down and not was_right_down
+        middle_just_pressed = middle_down and not was_middle_down
 
         # Get exact viewport container screen coordinates
         vx, vy = 380.0, 0.0
@@ -3174,6 +3246,18 @@ class PreviewRenderer:
                 pass
 
         is_in_viewport = (vx <= mouse_pos[0] <= vx + vw) and (vy <= mouse_pos[1] <= vy + vh)
+        hud_mgr = getattr(self, "scene_hud_manager", None)
+        if is_in_viewport and hud_mgr is not None and not self.is_dragging:
+            try:
+                if hud_mgr.is_point_over_interactive_hud(mouse_pos[0], mouse_pos[1], vx, vy):
+                    is_in_viewport = False
+            except Exception:
+                pass
+
+        if right_just_pressed:
+            self._right_press_outside_viewport = not is_in_viewport
+        elif not right_down:
+            self._right_press_outside_viewport = False
 
         # Check for Ctrl / Alt modifiers
         ctrl_down = False
@@ -3191,8 +3275,8 @@ class PreviewRenderer:
         # ---------------- SCRATCHPAD ERASER MODE (Eraser Mode + Left Mouse, or Ctrl + Right Mouse) ----------------
         eraser_mode_on = bool(getattr(self.scratchpad, "eraser_mode", False))
         is_erasing_now = bool(getattr(self.scratchpad, "is_erasing", False))
-        trigger_ctrl_right_erase = (ctrl_down and right_down and is_in_viewport and not self.is_dragging)
-        trigger_mode_left_erase = (eraser_mode_on and left_down and not right_down and not middle_down and is_in_viewport and not self.is_dragging)
+        trigger_ctrl_right_erase = (ctrl_down and right_just_pressed and is_in_viewport and not self.is_dragging)
+        trigger_mode_left_erase = (eraser_mode_on and left_just_pressed and not right_down and not middle_down and is_in_viewport and not self.is_dragging)
         if is_erasing_now or trigger_ctrl_right_erase or trigger_mode_left_erase:
             local_x = mouse_pos[0] - vx
             local_y = mouse_pos[1] - vy
@@ -3220,11 +3304,13 @@ class PreviewRenderer:
                 self.is_dirty = True
 
             self._was_left_down = left_down
+            self._was_right_down = right_down
+            self._was_middle_down = middle_down
             self.last_mouse_pos = mouse_pos
             return
 
         # ---------------- SCRATCHPAD DRAWING MODE (Ctrl + Left Mouse) ----------------
-        if getattr(self.scratchpad, "is_drawing", False) or (not eraser_mode_on and ctrl_down and left_down and is_in_viewport and not self.is_dragging):
+        if getattr(self.scratchpad, "is_drawing", False) or (not eraser_mode_on and ctrl_down and left_just_pressed and is_in_viewport and not self.is_dragging):
             local_x = mouse_pos[0] - vx
             local_y = mouse_pos[1] - vy
             active_model = getattr(self, "_current_model", None) or self._cached_model_ref
@@ -3266,6 +3352,8 @@ class PreviewRenderer:
                 self._click_max_drag = 0.0
 
             self._was_left_down = left_down
+            self._was_right_down = right_down
+            self._was_middle_down = middle_down
             self.last_mouse_pos = mouse_pos
             return
 
@@ -3313,6 +3401,9 @@ class PreviewRenderer:
                 self.refresh_selected_object_transform()
                 self.update_selected_object_info(rebuild_props=False)
                 self.mark_dirty(reload_geometry=True)
+                self._was_left_down = left_down
+                self._was_right_down = right_down
+                self._was_middle_down = middle_down
                 self.last_mouse_pos = mouse_pos
                 return
             else:
@@ -3320,6 +3411,8 @@ class PreviewRenderer:
                 self.gizmo.on_mouse_up()
                 self.is_dragging = False
                 self._was_left_down = False
+                self._was_right_down = right_down
+                self._was_middle_down = middle_down
                 start_state = getattr(self, "_gizmo_drag_start_state", None)
                 self._gizmo_drag_start_state = None
                 if start_state is not None:
@@ -3410,9 +3503,40 @@ class PreviewRenderer:
                 self.scratchpad.eraser_cursor_pos = None
                 self.is_dirty = True
 
+        # 0. Interactive 3D Scene HUD Handles (drag/rotate custom scene handles directly on the model)
+        if hud_mgr is not None:
+            local_pos_hud = (mouse_pos[0] - vx, mouse_pos[1] - vy)
+            if hud_mgr.is_dragging_handle:
+                if left_down:
+                    if hud_mgr.on_mouse_drag(local_pos_hud, self.camera, self.width, self.height):
+                        self.is_dirty = True
+                else:
+                    hud_mgr.on_mouse_up()
+                    self.is_dirty = True
+                self._was_left_down = left_down
+                self._was_right_down = right_down
+                self._was_middle_down = middle_down
+                self.last_mouse_pos = mouse_pos
+                return
+            if not any_down and is_in_viewport:
+                if hud_mgr.on_mouse_hover(local_pos_hud):
+                    self.is_dirty = True
+            elif not is_in_viewport:
+                if hud_mgr.on_mouse_hover(None):
+                    self.is_dirty = True
+
         # 1. Left Mouse Down - Record click origin
-        if left_down and not self._was_left_down:
+        if left_just_pressed:
             if is_in_viewport:
+                if hud_mgr is not None and not alt_down:
+                    local_pos_hud = (mouse_pos[0] - vx, mouse_pos[1] - vy)
+                    if hud_mgr.on_mouse_down(local_pos_hud, self.camera, self.width, self.height):
+                        self._was_left_down = True
+                        self._was_right_down = right_down
+                        self._was_middle_down = middle_down
+                        self.last_mouse_pos = mouse_pos
+                        self.is_dirty = True
+                        return
                 self._click_start_pos = mouse_pos
                 self._click_max_drag = 0.0
                 self._left_click_alt = bool(alt_down)
@@ -3449,6 +3573,8 @@ class PreviewRenderer:
                         self.is_dragging = True
                         self.drag_button = 0
                         self._was_left_down = True
+                        self._was_right_down = right_down
+                        self._was_middle_down = middle_down
                         self.last_mouse_pos = mouse_pos
                         self.is_dirty = True
                         return
@@ -3456,7 +3582,7 @@ class PreviewRenderer:
             self._was_left_down = True
 
         # 1b. Middle Mouse Down - Record click origin (stationary middle-click sets orbit pivot)
-        if middle_down and not self._was_middle_down:
+        if middle_just_pressed:
             if is_in_viewport:
                 self._middle_click_start_pos = mouse_pos
                 self._middle_click_max_drag = 0.0
@@ -3472,10 +3598,10 @@ class PreviewRenderer:
                 self._middle_click_max_drag = max(self._middle_click_max_drag, md_dist)
 
             if not self.is_dragging:
-                # Only initiate drag if click occurred inside the viewport
-                if is_in_viewport:
+                # Only initiate drag if the mouse button press originated inside the viewport
+                if is_in_viewport and (left_just_pressed or right_just_pressed or middle_just_pressed):
                     self.is_dragging = True
-                    self.drag_button = 0 if left_down else (1 if right_down else 2)
+                    self.drag_button = 0 if left_just_pressed else (1 if right_just_pressed else 2)
                     self.last_mouse_pos = mouse_pos
             else:
                 # Continue active drag
@@ -3499,7 +3625,11 @@ class PreviewRenderer:
                         elif self.drag_button == 2 or middle_down:
                             self.camera.pan(dx, dy, self.height)
                 self.last_mouse_pos = mouse_pos
+            self._was_left_down = left_down
+            self._was_right_down = right_down
+            self._was_middle_down = middle_down
         else:
+            self._was_right_down = False
             # 3. Mouse Released - Check if it was a stationary click (< 5px drag)
             if self._was_middle_down:
                 self._was_middle_down = False
@@ -3586,7 +3716,17 @@ class PreviewRenderer:
 
     def on_mouse_wheel(self, delta: float) -> None:
         """Handle mouse wheel zoom when viewport region is hovered."""
+        if self._is_modal_or_dialog_blocking_viewport():
+            return
         mouse_pos = dpg.get_mouse_pos(local=False)
+        hud_mgr = getattr(self, "scene_hud_manager", None)
+        if hud_mgr is not None and dpg.does_item_exist("viewport_container"):
+            try:
+                pos = dpg.get_item_pos("viewport_container")
+                if pos and len(pos) >= 2 and hud_mgr.is_point_over_interactive_hud(mouse_pos[0], mouse_pos[1], float(pos[0]), float(pos[1])):
+                    return
+            except Exception:
+                pass
         if mouse_pos[0] >= 370 and delta != 0:
             self.camera.zoom(delta)
             self.is_dirty = True
@@ -3600,6 +3740,7 @@ class PreviewRenderer:
             dpg.add_drawlist(tag=self.drawlist_tag, width=self.width, height=self.height, parent=parent)
         else:
             dpg.configure_item(self.drawlist_tag, width=self.width, height=self.height)
+        self._drawlist_ready = True
 
     def get_last_frame_rgba(self) -> Optional[np.ndarray]:
         """Return a copy of the most recently rendered viewport RGBA uint8 frame (H, W, 4), if available."""

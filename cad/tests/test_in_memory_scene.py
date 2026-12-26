@@ -53,7 +53,7 @@ class CustomBoxScene(BaseScene):
     def get_model(self):
         return self.construct_model()
 """
-        entry = load_scene_from_code(code, name="custom_box")
+        entry = load_scene_from_code(code, name="custom_box", sandbox=False)
         assert entry.stem == "custom_box"
         assert entry.display_name == "Custom Box Scene"
         assert entry.file_path is None
@@ -88,7 +88,7 @@ class InMemScene(CadScene):
     def construct_model(self):
         return self.box
 """
-        entry = load_scene_from_code(code, name="memory_1")
+        entry = load_scene_from_code(code, name="memory_1", sandbox=False)
         assert entry.stem == "memory_1"
         assert entry.display_name == "[Memory] New Scene 1"
         scene = entry.factory()
@@ -151,7 +151,7 @@ def create_scene():
     return CylinderModel(radius=8.0, height=20.0)
 create_scene.name = "Custom Cylinder"
 """
-        entry = load_scene_from_code(code, name="cyl_factory")
+        entry = load_scene_from_code(code, name="cyl_factory", sandbox=False)
         assert entry.display_name == "Custom Cylinder"
         scene = entry.factory()
         assert isinstance(scene, BaseScene)
@@ -164,7 +164,7 @@ create_scene.name = "Custom Cylinder"
 from cad.scene import BoxModel
 model = BoxModel(15.0, 30.0, 45.0)
 """
-        entry = load_scene_from_code(code, name="direct_model")
+        entry = load_scene_from_code(code, name="direct_model", sandbox=False)
         scene = entry.factory()
         assert isinstance(scene, ModelWrapperScene)
         model = scene.get_model()
@@ -175,7 +175,7 @@ model = BoxModel(15.0, 30.0, 45.0)
     def test_invalid_scene_raises(self):
         code = "x = 42\ny = 'hello'"
         with pytest.raises(ValueError, match="does not define a BaseScene subclass"):
-            load_scene_from_code(code, name="invalid_script")
+            load_scene_from_code(code, name="invalid_script", sandbox=False)
 
 
 class TestInMemoryCLI:

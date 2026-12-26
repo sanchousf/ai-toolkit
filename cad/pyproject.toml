@@ -103,6 +103,7 @@ cad = "cad.view:main"
 [tool.setuptools]
 packages = [
     "cad",
+    "cad.assets",
     "cad.check",
     "cad.check.commands",
     "cad.core",
@@ -130,6 +131,8 @@ packages = [
     "cad.save",
     "cad.save.commands",
     "cad.scene",
+    "cad.scene.sandbox",
+    "cad.scene.sandbox.backends",
     "cad.scenes",
     "cad.scripts",
     "cad.skills",

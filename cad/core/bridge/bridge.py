@@ -8,6 +8,7 @@ Zero external dependencies (uses Python standard library: http.server, threading
 from __future__ import annotations
 
 import json
+import os
 import sys
 import urllib.error
 import urllib.parse
@@ -28,8 +29,36 @@ from .collab_bridge import (
     DEFAULT_PORT,
     CollabBridge,
     _json_serializable,
+    bridge_token_file,
 )
 from .request_handler import BridgeRequestHandler, _BridgeRequestHandler
+
+
+def load_bridge_token(port: int = DEFAULT_PORT) -> Optional[str]:
+    """Load the per-session Bearer token for ``port`` from ``CAD_BRIDGE_TOKEN`` or host app-data."""
+    env_tok = os.environ.get("CAD_BRIDGE_TOKEN", "").strip()
+    if env_tok:
+        return env_tok
+    try:
+        tf = bridge_token_file(port)
+        if tf.is_file():
+            data = json.loads(tf.read_text(encoding="utf-8"))
+            tok = data.get("token")
+            if isinstance(tok, str) and tok.strip():
+                return tok.strip()
+    except Exception:
+        pass
+    return None
+
+
+def _client_headers(port: int, extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    headers: Dict[str, str] = {"User-Agent": "CollabBridgeClient/1.0"}
+    if extra:
+        headers.update(extra)
+    tok = load_bridge_token(port)
+    if tok:
+        headers["Authorization"] = f"Bearer {tok}"
+    return headers
 
 
 # ==============================================================================
@@ -39,7 +68,7 @@ from .request_handler import BridgeRequestHandler, _BridgeRequestHandler
 def query_status(port: int = DEFAULT_PORT) -> Dict[str, Any]:
     """Fetch live status from running CAD viewer."""
     url = f"http://127.0.0.1:{port}/status"
-    req = urllib.request.Request(url, headers={"User-Agent": "CollabBridgeClient/1.0"})
+    req = urllib.request.Request(url, headers=_client_headers(port))
     with urllib.request.urlopen(req, timeout=1.5) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
@@ -51,7 +80,7 @@ def send_command(endpoint: str, payload: Optional[Dict[str, Any]] = None, port: 
     req = urllib.request.Request(
         url,
         data=data,
-        headers={"Content-Type": "application/json", "User-Agent": "CollabBridgeClient/1.0"}
+        headers=_client_headers(port, {"Content-Type": "application/json"}),
     )
     try:
         with urllib.request.urlopen(req, timeout=2.0) as resp:
@@ -67,7 +96,7 @@ def query_object(name: str, port: int = DEFAULT_PORT) -> Dict[str, Any]:
     """Fetch complete object details by name directly from running CAD viewer without altering selection."""
     quoted = urllib.parse.quote(name)
     url = f"http://127.0.0.1:{port}/object?name={quoted}"
-    req = urllib.request.Request(url, headers={"User-Agent": "CollabBridgeClient/1.0"})
+    req = urllib.request.Request(url, headers=_client_headers(port))
     try:
         with urllib.request.urlopen(req, timeout=2.0) as resp:
             return json.loads(resp.read().decode("utf-8"))
@@ -112,6 +141,7 @@ def run_commands(
 
 
 def main(argv: Optional[List[str]] = None) -> None:
+    """CLI entrypoint for ``cad-bridge`` commands against a running CAD viewer."""
     from .cli_parser import parse_bridge_args
     from .commands import get_command_map
 

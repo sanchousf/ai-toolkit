@@ -538,4 +538,6 @@ def main(argv: Optional[Sequence[str]] = None) -> Any:
     """CLI entrypoint for `cad-save`."""
     command_map = get_command_map()
     args = parse_save_args(argv, command_map=command_map)
+    from cad.core.common.sandbox_config import apply_sandbox_cli_args
+    apply_sandbox_cli_args(args)
     return run_commands(args, command_map=command_map)

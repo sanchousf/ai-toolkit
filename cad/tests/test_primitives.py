@@ -584,3 +584,24 @@ def test_rounded_box_model_mesh_and_sdf():
     bmin_c, bmax_c = rb.vertices.min(axis=0), rb.vertices.max(axis=0)
     assert np.allclose(bmin_c, [-20.0, -10.0, -5.0], atol=1e-4)
     assert np.allclose(bmax_c, [20.0, 10.0, 5.0], atol=1e-4)
+
+
+def test_sphere_seamless_poles():
+    """Verify sphere has clean seamless single-vertex poles with 100% outward normals."""
+    sphere = SphereModel(radius=20.0, rings=18, sectors=24)
+
+    verts = sphere.vertices
+    faces = sphere.faces
+    normals = sphere.normals
+
+    v0 = verts[faces[:, 0]]
+    v1 = verts[faces[:, 1]]
+    v2 = verts[faces[:, 2]]
+    tri_centers = (v0 + v1 + v2) / 3.0
+    sphere_center = sphere.centroid
+
+    radial_dirs = tri_centers - sphere_center
+    radial_dirs /= np.linalg.norm(radial_dirs, axis=1, keepdims=True)
+    dot_prods = np.sum(normals * radial_dirs, axis=1)
+
+    assert np.all(dot_prods > 0.8), f"Found inverted normals: min={np.min(dot_prods)}"

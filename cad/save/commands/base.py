@@ -82,6 +82,8 @@ class SaveCommand(ABC):
             action="store_true",
             help="Output results, scene lists, and diagnostics in structured JSON format.",
         )
+        from cad.core.common.sandbox_config import add_sandbox_cli_args
+        add_sandbox_cli_args(parser)
         parser.add_argument(
             "--view",
             "--gui",

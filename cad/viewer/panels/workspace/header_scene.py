@@ -9,13 +9,37 @@ from ..base import PanelSection
 class HeaderScenePanelMixin(PanelSection):
     """Header banner, Undo/Redo toolbar, scene selector, and loading indicator section."""
     section_order = 10
-    section_headers = {"header_scene_selector": True}
+    section_headers = {"header_scene_selector": True, "header_security_signature": True}
 
     def build_section_ui(self) -> None:
         self._setup_ui_header_and_scene_selector()
 
     def _setup_ui_top_toolbar(self) -> None:
-        """Build pinned title header, Undo/Redo buttons, and scene loading progress indicator."""
+        """Build pinned warning banner, title header, Undo/Redo buttons, and scene loading indicator."""
+        with dpg.group(tag="group_sandbox_warning", show=False):
+            warn_box_w = self._register_responsive_width("box_sandbox_warning", margin=28, min_width=160)
+            with dpg.child_window(
+                tag="box_sandbox_warning",
+                width=warn_box_w,
+                height=40,
+                border=True,
+                no_scrollbar=True,
+                no_scroll_with_mouse=True,
+            ):
+                dpg.add_text(
+                    "",
+                    tag="text_sandbox_warning",
+                    color=(255, 195, 80, 255),
+                    wrap=max(120, warn_box_w - 20),
+                )
+            with dpg.theme() as _sbx_warn_theme:
+                with dpg.theme_component(dpg.mvChildWindow):
+                    dpg.add_theme_color(dpg.mvThemeCol_ChildBg, (62, 34, 18, 235))
+                    dpg.add_theme_color(dpg.mvThemeCol_Border, (235, 145, 45, 255))
+                    dpg.add_theme_style(dpg.mvStyleVar_ChildRounding, 4)
+                    dpg.add_theme_style(dpg.mvStyleVar_WindowPadding, 8, 6)
+            dpg.bind_item_theme("box_sandbox_warning", _sbx_warn_theme)
+            dpg.add_spacer(height=4)
         with dpg.group(horizontal=True):
             dpg.add_text("3D CAD & Scene Viewer", color=(80, 190, 255, 255))
         with dpg.group(horizontal=True):
@@ -74,6 +98,44 @@ class HeaderScenePanelMixin(PanelSection):
                     default_value=True,
                     callback=self._on_auto_reload_toggled
                 )
+        with dpg.collapsing_header(
+            label="Security & Signature",
+            tag="header_security_signature",
+            default_open=True,
+        ):
+            badge_w = self._register_responsive_width("box_security_badge", margin=28, min_width=160)
+            with dpg.child_window(
+                tag="box_security_badge",
+                width=badge_w,
+                height=52,
+                border=True,
+                no_scrollbar=True,
+                no_scroll_with_mouse=True,
+            ):
+                dpg.add_text(
+                    "[UNSIGNED]",
+                    tag="text_security_badge_title",
+                    color=(200, 210, 225, 255),
+                )
+                dpg.add_text(
+                    "No author signature attached",
+                    tag="text_security_signature",
+                    color=(170, 180, 195, 255),
+                    wrap=max(120, badge_w - 20),
+                )
+            dpg.add_spacer(height=2)
+            dpg.add_text(
+                "Isolation: Checking...",
+                tag="text_security_isolation",
+                color=(180, 220, 255, 255),
+                wrap=340,
+            )
+            dpg.add_text(
+                "Integrity: N/A",
+                tag="text_security_integrity",
+                color=(170, 180, 195, 255),
+                wrap=340,
+            )
 
 
 __all__ = ["HeaderScenePanelMixin"]

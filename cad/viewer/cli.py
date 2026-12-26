@@ -40,6 +40,14 @@ def dispatch_subcommand(args_list: Sequence[str]) -> bool:
         from cad.core.init import run_init_cli
         sys.exit(run_init_cli(rest))
 
+    if cmd == "project":
+        from cad.scene.project_cli import run_project_cli
+        sys.exit(run_project_cli(rest))
+
+    if cmd == "trust":
+        from cad.scene.project_cli import run_trust_cli
+        sys.exit(run_trust_cli(rest))
+
     if cmd in ("config", "configure"):
         from cad.core.init import run_config_cli
         sys.exit(run_config_cli(rest))
@@ -71,6 +79,8 @@ subcommands:
   bridge              Query and control running CAD viewer via CollabBridge IPC
   mcp                 Start the Model Context Protocol (MCP) stdio server
   init                Initialize a new CAD project with structure and config
+  project             Create, pack (.cadpkg), or unpack isolated CAD projects
+  trust               Manage Trusted Project Folders (add, remove, list)
   config              Inspect and validate workspace configuration
   info, schema        Inspect primitive and operation schemas
   new-scene           Scaffold starter scene template
@@ -168,6 +178,12 @@ examples:
         "--trace",
         action="store_true",
         help="Alias for --debug.",
+    )
+    parser.add_argument(
+        "-y", "--yes",
+        action="store_true",
+        default=False,
+        help="Automatically confirm pre-flight security prompts when opening risky scenes or packages.",
     )
     parser.add_argument(
         "--code",
@@ -278,6 +294,8 @@ examples:
         default=False,
         help="Automatically detect and plug internal cavities/hollow spaces on launch.",
     )
+    from cad.core.common.sandbox_config import add_sandbox_cli_args
+    add_sandbox_cli_args(parser)
     return parser
 
 
@@ -310,10 +328,15 @@ def handle_skill_commands(args: argparse.Namespace) -> bool:
 
 def resolve_cli_launch_options(args: argparse.Namespace) -> Dict[str, Any]:
     """Resolve parsed viewer CLI arguments into ``SceneViewerApp(...)`` keyword arguments."""
+    from cad.core.common.sandbox_config import apply_sandbox_cli_args
+    from cad.core.io.formats import get_supported_extensions
+    apply_sandbox_cli_args(args)
+
     target_str = str(args.target).strip() if args.target else None
     if target_str:
         target_path = Path(target_str).expanduser().resolve()
-        if target_path.is_file() or target_str.endswith(".py"):
+        import_exts = tuple(get_supported_extensions(available_only=False, can_import=True))
+        if target_path.is_file() or target_str.lower().endswith(import_exts):
             if not args.scene_file and not args.scene:
                 args.scene_file = str(target_path)
         elif target_path.is_dir():

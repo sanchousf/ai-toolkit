@@ -7,9 +7,11 @@ from __future__ import annotations
 from contextlib import contextmanager
 from pathlib import Path
 import threading
-from typing import Callable, Dict, Iterator, Optional, Tuple, Any, Union
+from typing import Callable, Dict, Iterator, Optional, Sequence, Tuple, Any, Union
+import inspect
 import numpy as np
 from cad.core.geometry.object import MeshObject
+from .ui import SceneUI
 
 
 SceneProgressCallback = Callable[[Optional[float], Optional[str]], None]
@@ -18,7 +20,12 @@ _PROGRESS_TLS = threading.local()
 
 @contextmanager
 def bind_scene_progress_callback(callback: Optional[SceneProgressCallback]) -> Iterator[None]:
-    """Bind a thread-local progress callback while a scene is being instantiated or rebuilt."""
+    """
+    Bind a thread-local progress callback while a scene is being instantiated or rebuilt.
+
+    Args:
+        callback: Progress callback accepting ``(progress: float | None, stage: str | None)``.
+    """
     prev = getattr(_PROGRESS_TLS, "callback", None)
     _PROGRESS_TLS.callback = callback
     try:
@@ -107,22 +114,452 @@ class BaseScene:
         return getattr(self.model, "transform_version", 0)
 
     def set_progress(self, progress: Optional[float] = None, stage: Optional[str] = None) -> None:
-        """Alias for `report_progress(progress, stage)`."""
+        """
+        Alias for `report_progress(progress, stage)`.
+
+        Args:
+            progress: Optional completion fraction in ``[0.0, 1.0]`` (or ``None`` for indeterminate).
+            stage: Optional human-readable status or stage label.
+        """
         self.report_progress(progress=progress, stage=stage)
 
     def set_loading_stage(self, stage: str) -> None:
-        """Update only the custom loading stage/status text without changing percentage mode."""
+        """
+        Update only the custom loading stage/status text without changing percentage mode.
+
+        Args:
+            stage: Optional human-readable status or stage label.
+        """
         self.report_progress(progress=None, stage=stage)
 
-    def setup_ui(self, parent_tag: str, on_change_callback: Callable[[], None]) -> None:
+    def setup_ui(self, ui: Any, on_change_callback: Optional[Callable[[], None]] = None) -> None:
         """
-        Build scene-specific DearPyGui widgets (sliders, inputs, combos) inside parent_tag.
-        
+        Declare scene-specific interactive controls using ``SceneUI``.
+
+        Preferred signature for sandbox-safe scenes::
+
+            def setup_ui(self, ui: SceneUI) -> None:
+                ui.slider_float("width", label="Width (mm)", min=10.0, max=200.0)
+
         Args:
-            parent_tag: The DearPyGui container/group tag to populate with controls.
-            on_change_callback: Function to invoke whenever parameters change to trigger viewport redraw.
+            ui: Declarative ``SceneUI`` builder (or legacy DearPyGui parent tag).
+            on_change_callback: Legacy callback invoked when a DearPyGui control changes.
         """
         pass
+
+    def _uses_declarative_ui(self) -> bool:
+        """Return True if this scene's ``setup_ui`` accepts a single ``SceneUI`` argument."""
+        fn = getattr(type(self), "setup_ui", None)
+        if fn is None or fn is BaseScene.setup_ui:
+            return True
+        try:
+            sig = inspect.signature(fn)
+            params = [
+                p for p in sig.parameters.values()
+                if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+            ]
+            # Bound method has 'self' + 1 arg (ui)
+            non_self = params[1:] if params and params[0].name == "self" else params
+            if len(non_self) == 1:
+                return True
+            if len(non_self) >= 2 and non_self[0].name == "ui":
+                return True
+        except Exception:
+            pass
+        return False
+
+    def build_ui_spec(self) -> Dict[str, Any]:
+        """Build and return the JSON-serializable ``SceneUI`` specification for this scene."""
+        ui = SceneUI(scene=self)
+        if self._uses_declarative_ui():
+            self.setup_ui(ui)
+        self._scene_ui = ui
+        return ui.to_dict()
+
+    def _merge_ui_update(self, key: str, patch: Dict[str, Any]) -> None:
+        """Merge a partial widget/container update patch into ``self._ui_updates[key]``."""
+        k = str(key).strip()
+        if not k:
+            return
+        updates: Dict[str, Dict[str, Any]] = getattr(self, "_ui_updates", {})
+        existing = dict(updates.get(k) or {})
+        existing.update(patch)
+        updates[k] = existing
+        self._ui_updates = updates
+
+    def set_ui(
+        self,
+        key: str,
+        *,
+        visible: Optional[bool] = None,
+        enabled: Optional[bool] = None,
+        label: Optional[str] = None,
+        value: Any = None,
+        min: Optional[Union[int, float]] = None,
+        max: Optional[Union[int, float]] = None,
+        items: Optional[Sequence[str]] = None,
+        open: Optional[bool] = None,
+        content: Optional[str] = None,
+        color: Optional[Sequence[Union[int, float]]] = None,
+        overlay: Optional[str] = None,
+        level: Optional[str] = None,
+        title: Optional[str] = None,
+        position: Optional[Sequence[Union[int, float]]] = None,
+        center: Optional[Sequence[Union[int, float]]] = None,
+        start: Optional[Sequence[Union[int, float]]] = None,
+        end: Optional[Sequence[Union[int, float]]] = None,
+    ) -> None:
+        """
+        Imperatively update any keyed widget, container, or HUD element from Python code or callbacks.
+
+        Works seamlessly both in-process and across the OS sandbox IPC boundary without
+        rebuilding the entire UI panel. Multiple calls on the same ``key`` merge cleanly.
+
+        Args:
+            key: Target widget or container key to mutate.
+            visible: Whether the target widget or container should be shown.
+            enabled: Whether the target widget or container should be interactive.
+            label: Display label text.
+            value: New parameter or control value.
+            min: Optional lower numeric bound.
+            max: Optional upper numeric bound.
+            items: Sequence of selectable string choices.
+            open: Optional expanded/collapsed state for collapsible sections or tree nodes.
+            content: Text message to display.
+            color: Optional RGB or RGBA color tuple (``0–255``).
+            overlay: Optional overlay text displayed on top of a progress bar.
+            level: Callout severity level (``"info"``, ``"success"``, ``"warning"``, or ``"error"``).
+            title: Optional heading title.
+            position: 3D world-space coordinates ``(x, y, z)`` in mm.
+            center: 3D rotation pivot coordinates ``(x, y, z)`` in mm for ``rotate`` HUD handles.
+            start: 3D start coordinates ``(x, y, z)`` in mm for ``hud_line``.
+            end: 3D end coordinates ``(x, y, z)`` in mm for ``hud_line``.
+        """
+        from .ui import _normalize_vec3, _sanitize_color
+        patch: Dict[str, Any] = {}
+        if visible is not None:
+            patch["visible"] = bool(visible)
+        if enabled is not None:
+            patch["enabled"] = bool(enabled)
+        if label is not None:
+            patch["label"] = str(label)
+        if open is not None:
+            patch["open"] = bool(open)
+        if min is not None:
+            patch["min"] = min
+        if max is not None:
+            patch["max"] = max
+        if items is not None:
+            patch["items"] = [str(it) for it in items]
+        if content is not None:
+            patch["content"] = str(content)
+        if color is not None:
+            patch["color"] = _sanitize_color(color)
+        if overlay is not None:
+            patch["overlay"] = str(overlay)
+        if level is not None:
+            patch["level"] = str(level).strip().lower()
+        if title is not None:
+            patch["title"] = str(title)
+        if position is not None:
+            patch["position"] = _normalize_vec3(position, "position")
+        if center is not None:
+            patch["center"] = _normalize_vec3(center, "center")
+        if start is not None:
+            patch["start"] = _normalize_vec3(start, "start")
+        if end is not None:
+            patch["end"] = _normalize_vec3(end, "end")
+
+        # Keep local SceneUI parameter spec in sync when range/items change
+        ui: Optional[SceneUI] = getattr(self, "_scene_ui", None)
+        if ui is not None and str(key) in ui._params:
+            pspec = ui._params[str(key)]
+            if min is not None:
+                pspec["min"] = min
+            if max is not None:
+                pspec["max"] = max
+            if items is not None:
+                pspec["items"] = [str(it) for it in items]
+
+        if value is not None:
+            val = value
+            if ui is not None and str(key) in ui._params:
+                val = SceneUI.coerce_param_value(ui._params[str(key)], value)
+            if hasattr(self, str(key)) or (ui is not None and str(key) in ui._params):
+                setattr(self, str(key), val)
+            patch["value"] = list(val) if isinstance(val, tuple) else val
+
+        if patch:
+            self._merge_ui_update(key, patch)
+
+    def set_ui_visible(self, key: str, visible: bool) -> None:
+        """
+        Show or hide any keyed widget or container from Python code or callbacks.
+
+        Args:
+            key: Target widget or container key.
+            visible: Whether the target widget or container should be shown.
+        """
+        self.set_ui(key, visible=bool(visible))
+
+    def set_ui_enabled(self, key: str, enabled: bool) -> None:
+        """
+        Enable or disable any keyed widget or container from Python code or callbacks.
+
+        Args:
+            key: Target widget or container key.
+            enabled: Whether the target widget or container should be interactive.
+        """
+        self.set_ui(key, enabled=bool(enabled))
+
+    def set_ui_label(self, key: str, label: str) -> None:
+        """
+        Update the label of any keyed widget or container (button, slider, section, tab, etc.).
+
+        Args:
+            key: Target widget, section, tab, or HUD marker key.
+            label: Display label text.
+        """
+        self.set_ui(key, label=str(label))
+
+    def set_ui_range(
+        self,
+        key: str,
+        min: Optional[Union[int, float]] = None,
+        max: Optional[Union[int, float]] = None,
+    ) -> None:
+        """
+        Dynamically change the ``min`` / ``max`` bounds of a numeric slider, drag, or input widget.
+
+        Args:
+            key: Target numeric slider/drag/input key.
+            min: Optional lower numeric bound.
+            max: Optional upper numeric bound.
+        """
+        self.set_ui(key, min=min, max=max)
+
+    def set_ui_options(
+        self,
+        key: str,
+        items: Sequence[str],
+        value: Optional[str] = None,
+    ) -> None:
+        """
+        Dynamically replace the choices of a ``combo``, ``listbox``, or ``radio_buttons`` widget.
+
+        Args:
+            key: Target ``combo``, ``listbox``, or ``radio_buttons`` key.
+            items: Sequence of selectable string choices.
+            value: Optional new selected value to set alongside updating options.
+        """
+        self.set_ui(key, items=items, value=value)
+
+    def set_ui_open(self, key: str, is_open: bool) -> None:
+        """
+        Programmatically expand or collapse a keyed ``section`` or ``tree_node``.
+
+        Args:
+            key: Target ``section``, ``tree_node``, or HUD panel key.
+            is_open: Whether the collapsible section or tree node should be expanded.
+        """
+        self.set_ui(key, open=bool(is_open))
+
+    def set_ui_value(self, key: str, value: Any) -> None:
+        """
+        Set a parameter attribute and push the updated value to its widget live.
+
+        Args:
+            key: Target parameter/widget key (also updates ``self.<key>``).
+            value: New parameter or control value.
+        """
+        self.set_ui(key, value=value)
+
+    def set_hud_position(self, key: str, position: Sequence[Union[int, float]]) -> None:
+        """
+        Move a keyed 3D world-space HUD card, badge, or marker to a new ``(x, y, z)`` position live.
+
+        Args:
+            key: Target ``world_hud``, ``hud_badge``, ``hud_marker``, or ``hud_handle`` key.
+            position: 3D world-space coordinates ``(x, y, z)`` in mm.
+        """
+        self.set_ui(key, position=position)
+
+    def set_ui_text(
+        self,
+        key: str,
+        content: str,
+        color: Optional[Sequence[Union[int, float]]] = None,
+    ) -> None:
+        """
+        Update a keyed ``ui.text(..., key=...)`` widget live (works across the sandbox boundary).
+
+        Args:
+            key: Target ``ui.text`` or ``ui.hud_badge`` key.
+            content: Text message to display.
+            color: Optional RGB or RGBA color tuple (``0–255``).
+        """
+        from .ui import _sanitize_color
+        patch: Dict[str, Any] = {"type": "text", "content": str(content)}
+        if color is not None:
+            patch["color"] = _sanitize_color(color)
+        self._merge_ui_update(key, patch)
+
+    def set_ui_progress(
+        self,
+        key: str,
+        value: float,
+        overlay: Optional[str] = None,
+    ) -> None:
+        """
+        Update a keyed ``ui.progress_bar(key, ...)`` widget live (0.0..1.0 + optional overlay).
+
+        Args:
+            key: Target ``ui.progress_bar`` key.
+            value: Progress fraction in ``[0.0, 1.0]``.
+            overlay: Optional overlay text displayed on top of a progress bar.
+        """
+        patch: Dict[str, Any] = {"type": "progress_bar", "value": float(max(0.0, min(1.0, float(value))))}
+        if overlay is not None:
+            patch["overlay"] = str(overlay)
+        self._merge_ui_update(key, patch)
+
+    def set_ui_combo_items(
+        self,
+        key: str,
+        items: Sequence[str],
+        value: Optional[str] = None,
+    ) -> None:
+        """
+        Dynamically replace the choices of a ``ui.combo(key, ...)`` widget.
+
+        Args:
+            key: Target ``combo`` / ``listbox`` / ``radio_buttons`` key.
+            items: Sequence of selectable string choices.
+            value: Optional new selected choice.
+        """
+        self.set_ui_options(key, items, value=value)
+
+    def set_ui_callout(
+        self,
+        key: str,
+        content: str,
+        level: Optional[str] = None,
+        title: Optional[str] = None,
+    ) -> None:
+        """
+        Update a keyed ``ui.callout(..., key=...)`` widget live.
+
+        Args:
+            key: Target ``ui.callout`` key.
+            content: Text message to display.
+            level: Callout severity level (``"info"``, ``"success"``, ``"warning"``, or ``"error"``).
+            title: Optional heading title.
+        """
+        patch: Dict[str, Any] = {"type": "callout", "content": str(content)}
+        if level is not None:
+            patch["level"] = str(level).strip().lower()
+        if title is not None:
+            patch["title"] = str(title)
+        self._merge_ui_update(key, patch)
+
+    def request_ui_rebuild(self) -> None:
+        """Signal the host viewer to re-run ``setup_ui(ui)`` and re-render Scene Controls."""
+        self._ui_dirty = True
+
+    def get_ui_updates(self) -> Dict[str, Dict[str, Any]]:
+        """Return live widget updates (text, progress_bar, combo items) accumulated by the scene."""
+        return dict(getattr(self, "_ui_updates", {}))
+
+    def consume_ui_dirty(self) -> bool:
+        """Return True (and clear flag) if the scene requested a full ``SceneUI`` rebuild."""
+        dirty = bool(getattr(self, "_ui_dirty", False))
+        self._ui_dirty = False
+        return dirty
+
+    def on_param_change(self, key: str, value: Any) -> None:
+        """
+        Optional hook called whenever any ``SceneUI`` parameter changes.
+
+        Override this to implement centralized, Python-driven UI updates (calling
+        ``set_ui_*()`` or ``request_ui_rebuild()``) without attaching individual
+        ``on_change`` callbacks to every widget.
+
+        Args:
+            key: Name of the parameter that changed.
+            value: New value assigned to ``self.<key>``.
+        """
+        pass
+
+    def apply_params(self, params: Dict[str, Any], rebuild: bool = True) -> Optional[MeshObject]:
+        """
+        Apply a dictionary of validated parameter values to this scene.
+
+        Args:
+            params: Dictionary mapping parameter keys to values.
+            rebuild: Whether to call ``construct_model()`` after applying the change.
+        """
+        ui: Optional[SceneUI] = getattr(self, "_scene_ui", None)
+        param_specs = ui.params if ui is not None else {}
+        param_cbs = ui.param_callbacks if ui is not None else {}
+
+        for key, raw_val in params.items():
+            val = raw_val
+            if key in param_specs:
+                val = SceneUI.coerce_param_value(param_specs[key], raw_val)
+            elif hasattr(self, key):
+                orig = getattr(self, key)
+                if isinstance(orig, bool):
+                    val = bool(raw_val)
+                elif isinstance(orig, int):
+                    val = int(raw_val)
+                elif isinstance(orig, float):
+                    val = float(raw_val)
+            setattr(self, key, val)
+            cb = param_cbs.get(key)
+            if cb is not None:
+                cb(val)
+            self.on_param_change(key, val)
+
+        if rebuild:
+            res = self.construct_model()
+            if res is not None:
+                self.model = res
+            return res
+        return getattr(self, "model", None)
+
+    def on_action(self, action_key: str) -> Optional[MeshObject]:
+        """
+        Override to handle ``ui.button(...)`` or ``ui.async_button(...)`` clicks by key.
+
+        Args:
+            action_key: Action/button key registered in ``SceneUI``.
+        """
+        return None
+
+    def invoke_action(self, action_key: str) -> Optional[MeshObject]:
+        """
+        Invoke a registered ``SceneUI`` button/async_button action.
+
+        Calls the button's explicit ``action`` callback if provided, otherwise
+        delegates to :meth:`on_action`. If neither handles the action, nothing
+        happens and ``None`` is returned.
+
+        Args:
+            action_key: Action/button key registered in ``SceneUI``.
+        """
+        ui: Optional[SceneUI] = getattr(self, "_scene_ui", None)
+        action_cbs = ui.action_callbacks if ui is not None else {}
+        cb = action_cbs.get(action_key)
+        if cb is not None:
+            res = cb()
+            if res is not None and (hasattr(res, "vertices") or hasattr(res, "objects")):
+                self.model = res
+            return res
+        res = self.on_action(action_key)
+        if res is not None and (hasattr(res, "vertices") or hasattr(res, "objects")):
+            self.model = res
+            return res
+        return None
 
     def add_async_button(
         self,
@@ -263,6 +700,11 @@ class BaseScene:
         """
         Headlessly update a scene parameter, trigger its associated callback,
         and re-evaluate the 3D model without needing DearPyGui.
+
+        Args:
+            param_name: Parameter attribute or control name to update.
+            value: New parameter or control value.
+            trigger_callback: Whether to invoke any legacy widget callback after setting the value.
         """
         matched = False
         candidates = [param_name, param_name.lower(), param_name.replace(" ", "_").lower()]
@@ -335,6 +777,11 @@ class BaseScene:
         """
         Memoize an expensive procedural geometry calculation (e.g. CSG booleans).
         Loads precomputed geometry in O(1) time (<15 ms) from memory/disk cache if present.
+
+        Args:
+            key: Unique widget, parameter, or cache identifier.
+            compute_fn: Zero-argument callable that computes and returns the geometry on cache miss.
+            cache_dir: Optional override directory for disk-backed geometry caching.
         """
         from .cache import GeometryCache
         cache = GeometryCache(cache_dir=cache_dir) if cache_dir is not None else GeometryCache.get_default()
@@ -386,15 +833,18 @@ class EmptyScene(BaseScene):
         super().__init__()
         self.model = MeshObject("Empty")
 
-    def setup_ui(self, parent_tag: str, on_change_callback: Callable[[], None]) -> None:
-        try:
-            import dearpygui.dearpygui as dpg
-            dpg.add_text("No scene files found in current directory.", parent=parent_tag, color=(200, 200, 200, 255))
-            dpg.add_text("Create a .py scene file or use CollabBridge REST API.", parent=parent_tag, color=(140, 180, 220, 255))
-        except Exception:
-            pass
+    def setup_ui(self, ui: SceneUI) -> None:
+        """
+        Display an informational message explaining that no scene files were found.
+
+        Args:
+            ui: Declarative ``SceneUI`` builder (or legacy DearPyGui parent tag).
+        """
+        ui.text("No scene files found in current directory.", color=(200, 200, 200, 255))
+        ui.text("Create a .py scene file or use CollabBridge REST API.", color=(140, 180, 220, 255))
 
     def get_model(self) -> MeshObject:
+        """Return the empty placeholder ``MeshObject``."""
         return self.model
 
 
@@ -434,35 +884,36 @@ class ErrorScene(BaseScene):
         except Exception:
             pass
 
-    def setup_ui(self, parent_tag: str, on_change_callback: Callable[[], None]) -> None:
-        try:
-            import dearpygui.dearpygui as dpg
-        except Exception:
-            return
+    def setup_ui(self, ui: SceneUI) -> None:
+        """
+        Render the exception message and expandable traceback in the Scene Controls panel.
 
-        dpg.add_text("⚠️ Scene Script Error", parent=parent_tag, color=(255, 90, 90, 255))
-        dpg.add_separator(parent=parent_tag)
-        dpg.add_text(f"Scene: {self.target_scene_name}", parent=parent_tag, color=(240, 240, 240, 255))
+        Args:
+            ui: Declarative ``SceneUI`` builder (or legacy DearPyGui parent tag).
+        """
+        ui.text("⚠️ Scene Script Error", color=(255, 90, 90, 255))
+        ui.separator()
+        ui.text(f"Scene: {self.target_scene_name}", color=(240, 240, 240, 255))
         if self.target_file_path:
-            dpg.add_text(f"File: {self.target_file_path.name}", parent=parent_tag, color=(160, 200, 255, 255))
-        dpg.add_spacer(height=4, parent=parent_tag)
-        dpg.add_text("Exception:", parent=parent_tag, color=(255, 150, 150, 255))
-        dpg.add_text(self.error_message, parent=parent_tag, color=(255, 200, 200, 255), wrap=340)
+            ui.text(f"File: {self.target_file_path.name}", color=(160, 200, 255, 255))
+        ui.spacer(height=4)
+        ui.text("Exception:", color=(255, 150, 150, 255))
+        ui.text(self.error_message, color=(255, 200, 200, 255), wrap=340)
 
         if self.traceback_str:
-            dpg.add_spacer(height=4, parent=parent_tag)
-            with dpg.collapsing_header(label="Show Traceback", parent=parent_tag, default_open=True):
-                dpg.add_text(self.traceback_str, color=(210, 210, 210, 255), wrap=340)
+            ui.spacer(height=4)
+            with ui.section("Show Traceback", default_open=True):
+                ui.text(self.traceback_str, color=(210, 210, 210, 255), wrap=340)
 
-        dpg.add_spacer(height=6, parent=parent_tag)
-        dpg.add_text(
+        ui.spacer(height=6)
+        ui.text(
             "Fix the script in your editor and save — CAD will hot-reload automatically.",
-            parent=parent_tag,
             color=(160, 220, 160, 255),
             wrap=340,
         )
 
     def get_model(self) -> MeshObject:
+        """Return the red error-indicator placeholder mesh."""
         return self.model
 
 
@@ -482,11 +933,13 @@ class ModelWrapperScene(BaseScene):
             self.model = model_or_factory
 
     def get_model(self) -> MeshObject:
+        """Return the wrapped model (invoking the factory callable if one was supplied)."""
         if callable(self._model_or_factory) and not hasattr(self._model_or_factory, "vertices"):
             return self._model_or_factory()
         return self.model
 
     def construct_model(self) -> MeshObject:
+        """Rebuild or return the wrapped 3D model."""
         return self.get_model()
 
 

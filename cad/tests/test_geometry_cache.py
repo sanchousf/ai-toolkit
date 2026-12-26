@@ -101,3 +101,130 @@ def test_scene_memoize_integration():
         assert scene.calls == 1
         assert res is not None
         assert len(res.vertices) > 0
+
+
+def test_geometry_cache_hashing_validation_quota_and_corrupt_cleanup(tmp_path):
+    import time
+    import numpy as np
+    from cad.scene.cache import (
+        GeometryCache,
+        _hash_argument,
+        _hash_file_portable,
+        validate_npz_cache_file,
+    )
+
+    # _hash_argument across all supported types
+    f = tmp_path / "data.txt"
+    f.write_text("hello", encoding="utf-8")
+    assert _hash_file_portable(f, root_dir=tmp_path).startswith("file_sha256:data.txt:")
+    assert _hash_file_portable(f, root_dir=tmp_path / "other").startswith("file_sha256:data.txt:")
+    assert _hash_file_portable(f, root_dir=None).startswith("file_sha256:data.txt:")
+    assert _hash_argument(f).startswith("file:")
+    assert _hash_argument("missing_str") == "str:missing_str"
+    assert _hash_argument([1, 2.5, True, None]).startswith("seq:")
+    assert _hash_argument({"b": 2, "a": 1}).startswith("dict:")
+    assert _hash_argument(np.zeros((2, 3), dtype=np.float32)).startswith("arr:")
+
+    class _Named:
+        name = "obj_n"
+
+    class _Plain:
+        pass
+
+    assert _hash_argument(_Named()) == "named:obj_n"
+    assert _hash_argument(_Plain()) == "obj:_Plain"
+
+    # validate_npz_cache_file error branches
+    with pytest.raises(ValueError, match="not found"):
+        validate_npz_cache_file(tmp_path / "nope.npz")
+
+    bad_missing = tmp_path / "missing_keys.npz"
+    np.savez(bad_missing, foo=np.array([1, 2]))
+    with pytest.raises(ValueError, match="missing vertices/faces"):
+        validate_npz_cache_file(bad_missing)
+
+    bad_v = tmp_path / "bad_v.npz"
+    np.savez(bad_v, vertices=np.zeros((4, 2), dtype=np.float32), faces=np.zeros((1, 3), dtype=np.int32))
+    with pytest.raises(ValueError, match="Invalid cached vertices"):
+        validate_npz_cache_file(bad_v)
+
+    bad_f = tmp_path / "bad_f.npz"
+    np.savez(bad_f, vertices=np.zeros((4, 3), dtype=np.float32), faces=np.zeros((1, 2), dtype=np.int32))
+    with pytest.raises(ValueError, match="Invalid cached faces"):
+        validate_npz_cache_file(bad_f)
+
+    # RGB color (3 components) and invalid color fallback + max_bytes limit
+    rgb_npz = tmp_path / "rgb.npz"
+    np.savez(
+        rgb_npz,
+        vertices=np.zeros((3, 3), dtype=np.float32),
+        faces=np.array([[0, 1, 2]], dtype=np.int32),
+        color=np.array([10, 20, 30], dtype=np.int32),
+    )
+    _, _, _, col3 = validate_npz_cache_file(rgb_npz)
+    assert col3 == (10, 20, 30, 255)
+    with pytest.raises(ValueError, match="exceeds max allowed size"):
+        validate_npz_cache_file(rgb_npz, max_bytes=10)
+
+    bad_col_npz = tmp_path / "bad_col.npz"
+    np.savez(
+        bad_col_npz,
+        vertices=np.zeros((3, 3), dtype=np.float32),
+        faces=np.array([[0, 1, 2]], dtype=np.int32),
+        color=np.array([10], dtype=np.int32),
+    )
+    _, _, _, col_fb = validate_npz_cache_file(bad_col_npz)
+    assert col_fb == (64, 150, 240, 255)
+
+    # Quota eviction + corrupt writable file cleanup + tuple set + clear()
+    cache_dir = tmp_path / "qcache"
+    cache = GeometryCache(cache_dir=cache_dir, in_memory=False, max_bytes=1200)
+    v = np.zeros((30, 3), dtype=np.float32)
+    fc = np.array([[0, 1, 2]], dtype=np.int32)
+    cache.set("k1", (v, fc))
+    time.sleep(0.02)
+    cache.set("k2", (v, fc))
+    time.sleep(0.02)
+    cache.set("k3", (v, fc))
+    # Quota should have evicted oldest entry(ies)
+    remaining = list(cache_dir.glob("*.npz"))
+    assert len(remaining) < 3
+
+    # Corrupt entry in writable cache is unlinked on get()
+    corrupt_path = cache._get_cache_path("corrupt_key")
+    assert corrupt_path is not None
+    corrupt_path.write_bytes(b"not a zip")
+    assert cache.get("corrupt_key") is None
+    assert not corrupt_path.exists()
+
+    # Clear removes all files
+    cache.clear()
+    assert list(cache_dir.glob("*.npz")) == []
+
+    # Memory-only cache (_get_cache_path returns None)
+    mem_cache = GeometryCache(cache_dir=None, in_memory=True)
+    mem_cache.cache_dir = None
+    assert mem_cache._get_cache_path("x") is None
+    mem_cache.set("x", BoxModel(4, 4, 4))
+    assert mem_cache.get("x") is not None
+    mem_cache.clear()
+    assert mem_cache.get("x") is None
+
+    # Default singleton + @memoize_geometry on a method with self attributes
+    GeometryCache._default_instance = None
+    assert GeometryCache.get_default() is not None
+
+    class _Builder:
+        def __init__(self, sz: float):
+            self.sz = sz
+            self._runs = 0
+
+        @memoize_geometry(cache_dir=tmp_path / "method_cache")
+        def make(self, scale: float = 1.0):
+            self._runs += 1
+            return BoxModel(self.sz * scale, self.sz, self.sz)
+
+    b = _Builder(6.0)
+    m1 = b.make(scale=1.0)
+    m2 = b.make(scale=1.0)
+    assert b._runs == 1 and len(m1.vertices) == len(m2.vertices)

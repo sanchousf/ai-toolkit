@@ -4,4 +4,4 @@ Hosts the custom Dear PyGui interface defined by the active scene's `setup_ui(pa
 
 - Automatically cleared and populated whenever you switch scenes or reload a script.
 - Supports any Dear PyGui widget (sliders, checkboxes, combos, presets) as well as non-blocking **`self.add_async_button(...)`** controls for heavy rebuilds.
-- For authoring custom controls in your own scenes, see [Custom Scene UI & Async Buttons](../../../projects-and-scenes/custom-ui.md).
+- For authoring custom controls and viewport HUDs in your own scenes, see [Custom Scene UI & HUDs](../../../projects-and-scenes/custom-ui/index.md).

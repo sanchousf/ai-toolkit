@@ -9,6 +9,8 @@ import weakref
 from typing import Optional, List, Tuple, Union, Sequence, Any, Set, Iterator
 import numpy as np
 
+from .vector import vec3_to_pos4, pos4_to_vec3
+
 try:
     import dearpygui.dearpygui as dpg
     import dearpygui._dearpygui as _internal_dpg
@@ -516,7 +518,7 @@ class Bone(ObjectGroup):
         if world_space:
             M = self.world_transform_matrix
             head_w = M[:3, 3]
-            tail_w = (M @ np.append(tail, 1.0))[:3]
+            tail_w = (M @ vec3_to_pos4(tail))[:3]
         else:
             head_w = head
             tail_w = tail
@@ -547,7 +549,7 @@ class Bone(ObjectGroup):
             if world_space:
                 M = b.world_transform_matrix
                 h_w = M[:3, 3]
-                t_w = (M @ np.append(tail, 1.0))[:3]
+                t_w = (M @ vec3_to_pos4(tail))[:3]
             else:
                 h_w = head
                 t_w = tail
@@ -1557,8 +1559,8 @@ class Bone(ObjectGroup):
             M = self.world_transform_matrix
             world_segs = []
             for p0, p1 in segments:
-                p0_w = (M @ np.append(p0, 1.0))[:3].astype(np.float32)
-                p1_w = (M @ np.append(p1, 1.0))[:3].astype(np.float32)
+                p0_w = pos4_to_vec3(M @ vec3_to_pos4(p0))
+                p1_w = pos4_to_vec3(M @ vec3_to_pos4(p1))
                 world_segs.append((p0_w, p1_w))
             return world_segs
 
@@ -1662,7 +1664,7 @@ class Bone(ObjectGroup):
 
         min_dist = float("inf")
         for tail_local in tails_local:
-            tail_h = np.array([float(tail_local[0]), float(tail_local[1]), float(tail_local[2]), 1.0], dtype=np.float64)
+            tail_h = vec3_to_pos4(tail_local)
             tail_w = (M @ tail_h)[:3]
             seg = tail_w - head_w
             seg_len_sq = float(np.dot(seg, seg))
@@ -1721,8 +1723,7 @@ class Bone(ObjectGroup):
         if tails_local:
             tail_pts = []
             for tl in tails_local:
-                th = np.array([float(tl[0]), float(tl[1]), float(tl[2]), 1.0], dtype=np.float32)
-                tail_pts.append((M @ th)[:3])
+                tail_pts.append(pos4_to_vec3(M @ vec3_to_pos4(tl)))
             tails_w = np.asarray(tail_pts, dtype=np.float32)
             tail_sc, tail_depths, tail_valid = camera.project_points(
                 tails_w,

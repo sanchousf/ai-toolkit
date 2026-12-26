@@ -1690,5 +1690,147 @@ def test_scratchpad_eraser_removes_individual_strokes_and_renders_cursor():
     assert sp.hovered_stroke_id is None
 
 
+def test_drag_started_outside_viewport_ignored_when_entering_viewport():
+    """Pressing a mouse button outside the viewport and dragging into it must not orbit, pan, fly, draw, or erase."""
+    mock_dpg = create_dpg_mock()
+    # Viewport sits at x in [380, 1180], y in [0, 600]
+    mock_dpg["get_item_pos"].return_value = (380, 0)
+    mock_dpg["get_item_rect_size"].return_value = (800, 600)
+
+    with patch.multiple("dearpygui.dearpygui", **mock_dpg):
+        renderer = PreviewRenderer(width=800, height=600, drawlist_tag="viewport_drawlist", use_opengl=False)
+        renderer.camera = FlyingCamera(eye=(0.0, -100.0, 50.0), target=(0.0, 0.0, 0.0))
+
+        # --- Left, Right, and Middle mouse buttons pressed outside viewport then dragged inside ---
+        for btn in (0, 1, 2):
+            eye_before = renderer.camera.eye.copy()
+            target_before = renderer.camera.target.copy()
+
+            # Press outside viewport (x=100 < 380)
+            mock_dpg["get_mouse_pos"].return_value = (100, 300)
+            mock_dpg["is_mouse_button_down"].side_effect = lambda b, cur=btn: b == cur
+            renderer.handle_mouse_input()
+            assert renderer.is_dragging is False
+
+            # Drag into viewport and move around
+            mock_dpg["get_mouse_pos"].return_value = (500, 300)
+            renderer.handle_mouse_input()
+            assert renderer.is_dragging is False
+
+            mock_dpg["get_mouse_pos"].return_value = (600, 350)
+            renderer.handle_mouse_input()
+            assert renderer.is_dragging is False
+            assert renderer.fly_mode is False
+            assert np.allclose(renderer.camera.eye, eye_before)
+            assert np.allclose(renderer.camera.target, target_before)
+
+            # For right-click pressed outside, WASD flight must also be ignored
+            if btn == 1:
+                mock_dpg["is_key_down"].side_effect = lambda k: k == mock_dpg["mvKey_W"]
+                renderer.handle_flight_input(0.1)
+                assert renderer.fly_mode is False
+                assert np.allclose(renderer.camera.eye, eye_before)
+                mock_dpg["is_key_down"].side_effect = lambda k: False
+
+            # Release inside viewport
+            mock_dpg["is_mouse_button_down"].side_effect = lambda b: False
+            renderer.handle_mouse_input()
+            assert renderer.is_dragging is False
+
+        # --- Ctrl + Left pressed outside viewport and dragged inside must not start scratchpad drawing ---
+        mock_dpg["is_key_down"].side_effect = lambda k: k == mock_dpg["mvKey_LControl"]
+        mock_dpg["get_mouse_pos"].return_value = (100, 300)
+        mock_dpg["is_mouse_button_down"].side_effect = lambda b: b == 0
+        renderer.handle_mouse_input()
+        assert renderer.scratchpad.is_drawing is False
+
+        mock_dpg["get_mouse_pos"].return_value = (550, 300)
+        renderer.handle_mouse_input()
+        assert renderer.scratchpad.is_drawing is False
+
+        mock_dpg["is_mouse_button_down"].side_effect = lambda b: False
+        mock_dpg["is_key_down"].side_effect = lambda k: False
+        renderer.handle_mouse_input()
+
+        # --- Eraser mode + Left pressed outside viewport and dragged inside must not start erasing ---
+        renderer.scratchpad.set_eraser_mode(True)
+        mock_dpg["get_mouse_pos"].return_value = (100, 300)
+        mock_dpg["is_mouse_button_down"].side_effect = lambda b: b == 0
+        renderer.handle_mouse_input()
+        assert renderer.scratchpad.is_erasing is False
+
+        mock_dpg["get_mouse_pos"].return_value = (550, 300)
+        renderer.handle_mouse_input()
+        assert renderer.scratchpad.is_erasing is False
+
+        mock_dpg["is_mouse_button_down"].side_effect = lambda b: False
+        renderer.handle_mouse_input()
+        renderer.scratchpad.set_eraser_mode(False)
+
+        # --- Sanity check: pressing INSIDE viewport still initiates drag and orbits normally ---
+        eye_before = renderer.camera.eye.copy()
+        mock_dpg["get_mouse_pos"].return_value = (500, 300)
+        mock_dpg["is_mouse_button_down"].side_effect = lambda b: b == 0
+        renderer.handle_mouse_input()
+        assert renderer.is_dragging is True
+
+        mock_dpg["get_mouse_pos"].return_value = (560, 330)
+        renderer.handle_mouse_input()
+        assert not np.allclose(renderer.camera.eye, eye_before)
+
+
+def test_flying_camera_mode_blocks_gizmo_shortcuts():
+    """WASD/QE/R/M/P shortcuts must not change gizmo or tool mode while in Flying Camera mode."""
+    from cad.view import SceneViewerApp
+
+    app = SceneViewerApp(start_bridge=False, use_opengl=False)
+    app.renderer.set_tool_mode("scale")
+    assert app.renderer.tool_mode == "scale"
+    assert app.renderer.gizmo.mode == GizmoMode.SCALE
+
+    mock_dpg = MagicMock()
+    mock_dpg.is_key_down.return_value = False
+    mock_dpg.get_focused_item.return_value = None
+    mock_dpg.does_item_exist.return_value = False
+    mock_dpg.mvMouseButton_Right = 1
+    mock_dpg.is_mouse_button_down.return_value = False
+
+    with patch("cad.viewer.window.input_handlers.dpg", mock_dpg):
+        # 1. Active via renderer.fly_mode = True
+        app.renderer.fly_mode = True
+        app._on_key_w_pressed()
+        app._on_key_e_pressed()
+        app._on_key_q_pressed()
+        app._on_key_r_pressed()
+        app._on_key_m_pressed()
+        app._on_key_p_pressed()
+        assert app.renderer.tool_mode == "scale"
+        assert app.renderer.gizmo.mode == GizmoMode.SCALE
+
+        # 2. Active via right mouse button held (before mouse movement sets fly_mode)
+        app.renderer.fly_mode = False
+        mock_dpg.is_mouse_button_down.side_effect = lambda btn: btn == 1
+        app._on_key_w_pressed()
+        app._on_key_e_pressed()
+        app._on_key_q_pressed()
+        assert app.renderer.tool_mode == "scale"
+        assert app.renderer.gizmo.mode == GizmoMode.SCALE
+
+        # 3. Released -> shortcuts work normally again
+        mock_dpg.is_mouse_button_down.side_effect = lambda btn: False
+        app._on_key_w_pressed()
+        assert app.renderer.tool_mode == "translate"
+        assert app.renderer.gizmo.mode == GizmoMode.TRANSLATE
+
+        app._on_key_e_pressed()
+        assert app.renderer.tool_mode == "rotate"
+        assert app.renderer.gizmo.mode == GizmoMode.ROTATE
+
+        app._on_key_q_pressed()
+        assert app.renderer.tool_mode == "select"
+        assert app.renderer.gizmo.mode == GizmoMode.NONE
+
+
+
 
 
