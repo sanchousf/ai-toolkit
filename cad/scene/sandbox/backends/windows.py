@@ -851,6 +851,19 @@ class WindowsSandboxBackend(SandboxBackend):
                         # inside the worker's own isolated scratch/cwd directory.
                         ac_local = policy.scratch_dir or cwd or Path(tempfile.gettempdir())
                         ac_env["LOCALAPPDATA"] = str(ac_local.resolve())
+                    # Windows Server / AppContainer redirects TEMP/TMP inside the container to
+                    # <LOCALAPPDATA>\Packages\<APPCONTAINER_PROFILE_NAME>\AC\Temp; pre-create it
+                    # so tempfile.gettempdir() inside the worker always finds a writable dir.
+                    try:
+                        (
+                            Path(ac_env["LOCALAPPDATA"])
+                            / "Packages"
+                            / APPCONTAINER_PROFILE_NAME
+                            / "AC"
+                            / "Temp"
+                        ).mkdir(parents=True, exist_ok=True)
+                    except OSError:
+                        pass
                     try:
                         proc_adapter = _spawn_on_hidden_desktop(
                             cmd=ac_cmd,

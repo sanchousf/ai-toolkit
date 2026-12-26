@@ -282,6 +282,55 @@ def _load_scene_in_worker(msg: Dict[str, Any]) -> Any:
     raise ValueError(f"Unknown sandbox scene load mode: {mode!r}")
 
 
+def _ensure_worker_tempdir(policy_dict: Dict[str, Any]) -> Optional[str]:
+    """
+    Guarantee a usable, writable temporary directory inside the sandbox worker.
+
+    Avoids ``Path.resolve()`` (which can raise ``PermissionError`` under Windows AppContainer
+    when traversing ungranted parent directories) and falls back across ``scratch_dir``,
+    ``cache_rw_dir``, existing ``TEMP``/``TMP``/``TMPDIR`` env vars, and ``os.getcwd()``.
+    """
+    import tempfile as _tempfile
+
+    candidates: List[str] = []
+    for raw in (
+        policy_dict.get("scratch_dir"),
+        policy_dict.get("cache_rw_dir"),
+        os.environ.get("TEMP"),
+        os.environ.get("TMP"),
+        os.environ.get("TMPDIR"),
+    ):
+        if raw and str(raw).strip():
+            s = os.path.abspath(str(raw).strip())
+            if s not in candidates:
+                candidates.append(s)
+    try:
+        cwd_s = os.getcwd()
+        if cwd_s and cwd_s not in candidates:
+            candidates.append(cwd_s)
+    except OSError:
+        pass
+
+    for cand in candidates:
+        try:
+            if not os.path.isdir(cand):
+                os.makedirs(cand, exist_ok=True)
+            probe = os.path.join(cand, f".cad_tmp_probe_{os.getpid()}")
+            with open(probe, "wb") as f:
+                f.write(b"1")
+            try:
+                os.unlink(probe)
+            except OSError:
+                pass
+            for _tmp_key in ("TMP", "TEMP", "TMPDIR"):
+                os.environ[_tmp_key] = cand
+            _tempfile.tempdir = cand
+            return cand
+        except OSError:
+            continue
+    return None
+
+
 def _run_worker_loop(
     cad_root: Path,
     user_site: Optional[Path] = None,
@@ -339,17 +388,7 @@ def _run_worker_loop(
         try:
             if msg_type == "init_scene":
                 policy_dict = msg.get("policy") or {}
-                scratch_dir_raw = policy_dict.get("scratch_dir")
-                if scratch_dir_raw:
-                    try:
-                        sd_str = str(Path(str(scratch_dir_raw)).resolve())
-                        os.makedirs(sd_str, exist_ok=True)
-                        for _tmp_key in ("TMP", "TEMP", "TMPDIR"):
-                            os.environ[_tmp_key] = sd_str
-                        import tempfile as _tempfile
-                        _tempfile.tempdir = sd_str
-                    except Exception:
-                        pass
+                _ensure_worker_tempdir(policy_dict)
                 _configure_scoped_cache(policy_dict)
                 max_cpu_s = policy_dict.get("max_cpu_s")
                 if max_cpu_s is not None and float(max_cpu_s) > 0 and sys.platform != "win32":
