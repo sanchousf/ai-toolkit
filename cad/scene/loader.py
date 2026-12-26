@@ -46,8 +46,16 @@ def is_sandbox_strict() -> bool:
     return _SANDBOX_STRICT_ENABLED
 
 
+def is_inside_sandbox_worker() -> bool:
+    """Return True if the current process is already running inside an OS-sandboxed worker."""
+    return os.environ.get("CAD_SANDBOX_WORKER", "").strip().lower() in ("1", "true", "yes")
+
+
 def is_sandbox_enabled() -> bool:
-    """Return True if sandboxed scene loading is currently active."""
+    """Return True if host-side out-of-process sandboxed scene loading is currently active."""
+    if is_inside_sandbox_worker():
+        # Already inside an isolated OS sandbox worker; never spawn nested workers.
+        return False
     env_unsafe = os.environ.get("CAD_UNSAFE_NO_SANDBOX", "").strip().lower()
     if env_unsafe in ("1", "true", "yes"):
         return False
@@ -532,7 +540,10 @@ def load_scene_from_file(
     stem = p.stem
     ext = p.suffix.lower()
 
-    use_sandbox = (ext == CADPaths.PACKAGE_EXT) or (sandbox if sandbox is not None else is_sandbox_enabled())
+    in_worker = is_inside_sandbox_worker()
+    use_sandbox = (ext == CADPaths.PACKAGE_EXT) or (
+        False if in_worker else (sandbox if sandbox is not None else is_sandbox_enabled())
+    )
     if use_sandbox:
         from .sandbox.entry import load_sandboxed_scene_from_file
 
@@ -570,11 +581,12 @@ def load_scene_from_file(
     model_exts = set(get_supported_extensions(available_only=False, can_import=True, categories=("3d", "brep")))
     if ext in model_exts:
         from ..core.io.loader import CADLoader
-        from .sandbox.backends.base import emit_sandbox_warning
+        if not in_worker:
+            from .sandbox.backends.base import emit_sandbox_warning
 
-        emit_sandbox_warning(
-            f"Opening 3D model '{p.name}' with safety sandbox OFF. Avoid opening untrusted files in this mode."
-        )
+            emit_sandbox_warning(
+                f"Opening 3D model '{p.name}' with safety sandbox OFF. Avoid opening untrusted files in this mode."
+            )
         model = CADLoader.load(p)
         display_name = getattr(model, "name", stem) or stem
         key = f"{display_name} ({p.name})"
@@ -587,11 +599,12 @@ def load_scene_from_file(
             factory=lambda: ModelWrapperScene(CADLoader.load(p), name=display_name),
         )
 
-    from .sandbox.backends.base import emit_sandbox_warning
-    emit_sandbox_warning(
-        f"Opening scene '{p.name}' with safety sandbox OFF — it has full access to your files and internet. "
-        "Avoid opening untrusted scenes."
-    )
+    if not in_worker:
+        from .sandbox.backends.base import emit_sandbox_warning
+        emit_sandbox_warning(
+            f"Opening scene '{p.name}' with safety sandbox OFF — it has full access to your files and internet. "
+            "Avoid opening untrusted scenes."
+        )
 
     parent_dir = str(p.parent)
     if parent_dir not in sys.path:
@@ -690,7 +703,8 @@ def load_scene_from_code(
     Returns:
         SceneEntry wrapping the in-memory scene with live reload capability.
     """
-    use_sandbox = sandbox if sandbox is not None else is_sandbox_enabled()
+    in_worker = is_inside_sandbox_worker()
+    use_sandbox = False if in_worker else (sandbox if sandbox is not None else is_sandbox_enabled())
     if use_sandbox:
         from .sandbox.entry import load_sandboxed_scene_from_code
 
@@ -708,11 +722,12 @@ def load_scene_from_code(
             sandboxed=True,
         )
 
-    from .sandbox.backends.base import emit_sandbox_warning
-    emit_sandbox_warning(
-        f"Running scene '{name}' with safety sandbox OFF — it has full access to your files and internet. "
-        "Avoid running untrusted scenes."
-    )
+    if not in_worker:
+        from .sandbox.backends.base import emit_sandbox_warning
+        emit_sandbox_warning(
+            f"Running scene '{name}' with safety sandbox OFF — it has full access to your files and internet. "
+            "Avoid running untrusted scenes."
+        )
 
     stem = name
     mod_name = module_name or f"in_memory_{stem}_{abs(hash(code + stem)) % 1000000}"

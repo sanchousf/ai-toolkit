@@ -737,3 +737,31 @@ def test_worker_load_scene_and_loop_in_process(tmp_path):
     with patch("cad.scene.sandbox.worker._run_worker_loop", return_value=0) as mock_loop:
         assert worker.main(["--cad-root", str(cad_root), "--user-site", str(tmp_path)]) == 0
         mock_loop.assert_called_once()
+
+
+def test_loader_inside_sandbox_worker_skips_nested_spawn_and_warning(tmp_path, monkeypatch, capsys):
+    from cad.scene.loader import (
+        is_inside_sandbox_worker,
+        is_sandbox_enabled,
+        load_scene_from_code,
+        load_scene_from_file,
+    )
+
+    monkeypatch.setenv("CAD_SANDBOX_WORKER", "1")
+    monkeypatch.setenv("CAD_SANDBOX", "1")
+    assert is_inside_sandbox_worker() is True
+    assert is_sandbox_enabled() is False
+
+    code = "from cad.scene import BoxModel\nmodel = BoxModel(5, 5, 5)\n"
+    entry_code = load_scene_from_code(code, name="NestedCode", sandbox=True)
+    assert entry_code.sandboxed is False
+    assert entry_code.factory().get_model() is not None
+
+    scene_file = tmp_path / "nested_scene.py"
+    scene_file.write_text(code, encoding="utf-8")
+    entry_file = load_scene_from_file(scene_file, sandbox=True)
+    assert entry_file.sandboxed is False
+    assert entry_file.factory().get_model() is not None
+
+    captured = capsys.readouterr()
+    assert "safety sandbox OFF" not in captured.err
