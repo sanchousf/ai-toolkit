@@ -7,11 +7,12 @@ Provides kernel-enforced mount + network + PID + IPC namespace isolation
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from .base import SandboxBackend, SandboxPolicy, SandboxedProcess, build_minimal_env
 
@@ -20,11 +21,59 @@ class LinuxBubblewrapBackend(SandboxBackend):
     """Linux namespace sandbox backend powered by ``bubblewrap`` (``bwrap``)."""
 
     name: str = "linux_bwrap"
+    _probe_cache: Dict[str, Tuple[bool, bool]] = {}
+
+    @classmethod
+    def _probe_bwrap(cls, bwrap_bin: str) -> Tuple[bool, bool]:
+        """Probe whether ``bwrap`` can create namespaces (and ``--unshare-net``) on this host."""
+        cached = cls._probe_cache.get(bwrap_bin)
+        if cached is not None:
+            return cached
+
+        true_bin = shutil.which("true")
+        probe_tail = [true_bin] if true_bin else [sys.executable, "-c", "pass"]
+
+        def _try(extra_flags: Sequence[str]) -> bool:
+            cmd = [
+                bwrap_bin,
+                "--die-with-parent",
+                "--unshare-ipc",
+                "--unshare-pid",
+                "--unshare-uts",
+                *extra_flags,
+                "--ro-bind", "/", "/",
+                "--proc", "/proc",
+                "--dev", "/dev",
+                "--tmpfs", "/tmp",
+                "--",
+                *probe_tail,
+            ]
+            try:
+                res = subprocess.run(cmd, capture_output=True, timeout=3.0)
+                return res.returncode == 0
+            except Exception:
+                return False
+
+        if _try(["--unshare-net"]):
+            result = (True, True)
+        elif _try([]):
+            result = (True, False)
+        else:
+            result = (False, False)
+
+        cls._probe_cache[bwrap_bin] = result
+        return result
 
     @classmethod
     def is_available(cls) -> bool:
-        """Return True on Linux when the ``bwrap`` (bubblewrap) executable is on ``PATH``."""
-        return sys.platform.startswith("linux") and shutil.which("bwrap") is not None
+        """Return True on Linux when ``bwrap`` is installed and allowed to create namespaces."""
+        if not sys.platform.startswith("linux"):
+            return False
+        bwrap_bin = shutil.which("bwrap")
+        if not bwrap_bin:
+            return False
+        ok, _net_ok = cls._probe_bwrap(bwrap_bin)
+        return ok
 
     def spawn(
         self,
@@ -34,6 +83,10 @@ class LinuxBubblewrapBackend(SandboxBackend):
         env: Optional[Dict[str, str]] = None,
     ) -> SandboxedProcess:
         """Launch the worker inside isolated Linux mount, PID, IPC, and network namespaces."""
+        bwrap_bin = shutil.which("bwrap") or "bwrap"
+        _ok, net_ns_ok = self._probe_bwrap(bwrap_bin)
+        use_unshare_net = (not policy.allow_network) and net_ns_ok
+
         bwrap_cmd: List[str] = [
             "bwrap",
             "--die-with-parent",
@@ -45,7 +98,7 @@ class LinuxBubblewrapBackend(SandboxBackend):
             "--dev", "/dev",
             "--tmpfs", "/tmp",
         ]
-        if not policy.allow_network:
+        if use_unshare_net:
             bwrap_cmd.append("--unshare-net")
 
         # Standard read-only OS runtime mounts
@@ -63,6 +116,13 @@ class LinuxBubblewrapBackend(SandboxBackend):
             *(p.resolve() for p in policy.cache_ro_dirs),
             *(p.resolve() for p in policy.read_only_files),
         }
+        ld_lib_path = os.environ.get("LD_LIBRARY_PATH")
+        if ld_lib_path:
+            for entry in ld_lib_path.split(":"):
+                if entry.strip():
+                    p_ld = Path(entry.strip()).resolve()
+                    if p_ld.exists():
+                        ro_mounts.add(p_ld)
         for p in ro_mounts:
             if p.exists():
                 bwrap_cmd.extend(["--ro-bind", str(p), str(p)])
@@ -72,6 +132,7 @@ class LinuxBubblewrapBackend(SandboxBackend):
             rw_mounts.add(policy.cache_rw_dir.resolve())
         if policy.scratch_dir is not None:
             rw_mounts.add(policy.scratch_dir.resolve())
+        cwd_res: Optional[Path] = None
         if cwd is not None:
             cwd_res = cwd.resolve()
             if cwd_res not in ro_mounts and cwd_res not in rw_mounts:
@@ -81,12 +142,18 @@ class LinuxBubblewrapBackend(SandboxBackend):
         for p in rw_mounts:
             p.mkdir(parents=True, exist_ok=True)
             bwrap_cmd.extend(["--bind", str(p), str(p)])
+        if cwd_res is not None and cwd_res.exists():
+            bwrap_cmd.extend(["--chdir", str(cwd_res)])
 
         bwrap_cmd.append("--")
         bwrap_cmd.extend(list(cmd))
 
+        extra_env = dict(env or {})
+        if ld_lib_path and "LD_LIBRARY_PATH" not in extra_env:
+            extra_env["LD_LIBRARY_PATH"] = ld_lib_path
+
         worker_env = build_minimal_env(
-            env,
+            extra_env,
             strict=bool(policy.strict),
             scratch_dir=policy.scratch_dir,
             max_cpu_percent=policy.max_cpu_percent,
@@ -97,15 +164,20 @@ class LinuxBubblewrapBackend(SandboxBackend):
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            cwd=str(cwd) if cwd else None,
+            cwd=str(cwd_res) if cwd_res else None,
             env=worker_env,
         )
-        warn = (
-            "Reduced Safety Mode: Internet access was enabled for this scene. "
-            "Avoid opening untrusted scenes in this mode."
-            if policy.allow_network
-            else None
-        )
+        warn: Optional[str] = None
+        if policy.allow_network:
+            warn = (
+                "Reduced Safety Mode: Internet access was enabled for this scene. "
+                "Avoid opening untrusted scenes in this mode."
+            )
+        elif not net_ns_ok:
+            warn = (
+                "Reduced Safety Mode: Linux network namespace isolation (--unshare-net) was blocked "
+                "by the OS/AppArmor; filesystem & PID isolation remain active and Python network access is still blocked."
+            )
         return SandboxedProcess(popen, backend_name=self.name, isolation_warning=warn)
 
 

@@ -142,7 +142,12 @@ def test_linux_bubblewrap_backend_command_and_spawn(tmp_path, monkeypatch):
     from cad.scene.sandbox.backends.linux import LinuxBubblewrapBackend
 
     monkeypatch.setattr(sys, "platform", "linux")
-    monkeypatch.setattr("cad.scene.sandbox.backends.linux.shutil.which", lambda x: "/usr/bin/bwrap")
+    monkeypatch.setattr("cad.scene.sandbox.backends.linux.shutil.which", lambda x: "/usr/bin/bwrap" if x == "bwrap" else "/usr/bin/true")
+    LinuxBubblewrapBackend._probe_cache.clear()
+    monkeypatch.setattr(
+        "cad.scene.sandbox.backends.linux.subprocess.run",
+        lambda cmd, **kw: MagicMock(returncode=0),
+    )
     assert LinuxBubblewrapBackend.is_available() is True
 
     ro_dir = tmp_path / "ro"
@@ -171,11 +176,34 @@ def test_linux_bubblewrap_backend_command_and_spawn(tmp_path, monkeypatch):
     with patch("cad.scene.sandbox.backends.linux.subprocess.Popen", side_effect=_fake_popen):
         proc = LinuxBubblewrapBackend().spawn(["python", "worker.py"], policy, cwd=tmp_path)
     assert proc.backend_name == "linux_bwrap"
+    assert proc.isolation_warning is None
     assert captured_cmd[0] == "bwrap"
     assert "--unshare-net" in captured_cmd
     assert "--ro-bind" in captured_cmd
     assert "--bind" in captured_cmd
     assert captured_cmd[-2:] == ["python", "worker.py"]
+
+    # Ubuntu 24.04 AppArmor case: --unshare-net fails (RTM_NEWADDR), mount/PID/IPC works
+    LinuxBubblewrapBackend._probe_cache.clear()
+    monkeypatch.setattr(
+        "cad.scene.sandbox.backends.linux.subprocess.run",
+        lambda cmd, **kw: MagicMock(returncode=1 if "--unshare-net" in cmd else 0),
+    )
+    assert LinuxBubblewrapBackend.is_available() is True
+    captured_cmd.clear()
+    with patch("cad.scene.sandbox.backends.linux.subprocess.Popen", side_effect=_fake_popen):
+        proc2 = LinuxBubblewrapBackend().spawn(["python", "worker.py"], policy, cwd=tmp_path)
+    assert "--unshare-net" not in captured_cmd
+    assert proc2.isolation_warning and "--unshare-net" in proc2.isolation_warning
+
+    # Fully blocked userns case: is_available() returns False so fallback backend is chosen
+    LinuxBubblewrapBackend._probe_cache.clear()
+    monkeypatch.setattr(
+        "cad.scene.sandbox.backends.linux.subprocess.run",
+        lambda cmd, **kw: MagicMock(returncode=1),
+    )
+    assert LinuxBubblewrapBackend.is_available() is False
+    LinuxBubblewrapBackend._probe_cache.clear()
 
 
 def test_macos_seatbelt_backend_profile_and_spawn(tmp_path, monkeypatch):
