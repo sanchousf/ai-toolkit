@@ -514,6 +514,13 @@ def _prepare_appcontainer(
     if not _ensure_path_acl(cad_pkg_dir.parent, psid, write=False, inherit=False, cache_runtime=True):
         return None
 
+    # Base Python installation (best-effort: Program Files / WindowsApps already grant
+    # ALL APPLICATION PACKAGES RX and deny non-admin ACL edits, whereas custom/CI installs
+    # like C:\hostedtoolcache\... or %LOCALAPPDATA%\Programs\Python need explicit RX).
+    base_prefix_p = Path(sys.base_prefix)
+    if base_prefix_p.is_dir():
+        _ensure_path_acl(base_prefix_p, psid, write=False, inherit=True, cache_runtime=True)
+
     # Host venv site-packages / user site-packages
     if sys.prefix != sys.base_prefix:
         try:
