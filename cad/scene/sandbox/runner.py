@@ -181,7 +181,10 @@ def _format_worker_termination(
             parts.append(f"[exit code {rc_str}]")
 
     if stderr_tail:
-        parts.append(f"({stderr_tail.splitlines()[-1]})")
+        non_empty = [ln.strip() for ln in stderr_tail.splitlines() if ln.strip()]
+        if non_empty:
+            summary = " | ".join(non_empty[-4:])
+            parts.append(f"({summary})")
 
     if posix_sig in _POSIX_CPU_SIGNALS:
         cpu_desc = f"{policy.max_cpu_s:g}s" if policy.max_cpu_s else "default"
@@ -410,7 +413,7 @@ class SceneSandboxRunner:
                 try:
                     rc = proc.poll()
                     if rc is None:
-                        rc = proc.wait(timeout=0.3)
+                        rc = proc.popen.wait(timeout=0.3)
                 except Exception:
                     pass
                 if self._stderr_thread is not None:

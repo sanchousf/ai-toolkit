@@ -7,19 +7,25 @@ and dynamic DPG raw texture streaming.
 
 from __future__ import annotations
 import math
+import os
 import time
 import threading
 import warnings
 from typing import Optional, Tuple, List, Dict, Any
 import numpy as np
 
-try:
-    import glfw
-    from OpenGL.GL import *
-    from OpenGL.GLU import *
-    HAS_OPENGL = True
-except ImportError:
+if os.environ.get("CAD_SANDBOX_WORKER") == "1":
+    # Sandbox workers only build geometry and never create OpenGL/GLFW contexts.
+    # Skipping glfw avoids macOS glfw.library spawning a subprocess to probe libglfw.
     HAS_OPENGL = False
+else:
+    try:
+        import glfw
+        from OpenGL.GL import *
+        from OpenGL.GLU import *
+        HAS_OPENGL = True
+    except (ImportError, OSError):
+        HAS_OPENGL = False
 
 from ..geometry.vector import Vector3
 from ..common.constants import (
