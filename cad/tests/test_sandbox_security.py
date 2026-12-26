@@ -83,16 +83,19 @@ class ParamBox(BaseScene):
         self.model = self.construct_model()
         return self.model
 """
+    from cad.scene.base import bind_scene_progress_callback
+
     policy = SandboxPolicy(tier="untrusted_py", timeout_s=30.0)
     runner = SceneSandboxRunner(policy=policy)
     progress_events = []
     try:
-        init_data = runner.init_scene(
-            mode="code",
-            scene_name="ParamBox",
-            code=code,
-            progress_cb=lambda p, s: progress_events.append((p, s)),
-        )
+        # Verify thread-local bind_scene_progress_callback forwards progress across the IPC thread
+        with bind_scene_progress_callback(lambda p, s: progress_events.append((p, s))):
+            init_data = runner.init_scene(
+                mode="code",
+                scene_name="ParamBox",
+                code=code,
+            )
         proxy = SandboxSceneProxy(runner, init_data)
         assert proxy.name == "ParamBox"
         assert "length" in proxy.get_ui_spec()["params"]
@@ -105,7 +108,10 @@ class ParamBox(BaseScene):
         v1 = proxy.get_model().get_vertices()
         assert np.ptp(v1[:, 0]) == pytest.approx(50.0, abs=0.1)
 
-        proxy.invoke_action("double")
+        action_progress = []
+        with bind_scene_progress_callback(lambda p, s: action_progress.append((p, s))):
+            proxy.invoke_action("double")
+        assert any(s == "Building box..." for _, s in action_progress)
         v2 = proxy.get_model().get_vertices()
         assert np.ptp(v2[:, 0]) == pytest.approx(100.0, abs=0.1)
     finally:

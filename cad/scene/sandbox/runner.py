@@ -16,7 +16,7 @@ from typing import Any, Callable, Dict, Optional, Tuple
 
 from cad.core.common.paths import CADPaths
 from cad.core.geometry.object import MeshObject
-from cad.scene.base import report_scene_progress
+from cad.scene.base import get_scene_progress_callback
 from cad.scene.ui import SceneUI
 from .backends import (
     SandboxBackend,
@@ -362,6 +362,9 @@ class SceneSandboxRunner:
 
             result_box: Dict[str, Any] = {}
             exc_box: list[BaseException] = []
+            # Capture the calling thread's bound progress callback before spawning
+            # the IPC reader thread, since _PROGRESS_TLS is thread-local.
+            eff_progress_cb = progress_cb if progress_cb is not None else get_scene_progress_callback()
 
             def _io_worker() -> None:
                 try:
@@ -372,10 +375,11 @@ class SceneSandboxRunner:
                         if mtype == "progress":
                             p = msg.get("progress")
                             st = msg.get("stage")
-                            if progress_cb is not None:
-                                progress_cb(p, st)
-                            else:
-                                report_scene_progress(p, st)
+                            if eff_progress_cb is not None:
+                                try:
+                                    eff_progress_cb(p, st)
+                                except Exception:
+                                    pass
                             continue
                         if mtype == "error":
                             raise SandboxSceneError(

@@ -18,6 +18,11 @@ SceneProgressCallback = Callable[[Optional[float], Optional[str]], None]
 _PROGRESS_TLS = threading.local()
 
 
+def get_scene_progress_callback() -> Optional[SceneProgressCallback]:
+    """Return the active thread-local scene progress callback, or ``None`` if unbound."""
+    return getattr(_PROGRESS_TLS, "callback", None)
+
+
 @contextmanager
 def bind_scene_progress_callback(callback: Optional[SceneProgressCallback]) -> Iterator[None]:
     """

@@ -9,6 +9,11 @@ __all__ = ['BaseScene', 'EmptyScene', 'ErrorScene', 'ModelWrapperScene', 'CadSce
 
 SceneProgressCallback = Callable[[float | None, str | None], None]
 
+def get_scene_progress_callback() -> SceneProgressCallback | None: ...
+@contextmanager
+def bind_scene_progress_callback(callback: SceneProgressCallback | None): ...
+def report_scene_progress(progress: float | None = None, stage: str | None = None) -> None: ...
+
 class BaseScene:
     name: str
     status_message: str
