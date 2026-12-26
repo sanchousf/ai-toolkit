@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Sequence
 
-__all__ = ['SandboxPolicy', 'build_minimal_env', 'SandboxedProcess', 'SandboxBackend', 'ProcessFallbackBackend']
+__all__ = ['SandboxPolicy', 'collect_runtime_site_dirs', 'build_minimal_env', 'SandboxedProcess', 'SandboxBackend', 'ProcessFallbackBackend']
 
 @dataclass
 class SandboxPolicy:
@@ -30,6 +30,7 @@ class SandboxPolicy:
     def __post_init__(self) -> None: ...
     def to_worker_dict(self) -> dict[str, object]: ...
 
+def collect_runtime_site_dirs(cad_pkg_dir: Path) -> list[Path]: ...
 def build_minimal_env(extra: dict[str, str] | None = None, *, strict: bool = False, scratch_dir: Path | None = None, max_cpu_percent: float | None = None, max_cpu_count: int | None = None) -> dict[str, str]: ...
 
 class SandboxedProcess:

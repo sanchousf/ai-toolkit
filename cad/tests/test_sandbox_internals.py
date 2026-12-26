@@ -765,3 +765,24 @@ def test_loader_inside_sandbox_worker_skips_nested_spawn_and_warning(tmp_path, m
 
     captured = capsys.readouterr()
     assert "safety sandbox OFF" not in captured.err
+
+
+def test_collect_runtime_site_dirs_includes_store_python_site_packages(tmp_path, monkeypatch):
+    from cad.scene.sandbox.backends.base import collect_runtime_site_dirs
+
+    # Simulate Microsoft Store Python layout where cad is installed in
+    # LocalCache\local-packages\Python311\site-packages\cad (outside sys.base_prefix)
+    store_sp = tmp_path / "LocalCache" / "local-packages" / "Python311" / "site-packages"
+    cad_dir = store_sp / "cad"
+    cad_dir.mkdir(parents=True)
+    monkeypatch.setattr("site.getsitepackages", lambda: [])
+    monkeypatch.setattr("site.getusersitepackages", lambda: str(tmp_path / "nonexistent_user_site"))
+
+    dirs = collect_runtime_site_dirs(cad_dir)
+    assert store_sp.resolve() in dirs
+
+    # Editable repo checkout parent (not named site-packages) must NOT be included
+    repo_cad = tmp_path / "ai-toolkit" / "cad"
+    repo_cad.mkdir(parents=True)
+    dirs_repo = collect_runtime_site_dirs(repo_cad)
+    assert (tmp_path / "ai-toolkit").resolve() not in dirs_repo

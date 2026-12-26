@@ -25,6 +25,7 @@ from .backends import (
     emit_sandbox_warning,
     get_default_backend,
 )
+from .backends.base import collect_runtime_site_dirs
 from .protocol import deserialize_model, recv_frame, send_frame
 
 
@@ -303,21 +304,23 @@ class SceneSandboxRunner:
             "--cad-root",
             str(_CAD_ROOT_PARENT),
         ]
-        # Pass host venv site-packages so AppContainer can invoke base python.exe directly
-        try:
-            if sys.prefix != sys.base_prefix:
-                for sp in site.getsitepackages():
-                    sp_path = Path(sp)
-                    if sp_path.is_dir() and str(sp_path).lower().startswith(str(Path(sys.prefix)).lower()):
-                        cmd.extend(["--extra-site", str(sp_path.resolve())])
-        except Exception:
-            pass
+        # Pass host venv / user / Store Python site-packages so `python -I` inside the
+        # isolated worker can import cad dependencies and whitelist them in the audit hook.
+        base_prefix_norm = os.path.normcase(str(Path(sys.base_prefix).resolve()))
+        user_site_norm: Optional[str] = None
         try:
             user_site = site.getusersitepackages()
             if user_site and Path(user_site).is_dir():
-                cmd.extend(["--user-site", str(Path(user_site).resolve())])
+                user_site_res = str(Path(user_site).resolve())
+                user_site_norm = os.path.normcase(user_site_res)
+                cmd.extend(["--user-site", user_site_res])
         except Exception:
             pass
+        for sp_path in collect_runtime_site_dirs(_CAD_ROOT_PARENT / "cad"):
+            sp_norm = os.path.normcase(str(sp_path))
+            in_base = sp_norm == base_prefix_norm or sp_norm.startswith(base_prefix_norm + os.sep)
+            if not in_base and sp_norm != user_site_norm:
+                cmd.extend(["--extra-site", str(sp_path)])
         self._proc = self.backend.spawn(cmd, policy=self.policy, cwd=worker_cwd)
         if self._proc.isolation_warning:
             emit_sandbox_warning(self._proc.isolation_warning)
