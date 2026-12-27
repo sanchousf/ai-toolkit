@@ -194,6 +194,16 @@ class CadMCPServer:
 
     def serve(self, stdin: Optional[TextIO] = None, stdout: Optional[TextIO] = None) -> None:
         """Run the newline-delimited JSON-RPC stdio event loop until EOF."""
+        if stdin is None and hasattr(sys.stdin, "reconfigure"):
+            try:
+                sys.stdin.reconfigure(encoding="utf-8")
+            except Exception:
+                pass
+        if stdout is None and hasattr(sys.stdout, "reconfigure"):
+            try:
+                sys.stdout.reconfigure(encoding="utf-8")
+            except Exception:
+                pass
         in_stream = stdin if stdin is not None else sys.stdin
         out_stream = stdout if stdout is not None else sys.stdout
 

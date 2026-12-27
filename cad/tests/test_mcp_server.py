@@ -569,6 +569,50 @@ def test_project_and_trust_mcp_tools(tmp_path, monkeypatch) -> None:
     assert ap_res["signature_signer"] == "AutoMCP Studio"
 
 
+def test_serve_reconfigures_stdio_to_utf8_and_preserves_unicode(monkeypatch: Any) -> None:
+    """Verify serve() forces UTF-8 on default stdio so Unicode symbols like '°' are not mojibaked."""
+    captured_args: List[Any] = []
+
+    def _fake_run_commands(parsed_commands: Any, **_kwargs: Any) -> List[Any]:
+        captured_args.extend(parsed_commands)
+        return [{"status": "ok"}]
+
+    reconfigured: Dict[str, List[str]] = {"in": [], "out": []}
+
+    class _MockStdio(io.StringIO):
+        def __init__(self, initial: str, bucket: str) -> None:
+            super().__init__(initial)
+            self._bucket = bucket
+
+        def reconfigure(self, **kwargs: Any) -> None:
+            if "encoding" in kwargs:
+                reconfigured[self._bucket].append(str(kwargs["encoding"]))
+
+    req = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "cad_bridge_push_code",
+            "arguments": {"target": 'format="%.1f° ± α →"', "value": "unicode_test"},
+        },
+    }
+    mock_in = _MockStdio(json.dumps(req, ensure_ascii=False) + "\n", "in")
+    mock_out = _MockStdio("", "out")
+
+    monkeypatch.setattr("sys.stdin", mock_in)
+    monkeypatch.setattr("sys.stdout", mock_out)
+
+    server = CadMCPServer(run_commands_fn=_fake_run_commands)
+    server.serve()
+
+    assert reconfigured["in"] == ["utf-8"]
+    assert reconfigured["out"] == ["utf-8"]
+    assert len(captured_args) == 1
+    assert captured_args[0].target == 'format="%.1f° ± α →"'
+
+
+
 
 
 
