@@ -19,7 +19,7 @@ class TopologyCommand(BridgeCommand):
 
     def execute(self, args: argparse.Namespace, ctx: CommandContext) -> Any:
         target_str = f"?target={urllib.parse.quote(args.target)}" if args.target else ""
-        res = ctx.get_json(f"analysis/topology{target_str}", timeout=10.0)
+        res = ctx.get_json(f"analysis/topology{target_str}", timeout=120.0)
         if getattr(args, "json", False):
             print(json.dumps(res, indent=2))
         else:

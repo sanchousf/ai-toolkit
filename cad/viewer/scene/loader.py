@@ -479,12 +479,13 @@ class SceneLoaderMixin:
                 self.load_and_apply_editor_settings(sync_ui=True)
 
         if scenes:
+            active_trusted_root = self.get_active_trusted_project_root()
             for idx, item in enumerate(scenes):
                 code_str = item.get("code", "")
                 if not code_str:
                     continue
                 sc_name = item.get("name") or f"project_scene_{idx + 1}"
-                entry = load_scene_from_code(code_str, name=sc_name)
+                entry = load_scene_from_code(code_str, name=sc_name, project_root=active_trusted_root)
                 new_entries[entry.key] = entry
 
         if not new_entries:
@@ -542,6 +543,37 @@ class SceneLoaderMixin:
             self.on_scene_changed(None, active_key, None)
         return list(new_entries.keys())
 
+    def get_active_trusted_project_root(self) -> Optional[Path]:
+        """
+        Return the verified Trusted Project Folder root for the currently open workspace,
+        or ``None`` if viewing an untrusted folder, naked file, or ``.cadpkg`` archive.
+        """
+        from cad.scene.trust import find_trusted_project_root
+
+        active = getattr(self, "active_scene", None)
+        if active is not None:
+            # Never inherit a trusted project root while inspecting a .cadpkg archive
+            if getattr(active, "package_path", None) is not None:
+                return None
+            runner = getattr(active, "_runner", None)
+            pol_root = getattr(getattr(runner, "policy", None), "project_root", None)
+            if pol_root is not None and getattr(active, "sandbox_tier", None) == "trusted_project":
+                verified = find_trusted_project_root(Path(pol_root))
+                if verified is not None:
+                    return verified
+
+        for attr in ("_config_dir", "scenes_dirs", "scenes_dir"):
+            raw_dir = getattr(self, attr, None)
+            candidates = raw_dir if isinstance(raw_dir, (list, tuple)) else [raw_dir]
+            for item in candidates:
+                if item and isinstance(item, (str, Path)):
+                    p_dir = Path(item).expanduser()
+                    if p_dir.exists():
+                        verified = find_trusted_project_root(p_dir)
+                        if verified is not None:
+                            return verified
+        return None
+
     def _on_create_new_in_memory_scene(self) -> None:
         """Create and switch to a new blank in-memory CAD scene without creating any files on disk."""
         idx = 1
@@ -565,7 +597,8 @@ class InMemScene(CadScene):
         return self.box
 '''
         from cad.scene.loader import load_scene_from_code
-        entry = load_scene_from_code(code, name=f"memory_{idx}")
+        trusted_root = self.get_active_trusted_project_root()
+        entry = load_scene_from_code(code, name=f"memory_{idx}", project_root=trusted_root)
         self.register_in_memory_scene(entry)
 
     def _set_viewport_unsafe_title(self, is_unsafe: bool) -> None:

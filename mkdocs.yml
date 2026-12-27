@@ -120,6 +120,7 @@ nav:
                   - Editor Settings: cad/viewer/properties-panel/settings/editor-settings.md
                   - Statistics, Capabilities & Status: cad/viewer/properties-panel/settings/stats-status.md
       - CLI & CollabBridge: cad/cli-and-bridge.md
+      - Headless Agent Workbench: cad/headless-agent-workbench.md
       - Projects & Scenes:
           - cad/projects-and-scenes/index.md
           - Scenes & Multi-Module: cad/projects-and-scenes/scenes.md

@@ -52,18 +52,29 @@ def load_sandboxed_scene_from_code(
     *,
     name: str = "in_memory_scene",
     initial_params: Optional[Dict[str, Any]] = None,
+    project_root: Optional[Path] = None,
+    registry_path: Optional[Path] = None,
     timeout_s: Optional[float] = None,
     strict: Optional[bool] = None,
     backend: Optional[SandboxBackend] = None,
     progress_cb: Optional[Callable[[Optional[float], Optional[str]], None]] = None,
 ) -> SandboxSceneProxy:
     """
-    Execute standalone Python scene code in a zero-FS OS-sandboxed worker.
+    Execute standalone Python scene code in an OS-sandboxed worker.
+
+    When ``project_root`` is provided **and** verified against the host-owned
+    Trusted Project Folders registry, the worker runs in ``trusted_project``
+    tier scoped to that project folder (giving in-memory scenes access to
+    project assets, sibling scenes, and ``.cad/cache`` while remaining isolated
+    from the rest of the host). Untrusted or omitted ``project_root`` always
+    falls back to the zero-FS ``untrusted_py`` sandbox.
 
     Args:
         code: Python scene source code string.
         name: Display name for the project, package, scene, or trusted key.
         initial_params: Optional dictionary of initial parameter overrides applied before first build.
+        project_root: Optional active project directory; only granted scoped access if trusted.
+        registry_path: Optional override path to the host-owned trust registry JSON file.
         timeout_s: Optional wall-clock timeout in seconds (``None`` uses the active sandbox profile).
         strict: Optional strict-mode override (``None`` uses global sandbox configuration).
         backend: Optional explicit ``SandboxBackend`` instance (defaults to auto-detected OS backend).
@@ -71,7 +82,26 @@ def load_sandboxed_scene_from_code(
     """
     from cad.scene.loader import is_sandbox_strict
     eff_strict = is_sandbox_strict() if strict is None else bool(strict)
-    policy = SandboxPolicy(tier="untrusted_py", timeout_s=timeout_s, strict=eff_strict)
+
+    trusted_root: Optional[Path] = None
+    if project_root is not None:
+        trusted_root = find_trusted_project_root(Path(project_root), registry_path=registry_path)
+
+    if trusted_root is not None:
+        proj_cache = CADPaths.cache_dir(trusted_root)
+        proj_cache.mkdir(parents=True, exist_ok=True)
+        policy = SandboxPolicy(
+            tier="trusted_project",
+            read_only_dirs=(trusted_root,),
+            read_write_dirs=() if eff_strict else (trusted_root,),
+            project_root=trusted_root,
+            cache_rw_dir=proj_cache,
+            timeout_s=timeout_s,
+            strict=eff_strict,
+        )
+    else:
+        policy = SandboxPolicy(tier="untrusted_py", timeout_s=timeout_s, strict=eff_strict)
+
     runner = SceneSandboxRunner(policy=policy, backend=backend)
     try:
         init_data = runner.init_scene(

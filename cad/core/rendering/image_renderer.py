@@ -291,11 +291,13 @@ def render_scene_to_image(
     show_rulers: bool = False,
     ruler_step: Optional[float] = None,
     ruler_bbox: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None,
+    use_opengl: Optional[bool] = None,
 ) -> Image.Image:
     """
-    Render 3D model to a crisp PIL Image using vectorized perspective projection,
-    depth-sorted polygon rasterization, optional X-ray bone gizmo overlays,
-    and optional supersampling anti-aliasing.
+    Render 3D model to a crisp PIL Image using hardware OpenGL Z-buffering when
+    available (eliminating triangle-sorting overlap artifacts), with automatic
+    fallback to vectorized software Painter's rasterization, optional X-ray bone
+    gizmo overlays, and supersampling anti-aliasing.
     """
     scale = max(1, min(4, int(supersample)))
     w_render = width * scale
@@ -333,93 +335,132 @@ def render_scene_to_image(
         )
 
     if len(verts) > 0 and len(faces) > 0:
-        # Project 3D World vertices to 2D Screen points
-        screen_pts, depths, valid = camera.project_points(verts, w_render, h_render, origin_x=0.0, origin_y=0.0)
+        rendered_via_gl = False
+        want_gl = (use_opengl is True) or (use_opengl is None and not xray_bones)
+        if want_gl:
+            try:
+                from .gl_preview import HAS_OPENGL, OpenGLOffscreenRenderer
+                if HAS_OPENGL:
+                    gl_ren = OpenGLOffscreenRenderer(width=w_render, height=h_render)
+                    try:
+                        ld_gl = (
+                            np.asarray(light_dir, dtype=np.float32)
+                            if light_dir is not None
+                            else np.array([0.4, -0.5, 0.77], dtype=np.float32)
+                        )
+                        pixels = gl_ren.render(
+                            camera=camera,
+                            model=model,
+                            render_mode=render_mode,
+                            show_grid=False,
+                            show_axes=False,
+                            show_bbox=False,
+                            backface_culling=cull_backfaces,
+                            light_dir=ld_gl,
+                            ambient=ambient_intensity,
+                            diffuse=diffuse_intensity,
+                            clear_color=(0.0, 0.0, 0.0, 0.0),
+                        )
+                        if pixels is not None and pixels.size == h_render * w_render * 4:
+                            rgba_u8 = np.clip(
+                                pixels.reshape((h_render, w_render, 4)) * 255.0, 0.0, 255.0
+                            ).astype(np.uint8)
+                            gl_img = Image.fromarray(rgba_u8, mode="RGBA")
+                            img.alpha_composite(gl_img)
+                            rendered_via_gl = True
+                    finally:
+                        gl_ren.cleanup()
+            except Exception:
+                rendered_via_gl = False
 
-        # Extract triangle vertices
-        tri0 = screen_pts[faces[:, 0]]
-        tri1 = screen_pts[faces[:, 1]]
-        tri2 = screen_pts[faces[:, 2]]
+        if not rendered_via_gl:
+            # Project 3D World vertices to 2D Screen points
+            screen_pts, depths, valid = camera.project_points(verts, w_render, h_render, origin_x=0.0, origin_y=0.0)
 
-        # Vectorized 2D Screen-space Backface Culling
-        cross2d = (tri1[:, 0] - tri0[:, 0]) * (tri2[:, 1] - tri0[:, 1]) - (tri1[:, 1] - tri0[:, 1]) * (tri2[:, 0] - tri0[:, 0])
-        valid_tri = valid[faces[:, 0]] & valid[faces[:, 1]] & valid[faces[:, 2]]
+            # Extract triangle vertices
+            tri0 = screen_pts[faces[:, 0]]
+            tri1 = screen_pts[faces[:, 1]]
+            tri2 = screen_pts[faces[:, 2]]
 
-        if cull_backfaces:
-            vis_mask = valid_tri & (cross2d < 0)
-        else:
-            vis_mask = valid_tri
+            # Vectorized 2D Screen-space Backface Culling
+            cross2d = (tri1[:, 0] - tri0[:, 0]) * (tri2[:, 1] - tri0[:, 1]) - (tri1[:, 1] - tri0[:, 1]) * (tri2[:, 0] - tri0[:, 0])
+            valid_tri = valid[faces[:, 0]] & valid[faces[:, 1]] & valid[faces[:, 2]]
 
-        vis_indices = np.where(vis_mask)[0]
-
-        if len(vis_indices) > 0:
-            # Vectorized Depth Sorting (Painter's algorithm)
-            face_depths = (depths[faces[vis_indices, 0]] + depths[faces[vis_indices, 1]] + depths[faces[vis_indices, 2]]) / 3.0
-            sort_order = vis_indices[np.argsort(-face_depths)]
-
-            # Directional Lighting
-            if light_dir is None:
-                ld = np.array([0.4, -0.5, 0.77], dtype=np.float32)
+            if cull_backfaces:
+                vis_mask = valid_tri & (cross2d < 0)
             else:
-                ld = np.asarray(light_dir, dtype=np.float32)
-            norm_ld = float(np.linalg.norm(ld))
-            ld = (ld / norm_ld) if norm_ld > 1e-6 else np.array([0.0, 0.0, 1.0], dtype=np.float32)
+                vis_mask = valid_tri
 
-            if len(normals) == len(faces):
-                dot_n = np.clip(np.dot(normals[sort_order], ld), 0.0, 1.0)
-                intensities = ambient_intensity + diffuse_intensity * dot_n
-            else:
-                intensities = np.full(len(sort_order), 0.75, dtype=np.float32)
+            vis_indices = np.where(vis_mask)[0]
 
-            # Extract Per-Face Base Colors
-            if hasattr(model, "face_colors") and len(model.face_colors) == len(faces):
-                face_cols = model.face_colors[sort_order]
-                base_r = face_cols[:, 0]
-                base_g = face_cols[:, 1]
-                base_b = face_cols[:, 2]
-                base_a = face_cols[:, 3]
-            else:
-                mr, mg, mb, ma = model.color
-                n_sorted = len(sort_order)
-                base_r = np.full(n_sorted, mr, dtype=np.float32)
-                base_g = np.full(n_sorted, mg, dtype=np.float32)
-                base_b = np.full(n_sorted, mb, dtype=np.float32)
-                base_a = np.full(n_sorted, ma, dtype=np.uint8)
+            if len(vis_indices) > 0:
+                # Vectorized Depth Sorting (Painter's algorithm)
+                face_depths = (depths[faces[vis_indices, 0]] + depths[faces[vis_indices, 1]] + depths[faces[vis_indices, 2]]) / 3.0
+                sort_order = vis_indices[np.argsort(-face_depths)]
 
-            r_vals = np.clip(base_r * intensities, 0, 255).astype(np.int32)
-            g_vals = np.clip(base_g * intensities, 0, 255).astype(np.int32)
-            b_vals = np.clip(base_b * intensities, 0, 255).astype(np.int32)
+                # Directional Lighting
+                if light_dir is None:
+                    ld = np.array([0.4, -0.5, 0.77], dtype=np.float32)
+                else:
+                    ld = np.asarray(light_dir, dtype=np.float32)
+                norm_ld = float(np.linalg.norm(ld))
+                ld = (ld / norm_ld) if norm_ld > 1e-6 else np.array([0.0, 0.0, 1.0], dtype=np.float32)
 
-            p0_sorted = tri0[sort_order]
-            p1_sorted = tri1[sort_order]
-            p2_sorted = tri2[sort_order]
+                if len(normals) == len(faces):
+                    dot_n = np.clip(np.dot(normals[sort_order], ld), 0.0, 1.0)
+                    intensities = ambient_intensity + diffuse_intensity * dot_n
+                else:
+                    intensities = np.full(len(sort_order), 0.75, dtype=np.float32)
 
-            mode_clean = render_mode.strip().lower()
-            is_shaded = "shaded" in mode_clean
-            is_wire = "wire" in mode_clean
-            alpha_scale = 0.65 if xray_bones else 1.0
+                # Extract Per-Face Base Colors
+                if hasattr(model, "face_colors") and len(model.face_colors) == len(faces):
+                    face_cols = model.face_colors[sort_order]
+                    base_r = face_cols[:, 0]
+                    base_g = face_cols[:, 1]
+                    base_b = face_cols[:, 2]
+                    base_a = face_cols[:, 3]
+                else:
+                    mr, mg, mb, ma = model.color
+                    n_sorted = len(sort_order)
+                    base_r = np.full(n_sorted, mr, dtype=np.float32)
+                    base_g = np.full(n_sorted, mg, dtype=np.float32)
+                    base_b = np.full(n_sorted, mb, dtype=np.float32)
+                    base_a = np.full(n_sorted, ma, dtype=np.uint8)
 
-            line_w = max(1, scale)
+                r_vals = np.clip(base_r * intensities, 0, 255).astype(np.int32)
+                g_vals = np.clip(base_g * intensities, 0, 255).astype(np.int32)
+                b_vals = np.clip(base_b * intensities, 0, 255).astype(np.int32)
 
-            for k in range(len(sort_order)):
-                r, g, b = int(r_vals[k]), int(g_vals[k]), int(b_vals[k])
-                a = int(max(30, min(255, round(int(base_a[k]) * alpha_scale))))
-                poly = [
-                    (float(p0_sorted[k, 0]), float(p0_sorted[k, 1])),
-                    (float(p1_sorted[k, 0]), float(p1_sorted[k, 1])),
-                    (float(p2_sorted[k, 0]), float(p2_sorted[k, 1])),
-                ]
+                p0_sorted = tri0[sort_order]
+                p1_sorted = tri1[sort_order]
+                p2_sorted = tri2[sort_order]
 
-                if is_shaded and is_wire:
-                    fill_color = (r, g, b, a)
-                    outline_color = (min(255, r + 38), min(255, g + 38), min(255, b + 38), min(255, a + 40))
-                    draw.polygon(poly, fill=fill_color, outline=outline_color, width=line_w)
-                elif is_shaded:
-                    fill_color = (r, g, b, a)
-                    draw.polygon(poly, fill=fill_color, outline=fill_color)
-                else:  # Pure Wireframe
-                    wire_color = (80, 200, 255, 255)
-                    draw.polygon(poly, fill=None, outline=wire_color, width=line_w)
+                mode_clean = render_mode.strip().lower()
+                is_shaded = "shaded" in mode_clean
+                is_wire = "wire" in mode_clean
+                alpha_scale = 0.65 if xray_bones else 1.0
+
+                line_w = max(1, scale)
+
+                for k in range(len(sort_order)):
+                    r, g, b = int(r_vals[k]), int(g_vals[k]), int(b_vals[k])
+                    a = int(max(30, min(255, round(int(base_a[k]) * alpha_scale))))
+                    poly = [
+                        (float(p0_sorted[k, 0]), float(p0_sorted[k, 1])),
+                        (float(p1_sorted[k, 0]), float(p1_sorted[k, 1])),
+                        (float(p2_sorted[k, 0]), float(p2_sorted[k, 1])),
+                    ]
+
+                    if is_shaded and is_wire:
+                        fill_color = (r, g, b, a)
+                        outline_color = (min(255, r + 38), min(255, g + 38), min(255, b + 38), min(255, a + 40))
+                        draw.polygon(poly, fill=fill_color, outline=outline_color, width=line_w)
+                    elif is_shaded:
+                        fill_color = (r, g, b, a)
+                        draw.polygon(poly, fill=fill_color, outline=fill_color)
+                    else:  # Pure Wireframe
+                        wire_color = (80, 200, 255, 255)
+                        draw.polygon(poly, fill=None, outline=wire_color, width=line_w)
 
     # 8. Draw optional skeleton / X-ray bone gizmo overlay on top
     if draw_bones and bones:

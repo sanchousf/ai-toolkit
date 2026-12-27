@@ -246,7 +246,7 @@ def test_build_action_map_rejects_duplicates():
 
 def test_request_discovery_and_router_resolution():
     classes = discover_request_classes()
-    assert len(classes) == 50
+    assert len(classes) == 51
     for cls in classes:
         assert issubclass(cls, BridgeRequest)
         assert cls.method in ("GET", "POST")

@@ -19,7 +19,7 @@ class RigCheckCommand(BridgeCommand):
 
     def execute(self, args: argparse.Namespace, ctx: CommandContext) -> Any:
         target_qs = f"?target={urllib.parse.quote(args.target)}" if args.target else ""
-        res = ctx.get_json(f"analysis/rig_check{target_qs}", timeout=15.0)
+        res = ctx.get_json(f"analysis/rig_check{target_qs}", timeout=60.0)
         if getattr(args, "json", False):
             print(json.dumps(res, indent=2))
         else:

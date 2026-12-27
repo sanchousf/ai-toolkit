@@ -98,6 +98,8 @@ class _BridgeRequestHandler(BaseHTTPRequestHandler):
                     )
                     return False
 
+        if bridge is not None and hasattr(bridge, "touch_activity"):
+            bridge.touch_activity()
         return True
 
     def do_OPTIONS(self) -> None:

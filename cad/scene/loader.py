@@ -320,6 +320,7 @@ class SceneEntry:
         scene_cls: Optional[Type[BaseScene]] = None,
         code: Optional[str] = None,
         sandboxed: bool = False,
+        project_root: Optional[Path] = None,
     ):
         self.key: str = key
         self.display_name: str = display_name
@@ -330,6 +331,7 @@ class SceneEntry:
         self.scene_cls: Optional[Type[BaseScene]] = scene_cls
         self.code: Optional[str] = code
         self.sandboxed: bool = bool(sandboxed)
+        self.project_root: Optional[Path] = Path(project_root).resolve() if project_root is not None else None
         self.last_mtime: float = (
             file_path.stat().st_mtime
             if (file_path and file_path.exists())
@@ -410,7 +412,11 @@ class SceneEntry:
             self.mark_file_seen()
             if self.code is not None:
                 from .sandbox.entry import load_sandboxed_scene_from_code
-                return load_sandboxed_scene_from_code(self.code, name=self.stem)
+                return load_sandboxed_scene_from_code(
+                    self.code,
+                    name=self.stem,
+                    project_root=self.project_root,
+                )
             return self.factory()
 
         if self.code is not None:
@@ -689,6 +695,7 @@ def load_scene_from_code(
     name: str = "in_memory_scene",
     module_name: Optional[str] = None,
     sandbox: Optional[bool] = None,
+    project_root: Optional[Union[str, Path]] = None,
 ) -> SceneEntry:
     """
     Compile and load a standalone scene from an in-memory Python script string.
@@ -699,10 +706,14 @@ def load_scene_from_code(
         name: Logical name/stem for the in-memory scene.
         module_name: Optional custom module name in sys.modules.
         sandbox: Override whether to run inside an isolated OS-sandboxed worker.
+        project_root: Optional active project root directory. In sandbox mode, scoped
+            project access is granted **only** if this directory is verified in the
+            Trusted Project Folders registry; untrusted folders fall back to zero-FS mode.
         
     Returns:
         SceneEntry wrapping the in-memory scene with live reload capability.
     """
+    resolved_project_root = Path(project_root).expanduser().resolve() if project_root is not None else None
     in_worker = is_inside_sandbox_worker()
     use_sandbox = False if in_worker else (sandbox if sandbox is not None else is_sandbox_enabled())
     if use_sandbox:
@@ -717,9 +728,14 @@ def load_scene_from_code(
             stem=stem,
             module_name=mod_name,
             file_path=None,
-            factory=lambda c=code, n=stem: load_sandboxed_scene_from_code(c, name=n),
+            factory=lambda c=code, n=stem, pr=resolved_project_root: load_sandboxed_scene_from_code(
+                c,
+                name=n,
+                project_root=pr,
+            ),
             code=code,
             sandboxed=True,
+            project_root=resolved_project_root,
         )
 
     if not in_worker:

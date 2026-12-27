@@ -29,7 +29,7 @@ class TreeCommand(BridgeCommand):
             TreeCommand._print_tree(child, depth + 1)
 
     def execute(self, args: argparse.Namespace, ctx: CommandContext) -> Any:
-        res = ctx.get_json("scene/tree", timeout=10.0)
+        res = ctx.get_json("scene/tree", timeout=30.0)
         if getattr(args, "json", False):
             print(json.dumps(res, indent=2))
         else:

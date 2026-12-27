@@ -38,7 +38,21 @@ class LoadSceneCodeAction(BridgeAction):
                 if watch_dirs:
                     reload_changed_local_modules(watch_dirs)
 
-                entry = load_scene_from_code(code_str, name=scene_name)
+                trusted_root = None
+                get_trusted = getattr(app, "get_active_trusted_project_root", None)
+                if callable(get_trusted):
+                    trusted_root = get_trusted()
+                else:
+                    active = getattr(app, "active_scene", None)
+                    if getattr(active, "package_path", None) is None:
+                        from cad.scene.trust import find_trusted_project_root
+                        for d in watch_dirs:
+                            found = find_trusted_project_root(d)
+                            if found is not None:
+                                trusted_root = found
+                                break
+
+                entry = load_scene_from_code(code_str, name=scene_name, project_root=trusted_root)
                 reset_camera = bool(action.get("reset_camera", False))
                 if hasattr(app, "register_in_memory_scene"):
                     if reset_camera:

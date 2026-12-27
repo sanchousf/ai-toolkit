@@ -5,6 +5,7 @@ MCP tool for launching the interactive 3D CAD Viewer (`cad-view`) for human-AI c
 from __future__ import annotations
 
 import os
+import socket
 import subprocess
 import sys
 import time
@@ -14,6 +15,13 @@ from .schema import ToolHandler
 
 StatusProbeFn = Callable[[int], Dict[str, Any]]
 PopenFn = Callable[..., Any]
+
+
+def _pick_free_port() -> int:
+    """Ask the OS for a free loopback TCP port for an isolated headless bridge."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
 
 
 def _default_probe_status(port: int) -> Dict[str, Any]:
@@ -26,9 +34,15 @@ def _resolve_port(arguments: Dict[str, Any]) -> int:
     from cad.core.config import get_bridge_port
 
     raw_port = arguments.get("port")
+    headless = bool(arguments.get("headless", False))
+    if raw_port is not None:
+        p = int(raw_port)
+        return _pick_free_port() if p == 0 else p
+    if headless:
+        return _pick_free_port()
     return int(
         get_bridge_port(
-            int(raw_port) if raw_port is not None else None,
+            None,
             config_dir=arguments.get("config_dir"),
             config_file=arguments.get("config"),
         )
@@ -37,6 +51,12 @@ def _resolve_port(arguments: Dict[str, Any]) -> int:
 
 def _build_viewer_command(arguments: Dict[str, Any], port: int) -> List[str]:
     cmd = [sys.executable, "-m", "cad.view", "--bridge-port", str(port)]
+    if arguments.get("headless"):
+        cmd.append("--headless")
+    if arguments.get("idle_timeout") is not None:
+        cmd.extend(["--idle-timeout", str(float(arguments["idle_timeout"]))])
+    if arguments.get("scene_file"):
+        cmd.extend(["--scene-file", str(arguments["scene_file"])])
     if arguments.get("scene"):
         cmd.extend(["--scene", str(arguments["scene"])])
     if arguments.get("code"):
@@ -84,8 +104,9 @@ def build_viewer_tools(
     spawner = popen_fn if popen_fn is not None else subprocess.Popen
 
     def _tool_open_viewer(arguments: Dict[str, Any]) -> Dict[str, Any]:
+        headless = bool(arguments.get("headless", False))
         port = _resolve_port(arguments)
-        force_new = bool(arguments.get("force_new", False))
+        force_new = bool(arguments.get("force_new", False)) or (headless and arguments.get("port") is None)
         wait_ready = bool(arguments.get("wait_ready", True))
         timeout = float(arguments.get("timeout", 15.0))
 
@@ -146,12 +167,27 @@ def build_viewer_tools(
         {
             "name": "cad_open_viewer",
             "description": (
-                "Launch the interactive 3D CAD Viewer (`cad-view`) in the background for human-AI collaboration "
-                "with CollabBridge enabled. Reuses an already-running viewer on the same port unless `force_new` is true."
+                "Launch the 3D CAD Viewer (`cad-view`) in the background with CollabBridge enabled. "
+                "Set `headless: true` to start an isolated windowless bridge daemon on an auto-picked free port "
+                "(ideal for inspecting .fbx/.stl/.py files, taking screenshots, measuring, or constructing/exporting meshes "
+                "without disturbing the user's GUI viewer). Call `cad_bridge_shutdown` with the returned port when done."
             ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "headless": {
+                        "type": "boolean",
+                        "description": "Run without opening a GUI window (auto-picks a free port unless `port` is set).",
+                        "default": False,
+                    },
+                    "idle_timeout": {
+                        "type": "number",
+                        "description": "Idle auto-exit timeout in seconds for headless mode (default: 900; 0 disables).",
+                    },
+                    "scene_file": {
+                        "type": "string",
+                        "description": "Optional direct path to a scene (.py), package (.cadpkg), or 3D model (.fbx, .stl, .glb, .step, ...).",
+                    },
                     "scene": {
                         "type": "string",
                         "description": "Optional initial scene name, stem, or path to a .py scene file.",
@@ -166,7 +202,7 @@ def build_viewer_tools(
                     },
                     "port": {
                         "type": "integer",
-                        "description": "CollabBridge HTTP port (default: from config or 8765).",
+                        "description": "CollabBridge HTTP port (default: 8765 for GUI, auto-picked free port for headless; 0 = auto-pick).",
                     },
                     "render_backend": {
                         "type": "string",

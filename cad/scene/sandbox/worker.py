@@ -236,12 +236,24 @@ def _load_scene_in_worker(msg: Dict[str, Any]) -> Any:
 
     if mode == "code":
         code_str = str(msg.get("code", ""))
+        project_root = msg.get("project_root")
+        if project_root:
+            root_p = Path(project_root).resolve()
+            root_str = str(root_p)
+            if root_str not in sys.path:
+                sys.path.append(root_str)
+            scenes_dir = root_p / "scenes"
+            if scenes_dir.is_dir() and str(scenes_dir) not in sys.path:
+                sys.path.append(str(scenes_dir))
+
         mod_name = "_cad_sandbox_scene"
         mod = types.ModuleType(mod_name)
         mod.__file__ = f"<sandbox:{scene_name}>"
         try:
             exec(compile(code_str, mod.__file__, "exec"), mod.__dict__)
         except ModuleNotFoundError as exc:
+            if project_root:
+                raise
             missing = getattr(exc, "name", None) or str(exc)
             raise ImportError(
                 f"External/local import '{missing}' is blocked in Untrusted Sandbox mode. "
