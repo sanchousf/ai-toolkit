@@ -9,6 +9,7 @@ import json
 import os
 import queue
 import secrets
+import socket
 import sys
 import threading
 import time
@@ -20,6 +21,17 @@ from .request_handler import _BridgeRequestHandler
 
 DEFAULT_PORT = 8765
 DEFAULT_HOST = "127.0.0.1"
+
+
+class _ExclusiveThreadingHTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer that prevents multiple Windows processes from binding the same port."""
+
+    allow_reuse_address = sys.platform != "win32"
+
+    def server_bind(self) -> None:
+        if sys.platform == "win32" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
 
 def _is_pid_alive(pid: int) -> bool:
@@ -278,7 +290,7 @@ class CollabBridge:
 
         for p in candidate_ports:
             try:
-                server = ThreadingHTTPServer((self.host, p), _BridgeRequestHandler)
+                server = _ExclusiveThreadingHTTPServer((self.host, p), _BridgeRequestHandler)
                 server.bridge = self
                 self._httpd = server
                 self.port = int(server.server_address[1])

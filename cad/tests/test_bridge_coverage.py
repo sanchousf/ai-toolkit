@@ -619,3 +619,22 @@ def test_mcp_open_viewer_headless_builds_auto_port_command():
     assert "--idle-timeout" in cmd
     assert "--bridge-port" in cmd and str(res["port"]) in cmd
 
+
+def test_multiple_bridges_same_requested_port_get_distinct_ports():
+    """Verify two CollabBridge instances requesting the same port never share it on Windows/POSIX."""
+    from cad.core.bridge.bridge import list_bridge_instances
+
+    b1 = CollabBridge(port=0, require_auth=True, mode="gui")
+    assert b1.start() is True
+    b2 = CollabBridge(port=b1.port, require_auth=True, mode="gui")
+    try:
+        assert b2.start() is True
+        assert b2.port != b1.port
+        instances = list_bridge_instances(probe_live=True)
+        live_ports = {inst["port"] for inst in instances}
+        assert b1.port in live_ports
+        assert b2.port in live_ports
+    finally:
+        b2.stop()
+        b1.stop()
+
