@@ -46,21 +46,6 @@ class FontsMixin:
             try:
                 with dpg.font_registry():
                     font = dpg.add_font(font_path, 15)
-                    if hasattr(dpg, "add_font_range"):
-                        for start_cp, end_cp in (
-                            (0x00A0, 0x00FF),  # Latin-1 Supplement (°, ±, ×, ÷, ², ³)
-                            (0x0100, 0x024F),  # Latin Extended
-                            (0x0370, 0x03FF),  # Greek (α, β, γ, θ, π, Ω)
-                            (0x2000, 0x206F),  # General Punctuation (—, …)
-                            (0x2190, 0x21FF),  # Arrows (←, ↑, →, ↓, ↔)
-                            (0x2200, 0x22FF),  # Mathematical Operators (≤, ≥, ≠, ≈, ∞, √)
-                            (0x25A0, 0x25FF),  # Geometric Shapes
-                            (0x2600, 0x27BF),  # Misc Symbols & Dingbats
-                        ):
-                            try:
-                                dpg.add_font_range(start_cp, end_cp, parent=font)
-                            except Exception:
-                                pass
                     dpg.bind_font(font)
                     self._loaded_font = font
             except Exception as e:
