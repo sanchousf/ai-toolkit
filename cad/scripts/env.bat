@@ -8,13 +8,12 @@ if "%CAD_ROOT_DIR%"=="" (
 if "%CAD_VENV_NAME%"=="" set "CAD_VENV_NAME=.venv"
 if not "%CAD_VENV_DIR%"=="" (
     set "VENV_DIR=%CAD_VENV_DIR%"
+) else if "%CAD_VENV_NAME:~1,1%"==":" (
+    set "VENV_DIR=%CAD_VENV_NAME%"
+) else if "%CAD_VENV_NAME:~0,2%"=="\\" (
+    set "VENV_DIR=%CAD_VENV_NAME%"
 ) else (
-    echo "%CAD_VENV_NAME%" | findstr /r "^\"[A-Za-z]:" >nul 2>&1
-    if not errorlevel 1 (
-        set "VENV_DIR=%CAD_VENV_NAME%"
-    ) else (
-        set "VENV_DIR=%CAD_ROOT_DIR%%CAD_VENV_NAME%"
-    )
+    set "VENV_DIR=%CAD_ROOT_DIR%%CAD_VENV_NAME%"
 )
 set "VENV_PYTHON=%VENV_DIR%\Scripts\python.exe"
 set "VENV_PYTEST=%VENV_DIR%\Scripts\pytest.exe"
