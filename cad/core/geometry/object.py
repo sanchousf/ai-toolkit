@@ -423,7 +423,15 @@ class MeshObject(ABC):
     @property
     def world_transform_matrix(self) -> np.ndarray:
         """4x4 Cumulative world transformation matrix combining all ancestor transforms."""
-        return self.world_transform.to_matrix()
+        sb = getattr(self, "_skin_binding", None)
+        if sb is not None and getattr(sb, "transform_weights", None) is not None:
+            sb.ensure_updated(self)
+        cached = getattr(self, "_cached_world_matrix", None)
+        if cached is not None:
+            return cached
+        mat = self.world_transform.to_matrix()
+        self._cached_world_matrix = mat
+        return mat
 
     @property
     def world_position(self) -> np.ndarray:
@@ -819,12 +827,14 @@ class MeshObject(ABC):
         """
         self._transform_version = (getattr(self, "_transform_version", 0) + 1) & 0x7FFFFFFF
         self._cached_world_transform = None
+        self._cached_world_matrix = None
         p = getattr(self, "_parent", None)
         visited = {id(self)}
         while p is not None and id(p) not in visited:
             visited.add(id(p))
             p._transform_version = (getattr(p, "_transform_version", 0) + 1) & 0x7FFFFFFF
             p._cached_world_transform = None
+            p._cached_world_matrix = None
             if hasattr(p, "_cached_world_verts"):
                 p._cached_world_verts = None
                 p._cached_normals = None

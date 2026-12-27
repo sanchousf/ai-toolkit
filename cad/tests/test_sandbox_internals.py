@@ -786,3 +786,99 @@ def test_collect_runtime_site_dirs_includes_store_python_site_packages(tmp_path,
     repo_cad.mkdir(parents=True)
     dirs_repo = collect_runtime_site_dirs(repo_cad)
     assert (tmp_path / "ai-toolkit").resolve() not in dirs_repo
+
+
+def test_incremental_delta_bone_pose_and_host_skinning():
+    from cad.core.geometry.bone import Bone
+    from cad.scene import BoxModel, ObjectGroup
+    from cad.scene.sandbox.protocol import (
+        apply_model_delta,
+        capture_model_snapshot,
+        compute_model_delta,
+        deserialize_model,
+        serialize_model,
+    )
+
+    root_bone = Bone.from_points("Root", [0.0, 0.0, 0.0], [0.0, 0.0, 10.0], radius=2.0)
+    tip_bone = root_bone.add_child_bone_world("Tip", [0.0, 0.0, 10.0], [0.0, 0.0, 20.0], radius=1.5)
+    mesh = BoxModel(4.0, 4.0, 10.0, name="TipMesh")
+    mesh.translate(0.0, 0.0, 15.0)
+    n_verts = len(mesh.get_vertices())
+    root_bone.skin(
+        mesh,
+        bones=[tip_bone],
+        weights=np.ones((n_verts, 1), dtype=np.float32),
+        skin_method="dual_quaternion",
+    )
+    worker_model = ObjectGroup("RigRoot", [root_bone, mesh])
+
+    # Initial full sync -> host model
+    tree, bufs = serialize_model(worker_model)
+    host_model = deserialize_model(tree, bufs)
+    snap = capture_model_snapshot(worker_model)
+
+    # Rotate only Tip bone on worker
+    tip_bone.set_pose_offset(45.0, 0.0, 0.0)
+    worker_model.update_skin()
+
+    delta, snap2 = compute_model_delta(worker_model, snap)
+    assert delta is not None
+    assert delta["has_bone_changes"] is True
+    # Only the Tip bone changed — not Root, not RigRoot, not TipMesh
+    assert len(delta["nodes"]) == 1
+
+    # Apply delta in-place on host and verify host computes identical skinned vertices
+    assert apply_model_delta(host_model, delta) is True
+    worker_verts = mesh.get_vertices()
+    host_mesh = host_model.children[1]
+    host_verts = host_mesh.get_vertices()
+    assert np.allclose(host_verts, worker_verts, atol=1e-4)
+
+    # Toggle show_gizmo -> produces a gizmo-only delta
+    root_bone.show_gizmo = False
+    delta_gizmo, snap3 = compute_model_delta(worker_model, snap2)
+    assert delta_gizmo is not None
+    assert delta_gizmo["has_bone_changes"] is False
+    assert apply_model_delta(host_model, delta_gizmo) is True
+    assert host_model.children[0].show_gizmo is False
+
+    # Structural change (adding a new child) -> falls back to full rebuild (delta is None)
+    worker_model.add(BoxModel(2.0, 2.0, 2.0, name="Extra"))
+    delta_struct, _ = compute_model_delta(worker_model, snap3)
+    assert delta_struct is None
+
+
+def test_sandboxed_bipedal_rig_uses_delta_updates():
+    from pathlib import Path
+    from cad.scene.loader import load_scene_from_file
+
+    scene_path = Path(__file__).resolve().parent.parent / "scenes" / "bipedal_rig.py"
+    entry = load_scene_from_file(scene_path, sandbox=True)
+    proxy = entry.factory()
+    try:
+        initial_model = proxy.get_model()
+        rest_verts = initial_model.get_vertices().copy()
+
+        # 1. Pose preset change -> delta-only, preserves model identity, updates vertices on host
+        proxy.apply_params({"pose": "Hero Stance"}, rebuild=True)
+        assert proxy.last_update_was_delta is True
+        assert proxy.model is initial_model
+        hero_verts = proxy.model.get_vertices().copy()
+        assert not np.allclose(hero_verts, rest_verts, atol=1e-2)
+
+        # 2. Single slider tweak -> delta-only, preserves model identity, updates head vertices
+        proxy.apply_params({"head_turn": 30.0}, rebuild=True)
+        assert proxy.last_update_was_delta is True
+        assert proxy.model is initial_model
+        turned_verts = proxy.model.get_vertices().copy()
+        assert not np.allclose(turned_verts, hero_verts, atol=1e-2)
+
+        # 3. Toggle show_skeleton -> delta-only, updates bone gizmo visibility on host
+        proxy.apply_params({"show_skeleton": False}, rebuild=True)
+        assert proxy.last_update_was_delta is True
+        assert proxy.model is initial_model
+        root_bone = proxy.model.children[0]
+        assert root_bone.show_gizmo is False
+    finally:
+        proxy.close()
+

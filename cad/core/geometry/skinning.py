@@ -18,7 +18,17 @@ import numpy as np
 from .object import MeshObject, DEFAULT_CAD_COLOR
 from .bone import Bone
 from .vector import vec3_to_pos4, pos4_to_vec3
-from .transform import Transform, combine_transforms, quat_slerp, quat_nlerp, matrix_to_quat, quat_to_matrix, quat_multiply
+from .transform import (
+    Transform,
+    combine_transforms,
+    local_to_world,
+    matrix_to_quat,
+    quat_multiply,
+    quat_nlerp,
+    quat_slerp,
+    quat_to_matrix,
+    world_to_local,
+)
 
 
 # Distinct vibrant color palette for multi-bone weight visualization
@@ -32,6 +42,56 @@ DEFAULT_BONE_PALETTE: List[Tuple[int, int, int]] = [
     (230, 230, 40),   # Bone 6: Yellow
     (220, 100, 140),  # Bone 7: Rose
 ]
+
+
+def _matrix_to_dual_quat_fast(M: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """Convert a 4x4 rigid transform matrix directly to a unit dual quaternion (qr, qd) without scipy."""
+    r00, r01, r02 = float(M[0, 0]), float(M[0, 1]), float(M[0, 2])
+    r10, r11, r12 = float(M[1, 0]), float(M[1, 1]), float(M[1, 2])
+    r20, r21, r22 = float(M[2, 0]), float(M[2, 1]), float(M[2, 2])
+
+    tr = r00 + r11 + r22
+    if tr > 0.0:
+        s = math.sqrt(tr + 1.0) * 2.0
+        w = 0.25 * s
+        x = (r21 - r12) / s
+        y = (r02 - r20) / s
+        z = (r10 - r01) / s
+    elif r00 > r11 and r00 > r22:
+        s = math.sqrt(1.0 + r00 - r11 - r22) * 2.0
+        w = (r21 - r12) / s
+        x = 0.25 * s
+        y = (r01 + r10) / s
+        z = (r02 + r20) / s
+    elif r11 > r22:
+        s = math.sqrt(1.0 + r11 - r00 - r22) * 2.0
+        w = (r02 - r20) / s
+        x = (r01 + r10) / s
+        y = 0.25 * s
+        z = (r12 + r21) / s
+    else:
+        s = math.sqrt(1.0 + r22 - r00 - r11) * 2.0
+        w = (r10 - r01) / s
+        x = (r02 + r20) / s
+        y = (r12 + r21) / s
+        z = 0.25 * s
+
+    inv_n = 1.0 / max(math.sqrt(w * w + x * x + y * y + z * z), 1e-12)
+    w *= inv_n
+    x *= inv_n
+    y *= inv_n
+    z *= inv_n
+
+    tx, ty, tz = float(M[0, 3]), float(M[1, 3]), float(M[2, 3])
+    # qd = 0.5 * (0, tx, ty, tz) * (w, x, y, z)
+    dw = -0.5 * (tx * x + ty * y + tz * z)
+    dx = 0.5 * (tx * w + ty * z - tz * y)
+    dy = 0.5 * (-tx * z + ty * w + tz * x)
+    dz = 0.5 * (tx * y - ty * x + tz * w)
+    return (
+        np.array([w, x, y, z], dtype=np.float32),
+        np.array([dw, dx, dy, dz], dtype=np.float32),
+    )
 
 KNOWN_WEIGHT_PARAM_NAMES = {
     "index", "idx", "pos", "local_pos", "world_pos", "bone_pos", "relative_pos",
@@ -579,6 +639,8 @@ class SkinBinding:
             m.copy() if isinstance(m, Transform) else Transform.from_matrix(m) for m in mats
         ]
         self.inverse_bind_transforms = [~tf for tf in self.bind_transforms]
+        self._cached_inv_bind_mats = None
+        self._last_applied_bone_matrices = None
 
     @property
     def inverse_bind_matrices(self) -> List[np.ndarray]:
@@ -609,21 +671,28 @@ class SkinBinding:
 
         active_method = SkinMethod(method) if method is not None else self.skin_method
 
-        # Compute delta transforms for each bone directly in Transform space: T_j = M_j @ B_j^{-1}
-        delta_transforms = [
-            bone.world_transform @ inv_bind
-            for bone, inv_bind in zip(self.bones, self.inverse_bind_transforms)
-        ]
-
         # Convert rest local vertices to rest world vertices using mesh_bind_transform
-        rest_world_verts = self.mesh_bind_transform.transform_point(self.rest_vertices)
+        if self.mesh_bind_transform.is_identity:
+            rest_world_verts = self.rest_vertices
+        else:
+            rest_world_verts = local_to_world(self.rest_vertices, self.mesh_bind_transform)
 
-        if active_method == SkinMethod.DUAL_QUATERNION:
-            # Dual Quaternion Linear Blending (DLB) - Maya DQS standard
+        # Fast path: single-bone rigid vertex skinning (no blending or quaternion overhead)
+        inv_bind_mats = getattr(self, "_cached_inv_bind_mats", None)
+        if inv_bind_mats is None or len(inv_bind_mats) != len(self.inverse_bind_transforms):
+            inv_bind_mats = [tf.to_matrix() for tf in self.inverse_bind_transforms]
+            self._cached_inv_bind_mats = inv_bind_mats
+
+        if len(self.bones) == 1:
+            delta_mat = self.bones[0].world_transform_matrix @ inv_bind_mats[0]
+            deformed_world = local_to_world(rest_world_verts, delta_mat)
+        elif active_method == SkinMethod.DUAL_QUATERNION:
+            # Dual Quaternion Linear Blending (DLB) - fast matrix-to-DQ path (zero scipy overhead)
             qr_list = []
             qd_list = []
-            for tf in delta_transforms:
-                qr, qd = tf.to_dual_quaternion()
+            for bone, inv_bind_mat in zip(self.bones, inv_bind_mats):
+                delta_mat = bone.world_transform_matrix @ inv_bind_mat
+                qr, qd = _matrix_to_dual_quat_fast(delta_mat)
                 qr_list.append(qr)
                 qd_list.append(qd)
 
@@ -662,17 +731,21 @@ class SkinBinding:
 
         else:
             # Classic Linear Blend Skinning (LBS) via 3D affine transform
-            R_stack = np.stack([tf.rotation_matrix for tf in delta_transforms], axis=0)  # (K, 3, 3)
-            t_stack = np.stack([tf.position for tf in delta_transforms], axis=0)         # (K, 3)
+            delta_mats = [
+                bone.world_transform_matrix @ inv_bind_mat
+                for bone, inv_bind_mat in zip(self.bones, inv_bind_mats)
+            ]
+            R_stack = np.stack([m[:3, :3] for m in delta_mats], axis=0)  # (K, 3, 3)
+            t_stack = np.stack([m[:3, 3] for m in delta_mats], axis=0)   # (K, 3)
             transformed_bones = (rest_world_verts[np.newaxis, :, :] @ R_stack.transpose(0, 2, 1)) + t_stack[:, np.newaxis, :]
             deformed_world = np.sum(self.weights.T[:, :, np.newaxis] * transformed_bones, axis=0)
 
         # If local coordinates are requested (world_space=False):
-        # Convert deformed world vertices back into target_mesh's local frame using its Transform
+        # Convert deformed world vertices back into target_mesh's local frame
         if not world_space:
             mesh = target_mesh or self.target_mesh
-            if mesh is not None:
-                return mesh.world_transform.inverse_transform_point(deformed_world).astype(np.float32)
+            if mesh is not None and not mesh.world_transform.is_identity:
+                return world_to_local(deformed_world, mesh.world_transform_matrix).astype(np.float32)
 
         return deformed_world.astype(np.float32)
 
@@ -853,6 +926,8 @@ class SkinBinding:
             for bone in self.bones
         ]
         self.inverse_bind_transforms = [~tf for tf in self.bind_transforms]
+        self._cached_inv_bind_mats = None
+        self._last_applied_bone_matrices = None
         self._last_applied_bone_transforms = [b.world_transform.copy() for b in self.bones]
         self._dirty = False
 
@@ -890,7 +965,7 @@ class SkinBinding:
                 target_mesh._transform = new_tf
                 target_mesh.invalidate_transform_cache()
 
-            self._last_applied_bone_transforms = [b.world_transform.copy() for b in self.bones]
+            self._last_applied_bone_matrices = [b.world_transform_matrix.copy() for b in self.bones]
         finally:
             self._updating = False
 
@@ -905,12 +980,14 @@ class SkinBinding:
             self.apply(target_mesh, world_space=False)
             return
 
-        curr_tfs = [b.world_transform for b in self.bones]
-        if self._last_applied_bone_transforms is None or not all(
-            curr == last
-            for curr, last in zip(curr_tfs, self._last_applied_bone_transforms)
-        ):
+        last_mats = getattr(self, "_last_applied_bone_matrices", None)
+        if last_mats is None or len(last_mats) != len(self.bones):
             self.apply(target_mesh, world_space=False)
+            return
+        for bone, last_m in zip(self.bones, last_mats):
+            if not np.array_equal(bone.world_transform_matrix, last_m):
+                self.apply(target_mesh, world_space=False)
+                return
 
     def get_vertex_weight_colors(
         self,

@@ -42,6 +42,7 @@ class SandboxSceneProxy(BaseScene):
         self._params: Dict[str, Any] = dict(init_data.get("params") or {})
         self.is_animated: bool = bool(init_data.get("is_animated", False))
         self.model: Optional[MeshObject] = init_data.get("model")
+        self.last_update_was_delta: bool = False
         self.source_path: Optional[Path] = source_path
         self.package_path: Optional[Path] = package_path
         self.scene_key: str = scene_key or self.name
@@ -120,10 +121,14 @@ class SandboxSceneProxy(BaseScene):
             rebuild: Whether to call ``construct_model()`` after applying the change.
         """
         new_params, new_model, is_anim = self._runner.set_params(
-            params, rebuild=rebuild, progress_cb=self._progress_callback
+            params,
+            rebuild=rebuild,
+            progress_cb=self._progress_callback,
+            existing_model=self.model,
         )
         self._params = new_params
         self.is_animated = is_anim
+        self.last_update_was_delta = bool(getattr(self._runner, "last_was_delta", False))
         self._sync_runner_ui_delta()
         if new_model is not None:
             self.model = new_model
@@ -150,10 +155,14 @@ class SandboxSceneProxy(BaseScene):
             rebuild: Whether to call ``construct_model()`` after applying the change.
         """
         new_params, new_model, is_anim = self._runner.invoke_action(
-            action_key, rebuild=rebuild, progress_cb=self._progress_callback
+            action_key,
+            rebuild=rebuild,
+            progress_cb=self._progress_callback,
+            existing_model=self.model,
         )
         self._params = new_params
         self.is_animated = is_anim
+        self.last_update_was_delta = bool(getattr(self._runner, "last_was_delta", False))
         self._sync_runner_ui_delta()
         if new_model is not None:
             self.model = new_model
@@ -168,12 +177,14 @@ class SandboxSceneProxy(BaseScene):
         return self.construct_model()
 
     def construct_model(self) -> MeshObject:
-        """Request a full 3D model rebuild from the sandboxed worker."""
+        """Request a 3D model update (incremental delta or full rebuild) from the sandboxed worker."""
         new_params, new_model, is_anim = self._runner.build_model(
-            progress_cb=self._progress_callback
+            progress_cb=self._progress_callback,
+            existing_model=self.model,
         )
         self._params = new_params
         self.is_animated = is_anim
+        self.last_update_was_delta = bool(getattr(self._runner, "last_was_delta", False))
         self._sync_runner_ui_delta()
         if new_model is not None:
             self.model = new_model

@@ -181,6 +181,8 @@ def _apply_transform(obj: Any, tf_dict: Optional[Dict[str, Any]]) -> None:
         tf.quaternion = np.asarray(tf_dict["quaternion"], dtype=np.float32)
     if "scale" in tf_dict:
         tf.scale = np.asarray(tf_dict["scale"], dtype=np.float32)
+    if hasattr(obj, "invalidate_transform_cache"):
+        obj.invalidate_transform_cache()
 
 
 def serialize_model(model: Optional[MeshObject]) -> Tuple[Optional[Dict[str, Any]], Dict[str, np.ndarray]]:
@@ -227,6 +229,7 @@ def serialize_model(model: Optional[MeshObject]) -> Tuple[Optional[Dict[str, Any
 
         if is_bone:
             entry["bone_length"] = float(getattr(node, "length", 10.0))
+            entry["show_gizmo"] = bool(getattr(node, "show_gizmo", True))
 
         # Extract local mesh geometry for leaf meshes/parts (or groups that carry baked mesh without children)
         if not is_bone and (not is_group or not children):
@@ -324,6 +327,8 @@ def deserialize_model(
                 color=color,
                 visible=visible,
             )
+            if "show_gizmo" in node_dict:
+                obj.show_gizmo = bool(node_dict["show_gizmo"])
             bones_by_name[name] = obj
         elif kind == "group":
             obj = ObjectGroup(name=name, objects=[], color=color, visible=visible)
@@ -383,12 +388,195 @@ def deserialize_model(
                     skin_method=method,
                 )
                 mesh_obj._skin_binding = binding
+                for b in matched_bones:
+                    if hasattr(b, "_register_skinned_target"):
+                        b._register_skinned_target(mesh_obj)
                 if rest_v is not None:
                     mesh_obj._rest_vertices = rest_v.copy()
         except Exception:
             pass
 
     return root
+
+
+def _transforms_close(a: Dict[str, Any], b: Dict[str, Any], atol: float = 1e-6) -> bool:
+    for key in ("position", "quaternion", "scale"):
+        va = a.get(key)
+        vb = b.get(key)
+        if va is None or vb is None or len(va) != len(vb):
+            return False
+        for x, y in zip(va, vb):
+            if abs(float(x) - float(y)) > atol:
+                return False
+    return True
+
+
+def _geometry_fingerprint(node: Any, is_bone: bool, is_group: bool, has_children: bool) -> Optional[Tuple[Any, ...]]:
+    """Return a cheap fingerprint of a node's immutable geometry/skin binding."""
+    if is_bone or (is_group and has_children):
+        return None
+    binding = getattr(node, "_skin_binding", None)
+    if binding is not None and getattr(binding, "bones", None):
+        rest_v = getattr(binding, "rest_vertices", None)
+        weights = getattr(binding, "weights", None)
+        tf_weights = getattr(binding, "transform_weights", None)
+        bone_names = tuple(str(getattr(b, "name", "")) for b in binding.bones)
+        return (
+            "skinned",
+            bone_names,
+            id(rest_v),
+            rest_v.shape if rest_v is not None else None,
+            id(weights),
+            weights.shape if weights is not None else None,
+            tuple(float(x) for x in tf_weights) if tf_weights is not None else None,
+        )
+    verts = getattr(node, "_vertices", None)
+    faces = getattr(node, "_faces", None)
+    if verts is None or faces is None:
+        return ("procedural", id(node))
+    v_sum = float(np.sum(verts)) if len(verts) > 0 else 0.0
+    f_sum = int(np.sum(faces)) if len(faces) > 0 else 0
+    return (
+        "static",
+        id(node),
+        id(verts),
+        verts.shape,
+        v_sum,
+        id(faces),
+        faces.shape,
+        f_sum,
+    )
+
+
+def capture_model_snapshot(model: Optional[MeshObject]) -> Optional[Dict[str, Dict[str, Any]]]:
+    """Capture a lightweight per-node snapshot of the model tree for incremental delta diffing."""
+    if model is None:
+        return None
+
+    from cad.core.geometry.bone import Bone
+
+    snap: Dict[str, Dict[str, Any]] = {}
+
+    def _walk(node: Any, path_id: str) -> None:
+        is_bone = isinstance(node, Bone)
+        children = getattr(node, "children", None) or []
+        is_group = isinstance(node, ObjectGroup) and not is_bone
+        kind = "bone" if is_bone else ("group" if is_group else ("part" if isinstance(node, CADPart) else "mesh"))
+        entry: Dict[str, Any] = {
+            "kind": kind,
+            "name": str(getattr(node, "name", "Object")),
+            "child_count": len(children),
+            "visible": bool(getattr(node, "visible", getattr(node, "_visible", True))),
+            "color": _color_to_rgba_list(getattr(node, "color", getattr(node, "_color", None))),
+            "transform": _serialize_transform(node),
+            "geom_fp": _geometry_fingerprint(node, is_bone, is_group, bool(children)),
+        }
+        if is_bone:
+            entry["bone_length"] = float(getattr(node, "length", 10.0))
+            entry["show_gizmo"] = bool(getattr(node, "show_gizmo", True))
+        snap[path_id] = entry
+        for idx, child in enumerate(children):
+            _walk(child, f"{path_id}/{idx}")
+
+    _walk(model, "0")
+    return snap
+
+
+def compute_model_delta(
+    model: Optional[MeshObject],
+    prev_snapshot: Optional[Dict[str, Dict[str, Any]]],
+) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Dict[str, Any]]]]:
+    """
+    Compare ``model`` against ``prev_snapshot``.
+
+    Returns ``(delta, new_snapshot)``. If structure or unskinned geometry changed
+    (requiring a full ``serialize_model``), ``delta`` is ``None``. Otherwise ``delta``
+    contains only the nodes whose transforms or visual properties changed.
+    """
+    new_snapshot = capture_model_snapshot(model)
+    if prev_snapshot is None or new_snapshot is None:
+        return None, new_snapshot
+    if prev_snapshot.keys() != new_snapshot.keys():
+        return None, new_snapshot
+
+    changed_nodes: Dict[str, Dict[str, Any]] = {}
+    has_bone_changes = False
+
+    for path_id, cur in new_snapshot.items():
+        prev = prev_snapshot[path_id]
+        if (
+            cur["kind"] != prev["kind"]
+            or cur["name"] != prev["name"]
+            or cur["child_count"] != prev["child_count"]
+            or cur["geom_fp"] != prev["geom_fp"]
+        ):
+            return None, new_snapshot
+
+        patch: Dict[str, Any] = {}
+        if not _transforms_close(cur["transform"], prev["transform"]):
+            patch["transform"] = cur["transform"]
+            if cur["kind"] == "bone":
+                has_bone_changes = True
+        if cur["visible"] != prev["visible"]:
+            patch["visible"] = cur["visible"]
+        if cur["color"] != prev["color"]:
+            patch["color"] = cur["color"]
+        if cur["kind"] == "bone":
+            if abs(cur["bone_length"] - prev["bone_length"]) > 1e-6:
+                patch["bone_length"] = cur["bone_length"]
+                has_bone_changes = True
+            if cur["show_gizmo"] != prev["show_gizmo"]:
+                patch["show_gizmo"] = cur["show_gizmo"]
+
+        if patch:
+            changed_nodes[path_id] = patch
+
+    return {"nodes": changed_nodes, "has_bone_changes": has_bone_changes}, new_snapshot
+
+
+def apply_model_delta(model: Optional[MeshObject], delta: Optional[Dict[str, Any]]) -> bool:
+    """
+    Apply an incremental transform/property delta in-place to an existing host ``model``.
+
+    When bone transforms change, triggers host-side ``update_skin()`` so skinned meshes
+    deform locally without transferring any vertex or weight buffers over IPC.
+    """
+    if model is None or delta is None:
+        return False
+
+    nodes_by_path: Dict[str, Any] = {}
+
+    def _index(node: Any, path_id: str) -> None:
+        nodes_by_path[path_id] = node
+        children = getattr(node, "children", None) or []
+        for idx, child in enumerate(children):
+            _index(child, f"{path_id}/{idx}")
+
+    _index(model, "0")
+
+    patches = delta.get("nodes") or {}
+    for path_id, patch in patches.items():
+        node = nodes_by_path.get(path_id)
+        if node is None:
+            return False
+        if "transform" in patch:
+            _apply_transform(node, patch["transform"])
+        if "visible" in patch:
+            node.visible = bool(patch["visible"])
+        if "color" in patch:
+            node.color = tuple(int(c) for c in patch["color"][:4])
+        if "bone_length" in patch and hasattr(node, "length"):
+            node.length = float(patch["bone_length"])
+        if "show_gizmo" in patch and hasattr(node, "show_gizmo"):
+            node.show_gizmo = bool(patch["show_gizmo"])
+
+    if delta.get("has_bone_changes"):
+        # _apply_transform on each changed Bone already called invalidate_transform_cache()
+        # -> _notify_skinned_targets(), marking ONLY affected SkinBindings dirty so
+        # lazy ensure_updated() recomputes only the meshes bound to moved bones.
+        pass
+
+    return True
 
 
 __all__ = [
@@ -399,4 +587,7 @@ __all__ = [
     "recv_frame",
     "serialize_model",
     "deserialize_model",
+    "capture_model_snapshot",
+    "compute_model_delta",
+    "apply_model_delta",
 ]

@@ -26,7 +26,7 @@ from .backends import (
     get_default_backend,
 )
 from .backends.base import collect_runtime_site_dirs
-from .protocol import deserialize_model, recv_frame, send_frame
+from .protocol import apply_model_delta, deserialize_model, recv_frame, send_frame
 
 
 _CAD_ROOT_PARENT = Path(__file__).resolve().parent.parent.parent.parent
@@ -480,6 +480,7 @@ class SceneSandboxRunner:
         self.last_ui_updates: Dict[str, Dict[str, Any]] = dict(msg.get("ui_updates") or {})
         self.last_ui_dirty: bool = False
         self.last_ui_spec: Optional[Dict[str, Any]] = ui_spec
+        self.last_was_delta: bool = False
         return {
             "scene_name": str(msg.get("scene_name", scene_name)),
             "ui_spec": ui_spec,
@@ -498,11 +499,28 @@ class SceneSandboxRunner:
         else:
             self.last_ui_spec = None
 
+    def _resolve_model_update(
+        self,
+        msg: Dict[str, Any],
+        bufs: Dict[str, Any],
+        existing_model: Optional[MeshObject],
+    ) -> Optional[MeshObject]:
+        delta = msg.get("delta")
+        if delta is not None and existing_model is not None:
+            if apply_model_delta(existing_model, delta):
+                self.last_was_delta = True
+                return existing_model
+        self.last_was_delta = False
+        if msg.get("model") is not None:
+            return deserialize_model(msg.get("model"), bufs)
+        return None
+
     def set_params(
         self,
         params: Dict[str, Any],
         rebuild: bool = True,
         progress_cb: Optional[Callable[[Optional[float], Optional[str]], None]] = None,
+        existing_model: Optional[MeshObject] = None,
     ) -> Tuple[Dict[str, Any], Optional[MeshObject], bool]:
         """
         Apply parameter updates in the worker and optionally rebuild and return the 3D model.
@@ -511,13 +529,14 @@ class SceneSandboxRunner:
             params: Dictionary mapping parameter keys to values.
             rebuild: Whether to call ``construct_model()`` after applying the change.
             progress_cb: Optional callback receiving ``(progress, stage)`` updates during execution.
+            existing_model: Optional host-side model to update in-place when the worker returns a delta.
         """
         msg, bufs = self._request(
             {"type": "set_params", "params": dict(params), "rebuild": bool(rebuild)},
             progress_cb=progress_cb,
         )
         self._capture_ui_delta(msg)
-        model = deserialize_model(msg.get("model"), bufs) if msg.get("rebuilt") else None
+        model = self._resolve_model_update(msg, bufs, existing_model) if msg.get("rebuilt") else None
         return dict(msg.get("params") or {}), model, bool(msg.get("is_animated", False))
 
     def invoke_action(
@@ -526,6 +545,7 @@ class SceneSandboxRunner:
         *,
         rebuild: bool = True,
         progress_cb: Optional[Callable[[Optional[float], Optional[str]], None]] = None,
+        existing_model: Optional[MeshObject] = None,
     ) -> Tuple[Dict[str, Any], Optional[MeshObject], bool]:
         """
         Invoke a scene UI button/action callback in the worker and optionally rebuild the model.
@@ -534,28 +554,31 @@ class SceneSandboxRunner:
             action_key: Action/button key registered in ``SceneUI``.
             rebuild: Whether to call ``construct_model()`` after applying the change.
             progress_cb: Optional callback receiving ``(progress, stage)`` updates during execution.
+            existing_model: Optional host-side model to update in-place when the worker returns a delta.
         """
         msg, bufs = self._request(
             {"type": "invoke_action", "action_key": str(action_key), "rebuild": bool(rebuild)},
             progress_cb=progress_cb,
         )
         self._capture_ui_delta(msg)
-        model = deserialize_model(msg.get("model"), bufs) if msg.get("rebuilt") else None
+        model = self._resolve_model_update(msg, bufs, existing_model) if msg.get("rebuilt") else None
         return dict(msg.get("params") or {}), model, bool(msg.get("is_animated", False))
 
     def build_model(
         self,
         progress_cb: Optional[Callable[[Optional[float], Optional[str]], None]] = None,
+        existing_model: Optional[MeshObject] = None,
     ) -> Tuple[Dict[str, Any], Optional[MeshObject], bool]:
         """
-        Request a full 3D model rebuild from the running sandbox worker.
+        Request a 3D model update (incremental delta or full rebuild) from the running sandbox worker.
 
         Args:
             progress_cb: Optional callback receiving ``(progress, stage)`` updates during execution.
+            existing_model: Optional host-side model to update in-place when the worker returns a delta.
         """
         msg, bufs = self._request({"type": "build_model"}, progress_cb=progress_cb)
         self._capture_ui_delta(msg)
-        model = deserialize_model(msg.get("model"), bufs)
+        model = self._resolve_model_update(msg, bufs, existing_model)
         return dict(msg.get("params") or {}), model, bool(msg.get("is_animated", False))
 
     def close(self) -> None:

@@ -524,8 +524,7 @@ def world_to_local(
     except np.linalg.LinAlgError:
         M_inv = np.eye(4, dtype=np.float32)
 
-    homo = np.hstack([pts, np.ones((len(pts), 1), dtype=np.float32)])
-    res = (homo @ M_inv.T)[:, :3].astype(np.float32)
+    res = (pts @ M_inv[:3, :3].T + M_inv[:3, 3]).astype(np.float32)
     return res[0] if is_single else res
 
 
@@ -767,6 +766,25 @@ class Transform:
         else:
             arr = np.asarray(val, dtype=np.float32).flatten()
             self._scale = arr[:3].copy() if len(arr) >= 3 else np.pad(arr, (0, 3 - len(arr)))
+
+    @property
+    def is_identity(self) -> bool:
+        """Return True if this transform has zero translation, identity rotation, and unit scale."""
+        p = self._position
+        s = self._scale
+        q = self._quaternion
+        return (
+            abs(float(p[0])) < 1e-6
+            and abs(float(p[1])) < 1e-6
+            and abs(float(p[2])) < 1e-6
+            and abs(float(s[0]) - 1.0) < 1e-6
+            and abs(float(s[1]) - 1.0) < 1e-6
+            and abs(float(s[2]) - 1.0) < 1e-6
+            and abs(abs(float(q[0])) - 1.0) < 1e-6
+            and abs(float(q[1])) < 1e-6
+            and abs(float(q[2])) < 1e-6
+            and abs(float(q[3])) < 1e-6
+        )
 
     @property
     def matrix(self) -> np.ndarray:

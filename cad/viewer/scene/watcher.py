@@ -101,16 +101,22 @@ class SceneWatcherMixin:
         if app_data is not None:
             self.auto_reload_enabled = bool(app_data)
 
-    def on_model_modified(self) -> None:
-        """Callback invoked by scenes whenever their 3D model geometry updates."""
+    def on_model_modified(self, delta_only: bool = False) -> None:
+        """Callback invoked by scenes whenever their 3D model geometry updates.
+
+        Args:
+            delta_only: When True, only transforms/visual properties changed in-place
+                (e.g. bone posing), so the scene hierarchy UI tree does not need a full rebuild.
+        """
         if getattr(self, "_is_updating_model", False):
             return
         self._is_updating_model = True
         try:
             self.renderer.mark_dirty(reload_geometry=True)
-            self.check_scene_hierarchy_changes(force=True)
+            if not delta_only:
+                self.check_scene_hierarchy_changes(force=True)
+                self.update_stats_ui()
             self._record_modified_scene_params()
-            self.update_stats_ui()
         except Exception as e:
             import traceback
             print(f"[WARN] on_model_modified error: {e}\n{traceback.format_exc()}")

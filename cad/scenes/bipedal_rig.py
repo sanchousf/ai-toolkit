@@ -859,8 +859,6 @@ class BipedalRigScene(BaseScene):
                     cur = presets.get(self.pose, {}).get(tname, (0.0, 0.0, 0.0))
                     b[tname].set_pose_offset(cur[0], cur[1] + float(self.tail_wag) * (0.35 + 0.15 * idx), cur[2])
 
-        self.model.update_skin()
-
     def construct_model(self) -> ObjectGroup:
         self._apply_current_pose()
         return self.model

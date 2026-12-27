@@ -358,7 +358,13 @@ def _run_worker_loop(
     sys.stdout = sys.stderr
 
     from cad.scene.base import bind_scene_progress_callback
-    from cad.scene.sandbox.protocol import recv_frame, send_frame, serialize_model
+    from cad.scene.sandbox.protocol import (
+        capture_model_snapshot,
+        compute_model_delta,
+        recv_frame,
+        send_frame,
+        serialize_model,
+    )
 
     # Pre-import core modules before installing restrictive audit hook so runtime
     # lazy imports inside cad.core/numpy don't fail on harmless internal metadata reads.
@@ -367,6 +373,7 @@ def _run_worker_loop(
     import cad.core.io.loader  # noqa: F401
 
     scene: Any = None
+    last_snapshot: Any = None
     audit_installed = False
 
     def _emit_progress(progress: Optional[float], stage: Optional[str]) -> None:
@@ -438,6 +445,7 @@ def _run_worker_loop(
                         model = scene.get_model()
 
                 tree, buffers = serialize_model(model)
+                last_snapshot = capture_model_snapshot(model)
                 params = scene.get_params() if hasattr(scene, "get_params") else {}
                 ui_updates = scene.get_ui_updates() if hasattr(scene, "get_ui_updates") else {}
                 if hasattr(scene, "consume_ui_dirty") and scene.consume_ui_dirty() and hasattr(scene, "build_ui_spec"):
@@ -463,7 +471,13 @@ def _run_worker_loop(
                 rebuild = bool(msg.get("rebuild", True))
                 with bind_scene_progress_callback(_emit_progress):
                     model = scene.apply_params(params_in, rebuild=rebuild)
-                tree, buffers = serialize_model(model) if rebuild else (None, {})
+                delta = None
+                tree = None
+                buffers = {}
+                if rebuild:
+                    delta, last_snapshot = compute_model_delta(model, last_snapshot)
+                    if delta is None:
+                        tree, buffers = serialize_model(model)
                 params = scene.get_params() if hasattr(scene, "get_params") else {}
                 ui_updates = scene.get_ui_updates() if hasattr(scene, "get_ui_updates") else {}
                 ui_dirty = bool(scene.consume_ui_dirty()) if hasattr(scene, "consume_ui_dirty") else False
@@ -478,6 +492,7 @@ def _run_worker_loop(
                         "ui_spec": new_ui_spec,
                         "is_animated": bool(getattr(scene, "is_animated", False)),
                         "model": tree,
+                        "delta": delta,
                         "rebuilt": rebuild,
                     },
                     buffers=buffers,
@@ -493,7 +508,13 @@ def _run_worker_loop(
                     rebuilt = rebuild_flag or (model is not None)
                     if rebuilt and model is None and hasattr(scene, "get_model"):
                         model = scene.get_model()
-                tree, buffers = serialize_model(model) if (rebuilt and model is not None) else (None, {})
+                delta = None
+                tree = None
+                buffers = {}
+                if rebuilt and model is not None:
+                    delta, last_snapshot = compute_model_delta(model, last_snapshot)
+                    if delta is None:
+                        tree, buffers = serialize_model(model)
                 params = scene.get_params() if hasattr(scene, "get_params") else {}
                 ui_updates = scene.get_ui_updates() if hasattr(scene, "get_ui_updates") else {}
                 ui_dirty = bool(scene.consume_ui_dirty()) if hasattr(scene, "consume_ui_dirty") else False
@@ -508,6 +529,7 @@ def _run_worker_loop(
                         "ui_spec": new_ui_spec,
                         "is_animated": bool(getattr(scene, "is_animated", False)),
                         "model": tree,
+                        "delta": delta,
                         "rebuilt": rebuilt,
                     },
                     buffers=buffers,
@@ -518,7 +540,11 @@ def _run_worker_loop(
                     raise RuntimeError("Worker has no initialized scene.")
                 with bind_scene_progress_callback(_emit_progress):
                     model = scene.construct_model()
-                tree, buffers = serialize_model(model)
+                delta, last_snapshot = compute_model_delta(model, last_snapshot)
+                if delta is None:
+                    tree, buffers = serialize_model(model)
+                else:
+                    tree, buffers = None, {}
                 params = scene.get_params() if hasattr(scene, "get_params") else {}
                 ui_updates = scene.get_ui_updates() if hasattr(scene, "get_ui_updates") else {}
                 ui_dirty = bool(scene.consume_ui_dirty()) if hasattr(scene, "consume_ui_dirty") else False
@@ -533,6 +559,7 @@ def _run_worker_loop(
                         "ui_spec": new_ui_spec,
                         "is_animated": bool(getattr(scene, "is_animated", False)),
                         "model": tree,
+                        "delta": delta,
                         "rebuilt": True,
                     },
                     buffers=buffers,

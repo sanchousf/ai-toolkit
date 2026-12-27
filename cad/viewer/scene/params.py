@@ -155,7 +155,8 @@ class SceneParamsMixin:
                             except Exception:
                                 pass
                     if rebuild or bool(getattr(scene, "is_animated", False)) != was_anim:
-                        self.on_model_modified()
+                        delta_only = bool(getattr(scene, "last_update_was_delta", False))
+                        self.on_model_modified(delta_only=delta_only)
 
                 def _on_param(key: str, val: Any, rebuild: bool) -> None:
                     _on_params_batch({key: val}, rebuild)
@@ -174,7 +175,8 @@ class SceneParamsMixin:
                         res = scene.invoke_action(key)
                     _sync_widgets_from_scene()
                     if should_rebuild or res is not None:
-                        self.on_model_modified()
+                        delta_only = bool(getattr(scene, "last_update_was_delta", False))
+                        self.on_model_modified(delta_only=delta_only)
 
                 def _on_async_action(key: str, progress_cb: Callable[[Optional[float], Optional[str]], None]) -> None:
                     from cad.scene.base import bind_scene_progress_callback
