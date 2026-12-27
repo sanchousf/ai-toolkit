@@ -11,6 +11,8 @@ cad --code "from cad.scene import BoxModel; model = BoxModel(20, 20, 20)"
 cad -s assembly_demo --slice --slice-axis X --slice-offset 0.0
 cad -s housing --solidify
 cad --opengl                                # or --cpu for software fallback
+cad --headless -f assets/model.fbx          # Windowless CollabBridge daemon on an auto-picked free port
+cad --headless --idle-timeout 300           # Headless mode with custom 5-minute idle auto-exit (0 disables)
 ```
 
 ### Headless Exporter & Snapshots (`cad save` / `cad-save`)
@@ -55,9 +57,12 @@ cad config set selection_highlight_mode Silhouette --global
 
 ## AI Agent CollabBridge (`cad-bridge`)
 
-When the viewer is running, it hosts an HTTP JSON API on port `8765` (configurable via `bridge_port`).
+When the viewer is running, it hosts an HTTP JSON API on port `8765` by default (if `8765` is busy, additional GUI viewers automatically fall back to a free port; `--headless` instances always auto-pick a free port unless `--bridge-port` is specified).
 
 ```bash
+# Discover all running GUI & headless viewers (auto-prunes crashed/stale instances)
+cad-bridge instances
+
 # Status, scenes, tree, and async error check
 cad-bridge status --json
 cad-bridge scenes
@@ -78,7 +83,19 @@ cad-bridge section Z 5.0
 cad-bridge solidify
 cad-bridge print-check --details --json
 cad-bridge export output/model.stl
+
+# Cleanly stop a headless (or GUI) viewer session
+cad-bridge --port <PORT> shutdown
 ```
+
+### Headless CAD Workbench & Multi-Instance Discovery
+
+AI agents can launch a persistent, windowless CAD session on an isolated auto-picked port — either via CLI (`cad --headless -f model.fbx`) or MCP (`cad_open_viewer(headless=True, scene_file="model.fbx")`) — without disturbing the user's interactive GUI viewer:
+
+- **Inspect existing 3D files visually:** Open any `.fbx`, `.stl`, `.glb`, `.obj`, `.step`, `.blend`, `.cadpkg`, or `.py` file headlessly, inspect its hierarchy (`tree`), measure dimensions (`measure`), slice cross-sections (`section` / `scan-sections`), check rigs (`rig-check`), and capture multi-view or focused PNG screenshots (`screenshot`).
+- **Iterative 3D asset construction:** Build meshes using high-level CAD primitives, `Sketch2D`, extrusions, revolves, sweeps, lofts, B-rep, or SDF CSG via `push-code`, visually inspect screenshots in the same warm session, verify `print-check` / `topology`, and `export` to `.stl`/`.glb`/`.obj`/`.fbx`/`.step` — without manipulating raw triangles.
+- **Zero-config multi-viewer discovery:** Every running viewer writes an atomic, owner-only per-instance descriptor (`~/.cad/bridge_token_<port>.json`). `cad-bridge instances` (`cad_bridge_instances`) lists all live GUI and headless sessions with their `port`, `mode`, `workspace`, `active_scene`, and `selected_object`, while automatically pruning dead PIDs and corrupt files.
+- **Trusted project inheritance for in-memory scenes:** When a Trusted Project Folder is open in the viewer, in-memory scenes created via `push-code` or `+ New In-Memory Scene` automatically inherit its scoped project sandbox (accessing project assets, sibling modules, and `.cad/cache` while staying isolated from the rest of the host). Untrusted folders and `.cadpkg` archives always fall back to zero-FS mode.
 
 !!! warning "Checking Bridge Output & Async Errors"
     Always inspect `cad-bridge` exit codes (`0` = ok, `1` = client error, `2` = connection refused or CLI usage error) and JSON `"error"` / `"status"` fields. Mutating commands (`push-code`, `push-project`, `scene`, `reload`, `solidify`, `export`, `auto-rig`) run asynchronously on the viewer's main thread — follow up with `cad-bridge last-error` to verify no Python or geometry exception occurred.

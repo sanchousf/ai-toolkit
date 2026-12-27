@@ -66,8 +66,9 @@ See the full **[3D Scratchpad Guide](https://sanchousf.github.io/ai-toolkit/cad/
   - **Declarative & Code-Driven `SceneUI` + Custom Viewport HUDs**: Pure-Python JSON-serializable sidebar widgets (`ui.section`, `ui.group`, `ui.tree_node`, `ui.tabs`/`ui.tab`, `ui.slider_*`, `ui.drag_*`, `ui.vec2`/`ui.vec3`, `ui.input_*`, `ui.checkbox`, `ui.combo`, `ui.radio_buttons`, `ui.listbox`, `ui.selectable`, `ui.color_edit`, host-staged `ui.file_picker`, `ui.button`, `ui.async_button`, `ui.progress_bar`, `ui.callout`) plus foldable screen-space & 3D world-space HUDs (`ui.hud_panel`, `ui.world_hud`, `ui.hud_badge`, `ui.hud_line`, `ui.hud_marker`, and directly draggable 3D `ui.hud_handle` manipulators) with automatic same-key sidebar ↔ HUD synchronization, `on_param_change()`, and live `set_ui_*()` / `set_hud_position()` / `request_ui_rebuild()` updates over sandbox IPC.
   - **Host-Owned Sandbox Config**: Global app-data `sandbox.json` with per-profile defaults (`trusted`: 100% RAM/CPU & unlimited timeout; `untrusted`: 25% RAM, 50% CPU, 30 min; `strict`: 12.5% RAM, 25% CPU, 5 min) + CLI overrides (`--sandbox-config`, `--sandbox-strict`, `--sandbox-timeout`, `--sandbox-max-memory`, `--sandbox-max-cpu-percent`, `--sandbox-max-cpu-count`, `--sandbox-max-cpu-time`, `--sandbox-max-package-size`, `--unsafe-no-sandbox`), with all internal CAD storage kept under `.cad/` (`CADPaths`).
 
-- **AI Agent CollabBridge (HTTP API & Modular `cad-bridge` CLI)**:
-  - Built-in HTTP JSON API (`port 8765`) and modular CLI (`cad-bridge`) built for autonomous AI agents and live pair-programming.
+- **AI Agent CollabBridge (HTTP API, Headless Workbench & Modular `cad-bridge` CLI)**:
+  - Built-in HTTP JSON API (default `port 8765` with automatic free-port fallback for multiple GUI viewers, plus `cad --headless` windowless sessions on auto-picked ports with `cad-bridge instances` discovery and `cad-bridge shutdown`).
+  - Lets AI agents inspect `.fbx`/`.stl`/`.glb`/`.step`/`.py` files via screenshots, slicing, and measurements — or iteratively construct, visually verify, and export 3D meshes using high-level CAD operations without touching raw triangles.
   - Supports `--then` command chaining, live in-memory scene injection (`push-code`, `new-scene`, `push-project`), scene/tree/schema inspection, object transforms, camera control, cross-section slicing, cavity solidification (`solidify`, `plug`), `slice-center`, `scan-sections`, `rig-guides`, `auto-rig`, `rig-check`, instant live-framebuffer `snapshot`, X-ray `screenshot`, `drawings --json` (full polyline vertices + endpoints), topology diagnostics, and file/in-memory export.
 
 - **Procedural & Parametric Modeling**:
@@ -373,9 +374,17 @@ cad save -s scenes/assembly_demo.py --analyze-print --printer-bed bambu --auto-o
 
 ### 5. AI Agent CollabBridge (`cad-bridge`)
 
-When the viewer is running, it hosts an HTTP JSON API on port `8765`. External processes and AI agents can query and manipulate the live viewport using `cad-bridge` (or `./bridge.sh` / `bridge.bat`), including chaining multiple actions in a single invocation with `--then`:
+When the viewer is running, it hosts an HTTP JSON API on port `8765` (additional GUI viewers automatically pick a free port, and `cad --headless` launches a windowless bridge session on an auto-picked free port). External processes and AI agents can discover, query, and manipulate live GUI or headless sessions using `cad-bridge` (or `./bridge.sh` / `bridge.bat`), including chaining multiple actions in a single invocation with `--then`:
 
 ```bash
+# Discover all running GUI & headless CAD instances (ports, workspaces, active scenes)
+cad-bridge instances
+
+# Launch a windowless headless CAD bridge session on an auto-picked free port
+cad --headless -f assets/model.fbx
+cad-bridge --port <PORT> screenshot snap.png --views front,side,top,iso
+cad-bridge --port <PORT> shutdown
+
 # Inspect viewer status, scenes, hierarchy tree, or latest runtime error
 cad-bridge status --json
 cad-bridge scenes

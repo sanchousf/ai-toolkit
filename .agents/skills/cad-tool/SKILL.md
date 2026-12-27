@@ -234,7 +234,26 @@ cad --headless -f assets/model.fbx
 cad-bridge instances                          # discover all running GUI & headless viewers + ports
 cad-bridge --port <PORT> screenshot snap.png --views front,side,top,iso
 cad-bridge --port <PORT> shutdown             # cleanly stop the headless session when finished
+```
 
+#### 🤖 Headless CAD Workbench Workflow for AI Agents
+
+Instead of trying to parse raw binary 3D files (`.fbx`, `.stl`, `.glb`, `.step`, `.blend`) or hand-writing raw triangle soup, **use a persistent headless CAD bridge session as your 3D visual workbench**:
+
+1. **Inspecting & Understanding Existing 3D Files** (e.g., *"What's inside `character.fbx`?"* or *"How wide is the handle on `bracket.stl`?"*):
+   - Launch a windowless session on an auto-picked free port: `cad_open_viewer(headless=True, scene_file="path/to/model.fbx")` (or `cad --headless -f path/to/model.fbx`).
+   - Query the hierarchy & dimensions (`cad_bridge_tree`, `cad_bridge_object`, `cad_bridge_topology`, `cad_bridge_rig_check`), slice cross-sections (`section`, `scan-sections`, `slice-center`), or measure features (`measure`).
+   - Render multi-view or zoomed-in screenshots (`cad_bridge_screenshot` with `views="front,side,top,iso"`, `focus="<PartName>"`, `xray_bones=True`) and **read the PNGs directly** to visually understand the asset.
+2. **Constructing New 3D Assets Without Dealing With Raw Triangles** (e.g., *"Create a model of a sword and export it to GLB/STL"*):
+   - Start a headless session (`cad_open_viewer(headless=True)`), then construct the model cleanly using high-level CAD primitives, `Sketch2D`, `ExtrusionModel`, `RevolveModel`, `SweepModel`, `LoftModel`, B-rep, or SDF CSG via `cad_bridge_push_code(port=<PORT>, ...)`.
+   - Reuse the **same** warm headless session across iterations: tweak code → `screenshot` → visually inspect → refine proportions/details → run `print-check` / `topology` → `cad_bridge_export` to `.stl`, `.glb`, `.obj`, `.fbx`, `.step`, or `memory`.
+3. **Working With Multiple Open Viewers (No Port Guessing)**:
+   - When the user refers to an already-open viewer (e.g., *"look at the Charmander model I have open"*), call **`cad_bridge_instances`** (`cad-bridge instances`) first — it lists every live GUI and headless instance with its `port`, `mode`, `workspace`, `active_scene`, and `selected_object` (auto-pruning dead/crashed instances).
+   - Always pass `port=<PORT>` on every call to your headless session so it never interferes with the user's interactive GUI viewer on `8765`.
+4. **Always Clean Up**:
+   - Call **`cad_bridge_shutdown(port=<PORT>)`** (`cad-bridge --port <PORT> shutdown`) as soon as your headless inspection or modeling task is done (headless sessions also auto-exit after `--idle-timeout`, default 15 min, as a safety net).
+
+```bash
 # Launch directory with auto-refresh
 cad -d scenes/
 
