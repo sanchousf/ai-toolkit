@@ -1,9 +1,9 @@
-from .collab_bridge import CollabBridge as CollabBridge, DEFAULT_HOST as DEFAULT_HOST, DEFAULT_PORT as DEFAULT_PORT, _json_serializable as _json_serializable
+from .collab_bridge import CollabBridge as CollabBridge, DEFAULT_HOST as DEFAULT_HOST, DEFAULT_PORT as DEFAULT_PORT, _json_serializable as _json_serializable, bridge_token_file as bridge_token_file, list_bridge_instances as list_bridge_instances, prune_stale_bridge_tokens as prune_stale_bridge_tokens
 from .request_handler import BridgeRequestHandler as BridgeRequestHandler, _BridgeRequestHandler as _BridgeRequestHandler
 from cad.version import __version__ as __version__
 from typing import Any, Sequence
 
-__all__ = ['__version__', 'DEFAULT_HOST', 'DEFAULT_PORT', 'CollabBridge', '_json_serializable', 'BridgeRequestHandler', '_BridgeRequestHandler', 'query_status', 'send_command', 'query_object', 'run_commands', 'main']
+__all__ = ['__version__', 'DEFAULT_HOST', 'DEFAULT_PORT', 'CollabBridge', '_json_serializable', 'bridge_token_file', 'list_bridge_instances', 'prune_stale_bridge_tokens', 'BridgeRequestHandler', '_BridgeRequestHandler', 'query_status', 'send_command', 'query_object', 'run_commands', 'main']
 
 def query_status(port: int = ...) -> dict[str, Any]: ...
 def send_command(endpoint: str, payload: dict[str, Any] | None = None, port: int = ...) -> dict[str, Any]: ...

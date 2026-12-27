@@ -58,6 +58,8 @@ class SceneViewerApp(
         slice_flip: bool = False,
         solidify: bool = False,
         defer_initial_load: bool = False,
+        headless: bool = False,
+        idle_timeout_s: Optional[float] = None,
     ):
         self.window_width: int = window_width
         self.window_height: int = window_height
@@ -65,6 +67,12 @@ class SceneViewerApp(
         self._config_dir = config_dir
         self._config_file = config_file
         self.debug: bool = debug
+        self.headless: bool = bool(headless)
+        self._idle_timeout_s: Optional[float] = (
+            float(idle_timeout_s)
+            if idle_timeout_s is not None
+            else (900.0 if self.headless else None)
+        )
         self._last_error: Optional[Dict[str, Any]] = None
         self._init_slice_enabled: bool = bool(slice_enabled)
         self._init_slice_axis: str = str(slice_axis or "Z").upper()
@@ -97,7 +105,14 @@ class SceneViewerApp(
                 initial_scene = def_sc
 
         from cad.core.config import get_bridge_port
-        self._bridge_port: int = get_bridge_port(bridge_port, config_dir=config_dir, config_file=config_file)
+        if self.headless and bridge_port is None:
+            self._bridge_port: int = 0
+        else:
+            self._bridge_port = (
+                int(bridge_port)
+                if bridge_port is not None and int(bridge_port) == 0
+                else get_bridge_port(bridge_port, config_dir=config_dir, config_file=config_file)
+            )
         explicit_files = [Path(scene_file).expanduser().resolve()] if scene_file else []
 
         # Discovered scenes mapping
@@ -184,14 +199,17 @@ class SceneViewerApp(
         # Resolve OpenGL vs CPU rendering mode
         resolved_opengl = use_opengl
         if resolved_opengl is None:
-            cad_gl_env = os.environ.get("CAD_USE_OPENGL", "").strip().lower()
-            if cad_gl_env in ("1", "true", "yes", "on"):
-                resolved_opengl = True
-            elif cad_gl_env in ("0", "false", "no", "off"):
+            if self.headless:
                 resolved_opengl = False
             else:
-                # Default to hardware-accelerated OpenGL with Zink/Turnip GPU acceleration
-                resolved_opengl = HAS_OPENGL
+                cad_gl_env = os.environ.get("CAD_USE_OPENGL", "").strip().lower()
+                if cad_gl_env in ("1", "true", "yes", "on"):
+                    resolved_opengl = True
+                elif cad_gl_env in ("0", "false", "no", "off"):
+                    resolved_opengl = False
+                else:
+                    # Default to hardware-accelerated OpenGL with Zink/Turnip GPU acceleration
+                    resolved_opengl = HAS_OPENGL
 
         self.renderer: PreviewRenderer = PreviewRenderer(
             width=780,
@@ -262,14 +280,18 @@ class SceneViewerApp(
 
         # Collaborative AI Bridge (REST API)
         if self._start_bridge:
+            ws_dir = self._config_dir or self._scenes_dir
             self.bridge: Optional[CollabBridge] = CollabBridge(
                 app=self,
                 port=self._bridge_port,
                 config_dir=self._config_dir,
                 config_file=self._config_file,
                 require_auth=True,
+                mode="headless" if self.headless else "gui",
+                workspace=ws_dir,
             )
             self.bridge.start()
+            self._bridge_port = self.bridge.port
             entry = self.scene_entries.get(self.active_scene_name)
             self.bridge.update_scene(
                 scene_name=self.active_scene_name,
@@ -350,19 +372,63 @@ class SceneViewerApp(
                 return fallback
             return getattr(self, "_fallback_empty_model", None)
 
+    def _run_headless(self) -> None:
+        """Headless event loop serving CollabBridge actions without creating a DearPyGui window."""
+        self._gui_running = False
+        if self.bridge is not None:
+            print(f"[CAD Headless] Bridge ready on http://{self.bridge.host}:{self.bridge.port}", flush=True)
+        try:
+            while True:
+                if self.bridge is not None:
+                    try:
+                        self.bridge.process_pending_actions()
+                    except Exception as be:
+                        print(f"[CollabBridge] Error processing actions: {be}")
+                    if self.bridge.shutdown_requested:
+                        break
+                    if (
+                        self._idle_timeout_s is not None
+                        and self._idle_timeout_s > 0.0
+                        and (time.time() - self.bridge.last_activity) >= self._idle_timeout_s
+                    ):
+                        print(f"[CAD Headless] Idle timeout ({self._idle_timeout_s:.0f}s) reached; shutting down.", flush=True)
+                        break
+                self._poll_async_scene_load()
+                self._poll_async_print_check()
+                if not getattr(self, "_scene_loading", False):
+                    self.check_active_scene_file_changes()
+                time.sleep(0.02)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            if getattr(self, "bridge", None) is not None:
+                self.bridge.stop()
+            if hasattr(self.active_scene, "close"):
+                try:
+                    self.active_scene.close()
+                except Exception:
+                    pass
+            self.renderer.cleanup()
+
     def run(self) -> None:
-        """Main application render and event loop with 60 FPS frame pacing."""
+        """Main application render and event loop (or headless bridge loop when ``headless=True``)."""
+        if self.headless:
+            self._run_headless()
+            return
         self.setup_ui()
         self._gui_running = True
         target_frame_time = 1.0 / 60.0
         while dpg.is_dearpygui_running():
             try:
                 t_frame_start = time.perf_counter()
-                if hasattr(self, "bridge"):
+                if hasattr(self, "bridge") and self.bridge is not None:
                     try:
                         self.bridge.process_pending_actions()
                     except Exception as be:
                         print(f"[CollabBridge] Error processing actions: {be}")
+                    if self.bridge.shutdown_requested:
+                        dpg.stop_dearpygui()
+                        break
                 self._poll_async_scene_load()
                 self._poll_async_print_check()
                 if not getattr(self, "_scene_loading", False):

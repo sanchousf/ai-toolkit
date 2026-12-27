@@ -30,6 +30,8 @@ from .collab_bridge import (
     CollabBridge,
     _json_serializable,
     bridge_token_file,
+    list_bridge_instances,
+    prune_stale_bridge_tokens,
 )
 from .request_handler import BridgeRequestHandler, _BridgeRequestHandler
 
@@ -126,7 +128,18 @@ def run_commands(
 
     results: List[Any] = []
     for args in parsed_commands:
-        args.port = get_bridge_port(args.port, config_dir=args.config_dir, config_file=args.config)
+        explicit_port = args.port
+        resolved_port = get_bridge_port(explicit_port, config_dir=args.config_dir, config_file=args.config)
+        # Smart single-GUI fallback: if user didn't pass --port and the default port has no
+        # active descriptor, automatically target the sole running GUI viewer if exactly one exists.
+        if explicit_port is None and args.command != "instances" and not bridge_token_file(resolved_port).is_file():
+            live_gui = [
+                inst for inst in list_bridge_instances(probe_live=False)
+                if inst.get("mode") == "gui"
+            ]
+            if len(live_gui) == 1:
+                resolved_port = int(live_gui[0]["port"])
+        args.port = resolved_port
         handler = commands.get(args.command)
         if handler is None:
             raise ValueError(f"Unknown bridge command: '{args.command}'")

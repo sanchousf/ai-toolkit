@@ -77,13 +77,94 @@ def prune_stale_bridge_tokens(token_dir: Optional[Path] = None) -> int:
 
 
 def bridge_token_file(port: int) -> Path:
-    """Return the host-private token file path for a running CollabBridge on ``port``.
+    """Return the host-private token & instance descriptor file path for a CollabBridge on ``port``.
 
     Stored under ``~/.cad/`` (rather than ``%LOCALAPPDATA%``) so Windows Store MSIX
     Python and non-MSIX clients (such as MCP servers or system Python) always see
-    the exact same token file without LocalAppData virtualization mismatches.
+    the exact same descriptor file without LocalAppData virtualization mismatches.
     """
     return Path.home() / ".cad" / f"bridge_token_{int(port)}.json"
+
+
+def list_bridge_instances(
+    token_dir: Optional[Path] = None,
+    *,
+    probe_live: bool = True,
+    timeout: float = 0.35,
+) -> List[Dict[str, Any]]:
+    """
+    Discover all currently running CAD CollabBridge instances (GUI and headless).
+
+    Automatically prunes corrupt descriptors, dead PIDs, and unresponsive ports
+    (e.g. after hard crashes or OS PID reuse). Never includes auth tokens in
+    the returned dictionaries.
+    """
+    import urllib.request
+
+    prune_stale_bridge_tokens(token_dir)
+    base = token_dir if token_dir is not None else (Path.home() / ".cad")
+    if not base.is_dir():
+        return []
+
+    instances: List[Dict[str, Any]] = []
+    for tf in sorted(base.glob("bridge_token_*.json")):
+        try:
+            data = json.loads(tf.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("Descriptor is not a JSON object")
+            port = int(data.get("port", 0))
+            pid = int(data.get("pid", 0))
+            if port <= 0 or pid <= 0 or not _is_pid_alive(pid):
+                raise ValueError("Stale or invalid PID/port")
+        except Exception:
+            try:
+                tf.unlink()
+            except OSError:
+                pass
+            continue
+
+        entry: Dict[str, Any] = {
+            "port": port,
+            "pid": pid,
+            "mode": str(data.get("mode") or "gui"),
+            "workspace": data.get("workspace"),
+            "active_scene": data.get("active_scene"),
+            "selected_object": None,
+            "available_scenes": [],
+            "started_at": data.get("started_at"),
+        }
+
+        if probe_live:
+            headers: Dict[str, str] = {"User-Agent": "CollabBridgeClient/1.0"}
+            tok = data.get("token")
+            if isinstance(tok, str) and tok.strip():
+                headers["Authorization"] = f"Bearer {tok.strip()}"
+            req = urllib.request.Request(f"http://{DEFAULT_HOST}:{port}/status", headers=headers)
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    status = json.loads(resp.read().decode("utf-8"))
+                if isinstance(status, dict):
+                    entry["mode"] = str(status.get("mode") or entry["mode"])
+                    entry["workspace"] = status.get("workspace") or entry["workspace"]
+                    entry["active_scene"] = status.get("active_scene") or entry["active_scene"]
+                    sel = status.get("selected_object")
+                    entry["selected_object"] = sel.get("name") if isinstance(sel, dict) else sel
+                    avail = status.get("available_scenes")
+                    if isinstance(avail, list):
+                        entry["available_scenes"] = avail
+                    entry["uptime_seconds"] = status.get("uptime_seconds")
+            except Exception:
+                # Port unresponsive (e.g. PID reused after crash): prune stale descriptor
+                try:
+                    tf.unlink()
+                except OSError:
+                    pass
+                continue
+
+        instances.append(entry)
+
+    instances.sort(key=lambda item: (0 if item.get("mode") == "gui" else 1, int(item["port"])))
+    return instances
 
 
 def _json_serializable(val: Any) -> Any:
@@ -116,6 +197,8 @@ class CollabBridge:
         config_file: Optional[Union[str, Path]] = None,
         require_auth: bool = False,
         auth_token: Optional[str] = None,
+        mode: str = "gui",
+        workspace: Optional[Union[str, Path]] = None,
     ):
         self.app: Optional[Any] = app
         self.host: str = host
@@ -132,8 +215,14 @@ class CollabBridge:
             if auth_token is not None
             else (secrets.token_urlsafe(32) if self.require_auth else None)
         )
+        self.mode: str = str(mode or "gui")
+        self.workspace: Optional[str] = (
+            str(Path(workspace).expanduser().resolve()) if workspace is not None else None
+        )
         self._token_file: Optional[Path] = None
         self.start_time: float = time.time()
+        self.last_activity: float = self.start_time
+        self._shutdown_requested: bool = False
 
         self._lock: threading.Lock = threading.Lock()
         self._action_queue: queue.Queue = queue.Queue()
@@ -143,8 +232,12 @@ class CollabBridge:
 
         # Live session state cached for fast non-blocking HTTP responses
         self._state: Dict[str, Any] = {
-            "app": "3D CAD & Scene Viewer",
+            "app": "3D CAD & Scene Viewer (Headless)" if self.mode == "headless" else "3D CAD & Scene Viewer",
             "version": "1.0",
+            "mode": self.mode,
+            "port": self.port,
+            "pid": os.getpid(),
+            "workspace": self.workspace,
             "active_scene": None,
             "active_scene_file": None,
             "available_scenes": [],
@@ -157,6 +250,20 @@ class CollabBridge:
             "last_error": None,
         }
 
+    def touch_activity(self) -> None:
+        """Record recent client activity (resets headless idle timeout)."""
+        self.last_activity = time.time()
+
+    def request_shutdown(self) -> None:
+        """Signal the host viewer (GUI or headless) to shut down cleanly."""
+        self._shutdown_requested = True
+        self.touch_activity()
+
+    @property
+    def shutdown_requested(self) -> bool:
+        """Return True if a client requested viewer shutdown via ``POST /shutdown``."""
+        return self._shutdown_requested
+
     # ---------------- Server Lifecycle ----------------
 
     def start(self) -> bool:
@@ -164,25 +271,28 @@ class CollabBridge:
         if self._is_running:
             return True
 
-        # Try designated port, fallback to sequential ports if in use
-        selected_port = self.port
+        # Port 0 -> OS-assigned ephemeral free port; positive port -> try port..port+9 then fallback to 0.
+        selected_port = int(self.port)
         server_created = False
+        candidate_ports: List[int] = [0] if selected_port <= 0 else [*range(selected_port, selected_port + 10), 0]
 
-        for p in range(selected_port, selected_port + 10):
+        for p in candidate_ports:
             try:
                 server = ThreadingHTTPServer((self.host, p), _BridgeRequestHandler)
                 server.bridge = self
                 self._httpd = server
-                self.port = p
+                self.port = int(server.server_address[1])
                 server_created = True
                 break
             except OSError:
                 continue
 
         if not server_created or self._httpd is None:
-            print(f"[WARN] [CollabBridge] Could not bind HTTP server to ports {selected_port}-{selected_port+9}.")
+            print(f"[WARN] [CollabBridge] Could not bind HTTP server (requested port {selected_port}).")
             return False
 
+        with self._lock:
+            self._state["port"] = self.port
         self._is_running = True
         prune_stale_bridge_tokens()
         self._write_token_file()
@@ -197,22 +307,34 @@ class CollabBridge:
             atexit.register(self.stop)
         except Exception:
             pass
-        print(f"[CollabBridge] Live Collaborative API listening on http://{self.host}:{self.port}")
+        print(f"[CollabBridge] Live Collaborative API listening on http://{self.host}:{self.port} (mode={self.mode})")
         self._save_state_file()
         return True
 
     def _write_token_file(self) -> None:
-        if not (self.require_auth and self.auth_token):
-            return
+        """Atomically write per-instance descriptor (and auth token if enabled) to ``~/.cad/bridge_token_<port>.json``."""
         try:
             tf = bridge_token_file(self.port)
             tf.parent.mkdir(parents=True, exist_ok=True)
-            payload = json.dumps({"port": self.port, "token": self.auth_token, "pid": os.getpid()})
-            tf.write_text(payload, encoding="utf-8")
+            with self._lock:
+                active_scene = self._state.get("active_scene")
+                workspace = self._state.get("workspace") or self.workspace
+            payload = json.dumps({
+                "port": self.port,
+                "pid": os.getpid(),
+                "mode": self.mode,
+                "workspace": workspace,
+                "active_scene": active_scene,
+                "started_at": self.start_time,
+                "token": self.auth_token if (self.require_auth and self.auth_token) else None,
+            })
+            tmp = tf.with_name(f"{tf.name}.{os.getpid()}.tmp")
+            tmp.write_text(payload, encoding="utf-8")
             try:
-                os.chmod(tf, 0o600)
+                os.chmod(tmp, 0o600)
             except OSError:
                 pass
+            os.replace(tmp, tf)
             self._token_file = tf
         except Exception:
             pass
@@ -271,6 +393,8 @@ class CollabBridge:
             self._state["last_updated"] = time.time()
             if model is not None:
                 self._extract_scene_objects_locked(model)
+        if self._is_running:
+            self._write_token_file()
         self._save_state_file()
 
     def update_selection(

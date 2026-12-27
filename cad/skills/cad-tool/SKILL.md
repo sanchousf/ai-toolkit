@@ -228,6 +228,13 @@ cat my_script.py | cad --code -
 # Launch specific scene file
 cad -f scenes/my_scene.py
 
+# Launch a windowless headless CAD bridge daemon on an auto-picked free port
+# (ideal for agents inspecting .fbx/.stl/.py files, taking screenshots, measuring, or building/exporting meshes)
+cad --headless -f assets/model.fbx
+cad-bridge instances                          # discover all running GUI & headless viewers + ports
+cad-bridge --port <PORT> screenshot snap.png --views front,side,top,iso
+cad-bridge --port <PORT> shutdown             # cleanly stop the headless session when finished
+
 # Launch directory with auto-refresh
 cad -d scenes/
 

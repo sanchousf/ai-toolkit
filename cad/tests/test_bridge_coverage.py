@@ -500,3 +500,122 @@ def test_collab_bridge_csrf_dns_rebinding_and_bearer_auth(tmp_path, monkeypatch)
     # Token file is cleaned up on stop()
     assert not token_path.exists()
 
+
+def test_headless_viewer_auto_port_instances_screenshot_and_shutdown(tmp_path):
+    """End-to-end test: headless viewer auto-picks free port, registers instance, renders screenshot, and shuts down cleanly."""
+    import threading
+    from pathlib import Path
+    from cad.core.bridge.bridge import (
+        bridge_token_file,
+        list_bridge_instances,
+        query_status,
+        send_command,
+    )
+    from cad.viewer.app import SceneViewerApp
+
+    # Plant a corrupt descriptor and a dead-PID descriptor to verify automatic pruning
+    cad_dir = Path.home() / ".cad"
+    cad_dir.mkdir(parents=True, exist_ok=True)
+    corrupt_file = cad_dir / "bridge_token_65401.json"
+    dead_file = cad_dir / "bridge_token_65402.json"
+    corrupt_file.write_text("{broken json", encoding="utf-8")
+    dead_file.write_text('{"port": 65402, "pid": 99999999, "mode": "headless"}', encoding="utf-8")
+
+    code = (
+        "from cad.scene import BaseScene, BoxModel\n"
+        "class HeadlessBox(BaseScene):\n"
+        "    name = 'HeadlessBox'\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.model = BoxModel(24.0, 14.0, 10.0, name='Blade')\n"
+        "    def construct_model(self):\n"
+        "        return self.model\n"
+    )
+    app = SceneViewerApp(
+        headless=True,
+        in_memory_code=code,
+        idle_timeout_s=30.0,
+        start_bridge=True,
+    )
+    assert app.bridge is not None
+    port = app.bridge.port
+    assert port > 0
+    token_path = bridge_token_file(port)
+
+    t = threading.Thread(target=app.run, name="HeadlessViewerTest", daemon=True)
+    t.start()
+    try:
+        # 1. Corrupt & dead-PID descriptors were pruned; our live headless instance is discovered
+        assert not corrupt_file.exists()
+        assert not dead_file.exists()
+        instances = list_bridge_instances(probe_live=True)
+        match = [inst for inst in instances if inst["port"] == port]
+        assert len(match) == 1
+        assert match[0]["mode"] == "headless"
+        assert "token" not in match[0]
+
+        # 2. Query status works
+        st = query_status(port=port)
+        assert st["mode"] == "headless"
+        assert st["port"] == port
+
+        # 3. Headless screenshot renders a real PNG file
+        out_png = tmp_path / "headless_snap.png"
+        snap = send_command(
+            "screenshot",
+            {"filepath": str(out_png), "view": "iso", "width": 160, "height": 120},
+            port=port,
+        )
+        assert snap.get("status") == "ok"
+        assert out_png.is_file() and out_png.stat().st_size > 100
+
+        # 4. Shutdown cleanly exits the headless loop and removes the descriptor file
+        bye = send_command("shutdown", {}, port=port)
+        assert bye.get("status") == "shutting_down"
+        t.join(timeout=5.0)
+        assert not t.is_alive()
+    finally:
+        if app.bridge is not None:
+            app.bridge.request_shutdown()
+        t.join(timeout=3.0)
+
+    assert not token_path.exists()
+
+
+def test_mcp_open_viewer_headless_builds_auto_port_command():
+    """Verify cad_open_viewer(headless=True) auto-picks a free port and passes --headless / --scene-file."""
+    from cad.mcp_server.viewer_tools import build_viewer_tools
+
+    captured_cmds: list[list[str]] = []
+
+    class _FakeProc:
+        pid = 42424
+
+        def poll(self):
+            return None
+
+    def _fake_popen(cmd, **kwargs):
+        captured_cmds.append(list(cmd))
+        return _FakeProc()
+
+    tools, handlers = build_viewer_tools(
+        probe_status_fn=lambda p: {"mode": "headless", "port": p, "active_scene": "sword.fbx"},
+        popen_fn=_fake_popen,
+        sleep_fn=lambda _s: None,
+    )
+    assert any(t["name"] == "cad_open_viewer" for t in tools)
+    res = handlers["cad_open_viewer"]({
+        "headless": True,
+        "scene_file": "assets/sword.fbx",
+        "idle_timeout": 120,
+    })
+    assert res["status"] == "launched"
+    assert res["bridge_ready"] is True
+    assert res["port"] > 0
+    assert len(captured_cmds) == 1
+    cmd = captured_cmds[0]
+    assert "--headless" in cmd
+    assert "--scene-file" in cmd and "assets/sword.fbx" in cmd
+    assert "--idle-timeout" in cmd
+    assert "--bridge-port" in cmd and str(res["port"]) in cmd
+

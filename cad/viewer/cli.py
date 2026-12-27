@@ -167,7 +167,19 @@ examples:
         "--bridge-port",
         type=int,
         default=None,
-        help="Port for CollabBridge HTTP/REST server (default: from config or 8765)",
+        help="Port for CollabBridge HTTP/REST server (default: 8765 for GUI, auto-picked free port for --headless; 0 = auto-pick)",
+    )
+    parser.add_argument(
+        "--headless",
+        action="store_true",
+        default=False,
+        help="Run without a GUI window, serving the CollabBridge HTTP API for scripted/AI inspection, screenshots, and export.",
+    )
+    parser.add_argument(
+        "--idle-timeout",
+        type=float,
+        default=None,
+        help="Idle auto-exit timeout in seconds for --headless mode (default: 900; 0 disables).",
     )
     parser.add_argument(
         "--debug",
@@ -380,6 +392,7 @@ def resolve_cli_launch_options(args: argparse.Namespace) -> Dict[str, Any]:
             in_memory_code = args.code
 
     use_gl = True if args.opengl else (False if args.cpu else None)
+    is_headless = bool(getattr(args, "headless", False))
     return {
         "initial_scene": args.scene,
         "scenes_dir": args.scenes_dir,
@@ -396,7 +409,9 @@ def resolve_cli_launch_options(args: argparse.Namespace) -> Dict[str, Any]:
         "slice_offset": args.slice_offset,
         "slice_flip": args.slice_flip,
         "solidify": args.solidify,
-        "defer_initial_load": True,
+        "defer_initial_load": (not is_headless),
+        "headless": is_headless,
+        "idle_timeout_s": getattr(args, "idle_timeout", None),
     }
 
 
