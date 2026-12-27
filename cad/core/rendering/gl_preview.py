@@ -640,6 +640,7 @@ class OpenGLOffscreenRenderer:
         ambient: float = 0.35,
         diffuse: float = 0.65,
         selected_object: Optional[Any] = None,
+        clear_color: Optional[Tuple[float, float, float, float]] = None,
     ) -> Optional[np.ndarray]:
         """
         Render full 3D scene using OpenGL FBO with hardware Z-buffering and return RGBA float32 array.
@@ -660,7 +661,15 @@ class OpenGLOffscreenRenderer:
                 glViewport(0, 0, self.width, self.height)
 
                 # Clear color & depth buffers (Dark theme CAD background: rgb(22, 25, 32))
-                glClearColor(22 / 255.0, 25 / 255.0, 32 / 255.0, 1.0)
+                if clear_color is not None:
+                    glClearColor(
+                        float(clear_color[0]),
+                        float(clear_color[1]),
+                        float(clear_color[2]),
+                        float(clear_color[3]),
+                    )
+                else:
+                    glClearColor(22 / 255.0, 25 / 255.0, 32 / 255.0, 1.0)
                 glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
 
                 # 1. Perspective Projection Matrix
