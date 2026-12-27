@@ -37,10 +37,12 @@ class CommandContext:
         """Fetch complete object details by name without altering selection."""
         return self.query_object_fn(name, port=self.port)
 
-    def get_json(self, path: str, timeout: float = 10.0) -> Dict[str, Any]:
+    def get_json(self, path: str, timeout: float = 60.0) -> Dict[str, Any]:
         """Send an HTTP GET request to a bridge endpoint and decode the JSON body."""
+        from ..bridge import _client_headers
+
         url = f"http://127.0.0.1:{self.port}/{path.lstrip('/')}"
-        req = urllib.request.Request(url, headers={"User-Agent": "CollabBridgeClient/1.0"})
+        req = urllib.request.Request(url, headers=_client_headers(self.port))
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
 

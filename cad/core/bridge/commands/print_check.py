@@ -29,7 +29,7 @@ class PrintCheckCommand(BridgeCommand):
         bed = args.target or "bambu"
         details = getattr(args, "details", False)
         qs = f"bed={bed}&details=true" if details else f"bed={bed}"
-        res = ctx.get_json(f"analysis/print_check?{qs}", timeout=10.0)
+        res = ctx.get_json(f"analysis/print_check?{qs}", timeout=120.0)
         if getattr(args, "json", False):
             print(json.dumps(res, indent=2))
         else:

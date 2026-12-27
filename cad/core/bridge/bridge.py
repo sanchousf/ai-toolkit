@@ -67,15 +67,20 @@ def _client_headers(port: int, extra: Optional[Dict[str, str]] = None) -> Dict[s
 # Standalone CLI Client for Querying & Controlling Running Viewer
 # ==============================================================================
 
-def query_status(port: int = DEFAULT_PORT) -> Dict[str, Any]:
+def query_status(port: int = DEFAULT_PORT, timeout: float = 10.0) -> Dict[str, Any]:
     """Fetch live status from running CAD viewer."""
     url = f"http://127.0.0.1:{port}/status"
     req = urllib.request.Request(url, headers=_client_headers(port))
-    with urllib.request.urlopen(req, timeout=1.5) as resp:
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
-def send_command(endpoint: str, payload: Optional[Dict[str, Any]] = None, port: int = DEFAULT_PORT) -> Dict[str, Any]:
+def send_command(
+    endpoint: str,
+    payload: Optional[Dict[str, Any]] = None,
+    port: int = DEFAULT_PORT,
+    timeout: float = 120.0,
+) -> Dict[str, Any]:
     """Send command to running CAD viewer."""
     url = f"http://127.0.0.1:{port}/{endpoint.lstrip('/')}"
     data = json.dumps(payload or {}).encode("utf-8")
@@ -85,7 +90,7 @@ def send_command(endpoint: str, payload: Optional[Dict[str, Any]] = None, port: 
         headers=_client_headers(port, {"Content-Type": "application/json"}),
     )
     try:
-        with urllib.request.urlopen(req, timeout=2.0) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         try:
@@ -94,13 +99,13 @@ def send_command(endpoint: str, payload: Optional[Dict[str, Any]] = None, port: 
             return {"error": f"HTTP {e.code}: {e.reason}"}
 
 
-def query_object(name: str, port: int = DEFAULT_PORT) -> Dict[str, Any]:
+def query_object(name: str, port: int = DEFAULT_PORT, timeout: float = 30.0) -> Dict[str, Any]:
     """Fetch complete object details by name directly from running CAD viewer without altering selection."""
     quoted = urllib.parse.quote(name)
     url = f"http://127.0.0.1:{port}/object?name={quoted}"
     req = urllib.request.Request(url, headers=_client_headers(port))
     try:
-        with urllib.request.urlopen(req, timeout=2.0) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         try:
@@ -164,9 +169,16 @@ def main(argv: Optional[List[str]] = None) -> None:
     for args in parsed_commands:
         try:
             run_commands([args], command_map=command_map)
-        except urllib.error.URLError:
+        except urllib.error.HTTPError as e:
+            try:
+                err_body = e.read().decode("utf-8", errors="replace").strip()
+            except Exception:
+                err_body = str(e.reason)
+            print(f"[CollabBridge Client Error] HTTP {e.code} on port {args.port}: {err_body}")
+            sys.exit(1)
+        except urllib.error.URLError as e:
             print(
-                f"[CollabBridge Client] CAD Viewer is not currently running on port {args.port} (Connection Refused)."
+                f"[CollabBridge Client] CAD Viewer is not currently running on port {args.port} ({e.reason})."
             )
             sys.exit(2)
         except Exception as e:

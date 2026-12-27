@@ -86,7 +86,7 @@ class ScanSectionsCommand(BridgeCommand):
             params["radius"] = float(args.radius)
 
         qs = urllib.parse.urlencode(params)
-        res = ctx.get_json(f"analysis/scan_sections?{qs}", timeout=15.0)
+        res = ctx.get_json(f"analysis/scan_sections?{qs}", timeout=120.0)
         if getattr(args, "json", False):
             print(json.dumps(res, indent=2))
         else:
