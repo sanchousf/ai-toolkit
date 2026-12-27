@@ -260,7 +260,17 @@ class SelectedPropertiesPanelMixin(PanelSection):
         from cad.core.modeling import MeshSimplifier
         from cad.core.geometry import SimplifierBackend, DecimateMethod
 
-        reduction = float(dpg.get_value("slider_remesh_reduction") or 0.5) if dpg.does_item_exist("slider_remesh_reduction") else 0.5
+        raw_val = (
+            dpg.get_value("slider_remesh_reduction")
+            if dpg.does_item_exist("slider_remesh_reduction")
+            else 50.0
+        )
+        raw_reduction = 50.0 if raw_val is None else float(raw_val)
+        reduction = max(0.0, min(0.999, raw_reduction / 100.0))
+        if reduction <= 0.0:
+            if dpg.does_item_exist("text_remesh_status"):
+                dpg.set_value("text_remesh_status", "0.0% reduction — mesh unchanged")
+            return
         method_str = dpg.get_value("combo_remesh_method") if dpg.does_item_exist("combo_remesh_method") else "Decimate Pro"
         method = DecimateMethod.DECIMATE_PRO if "Pro" in method_str else DecimateMethod.QUADRIC
 

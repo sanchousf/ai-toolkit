@@ -25,10 +25,10 @@ class RemeshPanelMixin(PanelSection):
                 dpg.add_text("Reduction:")
                 dpg.add_slider_float(
                     tag="slider_remesh_reduction",
-                    default_value=0.5,
-                    min_value=0.05,
-                    max_value=0.95,
-                    format="%.0f%%",
+                    default_value=50.0,
+                    min_value=0.0,
+                    max_value=99.9,
+                    format="%.1f%%",
                     width=160,
                 )
             with dpg.group(horizontal=True):

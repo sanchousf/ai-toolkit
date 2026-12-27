@@ -203,6 +203,77 @@ def test_view_decimate_selected_mesh():
     assert box.face_count > 0
 
 
+def test_remesh_slider_range_and_percentage_conversion():
+    """Verify remesh slider uses 0.0-99.9% range and converts percentages to [0.0, 0.999] target_reduction."""
+    from cad.viewer.panels.tools.remesh import RemeshPanelMixin
+    from cad.viewer.panels.scene.selected_properties import SelectedPropertiesPanelMixin
+
+    # 1. Slider configuration uses 0.0..99.9% with %.1f%% formatting
+    slider_kwargs = {}
+
+    class _DummyPanel(RemeshPanelMixin):
+        def _on_decimate_selected_mesh_clicked(self, *args):
+            pass
+
+    mock_dpg = MagicMock()
+    mock_dpg.collapsing_header.return_value.__enter__ = MagicMock(return_value=None)
+    mock_dpg.collapsing_header.return_value.__exit__ = MagicMock(return_value=False)
+    mock_dpg.group.return_value.__enter__ = MagicMock(return_value=None)
+    mock_dpg.group.return_value.__exit__ = MagicMock(return_value=False)
+
+    def _capture_slider(**kw):
+        slider_kwargs.update(kw)
+
+    mock_dpg.add_slider_float.side_effect = _capture_slider
+    with (
+        patch("cad.viewer.panels.tools.remesh.is_remesh_installed", return_value=True),
+        patch("cad.viewer.panels.tools.remesh.dpg", mock_dpg),
+    ):
+        _DummyPanel()._setup_ui_remesh_panel()
+
+    assert slider_kwargs["tag"] == "slider_remesh_reduction"
+    assert slider_kwargs["min_value"] == 0.0
+    assert slider_kwargs["max_value"] == 99.9
+    assert slider_kwargs["default_value"] == 50.0
+    assert slider_kwargs["format"] == "%.1f%%"
+
+    # 2. Callback converts percentage -> fraction and short-circuits cleanly at 0.0%
+    class _DummyHost(SelectedPropertiesPanelMixin):
+        def __init__(self, target):
+            self.renderer = MagicMock()
+            self.renderer.selected_object = target
+            self.active_scene = None
+            self.on_model_modified = MagicMock()
+
+    box = BoxModel(length=10, width=10, height=10)
+    host = _DummyHost(box)
+
+    # 0.0% -> unchanged, MeshSimplifier is never called
+    cb_dpg = MagicMock()
+    cb_dpg.does_item_exist.return_value = True
+    cb_dpg.get_value.side_effect = lambda tag: 0.0 if tag == "slider_remesh_reduction" else "Decimate Pro"
+    with (
+        patch("cad.viewer.panels.scene.selected_properties.dpg", cb_dpg),
+        patch("cad.core.modeling.MeshSimplifier") as mock_simp,
+    ):
+        host._on_decimate_selected_mesh_clicked()
+        mock_simp.assert_not_called()
+        cb_dpg.set_value.assert_any_call("text_remesh_status", "0.0% reduction — mesh unchanged")
+
+    # 75.5% -> target_reduction == 0.755; 120.0% -> clamped to 0.999
+    for pct, expected in ((75.5, 0.755), (99.9, 0.999), (120.0, 0.999)):
+        cb_dpg.reset_mock()
+        cb_dpg.does_item_exist.return_value = True
+        cb_dpg.get_value.side_effect = lambda tag, p=pct: p if tag == "slider_remesh_reduction" else "Decimate Pro"
+        with (
+            patch("cad.viewer.panels.scene.selected_properties.dpg", cb_dpg),
+            patch("cad.core.modeling.MeshSimplifier") as mock_simp,
+        ):
+            mock_simp.return_value.simplify.return_value = box
+            host._on_decimate_selected_mesh_clicked()
+            assert mock_simp.call_args.kwargs["target_reduction"] == pytest.approx(expected)
+
+
 def test_capabilities_import_fallback_branches():
     """Verify fallback exception branches in capabilities.py."""
     import builtins
