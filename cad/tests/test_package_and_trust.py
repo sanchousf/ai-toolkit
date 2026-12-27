@@ -731,6 +731,78 @@ def test_sandboxed_trusted_project_watches_helper_modules_for_live_reload(tmp_pa
     assert entry.has_file_changed() is False
 
 
+def test_in_memory_scene_inherits_trusted_project_sandbox_and_blocks_untrusted(tmp_path, monkeypatch):
+    """Verify in-memory scenes inherit trusted_project scope only when project_root is trusted, and stay isolated from outside files."""
+    import numpy as np
+    from cad.core.io import CADExporter
+    from cad.core.primitives import BoxModel
+    from cad.scene.loader import load_scene_from_code
+    from cad.scene.sandbox.runner import SandboxSceneError
+
+    reg = tmp_path / "inmem_trusted.json"
+    monkeypatch.setenv("CAD_TRUST_REGISTRY_PATH", str(reg))
+
+    # 1. Trusted project with helper module + STL asset
+    trusted_proj = tmp_path / "trusted_proj"
+    init_trusted_project(trusted_proj, name="TrustedInMem", trust=True, registry_path=reg)
+    (trusted_proj / "parts").mkdir(parents=True, exist_ok=True)
+    (trusted_proj / "parts" / "__init__.py").write_text("", encoding="utf-8")
+    (trusted_proj / "parts" / "dims.py").write_text("W = 33.0\n", encoding="utf-8")
+    asset_stl = trusted_proj / "assets" / "ref_box.stl"
+    CADExporter.export(BoxModel(12.0, 12.0, 12.0), asset_stl)
+
+    outside_secret = tmp_path / "outside_secret.txt"
+    outside_secret.write_text("SECRET_OUTSIDE", encoding="utf-8")
+
+    code_ok = (
+        "from pathlib import Path\n"
+        "from parts import dims\n"
+        "from cad.scene import BaseScene, BoxModel, FileModel, ObjectGroup\n"
+        "class InMemTrusted(BaseScene):\n"
+        "    name = 'InMemTrusted'\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        assert Path('assets/ref_box.stl').is_file()\n"
+        "        self.model = ObjectGroup('Root', [BoxModel(dims.W, 10.0, 10.0), FileModel('assets/ref_box.stl')])\n"
+        "    def construct_model(self):\n"
+        "        return self.model\n"
+    )
+    entry = load_scene_from_code(code_ok, name="inmem_trusted", project_root=trusted_proj)
+    assert entry.sandboxed is True
+    proxy = entry.factory()
+    try:
+        assert proxy.sandbox_tier == "trusted_project"
+        v = proxy.get_model().get_vertices()
+        assert np.ptp(v[:, 0]) == pytest.approx(33.0, abs=0.1)
+    finally:
+        proxy.close()
+
+    # 2. Trusted in-memory scene STILL cannot read files outside the trusted project
+    code_escape = (
+        "from cad.scene import BoxModel\n"
+        f"open({str(outside_secret)!r}, 'r').read()\n"
+        "model = BoxModel(5, 5, 5)\n"
+    )
+    entry_escape = load_scene_from_code(code_escape, name="inmem_escape", project_root=trusted_proj)
+    with pytest.raises(SandboxSceneError):
+        entry_escape.factory()
+
+    # 3. Untrusted folder passed as project_root MUST fall back to untrusted_py (zero-FS)
+    untrusted_proj = tmp_path / "untrusted_proj"
+    init_trusted_project(untrusted_proj, name="UntrustedInMem", trust=False, registry_path=reg)
+    (untrusted_proj / "parts").mkdir(parents=True, exist_ok=True)
+    (untrusted_proj / "parts" / "__init__.py").write_text("", encoding="utf-8")
+    (untrusted_proj / "parts" / "dims.py").write_text("W = 99.0\n", encoding="utf-8")
+
+    entry_untrusted = load_scene_from_code(
+        "from parts import dims\nfrom cad.scene import BoxModel\nmodel = BoxModel(dims.W, 5, 5)\n",
+        name="inmem_untrusted",
+        project_root=untrusted_proj,
+    )
+    with pytest.raises(SandboxSceneError):
+        entry_untrusted.factory()
+
+
 def test_preflight_inspect_scene_target_and_cli_confirm_only_when_risky(tmp_path, monkeypatch, capsys):
     """Verify inspect_scene_target & confirm_risky_target_cli stay silent on clean targets and prompt only on risky ones."""
     from cad.scene.inspect import confirm_risky_target_cli, inspect_scene_target

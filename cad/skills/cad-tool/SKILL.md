@@ -45,8 +45,8 @@ pip install -U sanchousf-ai-toolkit-cad
 > 1. **Do not write to scene files on disk upfront**:
 >    Unless the user explicitly instructed to write/modify a file directly, all prototyping, scene creation, and editing must be executed and verified **in memory**.
 > 2. **In-memory authoring & testing tools**:
->    - **Headless validation**: Test scripts using `cad check --code "<code>" --json` or `cad.scene.loader.load_scene_from_code(code, name)`.
->    - **Live viewer hot-reloading**: Send updates via `cad-bridge push-code "<code>" [scene_name]` or create in-memory scenes via `cad-bridge new-scene [name]` and `cad --code "<code>"`.
+>    - **Headless validation**: Test scripts using `cad check --code "<code>" --json` or `cad.scene.loader.load_scene_from_code(code, name, project_root=<trusted_dir>)` (passing `project_root` grants scoped access to project assets/modules only if `<trusted_dir>` is in the Trusted Project Folders registry).
+>    - **Live viewer hot-reloading**: Send updates via `cad-bridge push-code "<code>" [scene_name]` (or `cad_bridge_push_code`) or create in-memory scenes via `cad-bridge new-scene [name]` and `cad --code "<code>"`. When the viewer has a Trusted Project Folder open, pushed/new in-memory scenes automatically inherit its scoped sandbox so they can import sibling modules and load project assets (e.g. `assets/*.stl`) without leaving the sandbox.
 >    - **In-memory export & geometry check**: Validate exports using `cad save --code "<code>" --memory --format stl` or `cad-bridge export memory`.
 > 3. **Explicit confirmation before disk write**:
 >    Once changes are completed and verified in memory, present the proposed changes/diff to the user and ask:
@@ -261,6 +261,7 @@ cad --cpu
 - The viewer displays all scenes in a single synchronized dropdown selector (`combo_scene_select`).
 - In-memory scenes are tagged as `[Memory] SceneName` and coexist peacefully with on-disk scenes (`scenes/*.py`). Switching between them retains all states.
 - Click **`+ New In-Memory Scene`** in the control panel to create a new blank in-memory scene without altering any files on disk.
+- **Trusted Project Scope**: In-memory scenes created via **`+ New In-Memory Scene`** or **`cad-bridge push-code`** automatically inherit the currently open **Trusted Project Folder**'s scoped sandbox (assets, sibling modules, `.cad/cache`). When viewing an untrusted folder or `.cadpkg`, they stay isolated in zero-FS mode.
 
 **Interactive Viewport Editing, Bones, Pivot & Scratchpad**:
 - **Mouse Bone Selection & Posing**: Click any visible skeleton bone joint/segment in the viewport to select it (with hover highlight and repeat-click cycling through overlapping bones/meshes), then pose it live with `W` (Move) / `E` (Rotate) / `R` (Scale) in `WORLD` or `LOCAL` space. Use the **Nearby Bones** distance slider in Display Settings (`0 = All`) to hide distant bones when inspecting dense hand/face rigs.
