@@ -54,7 +54,12 @@ class StatsStatusPanelMixin(PanelSection):
             from cad.scene import ErrorScene
             is_err = isinstance(getattr(self, "active_scene", None), ErrorScene)
             init_color = (255, 90, 90, 255) if is_err else (120, 230, 150, 255)
-            dpg.add_text(self.status_message, tag="text_status", wrap=360, color=init_color)
+            dpg.add_text(
+                self.status_message,
+                tag="text_status",
+                wrap=self._register_responsive_wrap("text_status"),
+                color=init_color,
+            )
 
     def update_stats_ui(self, force: bool = False) -> None:
         """Update statistics displayed in the ImGui control panel with throttled volume/area calculation."""

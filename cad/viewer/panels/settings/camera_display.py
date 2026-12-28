@@ -162,8 +162,8 @@ class CameraDisplayPanelMixin(PanelSection):
 
             dpg.add_text("Orbit Pivot: Auto (Object / Target)", tag="text_orbit_pivot_status", color=(170, 185, 205, 255))
             with dpg.group(horizontal=True):
-                dpg.add_button(label="Pick Pivot (P)", width=158, callback=self._on_tool_mode_button, user_data="pivot")
-                dpg.add_button(label="Reset Pivot", width=158, callback=lambda: self.renderer.clear_custom_orbit_pivot())
+                dpg.add_button(label="Pick Pivot (P)", width=172, callback=self._on_tool_mode_button, user_data="pivot")
+                dpg.add_button(label="Reset Pivot", width=172, callback=lambda: self.renderer.clear_custom_orbit_pivot())
 
             with dpg.group(horizontal=True):
                 dpg.add_text("Nav Speed:", color=(200, 200, 200, 255))

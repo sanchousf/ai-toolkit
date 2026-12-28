@@ -43,8 +43,8 @@ class HeaderScenePanelMixin(PanelSection):
         with dpg.group(horizontal=True):
             dpg.add_text("3D CAD & Scene Viewer", color=(80, 190, 255, 255))
         with dpg.group(horizontal=True):
-            dpg.add_button(label="Undo (Ctrl+Z)", tag="btn_global_undo", width=170, callback=self._on_undo_clicked)
-            dpg.add_button(label="Redo (Ctrl+Y)", tag="btn_global_redo", width=170, callback=self._on_redo_clicked)
+            dpg.add_button(label="Undo (Ctrl+Z)", tag="btn_global_undo", width=172, callback=self._on_undo_clicked)
+            dpg.add_button(label="Redo (Ctrl+Y)", tag="btn_global_redo", width=172, callback=self._on_redo_clicked)
         with dpg.group(tag="group_scene_loading", show=False):
             dpg.add_spacer(height=4)
             with dpg.group(horizontal=True):
@@ -77,7 +77,7 @@ class HeaderScenePanelMixin(PanelSection):
                     items=self.scene_names,
                     default_value=self.active_scene_name,
                     callback=self.on_scene_changed,
-                    width=240
+                    width=244
                 )
                 dpg.add_button(
                     label="Reload (F5)",
@@ -89,7 +89,7 @@ class HeaderScenePanelMixin(PanelSection):
                 dpg.add_button(
                     label="+ New In-Memory Scene",
                     tag="btn_new_memory_scene",
-                    width=180,
+                    width=244,
                     callback=lambda: self._on_create_new_in_memory_scene()
                 )
                 dpg.add_checkbox(
@@ -121,20 +121,20 @@ class HeaderScenePanelMixin(PanelSection):
                     "No author signature attached",
                     tag="text_security_signature",
                     color=(170, 180, 195, 255),
-                    wrap=max(120, badge_w - 20),
+                    wrap=max(100, badge_w - 22),
                 )
             dpg.add_spacer(height=2)
             dpg.add_text(
                 "Isolation: Checking...",
                 tag="text_security_isolation",
                 color=(180, 220, 255, 255),
-                wrap=340,
+                wrap=self._register_responsive_wrap("text_security_isolation"),
             )
             dpg.add_text(
                 "Integrity: N/A",
                 tag="text_security_integrity",
                 color=(170, 180, 195, 255),
-                wrap=340,
+                wrap=self._register_responsive_wrap("text_security_integrity"),
             )
 
 

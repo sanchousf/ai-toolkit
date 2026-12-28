@@ -39,30 +39,32 @@ class LiveSlicingPanelMixin(PanelSection):
                         "Camera Forward (Fixed)",
                     ],
                     default_value="Z (Horizontal / Layers)",
-                    width=235,
+                    width=278,
                     tag="combo_slice_axis",
                     callback=self._on_slice_axis_changed
                 )
-            dpg.add_slider_float(
-                label="Position (mm)",
-                tag="slider_slice_pos",
-                default_value=0.0,
-                min_value=-100.0,
-                max_value=100.0,
-                format="%.2f mm",
-                width=355,
-                callback=self._on_slice_pos_changed
-            )
+            with dpg.group(horizontal=True):
+                dpg.add_text("Position:  ")
+                dpg.add_slider_float(
+                    label="",
+                    tag="slider_slice_pos",
+                    default_value=0.0,
+                    min_value=-100.0,
+                    max_value=100.0,
+                    format="%.2f mm",
+                    width=278,
+                    callback=self._on_slice_pos_changed
+                )
             with dpg.group(horizontal=True):
                 dpg.add_button(label="◀ Prev", width=75, callback=lambda: self._on_slice_step_clicked(-1))
-                dpg.add_input_float(tag="input_slice_step", default_value=0.2, step=0.04, width=175, format="Step: %.2f mm")
+                dpg.add_input_float(tag="input_slice_step", default_value=0.2, step=0.04, width=186, format="Step: %.2f mm")
                 dpg.add_button(label="Next ▶", width=75, callback=lambda: self._on_slice_step_clicked(1))
             with dpg.group(horizontal=True):
-                dpg.add_button(label="🔍 Analyze Layer", width=175, callback=self._on_analyze_layer_clicked)
-                dpg.add_button(label="Solidify", width=175, callback=self._on_slice_fill_cavity_clicked)
+                dpg.add_button(label="🔍 Analyze Layer", width=172, callback=self._on_analyze_layer_clicked)
+                dpg.add_button(label="Solidify", width=172, callback=self._on_slice_fill_cavity_clicked)
             with dpg.group(horizontal=True):
-                dpg.add_button(label="Reset Plane", width=175, callback=self._on_slice_reset_clicked)
-                dpg.add_button(label="Export Slice SVG", width=175, callback=self._on_slice_export_svg_clicked)
+                dpg.add_button(label="Reset Plane", width=172, callback=self._on_slice_reset_clicked)
+                dpg.add_button(label="Export Slice SVG", width=172, callback=self._on_slice_export_svg_clicked)
             with dpg.group(horizontal=True):
                 dpg.add_text("Contour Status: ")
                 dpg.add_text("Ready", tag="text_slice_status", color=(180, 255, 180, 255))

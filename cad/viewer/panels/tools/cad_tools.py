@@ -24,13 +24,13 @@ class CadToolsPanelMixin(PanelSection):
         with dpg.collapsing_header(label="🛠  CAD Tools & 3D Transform Gizmo", default_open=True, tag="header_cad_tools"):
             dpg.add_text("Active Tool:", color=(180, 200, 220, 255))
             with dpg.group(horizontal=True):
-                dpg.add_button(label="Select (Q)", width=105, callback=self._on_tool_mode_button, user_data="select")
-                dpg.add_button(label="Move (W)", width=105, callback=self._on_tool_mode_button, user_data="translate")
-                dpg.add_button(label="Rotate (E)", width=105, callback=self._on_tool_mode_button, user_data="rotate")
+                dpg.add_button(label="Select (Q)", width=112, callback=self._on_tool_mode_button, user_data="select")
+                dpg.add_button(label="Move (W)", width=112, callback=self._on_tool_mode_button, user_data="translate")
+                dpg.add_button(label="Rotate (E)", width=112, callback=self._on_tool_mode_button, user_data="rotate")
             with dpg.group(horizontal=True):
-                dpg.add_button(label="Scale (R)", width=105, callback=self._on_tool_mode_button, user_data="scale")
-                dpg.add_button(label="Measure (M)", width=105, callback=self._on_tool_mode_button, user_data="measure")
-                dpg.add_button(label="Pivot (P)", width=105, callback=self._on_tool_mode_button, user_data="pivot")
+                dpg.add_button(label="Scale (R)", width=112, callback=self._on_tool_mode_button, user_data="scale")
+                dpg.add_button(label="Measure (M)", width=112, callback=self._on_tool_mode_button, user_data="measure")
+                dpg.add_button(label="Pivot (P)", width=112, callback=self._on_tool_mode_button, user_data="pivot")
 
             with dpg.group(horizontal=True):
                 dpg.add_text("Gizmo Space:", color=(180, 200, 220, 255))

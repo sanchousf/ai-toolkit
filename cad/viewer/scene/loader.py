@@ -712,6 +712,8 @@ class InMemScene(CadScene):
                 self._security_badge_theme = new_theme
                 if old_theme is not None and dpg.does_item_exist(old_theme):
                     dpg.delete_item(old_theme)
+                if hasattr(self, "_resize_security_badge_box"):
+                    self._resize_security_badge_box()
         except Exception:
             pass
 

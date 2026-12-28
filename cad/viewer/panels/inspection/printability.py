@@ -48,8 +48,8 @@ class PrintabilityPanelMixin(PanelSection):
                     callback=lambda s, v: self._save_editor_setting("printer_bed", str(v)),
                 )
             with dpg.group(horizontal=True):
-                dpg.add_button(label="Print Check", tag="btn_print_check", width=175, callback=self.run_printability_check)
-                dpg.add_button(label="Auto-Orient", tag="btn_auto_orient", width=175, callback=self.run_auto_orient)
+                dpg.add_button(label="Print Check", tag="btn_print_check", width=172, callback=self.run_printability_check)
+                dpg.add_button(label="Auto-Orient", tag="btn_auto_orient", width=172, callback=self.run_auto_orient)
             with dpg.group(tag="group_print_check_loading", horizontal=True, show=False):
                 dpg.add_loading_indicator(
                     tag="spinner_print_check",

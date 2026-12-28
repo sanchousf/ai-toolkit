@@ -27,7 +27,7 @@ class EditorSettingsPanelMixin(PanelSection):
                     items=["Workspace (This Folder)", "Global (All Workspaces)"],
                     tag="combo_settings_scope",
                     default_value="Workspace (This Folder)",
-                    width=220,
+                    width=226,
                     callback=self._on_settings_scope_changed,
                 )
             with dpg.tooltip("combo_settings_scope"):
@@ -56,13 +56,13 @@ class EditorSettingsPanelMixin(PanelSection):
                 f"Workspace: {self.get_workspace_settings_file()}\nGlobal: {self.get_global_settings_file()}",
                 tag="text_settings_paths",
                 color=(150, 170, 195, 255),
-                wrap=345,
+                wrap=self._register_responsive_wrap("text_settings_paths"),
             )
             dpg.add_text(
                 "Settings auto-save when modified.",
                 tag="text_settings_status",
                 color=(140, 220, 175, 255),
-                wrap=345,
+                wrap=self._register_responsive_wrap("text_settings_status"),
             )
 
     def _resolve_settings_start_path(self) -> Optional[Path]:

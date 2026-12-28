@@ -142,17 +142,17 @@ class RiggingPanelMixin(PanelSection):
             with dpg.group(horizontal=True):
                 dpg.add_button(
                     label="Copy Branch",
-                    width=114,
+                    width=112,
                     callback=lambda: self._on_rig_copy_branch_clicked(),
                 )
                 dpg.add_button(
                     label="Paste Branch",
-                    width=114,
+                    width=112,
                     callback=lambda: self._on_rig_paste_branch_clicked(mirror=False),
                 )
                 dpg.add_button(
                     label="Paste Mirrored",
-                    width=114,
+                    width=112,
                     callback=lambda: self._on_rig_paste_branch_clicked(mirror=True),
                 )
             with dpg.group(horizontal=True):
@@ -165,7 +165,7 @@ class RiggingPanelMixin(PanelSection):
                 "Select a bone to mirror a single bone or whole branch.",
                 tag="text_rig_status",
                 color=(170, 200, 225, 255),
-                wrap=345,
+                wrap=self._register_responsive_wrap("text_rig_status"),
             )
 
         with dpg.collapsing_header(label="✨  Auto-Rig (Guide Pins)", tag="header_autorig", default_open=True):
@@ -207,49 +207,50 @@ class RiggingPanelMixin(PanelSection):
             with dpg.group(horizontal=True):
                 dpg.add_button(
                     label="1. Auto Guides",
-                    width=114,
+                    width=172,
                     callback=lambda: self._on_autorig_detect_guides_clicked(),
                 )
                 dpg.add_button(
                     label="2. Build & Skin",
-                    width=116,
+                    width=172,
                     callback=lambda: self._on_autorig_build_clicked(),
-                )
-                dpg.add_button(
-                    label="Aim Pin",
-                    tag="btn_autorig_aim_pin",
-                    width=60,
-                    callback=lambda: self._on_autorig_aim_place_toggled(),
-                )
-                dpg.add_button(
-                    label="Clear",
-                    width=46,
-                    callback=lambda: self._on_autorig_clear_guides_clicked(),
                 )
             with dpg.group(horizontal=True):
                 dpg.add_button(
-                    label="+ Child Pin",
+                    label="Move",
+                    tag="btn_autorig_aim_pin",
+                    width=112,
+                    callback=lambda: self._on_autorig_aim_place_toggled(),
+                )
+                dpg.add_button(
+                    label="+ Child",
                     tag="btn_autorig_add_child_pin",
-                    width=114,
+                    width=112,
                     callback=lambda: self._on_autorig_add_pin_mode_toggled("child"),
                 )
                 dpg.add_button(
-                    label="+ Parent Pin",
+                    label="+ Parent",
                     tag="btn_autorig_add_parent_pin",
-                    width=114,
+                    width=112,
                     callback=lambda: self._on_autorig_add_pin_mode_toggled("parent"),
                 )
+            with dpg.group(horizontal=True):
                 dpg.add_button(
-                    label="Remove Pin",
+                    label="Remove",
                     tag="btn_autorig_remove_pin",
-                    width=114,
+                    width=172,
                     callback=lambda: self._on_autorig_remove_pin_clicked(),
+                )
+                dpg.add_button(
+                    label="Clear",
+                    width=172,
+                    callback=lambda: self._on_autorig_clear_guides_clicked(),
                 )
             dpg.add_text(
                 "Tip: Shift+Click move | Ctrl+Shift +Child | Alt+Shift +Parent | Del remove (Shift+Del branch).",
                 tag="text_autorig_status",
                 color=(205, 175, 225, 255),
-                wrap=345,
+                wrap=self._register_responsive_wrap("text_autorig_status"),
             )
 
     def _update_rig_status_label(self, obj: Optional[Any] = None, custom_msg: Optional[str] = None) -> None:

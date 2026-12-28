@@ -40,7 +40,7 @@ class FileManagerPanelMixin(PanelSection):
                     tag="input_file_path",
                     default_value=self.default_file_path,
                     hint=hint_path,
-                    width=275
+                    width=269
                 )
                 dpg.add_button(
                     label="Browse...",
@@ -51,23 +51,29 @@ class FileManagerPanelMixin(PanelSection):
                 dpg.add_combo(
                     items=get_available_formats(include_auto=True),
                     default_value="AUTO",
-                    width=95,
+                    width=96,
                     tag="combo_file_format",
                     callback=self._on_file_format_changed,
                 )
                 dpg.add_button(
                     label="Save / Export",
-                    width=118,
+                    width=120,
                     height=28,
                     callback=self.save_file_callback
                 )
                 dpg.add_button(
                     label="Load / Import",
-                    width=118,
+                    width=120,
                     height=28,
                     callback=self.load_file_callback
                 )
-            dpg.add_text("", tag="text_file_status", wrap=360, color=(120, 230, 150, 255), show=False)
+            dpg.add_text(
+                "",
+                tag="text_file_status",
+                wrap=self._register_responsive_wrap("text_file_status"),
+                color=(120, 230, 150, 255),
+                show=False,
+            )
 
     def _setup_file_dialog(self) -> None:
         """Register the native multi-format CAD file import/export dialog."""

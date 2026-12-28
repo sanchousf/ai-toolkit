@@ -25,7 +25,7 @@ class SceneObjectsPanelMixin(PanelSection):
                     hint="Search objects...",
                     tag="input_filter_scene_objects",
                     callback=self._on_filter_scene_objects_changed,
-                    width=270
+                    width=284
                 )
                 dpg.add_button(
                     label="Clear",
@@ -34,9 +34,9 @@ class SceneObjectsPanelMixin(PanelSection):
                     callback=self._clear_filter_scene_objects
                 )
             with dpg.group(horizontal=True):
-                dpg.add_button(label="Expand All", tag="btn_expand_all_tree", width=105, callback=self._expand_all_tree_nodes)
-                dpg.add_button(label="Collapse All", tag="btn_collapse_all_tree", width=105, callback=self._collapse_all_tree_nodes)
-                dpg.add_button(label="Deselect", tag="btn_tree_deselect", width=105, callback=self.deselect_object)
+                dpg.add_button(label="Expand All", tag="btn_expand_all_tree", width=112, callback=self._expand_all_tree_nodes)
+                dpg.add_button(label="Collapse All", tag="btn_collapse_all_tree", width=112, callback=self._collapse_all_tree_nodes)
+                dpg.add_button(label="Deselect", tag="btn_tree_deselect", width=112, callback=self.deselect_object)
             with dpg.child_window(tag="container_scene_objects_tree", height=220, border=True):
                 pass
 

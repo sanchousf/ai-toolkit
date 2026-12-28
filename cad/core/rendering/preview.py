@@ -3812,21 +3812,9 @@ class PreviewRenderer:
         right_just_pressed = right_down and not was_right_down
         middle_just_pressed = middle_down and not was_middle_down
 
-        # Get exact viewport container screen coordinates
-        vx, vy = 380.0, 0.0
-        vw, vh = float(self.width), float(self.height)
-        if dpg.does_item_exist("viewport_container"):
-            try:
-                pos = dpg.get_item_pos("viewport_container")
-                if pos and len(pos) >= 2:
-                    vx, vy = float(pos[0]), float(pos[1])
-                size = dpg.get_item_rect_size("viewport_container")
-                if size and len(size) >= 2 and size[0] > 10 and size[1] > 10:
-                    vw, vh = float(size[0]), float(size[1])
-            except Exception:
-                pass
-
-        is_in_viewport = (vx <= mouse_pos[0] <= vx + vw) and (vy <= mouse_pos[1] <= vy + vh)
+        # Get exact viewport container screen coordinates (live after panel resize)
+        vx, vy, vw, vh = self._get_viewport_screen_rect()
+        is_in_viewport = self._is_point_in_viewport(mouse_pos, (vx, vy, vw, vh))
         hud_mgr = getattr(self, "scene_hud_manager", None)
         if is_in_viewport and hud_mgr is not None and not self.is_dragging:
             try:
@@ -4320,20 +4308,67 @@ class PreviewRenderer:
             self.last_mouse_pos = mouse_pos
 
 
+    def _get_viewport_screen_rect(self) -> Tuple[float, float, float, float]:
+        """Return live screen-space ``(x, y, width, height)`` of ``viewport_container``."""
+        vx, vy = 380.0, 0.0
+        vw, vh = float(self.width), float(self.height)
+        if dpg is not None and dpg.does_item_exist("viewport_container"):
+            try:
+                rmin = dpg.get_item_rect_min("viewport_container")
+                rmax = dpg.get_item_rect_max("viewport_container")
+                if rmin and rmax and len(rmin) >= 2 and len(rmax) >= 2:
+                    rw = float(rmax[0]) - float(rmin[0])
+                    rh = float(rmax[1]) - float(rmin[1])
+                    if rw > 10.0 and rh > 10.0:
+                        return float(rmin[0]), float(rmin[1]), rw, rh
+            except Exception:
+                pass
+            try:
+                pos = dpg.get_item_pos("viewport_container")
+                if pos and len(pos) >= 2:
+                    vx, vy = float(pos[0]), float(pos[1])
+                size = dpg.get_item_rect_size("viewport_container")
+                if size and len(size) >= 2 and size[0] > 10 and size[1] > 10:
+                    vw, vh = float(size[0]), float(size[1])
+            except Exception:
+                pass
+        return vx, vy, vw, vh
+
+    def _is_point_in_viewport(
+        self,
+        mouse_pos: Sequence[float],
+        rect: Optional[Tuple[float, float, float, float]] = None,
+    ) -> bool:
+        """Return True iff ``mouse_pos`` is inside the 3D viewport and NOT over the properties panel or splitter."""
+        if getattr(self, "_splitter_resizing", False):
+            return False
+        if dpg is not None:
+            try:
+                if dpg.does_item_exist("properties_panel_splitter") and dpg.is_item_hovered("properties_panel_splitter"):
+                    return False
+                if dpg.does_item_exist("properties_panel") and dpg.is_item_hovered("properties_panel"):
+                    return False
+            except Exception:
+                pass
+        vx, vy, vw, vh = rect if rect is not None else self._get_viewport_screen_rect()
+        return (vx <= float(mouse_pos[0]) <= vx + vw) and (vy <= float(mouse_pos[1]) <= vy + vh)
+
     def on_mouse_wheel(self, delta: float) -> None:
         """Handle mouse wheel zoom when viewport region is hovered."""
         if self._is_modal_or_dialog_blocking_viewport():
             return
         mouse_pos = dpg.get_mouse_pos(local=False)
+        rect = self._get_viewport_screen_rect()
+        if not self._is_point_in_viewport(mouse_pos, rect):
+            return
         hud_mgr = getattr(self, "scene_hud_manager", None)
-        if hud_mgr is not None and dpg.does_item_exist("viewport_container"):
+        if hud_mgr is not None:
             try:
-                pos = dpg.get_item_pos("viewport_container")
-                if pos and len(pos) >= 2 and hud_mgr.is_point_over_interactive_hud(mouse_pos[0], mouse_pos[1], float(pos[0]), float(pos[1])):
+                if hud_mgr.is_point_over_interactive_hud(mouse_pos[0], mouse_pos[1], rect[0], rect[1]):
                     return
             except Exception:
                 pass
-        if mouse_pos[0] >= 370 and delta != 0:
+        if delta != 0:
             self.camera.zoom(delta)
             self.is_dirty = True
 

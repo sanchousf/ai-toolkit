@@ -18,7 +18,12 @@ class ScratchpadPanelMixin(PanelSection):
     def _setup_ui_scratchpad(self) -> None:
         """Build Scratchpad / 3D Polyline Annotations panel."""
         with dpg.collapsing_header(label="✏  Scratchpad / Annotations", tag="header_scratchpad", default_open=True):
-            dpg.add_text("Ctrl+Left Drag: draw 3D polylines | Ctrl+Right Drag: erase individual strokes.", color=(170, 190, 215, 255), wrap=340)
+            dpg.add_text(
+                "Ctrl+Left Drag: draw 3D polylines | Ctrl+Right Drag: erase individual strokes.",
+                tag="text_scratchpad_tip",
+                color=(170, 190, 215, 255),
+                wrap=self._register_responsive_wrap("text_scratchpad_tip"),
+            )
             with dpg.group(horizontal=True):
                 dpg.add_text("Strokes: 0", tag="text_scratchpad_count", color=(255, 220, 100, 255))
                 dpg.add_button(label="Clear All", callback=self._on_clear_scratchpad_clicked)
@@ -86,8 +91,8 @@ class ScratchpadPanelMixin(PanelSection):
                 dpg.add_button(label="Recolor Last Stroke", callback=self._on_recolor_last_stroke_clicked)
 
             with dpg.group(horizontal=True):
-                dpg.add_button(label="Sweep to Solid", width=160, callback=self._on_sweep_stroke_to_solid)
-                dpg.add_button(label="Stroke to Polyline", width=160, callback=self._on_stroke_to_polyline)
+                dpg.add_button(label="Sweep to Solid", width=172, callback=self._on_sweep_stroke_to_solid)
+                dpg.add_button(label="Stroke to Polyline", width=172, callback=self._on_stroke_to_polyline)
             dpg.add_checkbox(
                 label="Show Drawings",
                 tag="chk_show_drawings",

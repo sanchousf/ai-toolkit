@@ -20,7 +20,12 @@ class RemeshPanelMixin(PanelSection):
         if not is_remesh_installed():
             return
         with dpg.collapsing_header(label="⚡  Mesh Decimation & Remesh (PyVista)", tag="header_remesh_tool", default_open=False):
-            dpg.add_text("Polygon reduction for selected mesh:", color=(180, 200, 220, 255), wrap=340)
+            dpg.add_text(
+                "Polygon reduction for selected mesh:",
+                tag="text_remesh_desc",
+                color=(180, 200, 220, 255),
+                wrap=self._register_responsive_wrap("text_remesh_desc"),
+            )
             with dpg.group(horizontal=True):
                 dpg.add_text("Reduction:")
                 dpg.add_slider_float(
@@ -44,7 +49,12 @@ class RemeshPanelMixin(PanelSection):
                 width=260,
                 callback=self._on_decimate_selected_mesh_clicked,
             )
-            dpg.add_text("", tag="text_remesh_status", wrap=340, color=(120, 230, 150, 255))
+            dpg.add_text(
+                "",
+                tag="text_remesh_status",
+                wrap=self._register_responsive_wrap("text_remesh_status"),
+                color=(120, 230, 150, 255),
+            )
 
 
 __all__ = ["RemeshPanelMixin"]

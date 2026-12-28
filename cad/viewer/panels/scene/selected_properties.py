@@ -44,7 +44,12 @@ class SelectedPropertiesPanelMixin(PanelSection):
         with dpg.collapsing_header(label="Selected Object Properties", default_open=True, tag="header_object_properties"):
             with dpg.group(horizontal=True):
                 dpg.add_text("Selected:", color=(180, 200, 220, 255))
-                dpg.add_text("(None - Click object in 3D view)", tag="prop_obj_name", color=(140, 150, 170, 255), wrap=260)
+                dpg.add_text(
+                    "(None - Click object in 3D view)",
+                    tag="prop_obj_name",
+                    color=(140, 150, 170, 255),
+                    wrap=self._register_responsive_wrap("prop_obj_name", margin=96),
+                )
 
             with dpg.group(tag="group_selected_details", show=False):
                 dpg.add_separator()
@@ -75,7 +80,12 @@ class SelectedPropertiesPanelMixin(PanelSection):
                     dpg.add_checkbox(label="Visible", tag="prop_obj_visible", default_value=True, callback=self._on_prop_visible_changed)
 
                 dpg.add_text("User Data / Metadata:", color=(150, 160, 180, 255))
-                dpg.add_text("", tag="prop_obj_userdata", wrap=360, color=(240, 240, 160, 255))
+                dpg.add_text(
+                    "",
+                    tag="prop_obj_userdata",
+                    wrap=self._register_responsive_wrap("prop_obj_userdata"),
+                    color=(240, 240, 160, 255),
+                )
 
                 with dpg.collapsing_header(label="Quick Tweak Zone", tag="group_zone_quick_edit", default_open=True, show=False):
                     dpg.add_slider_float(label="U", tag="prop_slider_u", min_value=0.0, max_value=1.0, format="%.3f", callback=self._on_prop_zone_slider_changed, user_data=0)
@@ -387,7 +397,7 @@ class SelectedPropertiesPanelMixin(PanelSection):
             dpg.add_text(f"Child Bones: {', '.join(child_bone_names) if child_bone_names else '(leaf)'}", color=(180, 180, 200, 255), parent="group_dynamic_properties")
             with dpg.group(horizontal=True, parent="group_dynamic_properties"):
                 dpg.add_button(label="Rotate (E)", width=82, callback=lambda: self.renderer.set_tool_mode("rotate"))
-                dpg.add_button(label="Move (W)", width=74, callback=lambda: self.renderer.set_tool_mode("translate"))
+                dpg.add_button(label="Move (W)", width=82, callback=lambda: self.renderer.set_tool_mode("translate"))
                 def _reset_bone_pose(bone_ref=obj):
                     before_tf = bone_ref.transform.copy()
                     bone_ref.reset_pose(recursive=False)
@@ -419,8 +429,8 @@ class SelectedPropertiesPanelMixin(PanelSection):
                         )
                     self.renderer.update_selected_object_info(rebuild_props=True)
                     self.renderer.mark_dirty(reload_geometry=True)
-                dpg.add_button(label="Reset Bone", width=84, callback=_reset_bone_pose)
-                dpg.add_button(label="Reset Rig", width=76, callback=_reset_skel_pose)
+                dpg.add_button(label="Reset Bone", width=82, callback=_reset_bone_pose)
+                dpg.add_button(label="Reset Rig", width=82, callback=_reset_skel_pose)
 
             # Rig Edit Mode & Bilateral Mirroring controls
             with dpg.group(horizontal=True, parent="group_dynamic_properties"):
@@ -440,9 +450,9 @@ class SelectedPropertiesPanelMixin(PanelSection):
                     self.status_message = f"Rebound & recomputed weights on {cnt} skinned mesh(es)."
                     if dpg.does_item_exist("text_status"):
                         dpg.set_value("text_status", self.status_message)
-                dpg.add_button(label="Mirror Bone L<>R", width=116, callback=_on_mirror_bone)
-                dpg.add_button(label="Mirror Branch L<>R", width=116, callback=_on_mirror_limb)
-                dpg.add_button(label="Rebind", width=62, callback=_on_rebind_reweight)
+                dpg.add_button(label="Mirror Bone L<>R", width=124, callback=_on_mirror_bone)
+                dpg.add_button(label="Mirror Branch L<>R", width=124, callback=_on_mirror_limb)
+                dpg.add_button(label="Rebind", width=88, callback=_on_rebind_reweight)
 
         # Skin Binding & Weight Visualization Inspector
         if getattr(obj, "skin_binding", None) is not None:
