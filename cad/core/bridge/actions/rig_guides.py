@@ -165,6 +165,7 @@ class RigGuidesAction(BridgeAction):
             detect_fingers=None if df_arg is None else bool(df_arg),
             fill_missing_guides=bool(action.get("fill_missing_guides", False)),
             template=tpl_arg,
+            scene=getattr(app, "active_scene", None),
         )
         print(
             f"[CollabBridge] Auto-detected {len(guides.pins)} Auto-Rig Guide Pins "

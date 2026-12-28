@@ -1208,6 +1208,199 @@ def test_bridge_attach_template_part_by_bone_name_and_auto_detect():
     assert ("spine_upper", "back_tail_01") in renderer.rig_guides.get_all_edges()
 
 
+def test_custom_and_sandboxed_scene_landmark_detectors(tmp_path):
+    """Custom landmark detectors work via register_landmark_detector AND from inside a sandboxed BaseScene."""
+    from cad.core.rigging.auto_rig import LANDMARK_DETECTORS, register_landmark_detector
+    from cad.core.rigging.templates import RIG_TEMPLATES
+    from cad.scene.sandbox import SandboxPolicy, SandboxSceneProxy, SceneSandboxRunner
+
+    # 1. Global pluggable detector for a custom profile
+    tpl = RIG_TEMPLATES["arachnid"].set_landmark_profile("test_custom_spider")
+
+    def _custom_spider_detector(ctx):
+        cx = float(ctx.symmetry_center)
+        return {
+            "cephalothorax": [cx, -12.0, 22.0],
+            "abdomen": [cx, 18.0, 26.0],
+            "abdomen_tip": [cx, 40.0, 24.0],
+        }
+
+    try:
+        register_landmark_detector("test_custom_spider", _custom_spider_detector)
+        box = BoxModel(80.0, 100.0, 40.0, name="SpiderMesh").translate(0.0, 0.0, 20.0)
+        g = auto_detect_humanoid_guides(box, template=tpl)
+        np.testing.assert_allclose(g.get_pin("cephalothorax"), [0.0, -12.0, 22.0], atol=1e-3)
+        np.testing.assert_allclose(g.get_pin("abdomen"), [0.0, 18.0, 26.0], atol=1e-3)
+        np.testing.assert_allclose(g.get_pin("abdomen_tip"), [0.0, 40.0, 24.0], atol=1e-3)
+    finally:
+        LANDMARK_DETECTORS.pop("test_custom_spider", None)
+
+    # 2. Scene-registered landmark detector running inside the OS sandbox
+    scene_file = tmp_path / "detector_scene.py"
+    scene_file.write_text(
+        "from cad.scene import BaseScene, BoxModel\n"
+        "class DetectorScene(BaseScene):\n"
+        "    name = 'DetectorScene'\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.register_landmark_detector('scene_arachnid', self._detect_landmarks)\n"
+        "        self.model = self.construct_model()\n"
+        "    def _detect_landmarks(self, ctx):\n"
+        "        return {\n"
+        "            'cephalothorax': [0.0, -15.0, 25.0],\n"
+        "            'abdomen': [0.0, 20.0, 28.0],\n"
+        "        }\n"
+        "    def construct_model(self):\n"
+        "        self.model = BoxModel(80.0, 100.0, 40.0, name='SpiderBody').translate(0.0, 0.0, 20.0)\n"
+        "        return self.model\n",
+        encoding="utf-8",
+    )
+    policy = SandboxPolicy(
+        tier="trusted_project",
+        read_only_dirs=(tmp_path,),
+        project_root=tmp_path,
+        timeout_s=15.0,
+    )
+    runner = SceneSandboxRunner(policy=policy)
+    init_data = runner.init_scene(mode="file", scene_name="DetectorScene", file_path=scene_file)
+    proxy = SandboxSceneProxy(runner, init_data, source_path=scene_file)
+    try:
+        tpl_sbx = RIG_TEMPLATES["arachnid"].set_landmark_profile("scene_arachnid")
+        g_sbx = auto_detect_humanoid_guides(proxy.get_model(), template=tpl_sbx, scene=proxy)
+        np.testing.assert_allclose(g_sbx.get_pin("cephalothorax"), [0.0, -15.0, 25.0], atol=1e-3)
+        np.testing.assert_allclose(g_sbx.get_pin("abdomen"), [0.0, 20.0, 28.0], atol=1e-3)
+    finally:
+        proxy.close()
+
+
+def test_modular_landmark_detectors_auto_register_and_mixed_template():
+    """Built-in detectors auto-register by module, and mixed templates (e.g. Centaur) run all constituent detectors."""
+    from cad.core.rigging.landmarks import LANDMARK_DETECTORS, BaseLandmarkDetector
+    from cad.core.rigging.templates import RIG_TEMPLATES
+
+    # 1. Built-in modules auto-discovered and self-registered
+    for prof in ("biped", "quadruped", "arachnid"):
+        assert prof in LANDMARK_DETECTORS
+        assert isinstance(LANDMARK_DETECTORS[prof], BaseLandmarkDetector)
+
+    # 2. Centaur mixes quadruped lower body + biped upper torso -> carries BOTH profiles
+    centaur = RIG_TEMPLATES["centaur"]
+    assert centaur.landmark_profiles() == ["quadruped", "biped"]
+
+    # 3. Subclassing BaseLandmarkDetector self-registers and mixed templates invoke every profile's detector
+    called_profiles = []
+
+    class _LowerTestDetector(BaseLandmarkDetector):
+        profile = "mix_lower_test"
+        priority = 10
+
+        def detect(self, ctx):
+            called_profiles.append(("lower", set(ctx.target_nodes)))
+            return {
+                "pelvis": np.array([0.0, 10.0, 40.0]),
+                "chest": np.array([0.0, -20.0, 42.0]),
+            }
+
+    class _UpperTestDetector(BaseLandmarkDetector):
+        profile = "mix_upper_test"
+        priority = 20
+
+        def detect(self, ctx):
+            called_profiles.append(("upper", set(ctx.target_nodes)))
+            assert "pelvis" in ctx.existing_landmarks
+            return {
+                "neck": np.array([0.0, -20.0, 75.0]),
+                "chin": np.array([0.0, -20.0, 90.0]),
+                "shoulder_l": np.array([15.0, -20.0, 70.0]),
+                "shoulder_r": np.array([-15.0, -20.0, 70.0]),
+            }
+
+    try:
+        lower_tpl = RIG_TEMPLATES["horse"].set_landmark_profile("mix_lower_test")
+        upper_tpl = RIG_TEMPLATES["humanoid"].set_landmark_profile("mix_upper_test")["chest"]
+        mixed = lower_tpl.mod("neck", upper_tpl)
+        assert mixed.landmark_profiles() == ["mix_lower_test", "mix_upper_test"]
+
+        box = BoxModel(40.0, 80.0, 110.0, name="MixedCreature").translate(0.0, 0.0, 55.0)
+        g = auto_detect_humanoid_guides(box, template=mixed)
+        assert [p for p, _ in called_profiles] == ["lower", "upper"]
+        np.testing.assert_allclose(g.get_pin("pelvis"), [0.0, 10.0, 40.0], atol=1e-3)
+        np.testing.assert_allclose(g.get_pin("neck"), [0.0, -20.0, 75.0], atol=1e-3)
+        np.testing.assert_allclose(g.get_pin("shoulder_l"), [15.0, -20.0, 70.0], atol=1e-3)
+    finally:
+        LANDMARK_DETECTORS.pop("mix_lower_test", None)
+        LANDMARK_DETECTORS.pop("mix_upper_test", None)
+
+
+def test_universal_build_rig_from_guides_spider_and_quadruped():
+    """build_rig_from_guides builds exact 1:1 non-humanoid skeletons (Spider, Quadruped) with zero hallucinated humanoid bones."""
+    from cad.core.rigging import auto_detect_guides
+    from cad.scenes.autorig_showcase import AutoRigShowcaseScene
+
+    # 1. Arachnid Spider (Unrigged) -> auto_detect_guides + build_rig_from_guides
+    sc_sp = AutoRigShowcaseScene()
+    sc_sp.character = "Arachnid Spider (8-Legged)"
+    sc_sp.rig_state = "Unrigged"
+    spider_m = sc_sp.construct_model()
+    g_sp = auto_detect_guides(spider_m, template="arachnid")
+    res_sp = build_rig_from_guides(spider_m, g_sp, weight_method="distance", verify=False)
+    assert res_sp.root_bone.name == "Cephalothorax"
+    assert "Abdomen" in res_sp.bones
+    assert "Leg1_Coxa_L" in res_sp.bones and "Leg4_Tibia_R" in res_sp.bones
+    assert "Pelvis" not in res_sp.bones
+    assert "UpperArm_L" not in res_sp.bones
+
+    # 2. Quadruped Fox (Unrigged) -> auto_detect_guides + build_rig_from_guides
+    sc_fox = AutoRigShowcaseScene()
+    sc_fox.character = "Quadruped Fox (Animal)"
+    sc_fox.rig_state = "Unrigged"
+    fox_m = sc_fox.construct_model()
+    g_fox = auto_detect_guides(fox_m, template="quadruped")
+    res_fox = build_rig_from_guides(fox_m, g_fox, weight_method="distance", verify=False)
+    assert res_fox.root_bone.name == "Pelvis"
+    assert "Frontupper_L" in res_fox.bones and "Backpaw_R" in res_fox.bones
+    assert "Tail_01" in res_fox.bones
+    assert "Clavicle_L" not in res_fox.bones
+    assert "UpperArm_L" not in res_fox.bones
+
+
+def test_hybrid_templates_build_end_to_end_with_template_node_specs():
+    """Hybrid composed templates (Four-Armed Biped, Scorpion-Centaur) preserve bone names & hinge groups end-to-end."""
+    from cad.core.rigging import RIG_TEMPLATES, auto_detect_guides
+    from cad.scenes.autorig_showcase import AutoRigShowcaseScene
+
+    # 1. Four-Armed Biped (prefixed lower arms keep distinct bone names & hinge groups)
+    sc4 = AutoRigShowcaseScene()
+    sc4.character = "Four-Armed Biped (Hybrid)"
+    sc4.rig_state = "Unrigged"
+    m4 = sc4.construct_model()
+    g4 = auto_detect_guides(m4, template="four_armed_biped")
+    res4 = build_rig_from_guides(m4, g4, weight_method="distance", verify=False)
+    assert "UpperArm_L" in res4.bones and "Forearm_L" in res4.bones
+    assert "Lower_UpperArm_L" in res4.bones and "Lower_Forearm_L" in res4.bones
+    assert "Lower_UpperArm_R" in res4.bones and "Lower_Forearm_R" in res4.bones
+
+    # 2. Custom Scorpion-Centaur without left forearm (horse + human upper + scorpion tail - forearm_l)
+    hybrid_tpl = (
+        RIG_TEMPLATES["horse"]
+        .mod("neck", RIG_TEMPLATES["humanoid"]["chest"])
+        .mod("tail_01", RIG_TEMPLATES["scorpion"]["tail_01"])
+        .remove("forearm_l")
+    )
+    box = BoxModel(50.0, 120.0, 140.0, name="ScorpionCentaur").translate(0.0, 0.0, 70.0)
+    g_hyb = auto_detect_guides(box, template=hybrid_tpl)
+    res_hyb = build_rig_from_guides(box, g_hyb, weight_method="distance", verify=False)
+    assert "Pelvis" in res_hyb.bones
+    assert "Frontupper_L" in res_hyb.bones and "Backupper_R" in res_hyb.bones
+    assert "UpperArm_R" in res_hyb.bones and "Forearm_R" in res_hyb.bones and "Hand_R" in res_hyb.bones
+    assert "Forearm_L" not in res_hyb.bones and "Hand_L" not in res_hyb.bones
+    assert "Stinger" in res_hyb.bones
+
+
+
+
+
+
 
 
 

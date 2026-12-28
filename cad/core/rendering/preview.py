@@ -2231,22 +2231,24 @@ class PreviewRenderer:
         detect_fingers: Optional[bool] = None,
         fill_missing_guides: bool = False,
         template: Optional[Any] = None,
+        scene: Optional[Any] = None,
     ) -> Any:
         """Auto-detect editable Auto-Rig Guide Pins for the active model using a RigTemplate."""
-        from ..rigging.auto_rig import auto_detect_humanoid_guides
+        from ..rigging.auto_rig import auto_detect_guides
 
         target = model if model is not None else (
             self._current_model if self._current_model is not None else self._cached_model_ref
         )
         if target is None:
             raise ValueError("No active model to auto-detect rig guides for.")
-        guides = auto_detect_humanoid_guides(
+        guides = auto_detect_guides(
             target,
             symmetry_axis=int(getattr(self, "rig_symmetry_axis", 0)),
             detect_fingers=detect_fingers,
             detect_eyes=detect_eyes,
             fill_missing_guides=fill_missing_guides,
             template=template,
+            scene=scene,
         )
         self.rig_guides = guides
         self.rig_symmetry_x = float(guides.symmetry_center)

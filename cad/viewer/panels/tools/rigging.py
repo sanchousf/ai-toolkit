@@ -469,6 +469,7 @@ class RiggingPanelMixin(PanelSection):
                 detect_fingers=None,
                 fill_missing_guides=fill_missing,
                 template=tpl_key,
+                scene=self.active_scene,
             )
             src = guides.metadata.get("source", "mesh")
             f_cnt = sum(1 for k in guides.pins if k.startswith("finger_") and k.endswith("_0_l"))

@@ -74,6 +74,16 @@ from cad.core.presets import (
     TerrainModel,
     RockModel,
 )
+from cad.core.rigging import (
+    LANDMARK_DETECTORS,
+    RIG_TEMPLATES,
+    BaseLandmarkDetector,
+    LandmarkContext,
+    RigTemplate,
+    RigTemplateNode,
+    register_landmark_detector,
+    templates,
+)
 from cad.core.noise_generator import (
     NoiseGenerator,
     PerlinNoise,

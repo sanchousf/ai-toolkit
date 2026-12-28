@@ -616,6 +616,21 @@ def _run_worker_loop(
                     },
                 )
 
+            elif msg_type == "detect_rig_landmarks":
+                landmarks = None
+                if scene is not None and hasattr(scene, "detect_rig_landmarks"):
+                    landmarks = scene.detect_rig_landmarks(
+                        str(msg.get("profile", "")),
+                        msg.get("context") or {},
+                    )
+                send_frame(
+                    stdout_bin,
+                    {
+                        "type": "rig_landmarks_result",
+                        "landmarks": landmarks,
+                    },
+                )
+
             elif msg_type == "build_model":
                 if scene is None:
                     raise RuntimeError("Worker has no initialized scene.")

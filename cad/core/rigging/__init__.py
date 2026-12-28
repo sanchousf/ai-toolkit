@@ -4,10 +4,18 @@ from .auto_rig import (
     STANDARD_GUIDE_PINS,
     RigGuideSet,
     AutoRigResult,
+    auto_detect_guides,
     auto_detect_humanoid_guides,
     build_rig_from_guides,
     auto_rig_humanoid,
     match_bones_to_template,
+)
+from .landmarks import (
+    LANDMARK_DETECTORS,
+    BaseLandmarkDetector,
+    LandmarkContext,
+    detect_landmarks_for_template,
+    register_landmark_detector,
 )
 from .templates import (
     RIG_TEMPLATES,
@@ -20,13 +28,19 @@ from .templates import (
 from .ik import solve_two_bone_ik, solve_fabrik_ik
 
 __all__ = [
+    "LANDMARK_DETECTORS",
+    "BaseLandmarkDetector",
     "STANDARD_GUIDE_PINS",
+    "LandmarkContext",
     "RigGuideSet",
     "AutoRigResult",
+    "auto_detect_guides",
     "auto_detect_humanoid_guides",
     "build_rig_from_guides",
     "auto_rig_humanoid",
     "match_bones_to_template",
+    "detect_landmarks_for_template",
+    "register_landmark_detector",
     "RIG_TEMPLATES",
     "RigTemplate",
     "RigTemplateNode",

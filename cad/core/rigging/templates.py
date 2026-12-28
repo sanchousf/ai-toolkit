@@ -77,6 +77,14 @@ class RigTemplateNode:
     tip_name: Optional[str] = None
     rel_offset: Optional[Tuple[float, float, float]] = None
     exact_only_aliases: Tuple[str, ...] = ()
+    landmark_profile: Optional[str] = None
+    bone_name: Optional[str] = None
+    bend_axis: Optional[Tuple[float, float, float]] = None
+    bend_direction: Optional[Tuple[float, float, float]] = None
+    leaf_length_frac: Optional[float] = None
+    hinge_group: Optional[str] = None
+    orient_digits: bool = False
+    bridge_bone_name: Optional[str] = None
     metadata: Dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -92,12 +100,28 @@ class RigTemplateNode:
         self.exact_only_aliases = tuple(_norm_token(a) for a in self.exact_only_aliases if str(a).strip())
         if self.tip_name is not None:
             self.tip_name = str(self.tip_name).strip().lower()
+        if self.landmark_profile is not None:
+            self.landmark_profile = str(self.landmark_profile).strip().lower() or None
         if self.rel_offset is not None:
             self.rel_offset = (
                 float(self.rel_offset[0]),
                 float(self.rel_offset[1]),
                 float(self.rel_offset[2]),
             )
+        if self.bend_axis is not None:
+            self.bend_axis = (
+                float(self.bend_axis[0]),
+                float(self.bend_axis[1]),
+                float(self.bend_axis[2]),
+            )
+        if self.bend_direction is not None:
+            self.bend_direction = (
+                float(self.bend_direction[0]),
+                float(self.bend_direction[1]),
+                float(self.bend_direction[2]),
+            )
+        if self.leaf_length_frac is not None:
+            self.leaf_length_frac = float(self.leaf_length_frac)
 
     def clone(self) -> "RigTemplateNode":
         return RigTemplateNode(
@@ -107,8 +131,37 @@ class RigTemplateNode:
             tip_name=self.tip_name,
             rel_offset=tuple(self.rel_offset) if self.rel_offset is not None else None,
             exact_only_aliases=tuple(self.exact_only_aliases),
+            landmark_profile=self.landmark_profile,
+            bone_name=self.bone_name,
+            bend_axis=tuple(self.bend_axis) if self.bend_axis is not None else None,
+            bend_direction=tuple(self.bend_direction) if self.bend_direction is not None else None,
+            leaf_length_frac=self.leaf_length_frac,
+            hinge_group=self.hinge_group,
+            orient_digits=bool(self.orient_digits),
+            bridge_bone_name=self.bridge_bone_name,
             metadata=dict(self.metadata),
         )
+
+    def to_build_spec(self) -> Dict[str, Any]:
+        """Serialize only the bone-building hints needed by ``build_rig_from_guides``."""
+        spec: Dict[str, Any] = {}
+        if self.bone_name:
+            spec["bone_name"] = self.bone_name
+        if self.tip_name:
+            spec["tip_name"] = self.tip_name
+        if self.bend_axis is not None:
+            spec["bend_axis"] = list(self.bend_axis)
+        if self.bend_direction is not None:
+            spec["bend_direction"] = list(self.bend_direction)
+        if self.leaf_length_frac is not None:
+            spec["leaf_length_frac"] = float(self.leaf_length_frac)
+        if self.hinge_group:
+            spec["hinge_group"] = self.hinge_group
+        if self.orient_digits:
+            spec["orient_digits"] = True
+        if self.bridge_bone_name:
+            spec["bridge_bone_name"] = self.bridge_bone_name
+        return spec
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -118,12 +171,22 @@ class RigTemplateNode:
             "tip_name": self.tip_name,
             "rel_offset": list(self.rel_offset) if self.rel_offset is not None else None,
             "exact_only_aliases": list(self.exact_only_aliases),
+            "landmark_profile": self.landmark_profile,
+            "bone_name": self.bone_name,
+            "bend_axis": list(self.bend_axis) if self.bend_axis is not None else None,
+            "bend_direction": list(self.bend_direction) if self.bend_direction is not None else None,
+            "leaf_length_frac": self.leaf_length_frac,
+            "hinge_group": self.hinge_group,
+            "orient_digits": bool(self.orient_digits),
+            "bridge_bone_name": self.bridge_bone_name,
             "metadata": dict(self.metadata),
         }
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "RigTemplateNode":
         rel = data.get("rel_offset")
+        bax = data.get("bend_axis")
+        bdir = data.get("bend_direction")
         return cls(
             name=str(data["name"]),
             aliases=tuple(data.get("aliases") or ()),
@@ -131,6 +194,14 @@ class RigTemplateNode:
             tip_name=data.get("tip_name"),
             rel_offset=(float(rel[0]), float(rel[1]), float(rel[2])) if rel is not None else None,
             exact_only_aliases=tuple(data.get("exact_only_aliases") or ()),
+            landmark_profile=data.get("landmark_profile"),
+            bone_name=data.get("bone_name"),
+            bend_axis=(float(bax[0]), float(bax[1]), float(bax[2])) if bax is not None else None,
+            bend_direction=(float(bdir[0]), float(bdir[1]), float(bdir[2])) if bdir is not None else None,
+            leaf_length_frac=data.get("leaf_length_frac"),
+            hinge_group=data.get("hinge_group"),
+            orient_digits=bool(data.get("orient_digits", False)),
+            bridge_bone_name=data.get("bridge_bone_name"),
             metadata=dict(data.get("metadata") or {}),
         )
 
@@ -151,6 +222,7 @@ class RigTemplate:
         nodes: Optional[Dict[str, RigTemplateNode]] = None,
         edges: Optional[Sequence[Tuple[str, str]]] = None,
         symmetry_axis: int = 0,
+        landmark_profile: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
     ) -> None:
         self.name: str = str(name)
@@ -169,6 +241,9 @@ class RigTemplate:
                     seen.add((a_k, b_k))
         self.root: Optional[str] = str(root).strip().lower() if root else (next(iter(self.nodes), None))
         self.symmetry_axis: int = int(symmetry_axis)
+        self.landmark_profile: Optional[str] = (
+            str(landmark_profile).strip().lower() if landmark_profile else None
+        )
         self.metadata: Dict[str, Any] = dict(metadata or {})
 
     # ------------------------------------------------------------------
@@ -290,6 +365,23 @@ class RigTemplate:
     # Construction & composition API
     # ------------------------------------------------------------------
 
+    def set_landmark_profile(self, profile: Optional[str]) -> "RigTemplate":
+        """Assign ``profile`` to this template AND every node currently in it. Returns ``self``."""
+        val = str(profile).strip().lower() if profile else None
+        self.landmark_profile = val
+        for nd in self.nodes.values():
+            nd.landmark_profile = val
+        return self
+
+    def landmark_profiles(self) -> List[str]:
+        """Return ordered unique landmark profiles referenced across this template's nodes."""
+        seen: List[str] = []
+        for nkey in self.topological_order():
+            prof = self.nodes[nkey].landmark_profile or self.landmark_profile
+            if prof and prof not in seen:
+                seen.append(prof)
+        return seen
+
     def clone(self) -> "RigTemplate":
         return RigTemplate(
             name=self.name,
@@ -297,6 +389,7 @@ class RigTemplate:
             nodes={k: v.clone() for k, v in self.nodes.items()},
             edges=list(self.edges),
             symmetry_axis=self.symmetry_axis,
+            landmark_profile=self.landmark_profile,
             metadata=dict(self.metadata),
         )
 
@@ -331,6 +424,7 @@ class RigTemplate:
             nodes=sub_nodes,
             edges=sub_edges,
             symmetry_axis=self.symmetry_axis,
+            landmark_profile=self.landmark_profile,
             metadata=dict(self.metadata),
         )
 
@@ -360,12 +454,23 @@ class RigTemplate:
                 nn.side = s
                 if nn.tip_name is not None and _infer_side(nn.tip_name) is None:
                     nn.tip_name = f"{nn.tip_name}_{s}"
+                if nn.bone_name is not None and not nn.bone_name.endswith(("_L", "_R")):
+                    nn.bone_name = f"{nn.bone_name}_{s.upper()}"
+                if nn.bridge_bone_name is not None and not nn.bridge_bone_name.endswith(("_L", "_R")):
+                    nn.bridge_bone_name = f"{nn.bridge_bone_name}_{s.upper()}"
+                if nn.hinge_group is not None and _infer_side(nn.hinge_group) is None:
+                    nn.hinge_group = f"{nn.hinge_group}_{s}"
             else:
                 new_key = k
-            if s == "r" and nn.rel_offset is not None:
-                ro = list(nn.rel_offset)
-                ro[ax] = -ro[ax]
-                nn.rel_offset = (ro[0], ro[1], ro[2])
+            if s == "r":
+                if nn.rel_offset is not None:
+                    ro = list(nn.rel_offset)
+                    ro[ax] = -ro[ax]
+                    nn.rel_offset = (ro[0], ro[1], ro[2])
+                if nn.bend_direction is not None:
+                    bd = list(nn.bend_direction)
+                    bd[ax] = -bd[ax]
+                    nn.bend_direction = (bd[0], bd[1], bd[2])
             rename[k] = new_key
             new_nodes[new_key] = nn
         new_edges = [(rename[a], rename[b]) for a, b in self.edges]
@@ -398,6 +503,19 @@ class RigTemplate:
             nn.name = nk
             if nn.tip_name is not None:
                 nn.tip_name = _apply(nn.tip_name)
+            if nn.bone_name is not None:
+                p_cap = "".join(p.capitalize() for p in prefix.split("_") if p)
+                s_cap = "".join(p.capitalize() for p in suffix.split("_") if p)
+                b_sd = nn.bone_name[-2:] if nn.bone_name.endswith(("_L", "_R")) else ""
+                b_base = nn.bone_name[:-2] if b_sd else nn.bone_name
+                nn.bone_name = f"{p_cap + '_' if p_cap else ''}{b_base}{'_' + s_cap if s_cap else ''}{b_sd}"
+            if nn.bridge_bone_name is not None:
+                p_cap = "".join(p.capitalize() for p in prefix.split("_") if p)
+                b_sd = nn.bridge_bone_name[-2:] if nn.bridge_bone_name.endswith(("_L", "_R")) else ""
+                b_base = nn.bridge_bone_name[:-2] if b_sd else nn.bridge_bone_name
+                nn.bridge_bone_name = f"{p_cap + '_' if p_cap else ''}{b_base}{b_sd}"
+            if nn.hinge_group is not None:
+                nn.hinge_group = _apply(nn.hinge_group)
             # Also add the prefixed base as highest-priority alias so bones matching the prefixed name win
             base_nk = nk[:-2] if nn.side else nk
             tok_nk = _norm_token(base_nk)
@@ -437,10 +555,28 @@ class RigTemplate:
                 nn.side = src_side
             if nn.tip_name is not None:
                 nn.tip_name = _swap_side_name(nn.tip_name, src_side, dst_side)
+            if nn.bone_name is not None:
+                s_u, d_u = f"_{src_side.upper()}", f"_{dst_side.upper()}"
+                if nn.bone_name.endswith(s_u):
+                    nn.bone_name = nn.bone_name[:-2] + d_u
+                elif nn.bone_name.endswith(d_u):
+                    nn.bone_name = nn.bone_name[:-2] + s_u
+            if nn.bridge_bone_name is not None:
+                s_u, d_u = f"_{src_side.upper()}", f"_{dst_side.upper()}"
+                if nn.bridge_bone_name.endswith(s_u):
+                    nn.bridge_bone_name = nn.bridge_bone_name[:-2] + d_u
+                elif nn.bridge_bone_name.endswith(d_u):
+                    nn.bridge_bone_name = nn.bridge_bone_name[:-2] + s_u
+            if nn.hinge_group is not None:
+                nn.hinge_group = _swap_side_name(nn.hinge_group, src_side, dst_side)
             if nn.rel_offset is not None:
                 ro = list(nn.rel_offset)
                 ro[ax] = -ro[ax]
                 nn.rel_offset = (ro[0], ro[1], ro[2])
+            if nn.bend_direction is not None:
+                bd = list(nn.bend_direction)
+                bd[ax] = -bd[ax]
+                nn.bend_direction = (bd[0], bd[1], bd[2])
             rename[k] = nk
             new_nodes[nk] = nn
         new_edges = [(rename[a], rename[b]) for a, b in self.edges]
@@ -492,6 +628,8 @@ class RigTemplate:
                     idx += 1
             nn = node.clone()
             nn.name = target_k
+            if nn.landmark_profile is None and sub.landmark_profile is not None:
+                nn.landmark_profile = sub.landmark_profile
             if nn.tip_name is not None and nn.tip_name in self.nodes:
                 sd = _infer_side(nn.tip_name)
                 base = nn.tip_name[:-2] if sd else nn.tip_name
@@ -602,6 +740,15 @@ class RigTemplate:
 
     replace = mod
 
+    def export_build_specs(self) -> Dict[str, Dict[str, Any]]:
+        """Export per-pin bone-building hints for ``build_rig_from_guides``."""
+        out: Dict[str, Dict[str, Any]] = {}
+        for k, nd in self.nodes.items():
+            sp = nd.to_build_spec()
+            if sp:
+                out[k] = sp
+        return out
+
     # ------------------------------------------------------------------
     # Serialization (for sandbox IPC & CollabBridge)
     # ------------------------------------------------------------------
@@ -611,6 +758,7 @@ class RigTemplate:
             "name": self.name,
             "root": self.root,
             "symmetry_axis": int(self.symmetry_axis),
+            "landmark_profile": self.landmark_profile,
             "nodes": {k: v.to_dict() for k, v in self.nodes.items()},
             "edges": [[a, b] for a, b in self.edges],
             "metadata": dict(self.metadata),
@@ -630,6 +778,7 @@ class RigTemplate:
             nodes=nodes,
             edges=edges,
             symmetry_axis=int(data.get("symmetry_axis", 0)),
+            landmark_profile=data.get("landmark_profile"),
             metadata=dict(data.get("metadata") or {}),
         )
 
@@ -652,7 +801,7 @@ def _build_chain(
 
 
 def _part_spine_biped() -> RigTemplate:
-    return _build_chain(
+    tpl = _build_chain(
         "spine_biped",
         [
             RigTemplateNode("pelvis", ("pelvis", "hips", "hip", "root"), exact_only_aliases=("hip", "hips", "root")),
@@ -661,24 +810,26 @@ def _part_spine_biped() -> RigTemplate:
             RigTemplateNode("neck", ("neck", "neck1"), rel_offset=(0.0, 0.0, 0.09)),
         ],
     )
+    tpl.landmark_profile = "biped"
+    return tpl
 
 
 def _part_head_humanoid() -> RigTemplate:
     tpl = RigTemplate(name="head_humanoid")
-    tpl.add_node(RigTemplateNode("chin", ("head",), tip_name="head_top", rel_offset=(0.0, 0.0, 0.05)))
-    tpl.add_node(RigTemplateNode("jaw", ("jaw", "mandible", "chin"), tip_name="jaw_tip", rel_offset=(0.0, -0.05, 0.01)), parent="chin")
-    tpl.add_node(RigTemplateNode("mouth_l", ("mouth", "lip", "mouthcorner"), side="l", rel_offset=(0.025, -0.04, 0.005)), parent="jaw")
-    tpl.add_node(RigTemplateNode("mouth_r", ("mouth", "lip", "mouthcorner"), side="r", rel_offset=(-0.025, -0.04, 0.005)), parent="jaw")
-    tpl.add_node(RigTemplateNode("eye_l", ("eye", "eyeball"), side="l", rel_offset=(0.028, -0.06, 0.065)), parent="chin")
-    tpl.add_node(RigTemplateNode("eye_r", ("eye", "eyeball"), side="r", rel_offset=(-0.028, -0.06, 0.065)), parent="chin")
+    tpl.add_node(RigTemplateNode("chin", ("head",), tip_name="head_top", rel_offset=(0.0, 0.0, 0.05), bone_name="Head"))
+    tpl.add_node(RigTemplateNode("jaw", ("jaw", "mandible", "chin"), tip_name="jaw_tip", rel_offset=(0.0, -0.05, 0.01), bone_name="Jaw", bend_axis=(1.0, 0.0, 0.0)), parent="chin")
+    tpl.add_node(RigTemplateNode("mouth_l", ("mouth", "lip", "mouthcorner"), side="l", rel_offset=(0.025, -0.04, 0.005), bone_name="Mouth_L", leaf_length_frac=0.010), parent="jaw")
+    tpl.add_node(RigTemplateNode("mouth_r", ("mouth", "lip", "mouthcorner"), side="r", rel_offset=(-0.025, -0.04, 0.005), bone_name="Mouth_R", leaf_length_frac=0.010), parent="jaw")
+    tpl.add_node(RigTemplateNode("eye_l", ("eye", "eyeball"), side="l", rel_offset=(0.028, -0.06, 0.065), bone_name="Eye_L", leaf_length_frac=0.018), parent="chin")
+    tpl.add_node(RigTemplateNode("eye_r", ("eye", "eyeball"), side="r", rel_offset=(-0.028, -0.06, 0.065), bone_name="Eye_R", leaf_length_frac=0.018), parent="chin")
     return tpl
 
 
 def _part_head_animal() -> RigTemplate:
     tpl = RigTemplate(name="head_animal")
-    tpl.add_node(RigTemplateNode("chin", ("head",), tip_name="head_top", rel_offset=(0.0, -0.14, 0.06)))
-    tpl.add_node(RigTemplateNode("ear_l", ("ear",), side="l", tip_name="ear_tip_l", rel_offset=(0.05, 0.02, 0.08)), parent="chin")
-    tpl.add_node(RigTemplateNode("ear_r", ("ear",), side="r", tip_name="ear_tip_r", rel_offset=(-0.05, 0.02, 0.08)), parent="chin")
+    tpl.add_node(RigTemplateNode("chin", ("head",), tip_name="head_top", rel_offset=(0.0, -0.12, 0.04), bone_name="Head"))
+    tpl.add_node(RigTemplateNode("ear_l", ("ear",), side="l", tip_name="ear_tip_l", rel_offset=(0.06, 0.02, 0.09)), parent="chin")
+    tpl.add_node(RigTemplateNode("ear_r", ("ear",), side="r", tip_name="ear_tip_r", rel_offset=(-0.06, 0.02, 0.09)), parent="chin")
     return tpl
 
 
@@ -691,13 +842,37 @@ def _part_arm(side: str = "l", *, with_clavicle: bool = True) -> RigTemplate:
                 ("clavicle", "collar", "shoulder"),
                 rel_offset=(0.05, 0.0, 0.03),
                 exact_only_aliases=("shoulder",),
+                bone_name="Clavicle",
                 metadata={"optional_in_fill": True},
             )
         )
     nodes.extend([
-        RigTemplateNode("shoulder", ("upperarm", "arm", "humerus"), rel_offset=(0.11, 0.0, 0.02), exact_only_aliases=("arm",)),
-        RigTemplateNode("elbow", ("forearm", "lowerarm", "elbow"), rel_offset=(0.14, 0.01, -0.06)),
-        RigTemplateNode("wrist", ("hand", "wrist"), tip_name="hand", rel_offset=(0.14, -0.01, -0.06), exact_only_aliases=("hand",)),
+        RigTemplateNode(
+            "shoulder",
+            ("upperarm", "arm", "humerus"),
+            rel_offset=(0.11, 0.0, 0.02),
+            exact_only_aliases=("arm",),
+            bone_name="UpperArm",
+            hinge_group="arm",
+            bridge_bone_name="Clavicle" if with_clavicle else None,
+        ),
+        RigTemplateNode(
+            "elbow",
+            ("forearm", "lowerarm", "elbow"),
+            rel_offset=(0.14, 0.01, -0.06),
+            bone_name="Forearm",
+            hinge_group="arm",
+        ),
+        RigTemplateNode(
+            "wrist",
+            ("hand", "wrist"),
+            tip_name="hand",
+            rel_offset=(0.14, -0.01, -0.06),
+            exact_only_aliases=("hand",),
+            bone_name="Hand",
+            bend_direction=(-1.0, 0.0, 0.0),
+            orient_digits=True,
+        ),
         RigTemplateNode("hand", ("palm", "handpalm", "metacarpal"), rel_offset=(0.025, -0.01, -0.015), exact_only_aliases=("palm",), metadata={"is_hand_palm": True}),
     ])
     return _build_chain("arm", nodes).with_side(side)
@@ -734,6 +909,8 @@ def _part_hand_fingers(side: str = "l") -> RigTemplate:
                 side=side,
                 tip_name=f"finger_{fname}_3_{side}" if idx == 2 else None,
                 rel_offset=(x_sign * base_off[0] * 0.4, base_off[1] * 0.4, base_off[2] * 0.4),
+                bone_name=f"{fname.capitalize()}{idx + 1}_{side.upper()}",
+                bend_direction=(-x_sign, 0.0, 0.0),
                 metadata={"finger_name": fname.capitalize(), "finger_index": idx, "is_finger": True},
             )
             tpl.add_node(nd, parent=prev)
@@ -769,10 +946,10 @@ def _part_leg_biped(side: str = "l") -> RigTemplate:
     return _build_chain(
         "leg_biped",
         [
-            RigTemplateNode("hip", ("thigh", "upleg", "upperleg", "hip"), rel_offset=(0.07, 0.0, -0.03), exact_only_aliases=("hip",)),
-            RigTemplateNode("knee", ("shin", "lowerleg", "calf", "leg", "knee"), rel_offset=(0.01, -0.01, -0.22), exact_only_aliases=("leg",)),
-            RigTemplateNode("ankle", ("foot", "ankle"), tip_name="toe", rel_offset=(0.0, 0.02, -0.22), exact_only_aliases=("foot",)),
-            RigTemplateNode("toe", ("toe", "toebase", "ball"), rel_offset=(0.0, -0.06, -0.02), exact_only_aliases=("toe", "ball"), metadata={"is_toe_bone": True}),
+            RigTemplateNode("hip", ("thigh", "upleg", "upperleg", "hip"), rel_offset=(0.07, 0.0, -0.03), exact_only_aliases=("hip",), bone_name="Thigh", bend_axis=(1.0, 0.0, 0.0), hinge_group="leg"),
+            RigTemplateNode("knee", ("shin", "lowerleg", "calf", "leg", "knee"), rel_offset=(0.01, -0.01, -0.22), exact_only_aliases=("leg",), bone_name="Shin", bend_axis=(1.0, 0.0, 0.0), hinge_group="leg"),
+            RigTemplateNode("ankle", ("foot", "ankle"), tip_name="toe", rel_offset=(0.0, 0.02, -0.22), exact_only_aliases=("foot",), bone_name="Foot", bend_axis=(1.0, 0.0, 0.0), hinge_group="leg"),
+            RigTemplateNode("toe", ("toe", "toebase", "ball"), rel_offset=(0.0, -0.06, -0.02), exact_only_aliases=("toe", "ball"), bend_axis=(1.0, 0.0, 0.0), metadata={"is_toe_bone": True}),
         ],
     ).with_side(side)
 
@@ -793,9 +970,9 @@ def _part_leg_quadruped_front(side: str = "l") -> RigTemplate:
     return _build_chain(
         "leg_quadruped_front",
         [
-            RigTemplateNode("frontupper", ("frontupper", "frontthigh", "frontlegupper", "shoulder"), rel_offset=(0.09, -0.04, -0.10)),
-            RigTemplateNode("frontlower", ("frontlower", "frontshin", "frontleglower", "elbow"), rel_offset=(0.0, 0.0, -0.22)),
-            RigTemplateNode("frontpaw", ("frontpaw", "frontfoot", "fronthoof"), tip_name="frontpaw_tip", rel_offset=(0.0, -0.05, -0.18)),
+            RigTemplateNode("frontupper", ("frontupper", "frontthigh", "frontlegupper", "shoulder"), rel_offset=(0.12, -0.02, -0.10), bend_axis=(1.0, 0.0, 0.0), hinge_group="frontleg"),
+            RigTemplateNode("frontlower", ("frontlower", "frontshin", "frontleglower", "elbow"), rel_offset=(0.0, 0.0, -0.22), bend_axis=(1.0, 0.0, 0.0), hinge_group="frontleg"),
+            RigTemplateNode("frontpaw", ("frontpaw", "frontfoot", "fronthoof"), tip_name="frontpaw_tip", rel_offset=(0.0, -0.02, -0.18), bend_axis=(1.0, 0.0, 0.0), hinge_group="frontleg"),
         ],
     ).with_side(side)
 
@@ -804,9 +981,9 @@ def _part_leg_quadruped_back(side: str = "l") -> RigTemplate:
     return _build_chain(
         "leg_quadruped_back",
         [
-            RigTemplateNode("backupper", ("backupper", "backthigh", "hindthigh", "rearupper"), rel_offset=(0.09, 0.04, -0.10)),
-            RigTemplateNode("backlower", ("backlower", "backshin", "hindshin", "rearlower"), rel_offset=(0.0, 0.04, -0.22)),
-            RigTemplateNode("backpaw", ("backpaw", "backfoot", "hindfoot", "hindhoof"), tip_name="backpaw_tip", rel_offset=(0.0, -0.05, -0.18)),
+            RigTemplateNode("backupper", ("backupper", "backthigh", "hindthigh", "rearupper"), rel_offset=(0.12, 0.02, -0.10), bend_axis=(1.0, 0.0, 0.0), hinge_group="backleg"),
+            RigTemplateNode("backlower", ("backlower", "backshin", "hindshin", "rearlower"), rel_offset=(0.0, 0.04, -0.22), bend_axis=(1.0, 0.0, 0.0), hinge_group="backleg"),
+            RigTemplateNode("backpaw", ("backpaw", "backfoot", "hindfoot", "hindhoof"), tip_name="backpaw_tip", rel_offset=(0.0, -0.02, -0.18), bend_axis=(1.0, 0.0, 0.0), hinge_group="backleg"),
         ],
     ).with_side(side)
 
@@ -815,8 +992,8 @@ def _part_wing(side: str = "l") -> RigTemplate:
     return _build_chain(
         "wing",
         [
-            RigTemplateNode("wingupper", ("wingupper", "wingarm", "wingbase", "wing1"), rel_offset=(0.24, 0.05, 0.16)),
-            RigTemplateNode("wingtip", ("wingtip", "wingfore", "wing2"), tip_name="wingtip_tip", rel_offset=(0.28, 0.08, 0.08)),
+            RigTemplateNode("wingupper", ("wingupper", "wingarm", "wingbase", "wing1"), rel_offset=(0.24, 0.04, 0.14)),
+            RigTemplateNode("wingtip", ("wingtip", "wingfore", "wing2"), tip_name="wingtip_tip", rel_offset=(0.28, 0.06, 0.06)),
         ],
     ).with_side(side)
 
@@ -831,7 +1008,7 @@ def _part_tail(segments: int = 3) -> RigTemplate:
                 name,
                 aliases,
                 tip_name=f"{name}_tip" if i == segments else None,
-                rel_offset=(0.0, 0.16, -0.04 if i == 1 else 0.02),
+                rel_offset=(0.0, 0.15, -0.02 if i == 1 else 0.02),
                 exact_only_aliases=("tail",) if i == 1 else (),
             )
         )
@@ -895,7 +1072,7 @@ def _build_humanoid_template(
         tpl.attach("pelvis", _part_leg_biped(s))
         if include_toes:
             tpl.attach(f"toe_{s}", _part_foot_toes(s))
-    return tpl
+    return tpl.set_landmark_profile("biped")
 
 
 def _build_quadruped_template() -> RigTemplate:
@@ -906,7 +1083,7 @@ def _build_quadruped_template() -> RigTemplate:
     for s in ("l", "r"):
         tpl.attach("chest", _part_leg_quadruped_front(s))
         tpl.attach("pelvis", _part_leg_quadruped_back(s))
-    return tpl
+    return tpl.set_landmark_profile("quadruped")
 
 
 def _build_arachnid_template() -> RigTemplate:
@@ -916,7 +1093,7 @@ def _build_arachnid_template() -> RigTemplate:
     for idx in range(1, 5):
         for s in ("l", "r"):
             tpl.attach("cephalothorax", _part_spider_leg(idx, s))
-    return tpl
+    return tpl.set_landmark_profile("arachnid")
 
 
 def _build_scorpion_template() -> RigTemplate:
@@ -929,8 +1106,15 @@ def _build_scorpion_template() -> RigTemplate:
 
 
 def _build_wyvern_template() -> RigTemplate:
-    tpl = _part_spine_biped()
-    tpl.name = "wyvern"
+    tpl = _build_chain(
+        "wyvern",
+        [
+            RigTemplateNode("pelvis", ("pelvis", "hips", "hip", "root"), exact_only_aliases=("hip", "hips", "root")),
+            RigTemplateNode("spine", ("spinelower", "spine1", "spine"), rel_offset=(0.0, -0.06, 0.12)),
+            RigTemplateNode("chest", ("chest", "spine2", "spineupper", "thorax"), rel_offset=(0.0, -0.08, 0.14), exact_only_aliases=("thorax",)),
+            RigTemplateNode("neck", ("neck", "neck1"), rel_offset=(0.0, -0.10, 0.16)),
+        ],
+    )
     tpl.attach("neck", _part_head_animal())
     tpl.attach("pelvis", _part_tail(segments=3))
     for s in ("l", "r"):

@@ -77,6 +77,78 @@ class BaseScene:
         self.status_message: str = "Ready"
         self._ui_controls: Dict[str, Any] = {}
         self._progress_callback: Optional[SceneProgressCallback] = None
+        self._landmark_detectors: Dict[str, Any] = {}
+
+    def register_landmark_detector(self, profile: str, detector: Callable[..., Any]) -> None:
+        """
+        Register a custom Auto-Rig mesh landmark detector for ``profile`` on this scene.
+
+        Works both in-process and when the scene executes inside the OS sandbox (the
+        host invokes ``detect_rig_landmarks`` over sandbox IPC and receives JSON pin positions).
+        """
+        key = str(profile).strip().lower()
+        if not key:
+            raise ValueError("Landmark detector profile name cannot be empty.")
+        if not hasattr(self, "_landmark_detectors") or self._landmark_detectors is None:
+            self._landmark_detectors = {}
+        self._landmark_detectors[key] = detector
+
+    def detect_rig_landmarks(
+        self,
+        profile: str,
+        context_dict: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Dict[str, List[float]]]:
+        """Run a scene-registered (or module-registered) landmark detector for ``profile``."""
+        import numpy as np
+        from cad.core.rigging.auto_rig import _combine_mesh_geometry
+        from cad.core.rigging.landmarks import LANDMARK_DETECTORS, LandmarkContext
+        from cad.core.rigging.templates import resolve_template
+
+        key = str(profile).strip().lower()
+        detectors = getattr(self, "_landmark_detectors", None) or {}
+        fn = detectors.get(key)
+        if fn is None and key not in ("biped", "quadruped", "arachnid"):
+            # Also pick up custom detectors registered via cad.scene.register_landmark_detector() inside this scene
+            fn = LANDMARK_DETECTORS.get(key)
+        if fn is None:
+            return None
+
+        cd = dict(context_dict or {})
+        model = self.get_model() if hasattr(self, "get_model") else getattr(self, "model", None)
+        meshes, all_v, all_f = _combine_mesh_geometry(model) if model is not None else ([], np.zeros((0, 3), dtype=np.float64), np.zeros((0, 3), dtype=np.int32))
+        primary_mesh = max(meshes, key=lambda m: getattr(m, "vertex_count", 0)) if meshes else model
+        bmin = np.asarray(cd.get("bbox_min") if cd.get("bbox_min") is not None else (all_v.min(axis=0) if len(all_v) else [0, 0, 0]), dtype=np.float64)
+        bmax = np.asarray(cd.get("bbox_max") if cd.get("bbox_max") is not None else (all_v.max(axis=0) if len(all_v) else [1, 1, 1]), dtype=np.float64)
+        h_mm = float(cd.get("height_mm", max(float(bmax[2] - bmin[2]), 1.0)))
+        sym_ax = int(cd.get("symmetry_axis", 0))
+        sym_c = float(cd.get("symmetry_center", 0.5 * (bmin[sym_ax] + bmax[sym_ax])))
+        tpl = resolve_template(cd.get("template"))
+
+        ctx = LandmarkContext(
+            mesh_or_group=model,
+            meshes=meshes,
+            primary_mesh=primary_mesh,
+            all_v=all_v,
+            all_f=all_f,
+            bbox_min=bmin,
+            bbox_max=bmax,
+            height_mm=h_mm,
+            symmetry_axis=sym_ax,
+            symmetry_center=sym_c,
+            detect_eyes=bool(cd.get("detect_eyes", True)),
+            detect_fingers=bool(cd.get("detect_fingers", False)),
+            template=tpl,
+        )
+        raw = fn(ctx)
+        if not isinstance(raw, dict):
+            return None
+        out: Dict[str, List[float]] = {}
+        for k, v in raw.items():
+            if v is None:
+                continue
+            arr = np.asarray(v, dtype=np.float64).reshape(3)
+            out[str(k).strip().lower()] = [round(float(x), 4) for x in arr]
+        return out
 
     def report_progress(
         self,

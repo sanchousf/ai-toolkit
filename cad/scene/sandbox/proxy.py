@@ -87,6 +87,14 @@ class SandboxSceneProxy(BaseScene):
         """Evaluate Python rig-template code inside this scene's running OS-sandboxed worker."""
         return self._runner.eval_rig_template(code)
 
+    def detect_rig_landmarks(
+        self,
+        profile: str,
+        context_dict: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Invoke a scene-registered rig landmark detector inside this scene's OS-sandboxed worker."""
+        return self._runner.detect_rig_landmarks(profile, context_dict)
+
     def get_params(self) -> Dict[str, Any]:
         """Return a shallow copy of the current scene parameter dictionary."""
         return dict(self._params)

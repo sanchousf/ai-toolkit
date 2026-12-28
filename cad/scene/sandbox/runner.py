@@ -577,6 +577,22 @@ class SceneSandboxRunner:
             raise SandboxSceneError("Sandbox worker did not return a valid rig template dictionary.")
         return tpl
 
+    def detect_rig_landmarks(
+        self,
+        profile: str,
+        context_dict: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Query a scene-registered rig landmark detector inside the running sandbox worker."""
+        if self._proc is None or self._proc.poll() is not None:
+            return None
+        msg, _bufs = self._request({
+            "type": "detect_rig_landmarks",
+            "profile": str(profile),
+            "context": dict(context_dict or {}),
+        })
+        lm = msg.get("landmarks")
+        return lm if isinstance(lm, dict) else None
+
     def build_model(
         self,
         progress_cb: Optional[Callable[[Optional[float], Optional[str]], None]] = None,
