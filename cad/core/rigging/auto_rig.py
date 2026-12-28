@@ -619,6 +619,119 @@ class RigGuideSet:
 
         return created
 
+    def resolve_pin_or_bone(self, name: str) -> Optional[str]:
+        """Resolve a guide pin name OR an existing skeleton bone name (via ``metadata['bone_to_pin']``)."""
+        raw = str(name or "").strip()
+        if not raw:
+            return None
+        low = raw.lower()
+        if low in self.pins:
+            return low
+        bmap = self.metadata.get("bone_to_pin")
+        if isinstance(bmap, dict):
+            if raw in bmap and str(bmap[raw]).lower() in self.pins:
+                return str(bmap[raw]).lower()
+            for bk, pk in bmap.items():
+                if str(bk).strip().lower() == low and str(pk).lower() in self.pins:
+                    return str(pk).lower()
+        return None
+
+    def attach_template(
+        self,
+        parent_pin: str,
+        template: Union["RigTemplate", str, Dict[str, Any]],
+        *,
+        prefix: str = "",
+        suffix: str = "",
+        mirror: bool = False,
+        height_mm: Optional[float] = None,
+    ) -> List[str]:
+        """
+        Attach a body-part (or sub-) ``RigTemplate`` onto an existing guide pin (or bone name).
+
+        - ``parent_pin`` may be either a guide pin key (e.g. ``'chest'``) or an existing bone name
+          recorded in ``metadata['bone_to_pin']`` (e.g. ``'Spine_Upper'``, ``'Chest'``).
+        - ``template`` may be a template name (e.g. ``'wing_l'``, ``'tail_scorpion'``, ``'arm_l'``),
+          a ``RigTemplate`` instance, or a serialized ``RigTemplate`` dict.
+        - When ``mirror=True``, also attaches the mirrored template onto the opposite L/R parent
+          pin (or onto the same midline parent pin if ``parent_pin`` is midline, e.g. attaching
+          both left & right wings to ``'chest'`` in one call).
+        """
+        pkey = self.resolve_pin_or_bone(parent_pin)
+        if pkey is None:
+            raise KeyError(f"Parent guide pin or bone '{parent_pin}' not found.")
+
+        tpl = resolve_template(template)
+        if prefix or suffix:
+            tpl = tpl.with_prefix(prefix=prefix, suffix=suffix)
+
+        ref_h = float(height_mm) if height_mm is not None else float(self.metadata.get("height_mm", 160.0))
+        if ref_h <= 1e-3:
+            ref_h = 160.0
+
+        def _attach_one(anchor_key: str, sub_tpl: "RigTemplate") -> List[str]:
+            created_here: List[str] = []
+            name_map: Dict[str, str] = {}
+
+            def _dedup(cand: str) -> str:
+                if cand not in self.pins and cand not in name_map.values():
+                    return cand
+                sd = "_l" if cand.endswith("_l") else ("_r" if cand.endswith("_r") else "")
+                base = cand[:-2] if sd else cand
+                idx = 2
+                while True:
+                    c2 = f"{base}_{idx}{sd}"
+                    if c2 not in self.pins and c2 not in name_map.values():
+                        return c2
+                    idx += 1
+
+            for nkey in sub_tpl.topological_order():
+                nd = sub_tpl.nodes[nkey]
+                if nd.metadata.get("optional_in_fill"):
+                    continue
+                placed_parents = [name_map[p] for p in sub_tpl.parents_of(nkey) if p in name_map]
+                eff_parent = placed_parents[0] if placed_parents else anchor_key
+                p_pos = self.get_pin(eff_parent)
+                if p_pos is None:
+                    p_pos = np.zeros(3, dtype=np.float64)
+
+                if nd.rel_offset is not None:
+                    pos = p_pos + np.asarray(nd.rel_offset, dtype=np.float64) * ref_h
+                else:
+                    pos = p_pos + np.array([0.0, 0.0, 0.08 * ref_h], dtype=np.float64)
+
+                new_pin = _dedup(nd.name)
+                name_map[nkey] = new_pin
+                self.pins[new_pin] = [round(float(x), 4) for x in pos]
+                created_here.append(new_pin)
+
+                if (eff_parent, new_pin) not in self.custom_edges:
+                    self.custom_edges.append((eff_parent, new_pin))
+                for extra_p in placed_parents[1:]:
+                    if (extra_p, new_pin) not in self.custom_edges:
+                        self.custom_edges.append((extra_p, new_pin))
+
+                if nd.tip_name and nd.tip_name not in sub_tpl.nodes:
+                    tip_pin = _dedup(nd.tip_name)
+                    if nd.rel_offset is not None:
+                        t_pos = pos + np.asarray(nd.rel_offset, dtype=np.float64) * (0.65 * ref_h)
+                    else:
+                        t_pos = pos + np.array([0.0, -0.05 * ref_h, 0.0], dtype=np.float64)
+                    self.pins[tip_pin] = [round(float(x), 4) for x in t_pos]
+                    created_here.append(tip_pin)
+                    if (new_pin, tip_pin) not in self.custom_edges:
+                        self.custom_edges.append((new_pin, tip_pin))
+
+            return created_here
+
+        created = _attach_one(pkey, tpl)
+        if mirror:
+            opp_parent = _mirror_pin_name(pkey)
+            target_opp = opp_parent if (opp_parent is not None and opp_parent in self.pins) else pkey
+            mir_tpl = tpl.mirror(axis=int(self.symmetry_axis))
+            created.extend(_attach_one(target_opp, mir_tpl))
+        return created
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             "pins": {k: [round(float(x), 4) for x in v] for k, v in sorted(self.pins.items())},
@@ -1079,6 +1192,7 @@ def _extract_guides_from_skeleton(
         guides.symmetry_center = float(np.median(sym_samples))
 
     guides.metadata["template"] = tpl.name
+    guides.metadata["bone_to_pin"] = {str(b.name): bone_pin[id(b)] for b in ordered_bones if id(b) in bone_pin}
     return count
 
 

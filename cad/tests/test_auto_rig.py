@@ -1032,6 +1032,184 @@ def test_bridge_rig_guides_custom_template_in_scene_sandbox(tmp_path):
         proxy.close()
 
 
+def test_bridge_all_guide_operations_end_to_end():
+    """Verify add-child, add-parent, remove, mirror, copy, paste, paste-mirrored, and symmetry work over the bridge."""
+    import argparse
+    from http import HTTPStatus
+    from types import SimpleNamespace
+
+    from cad.core.bridge.actions.rig_guides import RigGuidesAction
+    from cad.core.bridge.commands.rig_guides import RigGuidesCommand
+    from cad.core.bridge.requests.base import RequestContext
+    from cad.core.bridge.requests.post_rig_guides import PostRigGuidesRequest
+    from cad.core.rendering.preview import PreviewRenderer
+
+    humanoid = _make_synthetic_humanoid()
+    renderer = PreviewRenderer(width=320, height=240, use_opengl=False)
+    renderer._current_model = humanoid
+    fake_bridge = SimpleNamespace(
+        app=SimpleNamespace(renderer=renderer, active_scene=SimpleNamespace(get_model=lambda: humanoid)),
+        get_active_model=lambda: humanoid,
+        _find_object_by_name=lambda m, n: m,
+    )
+
+    def _run_cli(**kwargs):
+        sent = {}
+
+        class _Ctx:
+            def send_command(self, path, payload):
+                sent["payload"] = payload
+                return {"status": "queued"}
+
+        defaults = dict(
+            target=None, value=None, clear=False, template=None, template_code=None,
+            fill_missing=False, pin=None, pin_name=None, pos=None, mirror=False,
+            recursive=False, axis=None, json=True,
+        )
+        defaults.update(kwargs)
+        RigGuidesCommand().execute(argparse.Namespace(**defaults), _Ctx())
+        queued = []
+        req_ctx = RequestContext(
+            bridge=SimpleNamespace(queue_action=lambda p: queued.append(p)),
+            method="POST",
+            path="/rig/guides",
+            raw_path="/rig/guides",
+            query={},
+            data=sent["payload"],
+        )
+        status, _ = PostRigGuidesRequest().handle(req_ctx)
+        assert status == HTTPStatus.OK
+        RigGuidesAction().execute(fake_bridge, queued[0])
+
+    # 1. Auto-detect humanoid
+    _run_cli(target="auto", template="humanoid")
+    assert "pelvis" in renderer.rig_guides.pins
+
+    # 2. Symmetry axis change -> Y -> back to X
+    _run_cli(target="symmetry", value="Y")
+    assert renderer.rig_symmetry_axis == 1
+    assert renderer.rig_guides.symmetry_axis == 1
+    _run_cli(target="symmetry", value="X")
+    assert renderer.rig_symmetry_axis == 0
+
+    # 3. Add child pin (tail under pelvis) + mirrored pair under head_top (ears)
+    _run_cli(target="add-child", pin="pelvis", pos="0,25,85", pin_name="tail_base")
+    assert "tail_base" in renderer.rig_guides.pins
+    assert ("pelvis", "tail_base") in renderer.rig_guides.get_all_edges()
+
+    _run_cli(target="add-child", pin="head_top", pos="10,0,185", pin_name="ear_l", mirror=True)
+    assert "ear_l" in renderer.rig_guides.pins and "ear_r" in renderer.rig_guides.pins
+
+    # 4. Add parent pin (insert collar above elbow_l with mirror)
+    _run_cli(target="add-parent", pin="elbow_l", pos="26,0,134", pin_name="bicep_l", mirror=True)
+    assert "bicep_l" in renderer.rig_guides.pins and "bicep_r" in renderer.rig_guides.pins
+    edges = set(renderer.rig_guides.get_all_edges())
+    assert ("shoulder_l", "bicep_l") in edges and ("bicep_l", "elbow_l") in edges
+
+    # 5. Copy branch (shoulder_l) & paste + paste-mirrored onto spine
+    _run_cli(target="copy", value="shoulder_l")
+    pins_before = set(renderer.rig_guides.pins.keys())
+    _run_cli(target="paste", value="spine", mirror=False)
+    added_l = set(renderer.rig_guides.pins.keys()) - pins_before
+    assert len(added_l) >= 4
+    pins_mid = set(renderer.rig_guides.pins.keys())
+    _run_cli(target="paste", value="spine", mirror=True)
+    added_r = set(renderer.rig_guides.pins.keys()) - pins_mid
+    assert len(added_r) == len(added_l)
+
+    # 6. Mirror pin branch (move elbow_l, then mirror shoulder_l branch to R)
+    renderer.set_rig_guide_pin("elbow_l", [44.0, -2.0, 132.0], mirror=False)
+    _run_cli(target="mirror", value="shoulder_l", recursive=True)
+    np.testing.assert_allclose(renderer.rig_guides.get_pin("elbow_r"), [-44.0, -2.0, 132.0], atol=1e-3)
+
+    # 7. Remove single pin (bicep_l with mirror -> reconnects shoulder->elbow) & recursive branch (tail_base)
+    _run_cli(target="remove", value="bicep_l", recursive=False, mirror=True)
+    assert "bicep_l" not in renderer.rig_guides.pins and "bicep_r" not in renderer.rig_guides.pins
+    assert ("shoulder_l", "elbow_l") in renderer.rig_guides.get_all_edges()
+
+    _run_cli(target="remove", value="tail_base", recursive=True)
+    assert "tail_base" not in renderer.rig_guides.pins
+
+    # 8. Clear guides
+    _run_cli(target="clear")
+    assert renderer.rig_guides is None
+
+
+def test_bridge_attach_template_part_by_bone_name_and_auto_detect():
+    """Bridge attach auto-detects guides from an existing skeleton, resolves bone names, and attaches mirrored parts."""
+    import argparse
+    from http import HTTPStatus
+    from types import SimpleNamespace
+
+    from cad.core.bridge.actions.rig_guides import RigGuidesAction
+    from cad.core.bridge.commands.rig_guides import RigGuidesCommand
+    from cad.core.bridge.requests.base import RequestContext
+    from cad.core.bridge.requests.post_rig_guides import PostRigGuidesRequest
+    from cad.core.rendering.preview import PreviewRenderer
+    from cad.scenes.bipedal_rig import BipedalRigScene
+
+    fox = BipedalRigScene()
+    renderer = PreviewRenderer(width=320, height=240, use_opengl=False)
+    renderer._current_model = fox.model
+    assert renderer.rig_guides is None
+
+    fake_bridge = SimpleNamespace(
+        app=SimpleNamespace(renderer=renderer, active_scene=SimpleNamespace(get_model=lambda: fox.model)),
+        get_active_model=lambda: fox.model,
+        _find_object_by_name=lambda m, n: m,
+    )
+
+    def _run_attach(**kwargs):
+        sent = {}
+
+        class _Ctx:
+            def send_command(self, path, payload):
+                sent["payload"] = payload
+                return {"status": "queued"}
+
+        defaults = dict(
+            target="attach", value=None, clear=False, template=None, template_code=None,
+            fill_missing=False, pin=None, pin_name=None, pos=None, mirror=False,
+            recursive=False, symmetry_axis=None, prefix="", json=True,
+        )
+        defaults.update(kwargs)
+        RigGuidesCommand().execute(argparse.Namespace(**defaults), _Ctx())
+        queued = []
+        req_ctx = RequestContext(
+            bridge=SimpleNamespace(queue_action=lambda p: queued.append(p)),
+            method="POST",
+            path="/rig/guides",
+            raw_path="/rig/guides",
+            query={},
+            data=sent["payload"],
+        )
+        status, _ = PostRigGuidesRequest().handle(req_ctx)
+        assert status == HTTPStatus.OK
+        RigGuidesAction().execute(fake_bridge, queued[0])
+
+    # 1. Guides aren't active yet -> attach wings to bone name "Chest" with mirror=True
+    _run_attach(pin="Chest", template="wing_l", mirror=True)
+    assert renderer.rig_guides is not None
+    assert renderer.rig_guides.metadata["bone_to_pin"]["UpperArm_L"] == "shoulder_l"
+    edges = set(renderer.rig_guides.get_all_edges())
+    assert "wingupper_l" in renderer.rig_guides.pins and "wingupper_r" in renderer.rig_guides.pins
+    assert "wingtip_tip_l" in renderer.rig_guides.pins and "wingtip_tip_r" in renderer.rig_guides.pins
+    assert ("chest", "wingupper_l") in edges and ("chest", "wingupper_r") in edges
+    assert ("wingupper_l", "wingtip_l") in edges and ("wingtip_l", "wingtip_tip_l") in edges
+
+    # 2. Undo removes the attached wings cleanly
+    assert renderer.undo_manager.undo() is not None
+    assert "wingupper_l" not in renderer.rig_guides.pins
+
+    # 3. Attach a custom part via sandboxed template_code onto bone name "Spine_Upper"
+    _run_attach(pin="Spine_Upper", template_code="templates['scorpion']['tail_01']", prefix="back_")
+    assert "back_tail_01" in renderer.rig_guides.pins
+    assert "back_stinger" in renderer.rig_guides.pins
+    assert ("spine_upper", "back_tail_01") in renderer.rig_guides.get_all_edges()
+
+
+
+
 
 
 

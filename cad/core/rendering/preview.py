@@ -2584,6 +2584,157 @@ class PreviewRenderer:
 
         return removed
 
+    def add_rig_guide_pin(
+        self,
+        anchor_pin: str,
+        position: Sequence[float],
+        *,
+        relation: str = "child",
+        name: Optional[str] = None,
+        mirror: bool = False,
+    ) -> List[str]:
+        """Add a child or parent Guide Pin linked to ``anchor_pin`` at ``position`` with Undo/Redo."""
+        from ..rigging.auto_rig import RigGuideSet
+
+        if self.rig_guides is None:
+            raise ValueError("No active rig guides. Run auto-detect first.")
+        before_dict = self.rig_guides.to_dict()
+        rel = str(relation).strip().lower()
+        if rel == "parent":
+            created = self.rig_guides.add_parent_pin(anchor_pin, position, name=name, mirror=bool(mirror))
+        else:
+            created = self.rig_guides.add_child_pin(anchor_pin, position, name=name, mirror=bool(mirror))
+        self._sync_guide_pin_handles()
+        primary = created[0] if created else anchor_pin
+        if primary in self._guide_pin_handles:
+            self.selected_object = self._guide_pin_handles[primary]
+            self.update_selected_object_info(rebuild_props=True)
+        self.mark_dirty(reload_geometry=False)
+
+        if hasattr(self, "undo_manager") and not self.undo_manager.is_suspended:
+            after_dict = self.rig_guides.to_dict()
+
+            def _restore(state_dict: Dict[str, Any], sel_name: str) -> None:
+                self.rig_guides = RigGuideSet.from_dict(state_dict)
+                self._sync_guide_pin_handles()
+                if sel_name in self._guide_pin_handles:
+                    self.selected_object = self._guide_pin_handles[sel_name]
+                    self.update_selected_object_info(rebuild_props=True)
+                self.mark_dirty(reload_geometry=False)
+
+            self.undo_manager.record(
+                f"Add {'Parent' if rel == 'parent' else 'Child'} Guide Pin {primary}",
+                lambda d=before_dict, s=anchor_pin: _restore(d, s),
+                lambda d=after_dict, s=primary: _restore(d, s),
+            )
+        return created
+
+    def remove_rig_guide_pin(
+        self,
+        pin_name: str,
+        *,
+        recursive: bool = False,
+        mirror: Optional[bool] = None,
+    ) -> List[str]:
+        """Remove ``pin_name`` (or its whole branch if ``recursive=True``) with Undo/Redo."""
+        if self.rig_guides is None:
+            return []
+        key = str(pin_name).strip().lower()
+        if key not in self._guide_pin_handles:
+            self._sync_guide_pin_handles()
+        if key not in self._guide_pin_handles:
+            return []
+        self.selected_object = self._guide_pin_handles[key]
+        prev_mirror = getattr(self, "rig_mirror_x", False)
+        if mirror is not None:
+            self.rig_mirror_x = bool(mirror)
+        try:
+            removed = self.remove_selected_guide_pin(recursive=bool(recursive))
+        finally:
+            if mirror is not None:
+                self.rig_mirror_x = prev_mirror
+        return removed or []
+
+    def copy_guide_branch(self, pin_name: str) -> Optional[Dict[str, Any]]:
+        """Copy the guide pin subtree rooted at ``pin_name`` into the rig clipboard."""
+        if self.rig_guides is None:
+            return None
+        key = str(pin_name).strip().lower()
+        if key not in self._guide_pin_handles:
+            self._sync_guide_pin_handles()
+        if key not in self._guide_pin_handles:
+            return None
+        self.selected_object = self._guide_pin_handles[key]
+        return self.copy_selected_rig_hierarchy()
+
+    def paste_guide_branch(self, target_pin: str, *, mirror: bool = False) -> Optional[Dict[str, Any]]:
+        """Paste the copied rig clipboard branch as a child of ``target_pin`` (optionally mirrored)."""
+        if self.rig_guides is None:
+            return None
+        key = str(target_pin).strip().lower()
+        if key not in self._guide_pin_handles:
+            self._sync_guide_pin_handles()
+        if key not in self._guide_pin_handles:
+            return None
+        self.selected_object = self._guide_pin_handles[key]
+        return self.paste_rig_hierarchy(mirror=bool(mirror))
+
+    def attach_template_to_guide(
+        self,
+        parent_pin: str,
+        template: Any,
+        *,
+        prefix: str = "",
+        suffix: str = "",
+        mirror: bool = False,
+        auto_detect_if_missing: bool = True,
+        model: Optional[Any] = None,
+    ) -> List[str]:
+        """
+        Attach a body-part ``RigTemplate`` onto an existing guide pin (or bone name),
+        optionally running ``auto_detect_rig_guides`` first if guides aren't active yet,
+        with full Undo/Redo support.
+        """
+        from ..rigging.auto_rig import RigGuideSet
+
+        if self.rig_guides is None:
+            if not auto_detect_if_missing:
+                raise ValueError("No active rig guides. Run auto-detect first.")
+            self.auto_detect_rig_guides(model)
+
+        before_dict = self.rig_guides.to_dict()
+        created = self.rig_guides.attach_template(
+            parent_pin,
+            template,
+            prefix=prefix,
+            suffix=suffix,
+            mirror=bool(mirror),
+        )
+        self._sync_guide_pin_handles()
+        primary = created[0] if created else parent_pin
+        if primary in self._guide_pin_handles:
+            self.selected_object = self._guide_pin_handles[primary]
+            self.update_selected_object_info(rebuild_props=True)
+        self.mark_dirty(reload_geometry=False)
+
+        if hasattr(self, "undo_manager") and not self.undo_manager.is_suspended:
+            after_dict = self.rig_guides.to_dict()
+
+            def _restore(state_dict: Dict[str, Any], sel_name: Optional[str]) -> None:
+                self.rig_guides = RigGuideSet.from_dict(state_dict)
+                self._sync_guide_pin_handles()
+                if sel_name and sel_name in self._guide_pin_handles:
+                    self.selected_object = self._guide_pin_handles[sel_name]
+                    self.update_selected_object_info(rebuild_props=True)
+                self.mark_dirty(reload_geometry=False)
+
+            self.undo_manager.record(
+                f"Attach Template Part to {parent_pin}",
+                lambda d=before_dict, s=parent_pin: _restore(d, s),
+                lambda d=after_dict, s=primary: _restore(d, s),
+            )
+        return created
+
     def copy_selected_rig_hierarchy(self) -> Optional[Dict[str, Any]]:
         """
         Copy the currently selected Guide Pin or Bone subtree into the internal rig clipboard.

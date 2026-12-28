@@ -20,8 +20,10 @@ class RigGuidesCommand(BridgeCommand):
     name = "rig-guides"
     aliases = ("guides",)
     category = "Analysis & Operations"
-    usage = "rig-guides [auto|clear|<pin_name> <x,y,z>]"
-    help = "Inspect, auto-detect, move, or clear collaborative Auto-Rig Guide Pins"
+    usage = (
+        "rig-guides [auto|clear|attach|add-child|add-parent|remove|mirror|copy|paste|symmetry|<pin> <x,y,z>]"
+    )
+    help = "Inspect, auto-detect, attach template parts, add, remove, mirror, copy/paste, move, or clear Auto-Rig Guide Pins"
 
     @classmethod
     def register_arguments(cls, parser: Any) -> None:
@@ -29,18 +31,25 @@ class RigGuidesCommand(BridgeCommand):
         parser.add_argument(
             "--template",
             default=None,
-            help="Built-in RigTemplate name (e.g. 'humanoid', 'quadruped', 'horse', 'arachnid', 'scorpion', 'wyvern', 'chimera', 'centaur')",
+            help="Built-in RigTemplate name (e.g. 'humanoid', 'humanoid_fingers', 'humanoid_full', 'quadruped', 'arachnid', 'scorpion', 'wyvern', 'chimera', 'centaur')",
         )
         parser.add_argument(
             "--template-code",
             default=None,
-            help="Python template builder code executed inside the OS sandbox (receives `templates`, returns a RigTemplate)",
+            help="Python template builder code executed inside the active scene's OS sandbox (receives `templates`, `scene`, returns a RigTemplate)",
         )
         parser.add_argument(
             "--fill-missing",
             action="store_true",
             help="Incorporate missing template guides on top of an existing skeleton",
         )
+        parser.add_argument("--pin", default=None, help="Target guide pin name (for add-child, add-parent, remove, mirror, copy, paste)")
+        parser.add_argument("--name", dest="pin_name", default=None, help="Optional custom name for newly added guide pin")
+        parser.add_argument("--pos", default=None, help="3D position 'x,y,z' for add-child / add-parent / set-pin")
+        parser.add_argument("--mirror", action="store_true", help="Mirror L<->R when adding, removing, or pasting guide pins")
+        parser.add_argument("--recursive", action="store_true", help="Operate on the entire descendant branch (for remove / mirror)")
+        parser.add_argument("--symmetry-axis", default=None, help="Symmetry axis ('X', 'Y', or 'Z') for symmetry command")
+        parser.add_argument("--prefix", default="", help="Optional name prefix when attaching a template body part")
 
     def execute(self, args: argparse.Namespace, ctx: CommandContext) -> Any:
         target = getattr(args, "target", None)
@@ -62,6 +71,115 @@ class RigGuidesCommand(BridgeCommand):
             if getattr(args, "template_code", None):
                 payload["template_code"] = str(args.template_code)
             res = ctx.send_command("rig/guides", payload)
+            print(json.dumps(res, indent=2) if getattr(args, "json", False) else f"Result: {res}")
+            return res
+
+        target_low = target.lower() if target else ""
+
+        if target_low in ("attach", "attach-part", "attach_part", "attach-template", "attach_template"):
+            parent = getattr(args, "pin", None) or value
+            tpl = getattr(args, "template", None)
+            tpl_code = getattr(args, "template_code", None)
+            if not parent or (not tpl and not tpl_code):
+                raise ValueError(
+                    "attach requires --pin <pin_or_bone> and --template <name> (or --template-code <code>)."
+                )
+            payload = {
+                "action": "attach_part",
+                "pin": str(parent),
+                "prefix": str(getattr(args, "prefix", "") or ""),
+                "mirror": bool(getattr(args, "mirror", False)),
+                "auto_detect": True,
+            }
+            if tpl:
+                payload["template"] = str(tpl)
+            if tpl_code:
+                payload["template_code"] = str(tpl_code)
+            res = ctx.send_command("rig/guides", payload)
+            print(json.dumps(res, indent=2) if getattr(args, "json", False) else f"Result: {res}")
+            return res
+
+        if target_low in ("add-child", "add_child"):
+            anchor = getattr(args, "pin", None) or value
+            pos_raw = getattr(args, "pos", None) or (value if getattr(args, "pin", None) else None)
+            if not anchor or not pos_raw:
+                raise ValueError("add-child requires --pin <parent_pin> --pos <x,y,z>.")
+            payload = {
+                "action": "add_child",
+                "parent": str(anchor),
+                "position": _parse_vec3(str(pos_raw)),
+                "pin_name": getattr(args, "pin_name", None),
+                "mirror": bool(getattr(args, "mirror", False)),
+            }
+            res = ctx.send_command("rig/guides", payload)
+            print(json.dumps(res, indent=2) if getattr(args, "json", False) else f"Result: {res}")
+            return res
+
+        if target_low in ("add-parent", "add_parent"):
+            anchor = getattr(args, "pin", None) or value
+            pos_raw = getattr(args, "pos", None) or (value if getattr(args, "pin", None) else None)
+            if not anchor or not pos_raw:
+                raise ValueError("add-parent requires --pin <child_pin> --pos <x,y,z>.")
+            payload = {
+                "action": "add_parent",
+                "child": str(anchor),
+                "position": _parse_vec3(str(pos_raw)),
+                "pin_name": getattr(args, "pin_name", None),
+                "mirror": bool(getattr(args, "mirror", False)),
+            }
+            res = ctx.send_command("rig/guides", payload)
+            print(json.dumps(res, indent=2) if getattr(args, "json", False) else f"Result: {res}")
+            return res
+
+        if target_low in ("remove", "delete", "remove-pin", "remove_pin"):
+            pin = getattr(args, "pin", None) or value
+            if not pin:
+                raise ValueError("remove requires a pin name (e.g. `rig-guides remove elbow_l`).")
+            payload = {
+                "action": "remove_pin",
+                "pin": str(pin),
+                "recursive": bool(getattr(args, "recursive", False)),
+                "mirror": bool(getattr(args, "mirror", False)),
+            }
+            res = ctx.send_command("rig/guides", payload)
+            print(json.dumps(res, indent=2) if getattr(args, "json", False) else f"Result: {res}")
+            return res
+
+        if target_low in ("mirror", "mirror-pin", "mirror_pin", "mirror-branch", "mirror_branch"):
+            pin = getattr(args, "pin", None) or value
+            if not pin:
+                raise ValueError("mirror requires a pin name (e.g. `rig-guides mirror shoulder_l --recursive`).")
+            payload = {
+                "action": "mirror_pin",
+                "pin": str(pin),
+                "recursive": bool(getattr(args, "recursive", False)) or ("branch" in target_low),
+            }
+            res = ctx.send_command("rig/guides", payload)
+            print(json.dumps(res, indent=2) if getattr(args, "json", False) else f"Result: {res}")
+            return res
+
+        if target_low in ("copy", "copy-branch", "copy_branch"):
+            pin = getattr(args, "pin", None) or value
+            if not pin:
+                raise ValueError("copy requires a pin name (e.g. `rig-guides copy shoulder_l`).")
+            res = ctx.send_command("rig/guides", {"action": "copy_branch", "pin": str(pin)})
+            print(json.dumps(res, indent=2) if getattr(args, "json", False) else f"Result: {res}")
+            return res
+
+        if target_low in ("paste", "paste-branch", "paste_branch", "paste-mirrored", "paste_mirrored"):
+            pin = getattr(args, "pin", None) or value
+            if not pin:
+                raise ValueError("paste requires a target parent pin name (e.g. `rig-guides paste spine --mirror`).")
+            do_mirror = bool(getattr(args, "mirror", False)) or ("mirror" in target_low)
+            res = ctx.send_command("rig/guides", {"action": "paste_branch", "pin": str(pin), "mirror": do_mirror})
+            print(json.dumps(res, indent=2) if getattr(args, "json", False) else f"Result: {res}")
+            return res
+
+        if target_low in ("symmetry", "symmetry-axis", "symmetry_axis"):
+            axis = getattr(args, "symmetry_axis", None) or value
+            if axis is None:
+                raise ValueError("symmetry requires an axis ('X', 'Y', or 'Z').")
+            res = ctx.send_command("rig/guides", {"action": "set_symmetry_axis", "axis": str(axis).upper()})
             print(json.dumps(res, indent=2) if getattr(args, "json", False) else f"Result: {res}")
             return res
 
