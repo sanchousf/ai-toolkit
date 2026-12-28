@@ -417,8 +417,9 @@ class RiggingPanelMixin(PanelSection):
         if model is None:
             self._set_autorig_status("Load a 3D model first to auto-detect rig guides.")
             return
+        include_fingers = bool(dpg.get_value("chk_autorig_include_fingers")) if dpg.does_item_exist("chk_autorig_include_fingers") else True
         try:
-            guides = self.renderer.auto_detect_rig_guides(model)
+            guides = self.renderer.auto_detect_rig_guides(model, detect_fingers=include_fingers)
             src = guides.metadata.get("source", "mesh")
             f_cnt = len(guides.fingers_l)
             if src == "existing_skeleton":

@@ -558,20 +558,21 @@ def test_copy_and_paste_guide_and_bone_hierarchies_with_mirror_and_undo():
     renderer._current_model = humanoid
     renderer.auto_detect_rig_guides(humanoid, detect_eyes=False)
 
-    # 1. Copy shoulder_l guide branch (shoulder_l -> elbow_l -> wrist_l -> hand_l)
+    # 1. Copy shoulder_l guide branch (4 arm pins + 20 unified finger pins = 24 nodes)
+    assert ("hand_l", "finger_Index_0_l") in renderer.rig_guides.get_all_edges()
     sh_handle = renderer._guide_pin_handles["shoulder_l"]
     renderer.select_object(sh_handle, sh_handle.name, {"name": sh_handle.name}, np.eye(4, dtype=np.float32))
     clip = renderer.copy_selected_rig_hierarchy()
     assert clip is not None
     assert clip["kind"] == "guide_subtree"
-    assert clip["count"] == 4
+    assert clip["count"] == 24
     assert clip["root"] == "shoulder_l"
 
-    # 2. Paste unmirrored + mirrored onto spine -> creates 2 extra arms as children of spine
+    # 2. Paste unmirrored + mirrored onto spine -> creates 2 extra arms (with all 5 fingers!) as children of spine
     spine_handle = renderer._guide_pin_handles["spine"]
     renderer.select_object(spine_handle, spine_handle.name, {"name": spine_handle.name}, np.eye(4, dtype=np.float32))
     res_l = renderer.paste_rig_hierarchy(mirror=False)
-    assert res_l is not None and len(res_l["created"]) == 4
+    assert res_l is not None and len(res_l["created"]) == 24
     pasted_root_l = res_l["created"][0]
     assert pasted_root_l.endswith("_l")
     assert ("spine", pasted_root_l) in renderer.rig_guides.get_all_edges()
@@ -579,7 +580,7 @@ def test_copy_and_paste_guide_and_bone_hierarchies_with_mirror_and_undo():
     # Re-select spine and paste mirrored copy
     renderer.select_object(spine_handle, spine_handle.name, {"name": spine_handle.name}, np.eye(4, dtype=np.float32))
     res_r = renderer.paste_rig_hierarchy(mirror=True)
-    assert res_r is not None and len(res_r["created"]) == 4
+    assert res_r is not None and len(res_r["created"]) == 24
     pasted_root_r = res_r["created"][0]
     assert pasted_root_r.endswith("_r")
     assert ("spine", pasted_root_r) in renderer.rig_guides.get_all_edges()

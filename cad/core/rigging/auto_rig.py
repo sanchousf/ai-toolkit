@@ -256,19 +256,45 @@ class RigGuideSet:
                 self.fingers_r[fname] = mir_pts
 
     def get_all_edges(self) -> List[Tuple[str, str]]:
-        """Return all active ``(parent_pin, child_pin)`` preview/skeleton edges."""
+        """Return all active ``(parent_pin, child_pin)`` preview/skeleton edges (including fingers under hand_l/hand_r)."""
         removed = {(str(a).lower(), str(b).lower()) for a, b in self.removed_edges}
         edges: List[Tuple[str, str]] = []
         seen = set()
+
+        def _has_pin(k: str) -> bool:
+            return k in self.pins or self.get_pin(k) is not None
+
         for a, b in STANDARD_GUIDE_EDGES:
             if (a, b) not in removed and a in self.pins and b in self.pins:
                 edges.append((a, b))
                 seen.add((a, b))
+
+        # Attach 5-finger chains directly under hand_l / hand_r as part of the unified guide skeleton
+        for side_char, fdict in (("l", self.fingers_l), ("r", self.fingers_r)):
+            hand_key = f"hand_{side_char}"
+            for fname, jpts in (fdict or {}).items():
+                if not jpts:
+                    continue
+                first_fk = f"finger_{fname}_0_{side_char}"
+                if hand_key in self.pins and (hand_key, first_fk.lower()) not in removed:
+                    if (hand_key, first_fk) not in seen:
+                        edges.append((hand_key, first_fk))
+                        seen.add((hand_key, first_fk))
+                for k in range(len(jpts) - 1):
+                    fa = f"finger_{fname}_{k}_{side_char}"
+                    fb = f"finger_{fname}_{k + 1}_{side_char}"
+                    if (fa.lower(), fb.lower()) not in removed and (fa, fb) not in seen:
+                        edges.append((fa, fb))
+                        seen.add((fa, fb))
+
         for a, b in self.custom_edges:
-            a_l, b_l = str(a).lower(), str(b).lower()
-            if (a_l, b_l) not in seen and a_l in self.pins and b_l in self.pins:
-                edges.append((a_l, b_l))
-                seen.add((a_l, b_l))
+            a_k = str(a).strip()
+            b_k = str(b).strip()
+            a_norm = a_k if self._parse_finger_pin_key(a_k) is not None else a_k.lower()
+            b_norm = b_k if self._parse_finger_pin_key(b_k) is not None else b_k.lower()
+            if (a_norm, b_norm) not in seen and _has_pin(a_norm) and _has_pin(b_norm):
+                edges.append((a_norm, b_norm))
+                seen.add((a_norm, b_norm))
         return edges
 
     def _next_custom_pin_name(self, anchor: str, relation: str, side_suffix: str = "") -> str:
@@ -321,8 +347,10 @@ class RigGuideSet:
 
         Returns the list of created pin names (``[primary]`` or ``[primary, mirrored]``).
         """
-        pkey = str(parent_name).strip().lower()
-        if pkey not in self.pins:
+        pkey = str(parent_name).strip()
+        if self._parse_finger_pin_key(pkey) is None:
+            pkey = pkey.lower()
+        if self.get_pin(pkey) is None:
             raise KeyError(f"Parent guide pin '{parent_name}' not found.")
 
         pt = np.asarray(point, dtype=np.float64).reshape(3)
@@ -382,8 +410,10 @@ class RigGuideSet:
 
         Returns the list of created pin names (``[primary]`` or ``[primary, mirrored]``).
         """
-        ckey = str(child_name).strip().lower()
-        if ckey not in self.pins:
+        ckey = str(child_name).strip()
+        if self._parse_finger_pin_key(ckey) is None:
+            ckey = ckey.lower()
+        if self.get_pin(ckey) is None:
             raise KeyError(f"Child guide pin '{child_name}' not found.")
 
         pt = np.asarray(point, dtype=np.float64).reshape(3)
@@ -429,11 +459,15 @@ class RigGuideSet:
         """
         Copy the guide-pin hierarchy rooted at ``root_pin`` into a portable clipboard dict.
 
-        Stores each descendant's offset relative to ``root_pin`` plus ``root_pin``'s offset
-        from its original parent so pasting onto a new parent preserves limb proportions.
+        Stores each descendant's offset relative to ``root_pin`` (including attached finger chains
+        under ``hand_l`` / ``hand_r``) plus ``root_pin``'s offset from its original parent so
+        pasting onto a new parent preserves limb and hand proportions.
         """
-        rkey = str(root_pin).strip().lower()
-        if rkey not in self.pins:
+        rkey = str(root_pin).strip()
+        if self._parse_finger_pin_key(rkey) is None:
+            rkey = rkey.lower()
+        root_pos = self.get_pin(rkey)
+        if root_pos is None:
             raise KeyError(f"Guide pin '{root_pin}' not found.")
 
         all_edges = self.get_all_edges()
@@ -443,10 +477,10 @@ class RigGuideSet:
             children_map.setdefault(a, []).append(b)
             parent_map.setdefault(b, a)
 
-        root_pos = np.asarray(self.pins[rkey], dtype=np.float64)
         orig_parent = parent_map.get(rkey)
-        if orig_parent is not None and orig_parent in self.pins:
-            parent_offset = root_pos - np.asarray(self.pins[orig_parent], dtype=np.float64)
+        orig_parent_pos = self.get_pin(orig_parent) if orig_parent is not None else None
+        if orig_parent_pos is not None:
+            parent_offset = root_pos - orig_parent_pos
         else:
             parent_offset = np.zeros(3, dtype=np.float64)
 
@@ -457,11 +491,14 @@ class RigGuideSet:
         visited = {rkey}
         while queue:
             cur = queue.pop(0)
+            cur_pos = self.get_pin(cur)
+            if cur_pos is None:
+                continue
             order.append(cur)
-            rel = np.asarray(self.pins[cur], dtype=np.float64) - root_pos
+            rel = cur_pos - root_pos
             nodes[cur] = [round(float(x), 4) for x in rel]
             for ch in children_map.get(cur, []):
-                if ch not in visited and ch in self.pins:
+                if ch not in visited and self.get_pin(ch) is not None:
                     visited.add(ch)
                     sub_edges.append((cur, ch))
                     queue.append(ch)
@@ -489,14 +526,16 @@ class RigGuideSet:
         suffixes on the newly created pin names. Returns the list of newly created pin names
         (starting with the pasted subtree root).
         """
-        tkey = str(target_parent_pin).strip().lower()
-        if tkey not in self.pins:
+        tkey = str(target_parent_pin).strip()
+        if self._parse_finger_pin_key(tkey) is None:
+            tkey = tkey.lower()
+        target_pos = self.get_pin(tkey)
+        if target_pos is None:
             raise KeyError(f"Target guide pin '{target_parent_pin}' not found.")
         if not isinstance(clipboard, dict) or clipboard.get("kind") != "guide_subtree":
             raise ValueError("Invalid guide subtree clipboard payload.")
 
         ax = int(self.symmetry_axis)
-        target_pos = np.asarray(self.pins[tkey], dtype=np.float64)
         parent_off = np.asarray(clipboard.get("parent_offset", [0.0, 0.0, 0.0]), dtype=np.float64).copy()
         if mirror:
             parent_off[ax] = -parent_off[ax]
@@ -533,6 +572,7 @@ class RigGuideSet:
         for orig_name in order:
             new_name = _unique_copy_name(orig_name, copy_idx)
             name_map[orig_name] = new_name
+            name_map[orig_name.lower()] = new_name
             rel = np.asarray(nodes_rel[orig_name], dtype=np.float64).copy()
             if mirror:
                 rel[ax] = -rel[ax]
@@ -540,12 +580,12 @@ class RigGuideSet:
             self.pins[new_name] = [round(float(x), 4) for x in pos]
             created.append(new_name)
 
-        pasted_root = name_map[str(clipboard["root"]).lower()]
+        pasted_root = name_map[str(clipboard["root"])]
         if (tkey, pasted_root) not in self.custom_edges:
             self.custom_edges.append((tkey, pasted_root))
         for a, b in (clipboard.get("edges") or []):
-            na = name_map.get(str(a).lower())
-            nb = name_map.get(str(b).lower())
+            na = name_map.get(str(a)) or name_map.get(str(a).lower())
+            nb = name_map.get(str(b)) or name_map.get(str(b).lower())
             if na and nb and (na, nb) not in self.custom_edges:
                 self.custom_edges.append((na, nb))
 
@@ -742,7 +782,13 @@ def _extract_guides_from_skeleton(
 
         if b_hand is not None:
             _put(f"wrist_{s}", b_hand.world_head)
-            _put(f"hand_{s}", b_hand.world_tail)
+            if detect_fingers and not b_hand.child_bones:
+                # Leaf Hand bone spans wrist -> fingertips; place palm pin at ~40% so fingers radiate forward
+                h_head = np.asarray(b_hand.world_head, dtype=np.float64)
+                h_tail = np.asarray(b_hand.world_tail, dtype=np.float64)
+                _put(f"hand_{s}", h_head + 0.40 * (h_tail - h_head))
+            else:
+                _put(f"hand_{s}", b_hand.world_tail)
         elif b_farm is not None:
             _put(f"wrist_{s}", b_farm.world_tail)
 
@@ -1002,8 +1048,14 @@ def _detect_hand_fingers(
                     p_tip = np.median(tip_band, axis=0)
                     p_tip = p_mcp + 0.92 * (p_tip - p_mcp)
 
-        if float(np.linalg.norm(p_tip - p_mcp)) < 0.012 * H:
-            p_tip = p_mcp + hand_dir * ((tip_f - mcp_f) * total_hand_len)
+        # Ensure finger MCP knuckles stay forward of palm center (hand_pos) so chains never fold backwards
+        min_mcp_along = hd_norm * (0.65 if fname == "Thumb" else 1.02)
+        cur_mcp_along = float(np.dot(p_mcp - w, hand_dir))
+        if cur_mcp_along < min_mcp_along:
+            p_mcp = p_mcp + (min_mcp_along - cur_mcp_along) * hand_dir
+
+        if float(np.linalg.norm(p_tip - p_mcp)) < 0.012 * H or float(np.dot(p_tip - p_mcp, hand_dir)) <= 0.0:
+            p_tip = p_mcp + hand_dir * max(0.015 * H, (tip_f - mcp_f) * total_hand_len)
 
         p_pip = p_mcp + 0.44 * (p_tip - p_mcp)
         p_dip = p_mcp + 0.76 * (p_tip - p_mcp)
@@ -1303,24 +1355,8 @@ def auto_detect_humanoid_guides(
         except Exception:
             pass
 
-    # 9. Automatic Hand Finger Extraction (3-tier: multi-loop -> hand strip snap -> anatomical fit)
-    if detect_fingers and hand_len > 0.01 * H:
-        try:
-            fingers_l = _detect_hand_fingers(
-                primary_mesh,
-                all_v,
-                wrist_l,
-                hand_l,
-                height_mm=H,
-                facing_sign=facing_sign,
-            )
-            if fingers_l:
-                guides.fingers_l = fingers_l
-                guides.mirror_left_to_right()
-        except Exception:
-            pass
-
-    # 10. If the model already has an existing skeleton, seed Guide Pins directly from its bones!
+    # 9. If the model already has an existing skeleton, seed Guide Pins directly from its bones FIRST
+    extracted_from_skeleton = False
     if prefer_existing_skeleton:
         existing_bones = _collect_existing_bones(mesh_or_group)
         if len(existing_bones) >= 4:
@@ -1330,8 +1366,34 @@ def auto_detect_humanoid_guides(
                 detect_fingers=detect_fingers,
             )
             if extracted > 0:
+                extracted_from_skeleton = True
                 guides.metadata["source"] = "existing_skeleton"
                 guides.metadata["extracted_bone_pins"] = int(extracted)
+
+    # 10. Automatic Hand Finger Extraction using the final wrist_l -> hand_l palm pins
+    if detect_fingers and not guides.fingers_l:
+        eff_wrist_l = guides.get_pin("wrist_l")
+        eff_hand_l = guides.get_pin("hand_l")
+        if eff_wrist_l is not None and eff_hand_l is not None:
+            eff_len = float(np.linalg.norm(eff_hand_l - eff_wrist_l))
+            if eff_len > 0.005 * H:
+                try:
+                    fingers_l = _detect_hand_fingers(
+                        primary_mesh,
+                        all_v,
+                        eff_wrist_l,
+                        eff_hand_l,
+                        height_mm=H,
+                        facing_sign=facing_sign,
+                    )
+                    if fingers_l:
+                        guides.fingers_l = fingers_l
+                        guides.mirror_left_to_right()
+                except Exception:
+                    pass
+    elif not detect_fingers and extracted_from_skeleton:
+        guides.fingers_l = {}
+        guides.fingers_r = {}
 
     return guides
 

@@ -2223,7 +2223,13 @@ class PreviewRenderer:
             else:
                 handle.transform.position = np.asarray(pos, dtype=np.float32).reshape(3)
 
-    def auto_detect_rig_guides(self, model: Optional[Any] = None, *, detect_eyes: bool = True) -> Any:
+    def auto_detect_rig_guides(
+        self,
+        model: Optional[Any] = None,
+        *,
+        detect_eyes: bool = True,
+        detect_fingers: bool = True,
+    ) -> Any:
         """Auto-detect editable humanoid Auto-Rig Guide Pins for the active model."""
         from ..rigging.auto_rig import auto_detect_humanoid_guides
 
@@ -2235,6 +2241,7 @@ class PreviewRenderer:
         guides = auto_detect_humanoid_guides(
             target,
             symmetry_axis=int(getattr(self, "rig_symmetry_axis", 0)),
+            detect_fingers=detect_fingers,
             detect_eyes=detect_eyes,
         )
         self.rig_guides = guides
@@ -2467,7 +2474,7 @@ class PreviewRenderer:
             return None
 
         anchor_pin = str(getattr(self.selected_object, "pin_name", ""))
-        if not anchor_pin or anchor_pin.startswith("finger_"):
+        if not anchor_pin:
             return None
 
         from ..rigging.auto_rig import RigGuideSet
@@ -2542,7 +2549,7 @@ class PreviewRenderer:
         sel = getattr(self, "selected_object", None)
         if getattr(sel, "object_type", "") == "GuidePin" and self.rig_guides is not None:
             pin_name = str(getattr(sel, "pin_name", ""))
-            if not pin_name or pin_name.startswith("finger_"):
+            if not pin_name:
                 return None
             clip = self.rig_guides.copy_subtree(pin_name)
             clip["count"] = len(clip.get("order", []))
@@ -2615,7 +2622,7 @@ class PreviewRenderer:
         # 1. Target is a GuidePin
         if getattr(sel, "object_type", "") == "GuidePin" and self.rig_guides is not None:
             target_pin = str(getattr(sel, "pin_name", ""))
-            if not target_pin or target_pin.startswith("finger_"):
+            if not target_pin:
                 return None
 
             guide_clip = clip
@@ -2910,12 +2917,13 @@ class PreviewRenderer:
 
         sel_pin = getattr(self.selected_object, "pin_name", None) if getattr(self.selected_object, "object_type", "") == "GuidePin" else None
 
-        # Planned finger preview chains (clickable & draggable joint pins!)
+        # Planned finger preview chains (connected directly to hand_l / hand_r as part of the guide skeleton)
         joint_tags = ("MCP", "PIP", "DIP", "Tip")
         for side_char, side_dict, fcol in (
             ("l", getattr(self.rig_guides, "fingers_l", None) or {}, (255, 130, 230, 230)),
             ("r", getattr(self.rig_guides, "fingers_r", None) or {}, (110, 230, 255, 230)),
         ):
+            hand_proj = proj.get(f"hand_{side_char}")
             for fname, jpts in side_dict.items():
                 if not jpts or len(jpts) < 2:
                     continue
@@ -2927,12 +2935,21 @@ class PreviewRenderer:
                     origin_x=origin_x,
                     origin_y=origin_y,
                 )
+                # Connect hand_l/hand_r -> MCP knuckle so fingers belong to the main guide skeleton visually
+                if hand_proj is not None and bool(fval[0]):
+                    p_mcp = (float(fsc[0, 0]), float(fsc[0, 1]))
+                    dpg.draw_line(hand_proj, p_mcp, color=(0, 0, 0, 150), thickness=3.0, parent=self.drawlist_tag)
+                    dpg.draw_line(hand_proj, p_mcp, color=fcol, thickness=1.5, parent=self.drawlist_tag)
                 for k in range(len(farr) - 1):
                     if bool(fval[k]) and bool(fval[k + 1]):
                         p0 = (float(fsc[k, 0]), float(fsc[k, 1]))
                         p1 = (float(fsc[k + 1, 0]), float(fsc[k + 1, 1]))
                         dpg.draw_line(p0, p1, color=(0, 0, 0, 160), thickness=3.0, parent=self.drawlist_tag)
                         dpg.draw_line(p0, p1, color=fcol, thickness=1.5, parent=self.drawlist_tag)
+                finger_prefix = f"finger_{fname}_"
+                finger_selected = bool(
+                    sel_pin and sel_pin.startswith(finger_prefix) and sel_pin.endswith(f"_{side_char}")
+                )
                 for k in range(len(farr)):
                     if bool(fval[k]):
                         fkey = f"finger_{fname}_{k}_{side_char}"
@@ -2942,11 +2959,9 @@ class PreviewRenderer:
                         c = (255, 230, 50, 255) if is_fsel else fcol
                         dpg.draw_circle((px, py), radius=r + 1.5, color=(0, 0, 0, 200), thickness=1.8, parent=self.drawlist_tag)
                         dpg.draw_circle((px, py), radius=r, color=(255, 255, 255, 240), fill=c, thickness=1.2, parent=self.drawlist_tag)
-                        if is_fsel:
-                            jtag = joint_tags[k] if k < len(joint_tags) else str(k)
-                            lbl = f"{fname}:{jtag}_{side_char.upper()}"
-                            dpg.draw_text((px + r + 4.0, py - 6.0), lbl, color=(0, 0, 0, 220), size=12, parent=self.drawlist_tag)
-                            dpg.draw_text((px + r + 3.0, py - 7.0), lbl, color=c, size=12, parent=self.drawlist_tag)
+                        if finger_selected:
+                            dpg.draw_text((px + r + 4.0, py - 6.0), fkey, color=(0, 0, 0, 210), size=12, parent=self.drawlist_tag)
+                            dpg.draw_text((px + r + 3.0, py - 7.0), fkey, color=c, size=12, parent=self.drawlist_tag)
 
         for pname, (px, py) in proj.items():
             is_sel = (pname == sel_pin)
