@@ -668,4 +668,69 @@ def test_remove_guide_pin_single_recursive_finger_and_undo():
     assert "shoulder_r" in renderer.rig_guides.pins
 
 
+def test_auto_guides_exact_skeleton_vs_fill_missing_guides():
+    """Default Auto Guides should match existing skeleton 1:1 (including extra bones like tails/ears), while fill_missing_guides adds missing standard guides."""
+    from cad.scenes.bipedal_rig import BipedalRigScene
+
+    fox = BipedalRigScene()
+
+    # Exact mode (default): matches existing fox skeleton 1:1 — includes Tail & Ears, no hallucinated fingers/mouth
+    g_exact = auto_detect_humanoid_guides(fox.model, detect_fingers=True, fill_missing_guides=False)
+    assert g_exact.metadata.get("source") == "existing_skeleton"
+    assert "tail_01" in g_exact.pins and "tail_04_tip" in g_exact.pins
+    assert "ear_l" in g_exact.pins and "ear_tip_l" in g_exact.pins
+    assert "ear_r" in g_exact.pins and "ear_tip_r" in g_exact.pins
+    assert "mouth_l" not in g_exact.pins
+    assert len(g_exact.fingers_l) == 0
+    assert "toe_l_1" not in g_exact.pins
+
+    # Fill missing mode: keeps existing skeleton pins (including clavicles & spine_upper) AND fills in missing mouth & 5 fingers
+    g_fill = auto_detect_humanoid_guides(fox.model, detect_fingers=True, fill_missing_guides=True)
+    assert "clavicle_l" in g_fill.pins and "clavicle_r" in g_fill.pins
+    assert ("chest", "clavicle_l") in g_fill.get_all_edges()
+    assert ("clavicle_l", "shoulder_l") in g_fill.get_all_edges()
+    assert ("chest", "shoulder_l") not in g_fill.get_all_edges()
+    assert "tail_01" in g_fill.pins and "ear_l" in g_fill.pins
+    assert "mouth_l" in g_fill.pins
+    assert len(g_fill.fingers_l) == 5
+
+
+def test_auto_guides_non_humanoid_spider_skeleton_1_to_1():
+    """Auto Guides should extract arbitrary non-humanoid skeletons (e.g. spider) 1:1 using bone names."""
+    body = BoxModel(20.0, 30.0, 12.0, name="SpiderBody")
+    cephalothorax = Bone.from_points("Cephalothorax", [0.0, -5.0, 10.0], [0.0, 5.0, 10.0], radius=3.0)
+    abdomen = cephalothorax.add_child_bone_world("Abdomen", [0.0, 5.0, 10.0], [0.0, 22.0, 12.0], radius=4.0)
+    for idx in range(1, 5):
+        y_off = -6.0 + idx * 3.0
+        for side, s in (("L", 1.0), ("R", -1.0)):
+            coxa = cephalothorax.add_child_bone_world(
+                f"Leg{idx}_Coxa_{side}", [s * 8.0, y_off, 10.0], [s * 18.0, y_off, 14.0], radius=1.2
+            )
+            coxa.add_child_bone_world(
+                f"Leg{idx}_Tarsus_{side}", [s * 18.0, y_off, 14.0], [s * 26.0, y_off, 0.0], radius=1.0
+            )
+    spider = ObjectGroup(name="Spider", objects=[body, cephalothorax])
+
+    guides = auto_detect_humanoid_guides(spider, detect_fingers=False, fill_missing_guides=False)
+    assert guides.metadata.get("source") == "existing_skeleton"
+    edges = guides.get_all_edges()
+    assert "cephalothorax" in guides.pins
+    assert "abdomen" in guides.pins and "abdomen_tip" in guides.pins
+    assert ("cephalothorax", "abdomen") in edges
+    assert ("abdomen", "abdomen_tip") in edges
+    for idx in range(1, 5):
+        for side in ("l", "r"):
+            assert f"leg{idx}_coxa_{side}" in guides.pins
+            assert f"leg{idx}_tarsus_{side}" in guides.pins
+            assert f"leg{idx}_tarsus_tip_{side}" in guides.pins
+            assert ("cephalothorax", f"leg{idx}_coxa_{side}") in edges
+            assert (f"leg{idx}_coxa_{side}", f"leg{idx}_tarsus_{side}") in edges
+            assert (f"leg{idx}_tarsus_{side}", f"leg{idx}_tarsus_tip_{side}") in edges
+    # No hallucinated humanoid pins
+    assert "pelvis" not in guides.pins
+    assert "shoulder_l" not in guides.pins
+
+
+
+
 

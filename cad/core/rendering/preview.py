@@ -2229,6 +2229,7 @@ class PreviewRenderer:
         *,
         detect_eyes: bool = True,
         detect_fingers: bool = True,
+        fill_missing_guides: bool = False,
     ) -> Any:
         """Auto-detect editable humanoid Auto-Rig Guide Pins for the active model."""
         from ..rigging.auto_rig import auto_detect_humanoid_guides
@@ -2243,6 +2244,7 @@ class PreviewRenderer:
             symmetry_axis=int(getattr(self, "rig_symmetry_axis", 0)),
             detect_fingers=detect_fingers,
             detect_eyes=detect_eyes,
+            fill_missing_guides=fill_missing_guides,
         )
         self.rig_guides = guides
         self.rig_symmetry_x = float(guides.symmetry_center)

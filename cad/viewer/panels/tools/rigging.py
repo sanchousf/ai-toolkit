@@ -181,6 +181,14 @@ class RiggingPanelMixin(PanelSection):
                     default_value=True,
                 )
             with dpg.group(horizontal=True):
+                dpg.add_checkbox(
+                    label="Add Missing Guides (from mesh)",
+                    tag="chk_autorig_fill_missing",
+                    default_value=False,
+                )
+            with dpg.tooltip("chk_autorig_fill_missing"):
+                dpg.add_text("When checked, fills in missing standard humanoid guides (eyes, mouth, 5 fingers)\nfrom the mesh on top of an existing skeleton. Off = match existing skeleton 1:1.")
+            with dpg.group(horizontal=True):
                 dpg.add_button(
                     label="1. Auto Guides",
                     width=114,
@@ -424,8 +432,13 @@ class RiggingPanelMixin(PanelSection):
             self._set_autorig_status("Load a 3D model first to auto-detect rig guides.")
             return
         include_fingers = bool(dpg.get_value("chk_autorig_include_fingers")) if dpg.does_item_exist("chk_autorig_include_fingers") else True
+        fill_missing = bool(dpg.get_value("chk_autorig_fill_missing")) if dpg.does_item_exist("chk_autorig_fill_missing") else False
         try:
-            guides = self.renderer.auto_detect_rig_guides(model, detect_fingers=include_fingers)
+            guides = self.renderer.auto_detect_rig_guides(
+                model,
+                detect_fingers=include_fingers,
+                fill_missing_guides=fill_missing,
+            )
             src = guides.metadata.get("source", "mesh")
             f_cnt = len(guides.fingers_l)
             if src == "existing_skeleton":
