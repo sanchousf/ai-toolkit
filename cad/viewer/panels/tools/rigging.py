@@ -161,6 +161,7 @@ class RiggingPanelMixin(PanelSection):
                 )
                 dpg.add_button(
                     label="Aim Pin",
+                    tag="btn_autorig_aim_pin",
                     width=60,
                     callback=lambda: self._on_autorig_aim_place_toggled(),
                 )
@@ -172,11 +173,13 @@ class RiggingPanelMixin(PanelSection):
             with dpg.group(horizontal=True):
                 dpg.add_button(
                     label="+ Child Pin",
+                    tag="btn_autorig_add_child_pin",
                     width=172,
                     callback=lambda: self._on_autorig_add_pin_mode_toggled("child"),
                 )
                 dpg.add_button(
                     label="+ Parent Pin",
+                    tag="btn_autorig_add_parent_pin",
                     width=172,
                     callback=lambda: self._on_autorig_add_pin_mode_toggled("parent"),
                 )

@@ -273,7 +273,39 @@ class PreviewRenderer:
             self.gizmo.mode = GizmoMode.NONE
             self.gizmo.enabled = False
             self.measure_tool.active = False
+        self._sync_autorig_pin_button_highlights()
         self.mark_dirty(reload_geometry=False)
+
+    def _sync_autorig_pin_button_highlights(self) -> None:
+        """Highlight active Auto-Rig Guide Pin mode button (Aim / + Child / + Parent) in the panel."""
+        if dpg is None or not hasattr(dpg, "does_item_exist") or not hasattr(dpg, "bind_item_theme"):
+            return
+        mode_specs = {
+            "place_pin": ("btn_autorig_aim_pin", (185, 138, 28, 255), (210, 160, 40, 255), (230, 180, 55, 255)),
+            "add_child_pin": ("btn_autorig_add_child_pin", (28, 150, 118, 255), (38, 175, 140, 255), (50, 195, 158, 255)),
+            "add_parent_pin": ("btn_autorig_add_parent_pin", (36, 122, 196, 255), (50, 145, 220, 255), (65, 165, 240, 255)),
+        }
+        if not hasattr(self, "_autorig_btn_themes"):
+            self._autorig_btn_themes: Dict[str, Any] = {}
+        active_mode = getattr(self, "tool_mode", "")
+        for mode_key, (btn_tag, col_idle, col_hover, col_active) in mode_specs.items():
+            try:
+                if not dpg.does_item_exist(btn_tag):
+                    continue
+                if active_mode == mode_key:
+                    theme_id = self._autorig_btn_themes.get(mode_key)
+                    if theme_id is None or not dpg.does_item_exist(theme_id):
+                        with dpg.theme() as theme_id:
+                            with dpg.theme_component(dpg.mvButton):
+                                dpg.add_theme_color(dpg.mvThemeCol_Button, col_idle)
+                                dpg.add_theme_color(dpg.mvThemeCol_ButtonHovered, col_hover)
+                                dpg.add_theme_color(dpg.mvThemeCol_ButtonActive, col_active)
+                        self._autorig_btn_themes[mode_key] = theme_id
+                    dpg.bind_item_theme(btn_tag, theme_id)
+                else:
+                    dpg.bind_item_theme(btn_tag, 0)
+            except Exception:
+                pass
 
 
     def set_use_opengl(self, enabled: bool) -> None:
