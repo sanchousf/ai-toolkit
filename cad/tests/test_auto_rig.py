@@ -548,3 +548,78 @@ def test_renderer_add_child_and_parent_pin_at_surface_midpoint_with_undo():
     assert new_parent_l in renderer.rig_guides.pins
     assert renderer.selected_object.pin_name == new_parent_l
 
+
+def test_copy_and_paste_guide_and_bone_hierarchies_with_mirror_and_undo():
+    """Copy/paste (and mirrored paste) should attach branches as children for GuidePins, Bones, and cross-type with Undo/Redo."""
+    from cad.core.rendering.preview import PreviewRenderer
+
+    humanoid = _make_synthetic_humanoid()
+    renderer = PreviewRenderer(width=640, height=480)
+    renderer._current_model = humanoid
+    renderer.auto_detect_rig_guides(humanoid, detect_eyes=False)
+
+    # 1. Copy shoulder_l guide branch (shoulder_l -> elbow_l -> wrist_l -> hand_l)
+    sh_handle = renderer._guide_pin_handles["shoulder_l"]
+    renderer.select_object(sh_handle, sh_handle.name, {"name": sh_handle.name}, np.eye(4, dtype=np.float32))
+    clip = renderer.copy_selected_rig_hierarchy()
+    assert clip is not None
+    assert clip["kind"] == "guide_subtree"
+    assert clip["count"] == 4
+    assert clip["root"] == "shoulder_l"
+
+    # 2. Paste unmirrored + mirrored onto spine -> creates 2 extra arms as children of spine
+    spine_handle = renderer._guide_pin_handles["spine"]
+    renderer.select_object(spine_handle, spine_handle.name, {"name": spine_handle.name}, np.eye(4, dtype=np.float32))
+    res_l = renderer.paste_rig_hierarchy(mirror=False)
+    assert res_l is not None and len(res_l["created"]) == 4
+    pasted_root_l = res_l["created"][0]
+    assert pasted_root_l.endswith("_l")
+    assert ("spine", pasted_root_l) in renderer.rig_guides.get_all_edges()
+
+    # Re-select spine and paste mirrored copy
+    renderer.select_object(spine_handle, spine_handle.name, {"name": spine_handle.name}, np.eye(4, dtype=np.float32))
+    res_r = renderer.paste_rig_hierarchy(mirror=True)
+    assert res_r is not None and len(res_r["created"]) == 4
+    pasted_root_r = res_r["created"][0]
+    assert pasted_root_r.endswith("_r")
+    assert ("spine", pasted_root_r) in renderer.rig_guides.get_all_edges()
+    # Mirrored shoulder X should be opposite sign of unmirrored pasted shoulder X
+    pos_l = renderer.rig_guides.get_pin(pasted_root_l)
+    pos_r = renderer.rig_guides.get_pin(pasted_root_r)
+    assert pos_r[0] == pytest.approx(-pos_l[0], abs=1e-2)
+    assert pos_r[2] == pytest.approx(pos_l[2], abs=1e-2)
+
+    # Undo/Redo on guide paste
+    assert renderer.undo_manager.undo() is not None
+    assert pasted_root_r not in renderer.rig_guides.pins
+    assert renderer.undo_manager.redo() is not None
+    assert pasted_root_r in renderer.rig_guides.pins
+
+    # 3. Build rig from guides -> extra pasted arm branches become real bones under Spine!
+    rig_res = renderer.build_rig_from_active_guides(humanoid, weight_method="distance", include_fingers=False)
+    assert rig_res.bone_count >= 25
+
+    # 4. Copy a real Bone branch (UpperArm_L) and paste mirrored onto Spine (with Undo/Redo)
+    uarm_l = rig_res.bones["UpperArm_L"]
+    spine_b = rig_res.bones["Spine"]
+    renderer.select_object(uarm_l, uarm_l.name, {"name": uarm_l.name}, np.eye(4, dtype=np.float32))
+    bclip = renderer.copy_selected_rig_hierarchy()
+    assert bclip is not None
+    assert bclip["kind"] == "bone_subtree"
+    assert bclip["count"] >= 3
+
+    renderer.select_object(spine_b, spine_b.name, {"name": spine_b.name}, np.eye(4, dtype=np.float32))
+    before_children = len(spine_b.child_bones)
+    bres = renderer.paste_rig_hierarchy(mirror=True)
+    assert bres is not None
+    assert bres["target_type"] == "Bone"
+    assert len(spine_b.child_bones) == before_children + 1
+    assert bres["created"][0].endswith("_R")
+
+    # Undo removes pasted bone branch; redo restores it
+    assert renderer.undo_manager.undo() is not None
+    assert len(spine_b.child_bones) == before_children
+    assert renderer.undo_manager.redo() is not None
+    assert len(spine_b.child_bones) == before_children + 1
+
+

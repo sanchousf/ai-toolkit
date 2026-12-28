@@ -89,6 +89,22 @@ class RiggingPanelMixin(PanelSection):
                         self.renderer.mark_dirty(False),
                     ),
                 )
+                dpg.add_text("Axis:", color=(200, 200, 200, 255))
+                _saved_sym = str(self._editor_settings.get("rig_symmetry_axis", "X")).upper()
+                if _saved_sym not in ("X", "Y", "Z"):
+                    _saved_sym = "X"
+                self.renderer.set_rig_symmetry_axis(_saved_sym)
+                dpg.add_combo(
+                    items=["X", "Y", "Z"],
+                    default_value=_saved_sym,
+                    tag="combo_rig_symmetry_axis",
+                    width=54,
+                    callback=lambda s, v: (
+                        self.renderer.set_rig_symmetry_axis(str(v)),
+                        self._save_editor_setting("rig_symmetry_axis", str(v).upper()),
+                    ),
+                )
+            with dpg.group(horizontal=True):
                 dpg.add_checkbox(
                     label="Recompute Weights on Exit",
                     tag="chk_rig_recompute_weights",
@@ -119,6 +135,22 @@ class RiggingPanelMixin(PanelSection):
                     label="Recompute Weights",
                     width=172,
                     callback=lambda: self._on_rig_recompute_weights_clicked(),
+                )
+            with dpg.group(horizontal=True):
+                dpg.add_button(
+                    label="Copy Branch",
+                    width=114,
+                    callback=lambda: self._on_rig_copy_branch_clicked(),
+                )
+                dpg.add_button(
+                    label="Paste Branch",
+                    width=114,
+                    callback=lambda: self._on_rig_paste_branch_clicked(mirror=False),
+                )
+                dpg.add_button(
+                    label="Paste Mirrored",
+                    width=114,
+                    callback=lambda: self._on_rig_paste_branch_clicked(mirror=True),
                 )
             with dpg.group(horizontal=True):
                 dpg.add_button(
@@ -266,6 +298,41 @@ class RiggingPanelMixin(PanelSection):
         if dpg.does_item_exist("text_status"):
             dpg.set_value("text_status", msg)
         self._update_rig_status_label(custom_msg=msg)
+
+    def _on_rig_copy_branch_clicked(self) -> None:
+        """Copy the selected Guide Pin or Bone hierarchy into the rig clipboard."""
+        clip = self.renderer.copy_selected_rig_hierarchy()
+        if clip is None:
+            msg = "Select a Bone or Guide Pin first to copy its hierarchy."
+        else:
+            kind_lbl = "Guide Pin" if clip.get("kind") == "guide_subtree" else "Bone"
+            msg = f"Copied {kind_lbl} branch '{clip['root']}' ({clip['count']} node(s)). Select a target and Paste."
+        self.status_message = msg
+        if dpg.does_item_exist("text_status"):
+            dpg.set_value("text_status", msg)
+        self._update_rig_status_label(custom_msg=msg)
+        self._set_autorig_status(msg)
+
+    def _on_rig_paste_branch_clicked(self, mirror: bool = False) -> None:
+        """Attach the copied hierarchy as a child branch of the selected Guide Pin or Bone."""
+        res = self.renderer.paste_rig_hierarchy(mirror=mirror)
+        if res is None:
+            if getattr(self.renderer, "_rig_clipboard", None) is None:
+                msg = "Rig clipboard is empty — select a Bone or Guide Pin and click 'Copy Branch' first."
+            else:
+                msg = "Select a target Bone or Guide Pin to attach the copied branch to."
+        else:
+            if res.get("target_type") == "Bone" and self.active_scene is not None:
+                model = self.active_scene.get_model()
+                if model is not None:
+                    self.check_scene_hierarchy_changes(model=model, force=True)
+            mir_txt = "mirrored " if mirror else ""
+            msg = f"Pasted {mir_txt}branch ({len(res['created'])} node(s)) under '{res['target']}'."
+        self.status_message = msg
+        if dpg.does_item_exist("text_status"):
+            dpg.set_value("text_status", msg)
+        self._update_rig_status_label(custom_msg=msg)
+        self._set_autorig_status(msg)
 
     def _on_rig_recompute_weights_clicked(self) -> None:
         """Rebind and recompute geodesic skinning weights for the active skeleton(s)."""

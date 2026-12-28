@@ -120,6 +120,7 @@ class PreviewRenderer:
         self.rig_edit_mode: bool = False
         self.rig_mirror_x: bool = False
         self.rig_symmetry_x: float = 0.0
+        self.rig_symmetry_axis: int = 0
         self.rig_guides: Optional[Any] = None
         self._guide_pin_handles: Dict[str, Any] = {}
 
@@ -1977,12 +1978,25 @@ class PreviewRenderer:
             )
         self.mark_dirty(reload_geometry=True)
 
+    def set_rig_symmetry_axis(self, axis: Union[int, str]) -> int:
+        """Set active rigging/mirroring symmetry axis: 0/'X', 1/'Y', or 2/'Z'."""
+        if isinstance(axis, str):
+            ax = {"x": 0, "y": 1, "z": 2}.get(axis.strip().lower(), 0)
+        else:
+            ax = int(axis)
+        ax = ax if ax in (0, 1, 2) else 0
+        self.rig_symmetry_axis = ax
+        if self.rig_guides is not None:
+            self.rig_guides.symmetry_axis = ax
+        self.mark_dirty(reload_geometry=False)
+        return ax
+
     def mirror_bone(
         self,
         bone: Any,
         *,
         recursive: bool = False,
-        axis: int = 0,
+        axis: Optional[int] = None,
         center: Optional[float] = None,
     ) -> List[Any]:
         """
@@ -1993,6 +2007,7 @@ class PreviewRenderer:
 
         if not isinstance(bone, Bone):
             return []
+        sym_ax = int(getattr(self, "rig_symmetry_axis", 0) if axis is None else axis)
         sym_c = float(self.rig_symmetry_x if center is None else center)
         sources = bone.get_all_bones() if recursive else [bone]
         before_pairs: List[Tuple[Bone, Any, float, float]] = []
@@ -2001,7 +2016,7 @@ class PreviewRenderer:
             if opp is not None and opp is not src:
                 before_pairs.append((opp, opp.transform.copy(), float(opp.length), float(opp.radius)))
 
-        mirrored = bone.mirror_to_opposite(axis=axis, center=sym_c, recursive=recursive)
+        mirrored = bone.mirror_to_opposite(axis=sym_ax, center=sym_c, recursive=recursive)
         if not mirrored:
             return []
 
@@ -2217,7 +2232,11 @@ class PreviewRenderer:
         )
         if target is None:
             raise ValueError("No active model to auto-detect rig guides for.")
-        guides = auto_detect_humanoid_guides(target, detect_eyes=detect_eyes)
+        guides = auto_detect_humanoid_guides(
+            target,
+            symmetry_axis=int(getattr(self, "rig_symmetry_axis", 0)),
+            detect_eyes=detect_eyes,
+        )
         self.rig_guides = guides
         self.rig_symmetry_x = float(guides.symmetry_center)
         self._sync_guide_pin_handles()
@@ -2235,7 +2254,10 @@ class PreviewRenderer:
         from ..rigging.auto_rig import RigGuideSet
 
         if self.rig_guides is None:
-            self.rig_guides = RigGuideSet(symmetry_center=float(getattr(self, "rig_symmetry_x", 0.0)))
+            self.rig_guides = RigGuideSet(
+                symmetry_axis=int(getattr(self, "rig_symmetry_axis", 0)),
+                symmetry_center=float(getattr(self, "rig_symmetry_x", 0.0)),
+            )
         do_mirror = bool(self.rig_mirror_x) if mirror is None else bool(mirror)
         self.rig_guides.set_pin(pin_name, position, mirror=do_mirror)
         self._sync_guide_pin_handles()
@@ -2507,6 +2529,248 @@ class PreviewRenderer:
         out["relation"] = relation
         out["anchor_pin"] = anchor_pin
         return out
+
+    def copy_selected_rig_hierarchy(self) -> Optional[Dict[str, Any]]:
+        """
+        Copy the currently selected Guide Pin or Bone subtree into the internal rig clipboard.
+
+        Returns the clipboard dictionary (with ``kind`` = ``'guide_subtree'`` or ``'bone_subtree'``
+        and ``count`` = number of nodes copied), or ``None`` if no Guide Pin or Bone is selected.
+        """
+        from ..geometry.bone import Bone
+
+        sel = getattr(self, "selected_object", None)
+        if getattr(sel, "object_type", "") == "GuidePin" and self.rig_guides is not None:
+            pin_name = str(getattr(sel, "pin_name", ""))
+            if not pin_name or pin_name.startswith("finger_"):
+                return None
+            clip = self.rig_guides.copy_subtree(pin_name)
+            clip["count"] = len(clip.get("order", []))
+            self._rig_clipboard = clip
+            return clip
+
+        if isinstance(sel, Bone):
+            root_head = np.asarray(sel.world_head, dtype=np.float64)
+            parent_b = sel.parent_bone
+            if parent_b is not None:
+                parent_offset = root_head - np.asarray(parent_b.world_head, dtype=np.float64)
+            else:
+                parent_offset = np.zeros(3, dtype=np.float64)
+
+            order: List[str] = []
+            nodes: Dict[str, Dict[str, Any]] = {}
+            edges: List[List[str]] = []
+            queue: List[Bone] = [sel]
+            visited = {id(sel)}
+            while queue:
+                cur = queue.pop(0)
+                order.append(cur.name)
+                h_rel = np.asarray(cur.world_head, dtype=np.float64) - root_head
+                t_rel = np.asarray(cur.world_tail, dtype=np.float64) - root_head
+                nodes[cur.name] = {
+                    "head_rel": [round(float(x), 4) for x in h_rel],
+                    "tail_rel": [round(float(x), 4) for x in t_rel],
+                    "radius": float(getattr(cur, "radius", 2.0)),
+                }
+                for ch in cur.child_bones:
+                    if id(ch) not in visited:
+                        visited.add(id(ch))
+                        edges.append([cur.name, ch.name])
+                        queue.append(ch)
+
+            clip = {
+                "kind": "bone_subtree",
+                "root": sel.name,
+                "parent_offset": [round(float(x), 4) for x in parent_offset],
+                "order": order,
+                "nodes": nodes,
+                "edges": edges,
+                "count": len(order),
+            }
+            self._rig_clipboard = clip
+            return clip
+
+        return None
+
+    def paste_rig_hierarchy(self, *, mirror: bool = False) -> Optional[Dict[str, Any]]:
+        """
+        Paste the copied rig hierarchy as a child branch of the currently selected
+        Guide Pin or Bone (optionally mirrored across the symmetry axis).
+
+        Supports GuidePin -> GuidePin, Bone -> Bone, and cross-type GuidePin <-> Bone pasting,
+        with full Undo/Redo support.
+        """
+        from ..geometry.bone import Bone
+        from ..rigging.auto_rig import RigGuideSet
+
+        clip = getattr(self, "_rig_clipboard", None)
+        if not isinstance(clip, dict):
+            return None
+
+        sel = getattr(self, "selected_object", None)
+        sym_ax = int(getattr(self, "rig_symmetry_axis", 0))
+        if self.rig_guides is not None:
+            self.rig_guides.symmetry_axis = sym_ax
+
+        # 1. Target is a GuidePin
+        if getattr(sel, "object_type", "") == "GuidePin" and self.rig_guides is not None:
+            target_pin = str(getattr(sel, "pin_name", ""))
+            if not target_pin or target_pin.startswith("finger_"):
+                return None
+
+            guide_clip = clip
+            if clip.get("kind") == "bone_subtree":
+                # Convert copied Bone subtree into a GuidePin subtree clipboard
+                b_nodes = clip.get("nodes") or {}
+                g_nodes = {k: list(v["head_rel"]) for k, v in b_nodes.items()}
+                guide_clip = {
+                    "kind": "guide_subtree",
+                    "root": str(clip["root"]).lower(),
+                    "parent_offset": list(clip.get("parent_offset", [0.0, 0.0, 0.0])),
+                    "order": [str(k).lower() for k in clip.get("order", [])],
+                    "nodes": {str(k).lower(): v for k, v in g_nodes.items()},
+                    "edges": [[str(a).lower(), str(b).lower()] for a, b in (clip.get("edges") or [])],
+                }
+
+            before_dict = self.rig_guides.to_dict()
+            created = self.rig_guides.paste_subtree(target_pin, guide_clip, mirror=mirror)
+            if not created:
+                return None
+            pasted_root = created[0]
+            self._sync_guide_pin_handles()
+            if pasted_root in self._guide_pin_handles:
+                self.selected_object = self._guide_pin_handles[pasted_root]
+            self.update_selected_object_info(rebuild_props=True)
+            self.mark_dirty(reload_geometry=False)
+
+            if hasattr(self, "undo_manager") and not self.undo_manager.is_suspended:
+                after_dict = self.rig_guides.to_dict()
+
+                def _restore_guides(state_dict: Dict[str, Any], sel_name: str) -> None:
+                    self.rig_guides = RigGuideSet.from_dict(state_dict)
+                    self._sync_guide_pin_handles()
+                    if sel_name in self._guide_pin_handles:
+                        self.selected_object = self._guide_pin_handles[sel_name]
+                    self.update_selected_object_info(rebuild_props=True)
+                    self.mark_dirty(reload_geometry=False)
+
+                lbl = f"Paste {'Mirrored ' if mirror else ''}Guide Branch ({len(created)})"
+                self.undo_manager.record(
+                    lbl,
+                    lambda d=before_dict, s=target_pin: _restore_guides(d, s),
+                    lambda d=after_dict, s=pasted_root: _restore_guides(d, s),
+                )
+
+            return {"target_type": "GuidePin", "target": target_pin, "created": created, "mirrored": mirror}
+
+        # 2. Target is a Bone
+        if isinstance(sel, Bone):
+            root_skel = sel.root_bone
+            existing_names = {b.name for b in root_skel.skeleton_bones}
+            target_head = np.asarray(sel.world_head, dtype=np.float64)
+            parent_off = np.asarray(clip.get("parent_offset", [0.0, 0.0, 0.0]), dtype=np.float64).copy()
+            if mirror:
+                parent_off[sym_ax] = -parent_off[sym_ax]
+
+            base_head = target_head + parent_off
+            if float(np.linalg.norm(parent_off)) < 1e-3:
+                base_head = np.asarray(sel.world_tail, dtype=np.float64)
+
+            def _unique_bone_name(orig: str, copy_idx: int) -> str:
+                side = ""
+                stem = orig
+                if orig.endswith("_L") or orig.endswith("_l"):
+                    stem, side = orig[:-2], ("_R" if mirror else "_L")
+                elif orig.endswith("_R") or orig.endswith("_r"):
+                    stem, side = orig[:-2], ("_L" if mirror else "_R")
+                return f"{stem}_Copy{copy_idx}{side}"
+
+            order = list(clip.get("order") or [])
+            if not order:
+                return None
+            copy_idx = 1
+            while any(_unique_bone_name(n, copy_idx) in existing_names for n in order):
+                copy_idx += 1
+
+            # Normalize either bone_subtree or guide_subtree into head/tail world pairs
+            bone_specs: Dict[str, Tuple[np.ndarray, np.ndarray, float]] = {}
+            edges = [[str(a), str(b)] for a, b in (clip.get("edges") or [])]
+            if clip.get("kind") == "bone_subtree":
+                b_nodes = clip.get("nodes") or {}
+                for orig in order:
+                    info = b_nodes[orig]
+                    hr = np.asarray(info["head_rel"], dtype=np.float64).copy()
+                    tr = np.asarray(info["tail_rel"], dtype=np.float64).copy()
+                    if mirror:
+                        hr[sym_ax] = -hr[sym_ax]
+                        tr[sym_ax] = -tr[sym_ax]
+                    bone_specs[orig] = (base_head + hr, base_head + tr, float(info.get("radius", 2.0)))
+            else:
+                g_nodes = clip.get("nodes") or {}
+                ch_map: Dict[str, List[str]] = {}
+                for a, b in edges:
+                    ch_map.setdefault(a, []).append(b)
+                for orig in order:
+                    hr = np.asarray(g_nodes[orig], dtype=np.float64).copy()
+                    if mirror:
+                        hr[sym_ax] = -hr[sym_ax]
+                    h_w = base_head + hr
+                    chs = ch_map.get(orig, [])
+                    if chs and chs[0] in g_nodes:
+                        tr = np.asarray(g_nodes[chs[0]], dtype=np.float64).copy()
+                        if mirror:
+                            tr[sym_ax] = -tr[sym_ax]
+                        t_w = base_head + tr
+                    else:
+                        t_w = h_w + np.array([0.0, 0.0, 8.0], dtype=np.float64)
+                    bone_specs[orig] = (h_w, t_w, max(0.5, float(getattr(sel, "radius", 2.0)) * 0.85))
+
+            parent_map: Dict[str, str] = {}
+            for a, b in edges:
+                parent_map[b] = a
+
+            created_bones: Dict[str, Bone] = {}
+            created_names: List[str] = []
+            for orig in order:
+                new_bname = _unique_bone_name(orig, copy_idx)
+                h_w, t_w, rad = bone_specs[orig]
+                if float(np.linalg.norm(t_w - h_w)) < 1e-4:
+                    t_w = h_w + np.array([0.0, 0.0, 5.0], dtype=np.float64)
+                p_orig = parent_map.get(orig)
+                parent_bone_obj = created_bones.get(p_orig, sel) if p_orig is not None else sel
+                new_b = parent_bone_obj.add_child_bone_world(new_bname, h_w, t_w, radius=rad)
+                new_b.show_gizmo = bool(getattr(sel, "show_gizmo", True))
+                created_bones[orig] = new_b
+                created_names.append(new_bname)
+
+            pasted_root_bone = created_bones[order[0]]
+            pasted_root_bone.capture_rest_pose(recursive=True)
+            self.selected_object = pasted_root_bone
+            self.update_selected_object_info(rebuild_props=True)
+            self.mark_dirty(reload_geometry=True)
+
+            if hasattr(self, "undo_manager") and not self.undo_manager.is_suspended:
+                def _undo_bone_paste(parent_obj=sel, branch=pasted_root_bone) -> None:
+                    if branch in parent_obj.children:
+                        parent_obj.children.remove(branch)
+                        branch._parent = None
+                    self.selected_object = parent_obj
+                    self.update_selected_object_info(rebuild_props=True)
+                    self.mark_dirty(reload_geometry=True)
+
+                def _redo_bone_paste(parent_obj=sel, branch=pasted_root_bone) -> None:
+                    if branch not in parent_obj.children:
+                        parent_obj.add(branch)
+                    self.selected_object = branch
+                    self.update_selected_object_info(rebuild_props=True)
+                    self.mark_dirty(reload_geometry=True)
+
+                lbl = f"Paste {'Mirrored ' if mirror else ''}Bone Branch ({len(created_names)})"
+                self.undo_manager.record(lbl, _undo_bone_paste, _redo_bone_paste)
+
+            return {"target_type": "Bone", "target": sel.name, "created": created_names, "mirrored": mirror}
+
+        return None
 
     def build_rig_from_active_guides(
         self,
@@ -2938,7 +3202,8 @@ class PreviewRenderer:
 
         # Highlight active Auto-Rig Guide Pin mode banner
         if getattr(self, "rig_guides", None) is not None:
-            mirror_tag = " [X-Mirror ON]" if getattr(self, "rig_mirror_x", False) else ""
+            sym_lbl = ("X", "Y", "Z")[int(getattr(self, "rig_symmetry_axis", 0)) % 3]
+            mirror_tag = f" [{sym_lbl}-Mirror ON]" if getattr(self, "rig_mirror_x", False) else ""
             cur_mode = getattr(self, "tool_mode", "")
             sel_pin_name = (
                 getattr(self.selected_object, "pin_name", None)
@@ -3537,7 +3802,9 @@ class PreviewRenderer:
                     from ..geometry.bone import Bone
                     if isinstance(self.selected_object, Bone):
                         self.selected_object.mirror_to_opposite(
-                            axis=0, center=float(getattr(self, "rig_symmetry_x", 0.0)), recursive=False
+                            axis=int(getattr(self, "rig_symmetry_axis", 0)),
+                            center=float(getattr(self, "rig_symmetry_x", 0.0)),
+                            recursive=False,
                         )
                 # Invalidate parent caches if part of compound or procedural model
                 if self.selected_object is not None:

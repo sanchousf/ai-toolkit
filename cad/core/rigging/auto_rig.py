@@ -425,6 +425,132 @@ class RigGuideSet:
 
         return created
 
+    def copy_subtree(self, root_pin: str) -> Dict[str, Any]:
+        """
+        Copy the guide-pin hierarchy rooted at ``root_pin`` into a portable clipboard dict.
+
+        Stores each descendant's offset relative to ``root_pin`` plus ``root_pin``'s offset
+        from its original parent so pasting onto a new parent preserves limb proportions.
+        """
+        rkey = str(root_pin).strip().lower()
+        if rkey not in self.pins:
+            raise KeyError(f"Guide pin '{root_pin}' not found.")
+
+        all_edges = self.get_all_edges()
+        children_map: Dict[str, List[str]] = {}
+        parent_map: Dict[str, str] = {}
+        for a, b in all_edges:
+            children_map.setdefault(a, []).append(b)
+            parent_map.setdefault(b, a)
+
+        root_pos = np.asarray(self.pins[rkey], dtype=np.float64)
+        orig_parent = parent_map.get(rkey)
+        if orig_parent is not None and orig_parent in self.pins:
+            parent_offset = root_pos - np.asarray(self.pins[orig_parent], dtype=np.float64)
+        else:
+            parent_offset = np.zeros(3, dtype=np.float64)
+
+        nodes: Dict[str, List[float]] = {}
+        sub_edges: List[Tuple[str, str]] = []
+        order: List[str] = []
+        queue: List[str] = [rkey]
+        visited = {rkey}
+        while queue:
+            cur = queue.pop(0)
+            order.append(cur)
+            rel = np.asarray(self.pins[cur], dtype=np.float64) - root_pos
+            nodes[cur] = [round(float(x), 4) for x in rel]
+            for ch in children_map.get(cur, []):
+                if ch not in visited and ch in self.pins:
+                    visited.add(ch)
+                    sub_edges.append((cur, ch))
+                    queue.append(ch)
+
+        return {
+            "kind": "guide_subtree",
+            "root": rkey,
+            "parent_offset": [round(float(x), 4) for x in parent_offset],
+            "order": order,
+            "nodes": nodes,
+            "edges": [[a, b] for a, b in sub_edges],
+        }
+
+    def paste_subtree(
+        self,
+        target_parent_pin: str,
+        clipboard: Dict[str, Any],
+        *,
+        mirror: bool = False,
+    ) -> List[str]:
+        """
+        Attach a copied guide-pin subtree as a child branch of ``target_parent_pin``.
+
+        When ``mirror=True``, flips offsets across ``symmetry_axis`` and swaps ``_l``/``_r``
+        suffixes on the newly created pin names. Returns the list of newly created pin names
+        (starting with the pasted subtree root).
+        """
+        tkey = str(target_parent_pin).strip().lower()
+        if tkey not in self.pins:
+            raise KeyError(f"Target guide pin '{target_parent_pin}' not found.")
+        if not isinstance(clipboard, dict) or clipboard.get("kind") != "guide_subtree":
+            raise ValueError("Invalid guide subtree clipboard payload.")
+
+        ax = int(self.symmetry_axis)
+        target_pos = np.asarray(self.pins[tkey], dtype=np.float64)
+        parent_off = np.asarray(clipboard.get("parent_offset", [0.0, 0.0, 0.0]), dtype=np.float64).copy()
+        if mirror:
+            parent_off[ax] = -parent_off[ax]
+
+        # If pasting a rootless pin (zero parent offset) or colliding directly with an existing pin,
+        # nudge slightly so the newly attached branch is immediately visible and easy to grab.
+        base_root_pos = target_pos + parent_off
+        if float(np.linalg.norm(parent_off)) < 1e-3:
+            base_root_pos = target_pos + np.array([10.0 * (-1.0 if mirror else 1.0), 0.0, -5.0], dtype=np.float64)
+        else:
+            for existing_pos in self.pins.values():
+                if float(np.linalg.norm(base_root_pos - np.asarray(existing_pos, dtype=np.float64))) < 1.0:
+                    base_root_pos = base_root_pos + np.array([0.0, 0.0, -10.0], dtype=np.float64)
+                    break
+
+        def _unique_copy_name(orig_name: str, copy_idx: int) -> str:
+            low = str(orig_name).strip().lower()
+            side = ""
+            stem = low
+            if low.endswith("_l"):
+                stem, side = low[:-2], ("_r" if mirror else "_l")
+            elif low.endswith("_r"):
+                stem, side = low[:-2], ("_l" if mirror else "_r")
+            return f"{stem}_copy{copy_idx}{side}"
+
+        order: List[str] = list(clipboard.get("order") or clipboard.get("nodes", {}).keys())
+        copy_idx = 1
+        while any(_unique_copy_name(n, copy_idx) in self.pins for n in order):
+            copy_idx += 1
+
+        name_map: Dict[str, str] = {}
+        created: List[str] = []
+        nodes_rel = clipboard.get("nodes") or {}
+        for orig_name in order:
+            new_name = _unique_copy_name(orig_name, copy_idx)
+            name_map[orig_name] = new_name
+            rel = np.asarray(nodes_rel[orig_name], dtype=np.float64).copy()
+            if mirror:
+                rel[ax] = -rel[ax]
+            pos = base_root_pos + rel
+            self.pins[new_name] = [round(float(x), 4) for x in pos]
+            created.append(new_name)
+
+        pasted_root = name_map[str(clipboard["root"]).lower()]
+        if (tkey, pasted_root) not in self.custom_edges:
+            self.custom_edges.append((tkey, pasted_root))
+        for a, b in (clipboard.get("edges") or []):
+            na = name_map.get(str(a).lower())
+            nb = name_map.get(str(b).lower())
+            if na and nb and (na, nb) not in self.custom_edges:
+                self.custom_edges.append((na, nb))
+
+        return created
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             "pins": {k: [round(float(x), 4) for x in v] for k, v in sorted(self.pins.items())},
