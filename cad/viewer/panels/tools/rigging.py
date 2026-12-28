@@ -9,7 +9,10 @@ from ..base import PanelSection
 class RiggingPanelMixin(PanelSection):
     """Skeletal Rigging & Auto-Rig section and callbacks."""
     section_order = 40
-    section_headers = {"header_rigging_skeleton": True}
+    section_headers = {
+        "header_rigging_skeleton": True,
+        "header_autorig": True,
+    }
 
     def build_section_ui(self) -> None:
         self._setup_ui_rigging_panel()
@@ -164,9 +167,8 @@ class RiggingPanelMixin(PanelSection):
                 color=(170, 200, 225, 255),
                 wrap=345,
             )
-            dpg.add_spacer(height=4)
-            dpg.add_separator()
-            dpg.add_text("Auto-Rig Pipeline (Guide Pins):", color=(235, 175, 255, 255))
+
+        with dpg.collapsing_header(label="✨  Auto-Rig (Guide Pins)", tag="header_autorig", default_open=True):
             with dpg.group(horizontal=True):
                 dpg.add_text("Template:", color=(200, 200, 200, 255))
                 dpg.add_combo(
