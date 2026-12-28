@@ -455,6 +455,112 @@ class RigGuideSet:
 
         return created
 
+    def remove_pin(
+        self,
+        pin_name: str,
+        *,
+        mirror: bool = False,
+        recursive: bool = False,
+    ) -> List[str]:
+        """
+        Remove a body, custom, or finger Guide Pin from this ``RigGuideSet``.
+
+        - For a finger pin (``finger_<Name>_<idx>_<l|r>``): truncates that finger from
+          ``idx`` onward (or removes the finger entirely if ``idx == 0`` or ``recursive=True``).
+        - For a body/custom pin: if ``recursive=True``, removes the pin and all descendants;
+          otherwise removes just that pin and reconnects its parent directly to its children.
+        - When ``mirror=True``, also removes the opposite ``_l``/``_r`` counterpart.
+        """
+        removed_names: List[str] = []
+
+        def _remove_one(target: str) -> None:
+            fp = self._parse_finger_pin_key(target)
+            if fp is not None:
+                fname, idx, side = fp
+                fdict = self.fingers_l if side == "l" else self.fingers_r
+                jpts = fdict.get(fname)
+                if not jpts or idx < 0 or idx >= len(jpts):
+                    return
+                if recursive or idx == 0:
+                    for k in range(len(jpts)):
+                        removed_names.append(f"finger_{fname}_{k}_{side}")
+                    del fdict[fname]
+                else:
+                    for k in range(idx, len(jpts)):
+                        removed_names.append(f"finger_{fname}_{k}_{side}")
+                    fdict[fname] = jpts[:idx]
+                return
+
+            key = str(target).strip().lower()
+            if key not in self.pins:
+                return
+
+            all_edges = self.get_all_edges()
+            children_map: Dict[str, List[str]] = {}
+            parent_map: Dict[str, List[str]] = {}
+            for a, b in all_edges:
+                children_map.setdefault(a, []).append(b)
+                parent_map.setdefault(b, []).append(a)
+
+            if recursive:
+                # BFS all descendants (body/custom + any attached finger pins)
+                to_drop: List[str] = []
+                queue = [key]
+                seen = {key}
+                while queue:
+                    cur = queue.pop(0)
+                    to_drop.append(cur)
+                    for ch in children_map.get(cur, []):
+                        if ch not in seen:
+                            seen.add(ch)
+                            queue.append(ch)
+                drop_set = set(to_drop)
+                for dn in to_drop:
+                    fp_d = self._parse_finger_pin_key(dn)
+                    if fp_d is not None:
+                        f_n, _, f_s = fp_d
+                        fd = self.fingers_l if f_s == "l" else self.fingers_r
+                        fd.pop(f_n, None)
+                    elif dn in self.pins:
+                        del self.pins[dn]
+                    removed_names.append(dn)
+                self.custom_edges = [
+                    (a, b) for a, b in self.custom_edges
+                    if str(a).lower() not in drop_set and str(b).lower() not in drop_set
+                ]
+                return
+
+            # Single-pin removal: reconnect parent -> children so limb chains stay intact
+            parents = [p for p in parent_map.get(key, []) if p != key]
+            children = [c for c in children_map.get(key, []) if c != key]
+            del self.pins[key]
+            removed_names.append(key)
+            self.custom_edges = [
+                (a, b) for a, b in self.custom_edges
+                if str(a).lower() != key and str(b).lower() != key
+            ]
+            for a, b in STANDARD_GUIDE_EDGES:
+                if (a == key or b == key) and (a, b) not in self.removed_edges:
+                    self.removed_edges.append((a, b))
+            if parents:
+                p0 = parents[0]
+                for ch in children:
+                    if (p0, ch) not in self.custom_edges and self.get_pin(p0) is not None and self.get_pin(ch) is not None:
+                        self.custom_edges.append((p0, ch))
+
+        _remove_one(pin_name)
+        if mirror:
+            opp = _mirror_pin_name(pin_name)
+            if opp is not None and opp.lower() != str(pin_name).strip().lower():
+                # Preserve finger name capitalization for finger_* keys
+                fp = self._parse_finger_pin_key(pin_name)
+                if fp is not None:
+                    fname, idx, side = fp
+                    opp = f"finger_{fname}_{idx}_{'r' if side == 'l' else 'l'}"
+                _remove_one(opp)
+
+        return removed_names
+
     def copy_subtree(self, root_pin: str) -> Dict[str, Any]:
         """
         Copy the guide-pin hierarchy rooted at ``root_pin`` into a portable clipboard dict.

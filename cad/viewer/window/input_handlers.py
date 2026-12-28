@@ -21,8 +21,8 @@ class InputHandlersMixin:
             dpg.add_key_press_handler(key=dpg.mvKey_Z, callback=self._on_key_z_pressed)
             dpg.add_key_press_handler(key=dpg.mvKey_Y, callback=self._on_key_y_pressed)
             dpg.add_key_press_handler(key=dpg.mvKey_Escape, callback=self._on_key_escape_pressed)
-            dpg.add_key_press_handler(key=dpg.mvKey_Delete, callback=self._on_key_escape_pressed)
-            dpg.add_key_press_handler(key=dpg.mvKey_Back, callback=self._on_key_escape_pressed)
+            dpg.add_key_press_handler(key=dpg.mvKey_Delete, callback=self._on_key_delete_pressed)
+            dpg.add_key_press_handler(key=dpg.mvKey_Back, callback=self._on_key_delete_pressed)
             dpg.add_key_press_handler(key=dpg.mvKey_W, callback=self._on_key_w_pressed)
             dpg.add_key_press_handler(key=dpg.mvKey_E, callback=self._on_key_e_pressed)
             dpg.add_key_press_handler(key=dpg.mvKey_R, callback=self._on_key_r_pressed)
@@ -120,6 +120,26 @@ class InputHandlersMixin:
             self.status_message = "Pick Orbit Pivot: Click any surface or bone (or Alt+Click / Mid-Click anytime)"
         if dpg.does_item_exist("text_status"):
             dpg.set_value("text_status", self.status_message)
+
+    def _on_key_delete_pressed(self) -> None:
+        """Delete / Backspace: remove selected Auto-Rig Guide Pin (Shift+Delete = whole branch), else fallback to Escape."""
+        if self._is_text_input_or_modifier():
+            return
+        if (
+            getattr(self.renderer, "rig_guides", None) is not None
+            and getattr(self.renderer.selected_object, "object_type", "") == "GuidePin"
+        ):
+            shift_down = False
+            try:
+                shift_down = bool(dpg.is_key_down(dpg.mvKey_LShift) or dpg.is_key_down(dpg.mvKey_RShift))
+            except Exception:
+                pass
+            if hasattr(self, "_on_autorig_remove_pin_clicked"):
+                self._on_autorig_remove_pin_clicked(recursive=shift_down)
+            else:
+                self.renderer.remove_selected_guide_pin(recursive=shift_down)
+            return
+        self._on_key_escape_pressed()
 
     def _on_key_escape_pressed(self) -> None:
         """Handler for Escape / Delete key to cancel eraser/pivot/measurement or clear custom pivot."""

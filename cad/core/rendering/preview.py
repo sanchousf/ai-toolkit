@@ -2537,6 +2537,61 @@ class PreviewRenderer:
         out["anchor_pin"] = anchor_pin
         return out
 
+    def remove_selected_guide_pin(self, *, recursive: bool = False) -> Optional[List[str]]:
+        """
+        Remove the currently selected Auto-Rig Guide Pin (or its whole branch if ``recursive=True``),
+        respecting Live Mirror L<->R and recording an atomic Global Undo/Redo step.
+        """
+        from ..rigging.auto_rig import RigGuideSet
+
+        if self.rig_guides is None or getattr(self.selected_object, "object_type", "") != "GuidePin":
+            return None
+        pin_name = str(getattr(self.selected_object, "pin_name", ""))
+        if not pin_name:
+            return None
+
+        # Find parent pin so we can conveniently select it after deletion
+        parent_pin = None
+        for a, b in self.rig_guides.get_all_edges():
+            if b == pin_name:
+                parent_pin = a
+                break
+
+        before_dict = self.rig_guides.to_dict()
+        do_mirror = bool(getattr(self, "rig_mirror_x", False))
+        removed = self.rig_guides.remove_pin(pin_name, mirror=do_mirror, recursive=recursive)
+        if not removed:
+            return None
+
+        self._sync_guide_pin_handles()
+        next_sel = parent_pin if (parent_pin and parent_pin in self._guide_pin_handles) else None
+        self.selected_object = self._guide_pin_handles[next_sel] if next_sel else None
+        self.update_selected_object_info(rebuild_props=True)
+        self.mark_dirty(reload_geometry=False)
+
+        if hasattr(self, "undo_manager") and not self.undo_manager.is_suspended:
+            after_dict = self.rig_guides.to_dict()
+
+            def _restore_guides(state_dict: Dict[str, Any], sel_name: Optional[str]) -> None:
+                self.rig_guides = RigGuideSet.from_dict(state_dict)
+                self._sync_guide_pin_handles()
+                self.selected_object = (
+                    self._guide_pin_handles[sel_name]
+                    if (sel_name and sel_name in self._guide_pin_handles)
+                    else None
+                )
+                self.update_selected_object_info(rebuild_props=True)
+                self.mark_dirty(reload_geometry=False)
+
+            lbl = f"Remove Guide {'Branch ' if recursive else 'Pin '}{pin_name}"
+            self.undo_manager.record(
+                lbl,
+                lambda d=before_dict, s=pin_name: _restore_guides(d, s),
+                lambda d=after_dict, s=next_sel: _restore_guides(d, s),
+            )
+
+        return removed
+
     def copy_selected_rig_hierarchy(self) -> Optional[Dict[str, Any]]:
         """
         Copy the currently selected Guide Pin or Bone subtree into the internal rig clipboard.

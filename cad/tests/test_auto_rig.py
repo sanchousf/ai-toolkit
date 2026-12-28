@@ -624,3 +624,48 @@ def test_copy_and_paste_guide_and_bone_hierarchies_with_mirror_and_undo():
     assert len(spine_b.child_bones) == before_children + 1
 
 
+def test_remove_guide_pin_single_recursive_finger_and_undo():
+    """Removing a guide pin should reconnect parent->children, support recursive branch delete, mirror, and Undo/Redo."""
+    from cad.core.rendering.preview import PreviewRenderer
+
+    humanoid = _make_synthetic_humanoid()
+    renderer = PreviewRenderer(width=640, height=480)
+    renderer._current_model = humanoid
+    renderer.auto_detect_rig_guides(humanoid, detect_eyes=False, detect_fingers=True)
+    renderer.rig_mirror_x = True
+
+    # 1. Single-pin removal of elbow_l (mirrored -> removes elbow_l & elbow_r, reconnects shoulder -> wrist)
+    el_handle = renderer._guide_pin_handles["elbow_l"]
+    renderer.select_object(el_handle, el_handle.name, {"name": el_handle.name}, np.eye(4, dtype=np.float32))
+    removed = renderer.remove_selected_guide_pin(recursive=False)
+    assert removed is not None
+    assert "elbow_l" in removed and "elbow_r" in removed
+    assert "elbow_l" not in renderer.rig_guides.pins and "elbow_r" not in renderer.rig_guides.pins
+    assert ("shoulder_l", "wrist_l") in renderer.rig_guides.get_all_edges()
+    assert renderer.selected_object.pin_name == "shoulder_l"
+
+    # Undo restores elbow_l & elbow_r
+    assert renderer.undo_manager.undo() is not None
+    assert "elbow_l" in renderer.rig_guides.pins and "elbow_r" in renderer.rig_guides.pins
+
+    # 2. Finger removal (finger_Pinky_0_l with mirror -> removes Pinky on both L and R)
+    fp_handle = renderer._guide_pin_handles["finger_Pinky_0_l"]
+    renderer.select_object(fp_handle, fp_handle.name, {"name": fp_handle.name}, np.eye(4, dtype=np.float32))
+    rem_f = renderer.remove_selected_guide_pin(recursive=False)
+    assert rem_f is not None
+    assert "Pinky" not in renderer.rig_guides.fingers_l
+    assert "Pinky" not in renderer.rig_guides.fingers_r
+
+    # 3. Recursive branch removal of shoulder_l (unmirrored) removes arm + remaining fingers on L only
+    renderer.rig_mirror_x = False
+    sh_handle = renderer._guide_pin_handles["shoulder_l"]
+    renderer.select_object(sh_handle, sh_handle.name, {"name": sh_handle.name}, np.eye(4, dtype=np.float32))
+    rem_branch = renderer.remove_selected_guide_pin(recursive=True)
+    assert rem_branch is not None
+    assert "shoulder_l" not in renderer.rig_guides.pins
+    assert "hand_l" not in renderer.rig_guides.pins
+    assert len(renderer.rig_guides.fingers_l) == 0
+    assert "shoulder_r" in renderer.rig_guides.pins
+
+
+

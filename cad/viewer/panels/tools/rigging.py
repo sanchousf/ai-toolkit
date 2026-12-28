@@ -206,17 +206,23 @@ class RiggingPanelMixin(PanelSection):
                 dpg.add_button(
                     label="+ Child Pin",
                     tag="btn_autorig_add_child_pin",
-                    width=172,
+                    width=114,
                     callback=lambda: self._on_autorig_add_pin_mode_toggled("child"),
                 )
                 dpg.add_button(
                     label="+ Parent Pin",
                     tag="btn_autorig_add_parent_pin",
-                    width=172,
+                    width=114,
                     callback=lambda: self._on_autorig_add_pin_mode_toggled("parent"),
                 )
+                dpg.add_button(
+                    label="Remove Pin",
+                    tag="btn_autorig_remove_pin",
+                    width=114,
+                    callback=lambda: self._on_autorig_remove_pin_clicked(),
+                )
             dpg.add_text(
-                "Tip: Shift+Click moves pin | Ctrl+Shift+Click adds child | Alt+Shift+Click inserts parent.",
+                "Tip: Shift+Click move | Ctrl+Shift +Child | Alt+Shift +Parent | Del remove (Shift+Del branch).",
                 tag="text_autorig_status",
                 color=(205, 175, 225, 255),
                 wrap=345,
@@ -498,6 +504,15 @@ class RiggingPanelMixin(PanelSection):
             self.renderer.set_tool_mode(target_mode)
             verb = "insert a parent above" if relation == "parent" else "add a child under"
             self._set_autorig_status(f"{label} ON: select a pin, then click on mesh to {verb} it (Esc to exit).")
+
+    def _on_autorig_remove_pin_clicked(self, recursive: bool = False) -> None:
+        """Remove the currently selected Auto-Rig Guide Pin (or branch if recursive=True)."""
+        removed = self.renderer.remove_selected_guide_pin(recursive=recursive)
+        if not removed:
+            self._set_autorig_status("Select a Guide Pin first to remove it (Del = pin, Shift+Del = branch).")
+            return
+        msg = f"Removed {len(removed)} guide pin(s): {', '.join(removed[:3])}{'...' if len(removed) > 3 else ''}."
+        self._set_autorig_status(msg)
 
 
 __all__ = ["RiggingPanelMixin"]
