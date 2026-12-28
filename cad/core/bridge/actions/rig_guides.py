@@ -50,8 +50,12 @@ class RigGuidesAction(BridgeAction):
         tpl_arg = action.get("template")
         tpl_code = action.get("template_code")
         if tpl_code:
-            from ....scene.sandbox.runner import eval_rig_template_sandboxed
-            tpl_arg = eval_rig_template_sandboxed(str(tpl_code))
+            active_scene = getattr(app, "active_scene", None)
+            if active_scene is not None and hasattr(active_scene, "eval_rig_template"):
+                tpl_arg = active_scene.eval_rig_template(str(tpl_code))
+            else:
+                from ....scene.sandbox.runner import eval_rig_template_sandboxed
+                tpl_arg = eval_rig_template_sandboxed(str(tpl_code))
 
         df_arg = action.get("detect_fingers")
         guides = renderer.auto_detect_rig_guides(

@@ -919,6 +919,120 @@ def test_humanoid_vs_fingers_vs_full_fingers_and_toes_templates():
             assert (f"{toe}_{side}", f"{toe}_tip_{side}") in edges
 
 
+def test_bridge_rig_guides_custom_template_in_scene_sandbox(tmp_path):
+    """Bridge rig-guides runs template_code inside the active scene's sandbox with access to scene files."""
+    import argparse
+    import json
+    from http import HTTPStatus
+    from types import SimpleNamespace
+
+    from cad.core.bridge.actions.rig_guides import RigGuidesAction
+    from cad.core.bridge.commands.rig_guides import RigGuidesCommand
+    from cad.core.bridge.requests.base import RequestContext
+    from cad.core.bridge.requests.post_rig_guides import PostRigGuidesRequest
+    from cad.core.rendering.preview import PreviewRenderer
+    from cad.core.rigging.templates import RIG_TEMPLATES
+    from cad.scene.sandbox import SandboxPolicy, SandboxSceneProxy, SceneSandboxRunner
+
+    # Create a tiny scene project directory with a custom JSON template asset
+    scene_file = tmp_path / "custom_creature_scene.py"
+    scene_file.write_text(
+        "from cad.scene import BaseScene, BoxModel\n"
+        "class CustomCreatureScene(BaseScene):\n"
+        "    name = 'CustomCreature'\n"
+        "    custom_tag = 'scorpion_hybrid'\n"
+        "    def construct_model(self):\n"
+        "        self.model = BoxModel(40.0, 80.0, 120.0, name='CreatureBody')\n"
+        "        return self.model\n",
+        encoding="utf-8",
+    )
+    custom_tpl = (
+        RIG_TEMPLATES["horse"]
+        .mod("neck", RIG_TEMPLATES["humanoid"]["chest"])
+        .mod("tail_01", RIG_TEMPLATES["scorpion"]["tail_01"])
+        .remove("forearm_l")
+    )
+    asset_file = tmp_path / "kentaurus_template.json"
+    asset_file.write_text(json.dumps(custom_tpl.to_dict()), encoding="utf-8")
+
+    # 1. Verify CLI command forwards --template-code and --fill-missing
+    sent = {}
+
+    class _FakeCtx:
+        def send_command(self, path, payload):
+            sent["path"] = path
+            sent["payload"] = payload
+            return {"status": "queued"}
+
+    cmd = RigGuidesCommand()
+    args = argparse.Namespace(
+        target="auto",
+        value=None,
+        clear=False,
+        template=None,
+        template_code="templates['centaur']",
+        fill_missing=True,
+        json=True,
+    )
+    cmd.execute(args, _FakeCtx())
+    assert sent["path"] == "rig/guides"
+    assert sent["payload"]["template_code"] == "templates['centaur']"
+    assert sent["payload"]["fill_missing_guides"] is True
+
+    # 2. Verify POST /rig/guides queues template_code & fill_missing_guides
+    queued = []
+    req_ctx = RequestContext(
+        bridge=SimpleNamespace(queue_action=lambda p: queued.append(p)),
+        method="POST",
+        path="/rig/guides",
+        raw_path="/rig/guides",
+        query={},
+        data=sent["payload"],
+    )
+    status, _resp = PostRigGuidesRequest().handle(req_ctx)
+    assert status == HTTPStatus.OK
+    assert queued[0]["template_code"] == "templates['centaur']"
+    assert queued[0]["fill_missing_guides"] is True
+
+    # 3. Verify RigGuidesAction executes template_code inside the active scene's sandbox
+    #    reading kentaurus_template.json from the scene's own directory AND inspecting `scene`!
+    policy = SandboxPolicy(
+        tier="trusted_project",
+        read_only_dirs=(tmp_path,),
+        project_root=tmp_path,
+        timeout_s=15.0,
+    )
+    runner = SceneSandboxRunner(policy=policy)
+    init_data = runner.init_scene(mode="file", scene_name="CustomCreature", file_path=scene_file)
+    proxy = SandboxSceneProxy(runner, init_data, source_path=scene_file)
+    try:
+        renderer = PreviewRenderer(width=320, height=240, use_opengl=False)
+        renderer._current_model = proxy.get_model()
+        fake_bridge = SimpleNamespace(
+            app=SimpleNamespace(renderer=renderer, active_scene=proxy),
+            get_active_model=lambda: proxy.get_model(),
+            _find_object_by_name=lambda m, n: m,
+        )
+        code = (
+            "import json\n"
+            "from pathlib import Path\n"
+            "assert scene is not None and scene.custom_tag == 'scorpion_hybrid'\n"
+            f"data = json.loads(Path({str(asset_file)!r}).read_text(encoding='utf-8'))\n"
+            "return RigTemplate.from_dict(data)\n"
+        )
+        RigGuidesAction().execute(
+            fake_bridge,
+            {"op": "auto_detect", "template_code": code, "fill_missing_guides": False},
+        )
+        assert renderer.rig_guides is not None
+        assert "stinger" in renderer.rig_guides.pins
+        assert "elbow_r" in renderer.rig_guides.pins
+        assert "elbow_l" not in renderer.rig_guides.pins
+    finally:
+        proxy.close()
+
+
+
 
 
 

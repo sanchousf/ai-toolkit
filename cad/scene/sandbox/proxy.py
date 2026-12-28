@@ -83,6 +83,10 @@ class SandboxSceneProxy(BaseScene):
         """Return the declarative ``SceneUI`` specification (alias for ``get_ui_spec``)."""
         return self._ui_spec
 
+    def eval_rig_template(self, code: str) -> Dict[str, Any]:
+        """Evaluate Python rig-template code inside this scene's running OS-sandboxed worker."""
+        return self._runner.eval_rig_template(code)
+
     def get_params(self) -> Dict[str, Any]:
         """Return a shallow copy of the current scene parameter dictionary."""
         return dict(self._params)

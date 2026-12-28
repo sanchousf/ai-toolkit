@@ -25,7 +25,7 @@ from .entry import (
     load_sandboxed_scene_from_package,
 )
 from .proxy import SandboxSceneProxy
-from .runner import SandboxSceneError, SceneSandboxRunner
+from .runner import SandboxSceneError, SceneSandboxRunner, eval_rig_template_sandboxed
 
 __all__ = [
     "SandboxPolicy",
@@ -40,6 +40,7 @@ __all__ = [
     "SandboxSceneError",
     "SceneSandboxRunner",
     "SandboxSceneProxy",
+    "eval_rig_template_sandboxed",
     "is_package_file",
     "is_static_3d_asset",
     "load_sandboxed_scene_from_code",

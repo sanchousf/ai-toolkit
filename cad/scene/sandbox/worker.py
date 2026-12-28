@@ -343,7 +343,7 @@ def _ensure_worker_tempdir(policy_dict: Dict[str, Any]) -> Optional[str]:
     return None
 
 
-def _eval_rig_template_in_worker(code: str) -> Dict[str, Any]:
+def _eval_rig_template_in_worker(code: str, *, scene: Optional[Any] = None) -> Dict[str, Any]:
     """
     Evaluate Python rig-template construction code inside the isolated sandbox worker.
 
@@ -351,6 +351,10 @@ def _eval_rig_template_in_worker(code: str) -> Dict[str, Any]:
       1. A single expression returning a ``RigTemplate`` (e.g. ``templates["horse"].mod(...)``)
       2. Function-body style with ``return template`` (wrapped in ``def _build_template(...)``)
       3. Imperative script style assigning ``template = ...`` or ``result = ...``
+
+    When executed inside an active scene's sandbox worker, ``scene`` is also provided
+    in scope and the worker's working directory / read-only mounts give access to the
+    scene's own files and custom assets.
     """
     import textwrap
     from cad.core.rigging.templates import (
@@ -375,6 +379,7 @@ def _eval_rig_template_in_worker(code: str) -> Dict[str, Any]:
         "RIG_TEMPLATES": RIG_TEMPLATES,
         "RigTemplate": RigTemplate,
         "RigTemplateNode": RigTemplateNode,
+        "scene": scene,
     }
 
     result: Any = None
@@ -390,12 +395,12 @@ def _eval_rig_template_in_worker(code: str) -> Dict[str, Any]:
         # 2. Wrap as function body so `return template` works naturally
         indented = textwrap.indent(textwrap.dedent(src), "    ")
         fn_src = (
-            "def _build_template(templates, RIG_TEMPLATES, RigTemplate, RigTemplateNode):\n"
+            "def _build_template(templates, RIG_TEMPLATES, RigTemplate, RigTemplateNode, scene):\n"
             f"{indented}\n"
             "    return locals().get('template', locals().get('result'))\n"
         )
         exec(compile(fn_src, "<rig_template>", "exec"), ns)
-        result = ns["_build_template"](RIG_TEMPLATES, RIG_TEMPLATES, RigTemplate, RigTemplateNode)
+        result = ns["_build_template"](RIG_TEMPLATES, RIG_TEMPLATES, RigTemplate, RigTemplateNode, scene)
 
     if result is None:
         raise ValueError(
@@ -602,7 +607,7 @@ def _run_worker_loop(
                 if not audit_installed:
                     _install_audit_hook(policy_dict, cad_root, user_site=user_site, extra_sites=extra_sites)
                     audit_installed = True
-                tpl_dict = _eval_rig_template_in_worker(str(msg.get("code", "")))
+                tpl_dict = _eval_rig_template_in_worker(str(msg.get("code", "")), scene=scene)
                 send_frame(
                     stdout_bin,
                     {
