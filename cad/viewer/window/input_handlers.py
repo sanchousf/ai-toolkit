@@ -134,6 +134,12 @@ class InputHandlersMixin:
             if dpg.does_item_exist("text_status"):
                 dpg.set_value("text_status", self.status_message)
             return
+        if getattr(self.renderer, "tool_mode", "") in ("place_pin", "add_child_pin", "add_parent_pin"):
+            self.renderer.set_tool_mode("translate")
+            self.status_message = "Exited Guide Pin mode. Tool Mode: Translate"
+            if dpg.does_item_exist("text_status"):
+                dpg.set_value("text_status", self.status_message)
+            return
         if getattr(self.renderer, "tool_mode", "") == "pivot":
             prev_mode = getattr(self.renderer, "_prev_tool_mode_before_pivot", "translate")
             self.renderer.set_tool_mode(prev_mode)

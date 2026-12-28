@@ -169,8 +169,19 @@ class RiggingPanelMixin(PanelSection):
                     width=46,
                     callback=lambda: self._on_autorig_clear_guides_clicked(),
                 )
+            with dpg.group(horizontal=True):
+                dpg.add_button(
+                    label="+ Child Pin",
+                    width=172,
+                    callback=lambda: self._on_autorig_add_pin_mode_toggled("child"),
+                )
+                dpg.add_button(
+                    label="+ Parent Pin",
+                    width=172,
+                    callback=lambda: self._on_autorig_add_pin_mode_toggled("parent"),
+                )
             dpg.add_text(
-                "Tip: Drag (W) or Shift+Click any joint on mesh to center pin inside volume.",
+                "Tip: Shift+Click moves pin | Ctrl+Shift+Click adds child | Alt+Shift+Click inserts parent.",
                 tag="text_autorig_status",
                 color=(205, 175, 225, 255),
                 wrap=345,
@@ -387,7 +398,7 @@ class RiggingPanelMixin(PanelSection):
 
     def _on_autorig_clear_guides_clicked(self) -> None:
         """Clear active Auto-Rig Guide Pins from the viewport."""
-        if getattr(self.renderer, "tool_mode", "") == "place_pin":
+        if getattr(self.renderer, "tool_mode", "") in ("place_pin", "add_child_pin", "add_parent_pin"):
             self.renderer.set_tool_mode("translate")
         self.renderer.clear_rig_guides()
         self._set_autorig_status("Cleared Auto-Rig Guide Pins.")
@@ -402,6 +413,20 @@ class RiggingPanelMixin(PanelSection):
                 self._on_autorig_detect_guides_clicked()
             self.renderer.set_tool_mode("place_pin")
             self._set_autorig_status("Aim & Place ON: select a pin, then click any joint on mesh to center it inside.")
+
+    def _on_autorig_add_pin_mode_toggled(self, relation: str = "child") -> None:
+        """Toggle Add Child / Add Parent Guide Pin click mode."""
+        target_mode = "add_parent_pin" if relation == "parent" else "add_child_pin"
+        label = "Add Parent Pin" if relation == "parent" else "Add Child Pin"
+        if getattr(self.renderer, "tool_mode", "") == target_mode:
+            self.renderer.set_tool_mode("translate")
+            self._set_autorig_status(f"{label} mode OFF.")
+        else:
+            if getattr(self.renderer, "rig_guides", None) is None:
+                self._on_autorig_detect_guides_clicked()
+            self.renderer.set_tool_mode(target_mode)
+            verb = "insert a parent above" if relation == "parent" else "add a child under"
+            self._set_autorig_status(f"{label} ON: select a pin, then click on mesh to {verb} it (Esc to exit).")
 
 
 __all__ = ["RiggingPanelMixin"]

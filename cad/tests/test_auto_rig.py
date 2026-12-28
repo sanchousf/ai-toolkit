@@ -457,3 +457,94 @@ def test_ik_edge_cases_unreachable_and_single_bone():
     err1 = solve_fabrik_ik([single], [20.0, 0.0, 0.0])
     assert err1 < 0.5
     np.testing.assert_allclose(single.world_tail, [20.0, 0.0, 0.0], atol=0.5)
+
+
+def test_guide_add_child_and_parent_pins_and_build():
+    """RigGuideSet.add_child_pin / add_parent_pin should manage edges, mirroring, round-trip, and build bones."""
+    humanoid = _make_synthetic_humanoid()
+    guides = auto_detect_humanoid_guides(humanoid, detect_eyes=False)
+
+    # 1. Add a 2-segment midline tail chain under pelvis
+    c1 = guides.add_child_pin("pelvis", [0.0, 15.0, 82.0], mirror=False)
+    assert c1 == ["pelvis_child_1"]
+    c2 = guides.add_child_pin("pelvis_child_1", [0.0, 30.0, 86.0], mirror=False)
+    assert c2 == ["pelvis_child_2"]
+    edges = guides.get_all_edges()
+    assert ("pelvis", "pelvis_child_1") in edges
+    assert ("pelvis_child_1", "pelvis_child_2") in edges
+
+    # 2. Add mirrored off-center child pins under midline head_top (like ears)
+    ears = guides.add_child_pin("head_top", [10.0, 0.0, 182.0], mirror=True)
+    assert len(ears) == 2
+    assert ears[0].endswith("_l") and ears[1].endswith("_r")
+    assert guides.get_pin(ears[1])[0] == pytest.approx(-10.0, abs=1e-3)
+
+    # 3. Insert a parent pin above elbow_l with mirror=True -> splits (shoulder_l, elbow_l) and (shoulder_r, elbow_r)
+    p_ins = guides.add_parent_pin("elbow_l", [26.0, 0.0, 134.0], mirror=True)
+    assert len(p_ins) == 2
+    edges_after = guides.get_all_edges()
+    assert ("shoulder_l", "elbow_l") not in edges_after
+    assert ("shoulder_l", p_ins[0]) in edges_after
+    assert (p_ins[0], "elbow_l") in edges_after
+    assert ("shoulder_r", "elbow_r") not in edges_after
+    assert ("shoulder_r", p_ins[1]) in edges_after
+    assert (p_ins[1], "elbow_r") in edges_after
+
+    # 4. Round-trip via to_dict / from_dict preserves custom_edges & removed_edges
+    restored = RigGuideSet.from_dict(guides.to_dict())
+    assert restored.custom_edges == guides.custom_edges
+    assert restored.removed_edges == guides.removed_edges
+
+    # 5. Building the rig creates real hierarchical Bone chains for the custom tail & ear pins
+    res = build_rig_from_guides(humanoid, restored, weight_method="distance", include_fingers=False, verify=False)
+    assert "Pelvis_Child_1" in res.bones
+    assert "Pelvis_Child_2" in res.bones
+    assert res.bones["Pelvis_Child_1"].parent_bone is res.bones["Pelvis"]
+    assert res.bones["Pelvis_Child_2"].parent_bone is res.bones["Pelvis_Child_1"]
+
+
+def test_renderer_add_child_and_parent_pin_at_surface_midpoint_with_undo():
+    """PreviewRenderer.add_guide_pin_at_surface_midpoint should add child/parent pins, auto-select, mirror, and undo/redo."""
+    from cad.core.rendering.preview import PreviewRenderer
+
+    humanoid = _make_synthetic_humanoid()
+    renderer = PreviewRenderer(width=640, height=480)
+    renderer._current_model = humanoid
+    renderer.camera.reset_view(center=np.array([0.0, 0.0, 100.0], dtype=np.float32), extent=120.0)
+    renderer.auto_detect_rig_guides(humanoid, detect_eyes=False)
+    renderer.rig_mirror_x = True
+
+    # Select knee_l and add a child pin at Leg_L surface midpoint
+    knee_handle = renderer._guide_pin_handles["knee_l"]
+    renderer.select_object(knee_handle, knee_handle.name, {"name": knee_handle.name}, np.eye(4, dtype=np.float32))
+    target_pt = np.array([[9.5, 0.0, 41.0]], dtype=np.float64)
+    sc, _, valid = renderer.camera.project_points(target_pt, view_width=renderer.width, view_height=renderer.height)
+    assert bool(valid[0])
+
+    child_hit = renderer.add_guide_pin_at_surface_midpoint(float(sc[0, 0]), float(sc[0, 1]), relation="child")
+    assert child_hit is not None
+    assert len(child_hit["created_pins"]) == 2  # mirrored L + R
+    new_child_l, new_child_r = child_hit["created_pins"]
+    assert renderer.selected_object.pin_name == new_child_l
+    assert new_child_l in renderer.rig_guides.pins and new_child_r in renderer.rig_guides.pins
+
+    # Insert a parent pin above the newly selected child pin
+    parent_target = np.array([[9.5, 0.0, 48.0]], dtype=np.float64)
+    sc_p, _, valid_p = renderer.camera.project_points(parent_target, view_width=renderer.width, view_height=renderer.height)
+    assert bool(valid_p[0])
+    parent_hit = renderer.add_guide_pin_at_surface_midpoint(float(sc_p[0, 0]), float(sc_p[0, 1]), relation="parent")
+    assert parent_hit is not None
+    new_parent_l = parent_hit["created_pins"][0]
+    assert renderer.selected_object.pin_name == new_parent_l
+    assert (new_parent_l, new_child_l) in renderer.rig_guides.get_all_edges()
+
+    # Undo removes parent pin and restores selection to new_child_l
+    assert renderer.undo_manager.undo() is not None
+    assert new_parent_l not in renderer.rig_guides.pins
+    assert renderer.selected_object.pin_name == new_child_l
+
+    # Redo restores parent pin and re-selects it
+    assert renderer.undo_manager.redo() is not None
+    assert new_parent_l in renderer.rig_guides.pins
+    assert renderer.selected_object.pin_name == new_parent_l
+

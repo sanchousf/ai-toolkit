@@ -62,6 +62,35 @@ STANDARD_GUIDE_PINS: Tuple[str, ...] = (
 )
 
 
+STANDARD_GUIDE_EDGES: Tuple[Tuple[str, str], ...] = (
+    ("pelvis", "spine"),
+    ("spine", "chest"),
+    ("chest", "neck"),
+    ("neck", "chin"),
+    ("chin", "head_top"),
+    ("chin", "jaw"),
+    ("jaw", "jaw_tip"),
+    ("jaw_tip", "mouth_l"),
+    ("jaw_tip", "mouth_r"),
+    ("chest", "shoulder_l"),
+    ("shoulder_l", "elbow_l"),
+    ("elbow_l", "wrist_l"),
+    ("wrist_l", "hand_l"),
+    ("chest", "shoulder_r"),
+    ("shoulder_r", "elbow_r"),
+    ("elbow_r", "wrist_r"),
+    ("wrist_r", "hand_r"),
+    ("pelvis", "hip_l"),
+    ("hip_l", "knee_l"),
+    ("knee_l", "ankle_l"),
+    ("ankle_l", "toe_l"),
+    ("pelvis", "hip_r"),
+    ("hip_r", "knee_r"),
+    ("knee_r", "ankle_r"),
+    ("ankle_r", "toe_r"),
+)
+
+
 def _mirror_pin_name(name: str) -> Optional[str]:
     low = str(name or "").strip().lower()
     if low.endswith("_l"):
@@ -118,6 +147,8 @@ class RigGuideSet:
     symmetry_center: float = 0.0
     fingers_l: Dict[str, List[List[float]]] = field(default_factory=dict)
     fingers_r: Dict[str, List[List[float]]] = field(default_factory=dict)
+    custom_edges: List[Tuple[str, str]] = field(default_factory=list)
+    removed_edges: List[Tuple[str, str]] = field(default_factory=list)
     metadata: Dict[str, Any] = field(default_factory=dict)
 
     @staticmethod
@@ -224,6 +255,176 @@ class RigGuideSet:
                     mir_pts.append([round(x, 4) for x in mp])
                 self.fingers_r[fname] = mir_pts
 
+    def get_all_edges(self) -> List[Tuple[str, str]]:
+        """Return all active ``(parent_pin, child_pin)`` preview/skeleton edges."""
+        removed = {(str(a).lower(), str(b).lower()) for a, b in self.removed_edges}
+        edges: List[Tuple[str, str]] = []
+        seen = set()
+        for a, b in STANDARD_GUIDE_EDGES:
+            if (a, b) not in removed and a in self.pins and b in self.pins:
+                edges.append((a, b))
+                seen.add((a, b))
+        for a, b in self.custom_edges:
+            a_l, b_l = str(a).lower(), str(b).lower()
+            if (a_l, b_l) not in seen and a_l in self.pins and b_l in self.pins:
+                edges.append((a_l, b_l))
+                seen.add((a_l, b_l))
+        return edges
+
+    def _next_custom_pin_name(self, anchor: str, relation: str, side_suffix: str = "") -> str:
+        """Generate a unique readable custom pin name preserving optional ``_l``/``_r`` suffix."""
+        base = str(anchor).strip().lower()
+        if base.endswith("_l") or base.endswith("_r"):
+            base = base[:-2]
+        # Avoid stacking _child_1_child_1 -> reuse stem + increment index
+        for tag in (f"_{relation}_", "_child_", "_parent_"):
+            if tag in base:
+                stem, tail = base.rsplit(tag, 1)
+                if tail.isdigit():
+                    base = stem
+                    break
+        idx = 1
+        while True:
+            cand = f"{base}_{relation}_{idx}{side_suffix}"
+            if cand not in self.pins:
+                if side_suffix in ("_l", "_r"):
+                    opp = f"{base}_{relation}_{idx}{'_r' if side_suffix == '_l' else '_l'}"
+                    if opp in self.pins:
+                        idx += 1
+                        continue
+                return cand
+            idx += 1
+
+    def _mirror_point(self, pt: np.ndarray) -> np.ndarray:
+        mir = np.asarray(pt, dtype=np.float64).reshape(3).copy()
+        ax = int(self.symmetry_axis)
+        mir[ax] = 2.0 * float(self.symmetry_center) - mir[ax]
+        return mir
+
+    def add_child_pin(
+        self,
+        parent_name: str,
+        point: Sequence[float],
+        *,
+        name: Optional[str] = None,
+        mirror: bool = False,
+        snap_mesh: Optional[Any] = None,
+        snap_axis: Union[str, Sequence[float]] = "Z",
+    ) -> List[str]:
+        """
+        Add a new child Guide Pin linked from ``parent_name`` at ``point``.
+
+        When ``mirror=True``:
+          - If ``parent_name`` has an L/R mirror pair, also adds the mirrored child under the opposite parent.
+          - If ``parent_name`` is a midline pin and ``point`` is off-center (>1 mm from symmetry plane),
+            adds a mirrored ``_l``/``_r`` pair under the same midline parent.
+
+        Returns the list of created pin names (``[primary]`` or ``[primary, mirrored]``).
+        """
+        pkey = str(parent_name).strip().lower()
+        if pkey not in self.pins:
+            raise KeyError(f"Parent guide pin '{parent_name}' not found.")
+
+        pt = np.asarray(point, dtype=np.float64).reshape(3)
+        if snap_mesh is not None:
+            pt = _snap_to_slice_center(snap_mesh, pt, snap_axis)
+
+        opp_parent = _mirror_pin_name(pkey)
+        ax = int(self.symmetry_axis)
+        off_center = abs(float(pt[ax]) - float(self.symmetry_center)) > 1.0
+
+        side_suffix = ""
+        if pkey.endswith("_l"):
+            side_suffix = "_l"
+        elif pkey.endswith("_r"):
+            side_suffix = "_r"
+        elif mirror and off_center:
+            side_suffix = "_l" if float(pt[ax]) >= float(self.symmetry_center) else "_r"
+
+        if name is not None:
+            new_name = str(name).strip().lower()
+        else:
+            new_name = self._next_custom_pin_name(pkey, "child", side_suffix=side_suffix)
+
+        self.pins[new_name] = [round(float(x), 4) for x in pt]
+        if (pkey, new_name) not in self.custom_edges:
+            self.custom_edges.append((pkey, new_name))
+        created = [new_name]
+
+        if mirror:
+            opp_name = _mirror_pin_name(new_name)
+            target_opp_parent = opp_parent if (opp_parent and opp_parent in self.pins) else (pkey if off_center else None)
+            if opp_name is not None and target_opp_parent is not None:
+                mir_pt = self._mirror_point(pt)
+                self.pins[opp_name] = [round(float(x), 4) for x in mir_pt]
+                if (target_opp_parent, opp_name) not in self.custom_edges:
+                    self.custom_edges.append((target_opp_parent, opp_name))
+                created.append(opp_name)
+
+        return created
+
+    def add_parent_pin(
+        self,
+        child_name: str,
+        point: Sequence[float],
+        *,
+        name: Optional[str] = None,
+        mirror: bool = False,
+        snap_mesh: Optional[Any] = None,
+        snap_axis: Union[str, Sequence[float]] = "Z",
+    ) -> List[str]:
+        """
+        Add a new parent Guide Pin above ``child_name`` at ``point``.
+
+        If ``child_name`` already has a parent edge ``(old_parent, child_name)``, the new pin
+        is cleanly inserted in between (``old_parent -> new_pin -> child_name``).
+        Otherwise ``(new_pin, child_name)`` is added as a new root link above ``child_name``.
+
+        Returns the list of created pin names (``[primary]`` or ``[primary, mirrored]``).
+        """
+        ckey = str(child_name).strip().lower()
+        if ckey not in self.pins:
+            raise KeyError(f"Child guide pin '{child_name}' not found.")
+
+        pt = np.asarray(point, dtype=np.float64).reshape(3)
+        if snap_mesh is not None:
+            pt = _snap_to_slice_center(snap_mesh, pt, snap_axis)
+
+        side_suffix = "_l" if ckey.endswith("_l") else ("_r" if ckey.endswith("_r") else "")
+        if name is not None:
+            new_name = str(name).strip().lower()
+        else:
+            new_name = self._next_custom_pin_name(ckey, "parent", side_suffix=side_suffix)
+
+        def _insert_above(target_child: str, parent_pin_name: str, pos: np.ndarray) -> None:
+            self.pins[parent_pin_name] = [round(float(x), 4) for x in pos]
+            # Find any existing incoming parent edge(s) into target_child
+            old_parents: List[str] = []
+            for a, b in list(self.get_all_edges()):
+                if b == target_child:
+                    old_parents.append(a)
+                    if (a, b) in self.custom_edges:
+                        self.custom_edges.remove((a, b))
+                    elif (a, b) in STANDARD_GUIDE_EDGES and (a, b) not in self.removed_edges:
+                        self.removed_edges.append((a, b))
+            for op in old_parents:
+                if (op, parent_pin_name) not in self.custom_edges:
+                    self.custom_edges.append((op, parent_pin_name))
+            if (parent_pin_name, target_child) not in self.custom_edges:
+                self.custom_edges.append((parent_pin_name, target_child))
+
+        _insert_above(ckey, new_name, pt)
+        created = [new_name]
+
+        if mirror:
+            opp_child = _mirror_pin_name(ckey)
+            opp_new = _mirror_pin_name(new_name)
+            if opp_child and opp_child in self.pins and opp_new:
+                _insert_above(opp_child, opp_new, self._mirror_point(pt))
+                created.append(opp_new)
+
+        return created
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             "pins": {k: [round(float(x), 4) for x in v] for k, v in sorted(self.pins.items())},
@@ -231,6 +432,8 @@ class RigGuideSet:
             "symmetry_center": round(float(self.symmetry_center), 4),
             "fingers_l": {k: [[round(float(x), 4) for x in p] for p in pts] for k, pts in self.fingers_l.items()},
             "fingers_r": {k: [[round(float(x), 4) for x in p] for p in pts] for k, pts in self.fingers_r.items()},
+            "custom_edges": [[str(a), str(b)] for a, b in self.custom_edges],
+            "removed_edges": [[str(a), str(b)] for a, b in self.removed_edges],
             "metadata": dict(self.metadata),
         }
 
@@ -242,6 +445,8 @@ class RigGuideSet:
             symmetry_center=float(data.get("symmetry_center", 0.0)),
             fingers_l={str(k): [[float(x) for x in p] for p in pts] for k, pts in (data.get("fingers_l") or {}).items()},
             fingers_r={str(k): [[float(x) for x in p] for p in pts] for k, pts in (data.get("fingers_r") or {}).items()},
+            custom_edges=[(str(e[0]).lower(), str(e[1]).lower()) for e in (data.get("custom_edges") or []) if len(e) == 2],
+            removed_edges=[(str(e[0]).lower(), str(e[1]).lower()) for e in (data.get("removed_edges") or []) if len(e) == 2],
             metadata=dict(data.get("metadata") or {}),
         )
 
@@ -1175,6 +1380,88 @@ def build_rig_from_guides(
         bones["Clavicle_L"].mirror_to_opposite(axis=int(guides.symmetry_axis), center=float(guides.symmetry_center), recursive=True)
         bones["Thigh_L"].mirror_to_opposite(axis=int(guides.symmetry_axis), center=float(guides.symmetry_center), recursive=True)
 
+    # Build bones for any user-added custom guide pins (e.g. tails, ears, wings, extra segments)
+    if getattr(guides, "custom_edges", None):
+        pin_to_bone: Dict[str, Bone] = {
+            "pelvis": bones["Pelvis"],
+            "spine": bones["Spine"],
+            "chest": bones["Chest"],
+            "neck": bones["Neck"],
+            "chin": bones["Head"],
+            "head_top": bones["Head"],
+        }
+        if "Jaw" in bones:
+            pin_to_bone["jaw"] = bones["Jaw"]
+            pin_to_bone["jaw_tip"] = bones["Jaw"]
+        for side in ("L", "R"):
+            s = side.lower()
+            pin_to_bone[f"shoulder_{s}"] = bones[f"UpperArm_{side}"]
+            pin_to_bone[f"elbow_{s}"] = bones[f"Forearm_{side}"]
+            pin_to_bone[f"wrist_{s}"] = bones[f"Hand_{side}"]
+            pin_to_bone[f"hand_{s}"] = bones[f"Hand_{side}"]
+            pin_to_bone[f"hip_{s}"] = bones[f"Thigh_{side}"]
+            pin_to_bone[f"knee_{s}"] = bones[f"Shin_{side}"]
+            pin_to_bone[f"ankle_{s}"] = bones[f"Foot_{side}"]
+            pin_to_bone[f"toe_{s}"] = bones[f"Foot_{side}"]
+            if f"Mouth_{side}" in bones:
+                pin_to_bone[f"mouth_{s}"] = bones[f"Mouth_{side}"]
+            if f"Eye_{side}" in bones:
+                pin_to_bone[f"eye_{s}"] = bones[f"Eye_{side}"]
+
+        # Iteratively attach custom pins whose parent (or child, for root-parent pins) is already mapped
+        pending = [(str(a).lower(), str(b).lower()) for a, b in guides.custom_edges]
+        standard_pins_set = set(pin_to_bone.keys())
+        for _ in range(max(1, len(pending) + 2)):
+            if not pending:
+                break
+            next_pending = []
+            progressed = False
+            for a, b in pending:
+                pa = guides.get_pin(a)
+                pb = guides.get_pin(b)
+                if pa is None or pb is None:
+                    continue
+                if a in pin_to_bone and b not in pin_to_bone:
+                    if float(np.linalg.norm(pb - pa)) > 1e-3:
+                        bname = "_".join(
+                            part.upper() if part in ("l", "r") else part.capitalize()
+                            for part in b.split("_")
+                        )
+                        if bname in bones:
+                            bname = f"Custom_{bname}"
+                        new_b = pin_to_bone[a].add_child_bone_world(
+                            bname, pa, pb, radius=max(0.3, r_limb * 0.7), bend_direction=fwd
+                        )
+                        bones[bname] = new_b
+                        pin_to_bone[b] = new_b
+                    else:
+                        pin_to_bone[b] = pin_to_bone[a]
+                    progressed = True
+                elif b in pin_to_bone and a not in pin_to_bone and a not in standard_pins_set:
+                    # Parent pin added above an existing root pin (e.g. parent of pelvis)
+                    if float(np.linalg.norm(pb - pa)) > 1e-3:
+                        bname = "_".join(
+                            part.upper() if part in ("l", "r") else part.capitalize()
+                            for part in a.split("_")
+                        )
+                        if bname in bones:
+                            bname = f"Custom_{bname}"
+                        new_b = pin_to_bone[b].add_child_bone_world(
+                            bname, pb, pa, radius=max(0.3, r_limb * 0.7), bend_direction=fwd
+                        )
+                        bones[bname] = new_b
+                        pin_to_bone[a] = new_b
+                    else:
+                        pin_to_bone[a] = pin_to_bone[b]
+                    progressed = True
+                elif a in pin_to_bone and b in pin_to_bone:
+                    continue
+                else:
+                    next_pending.append((a, b))
+            pending = next_pending
+            if not progressed:
+                break
+
     root = bones["Pelvis"]
     root.capture_rest_pose(recursive=True)
     bone_list = root.skeleton_bones
@@ -1249,6 +1536,7 @@ def auto_rig_humanoid(
 
 __all__ = [
     "STANDARD_GUIDE_PINS",
+    "STANDARD_GUIDE_EDGES",
     "RigGuideSet",
     "AutoRigResult",
     "auto_detect_humanoid_guides",

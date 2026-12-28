@@ -2393,6 +2393,89 @@ class PreviewRenderer:
 
         return hit
 
+    def add_guide_pin_at_surface_midpoint(
+        self,
+        screen_x: float,
+        screen_y: float,
+        *,
+        relation: str = "child",
+        sample_radius_px: float = 5.0,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Raycast through ``(screen_x, screen_y)`` to find the interior surface volume midpoint
+        and add a new ``child`` or ``parent`` Auto-Rig Guide Pin connected to the currently
+        selected Guide Pin (with Live Mirror, auto-selection for chaining, and Undo/Redo).
+        """
+        if self.rig_guides is None or getattr(self.selected_object, "object_type", "") != "GuidePin":
+            return None
+        model = self._current_model if self._current_model is not None else self._cached_model_ref
+        if model is None:
+            return None
+
+        anchor_pin = str(getattr(self.selected_object, "pin_name", ""))
+        if not anchor_pin or anchor_pin.startswith("finger_"):
+            return None
+
+        from ..rigging.auto_rig import RigGuideSet
+        from ..spatial.raycast import raycast_surface_midpoint
+
+        active_clip = self.clip_plane if getattr(self, "clip_plane_enabled", False) else None
+        hit = raycast_surface_midpoint(
+            model,
+            self.camera,
+            screen_x,
+            screen_y,
+            self.width,
+            self.height,
+            sample_radius_px=sample_radius_px,
+            clip_plane=active_clip,
+        )
+        if hit is None:
+            return None
+
+        do_mirror = bool(getattr(self, "rig_mirror_x", False))
+        before_dict = self.rig_guides.to_dict()
+        new_pt = np.asarray(hit["midpoint"], dtype=np.float64)
+
+        if relation == "parent":
+            created = self.rig_guides.add_parent_pin(anchor_pin, new_pt, mirror=do_mirror)
+        else:
+            created = self.rig_guides.add_child_pin(anchor_pin, new_pt, mirror=do_mirror)
+
+        if not created:
+            return None
+
+        primary_pin = created[0]
+        self._sync_guide_pin_handles()
+        if primary_pin in self._guide_pin_handles:
+            self.selected_object = self._guide_pin_handles[primary_pin]
+        self.update_selected_object_info(rebuild_props=True)
+        self.mark_dirty(reload_geometry=False)
+
+        if hasattr(self, "undo_manager") and not self.undo_manager.is_suspended:
+            after_dict = self.rig_guides.to_dict()
+
+            def _restore_guides(state_dict: Dict[str, Any], sel_name: str) -> None:
+                self.rig_guides = RigGuideSet.from_dict(state_dict)
+                self._sync_guide_pin_handles()
+                if sel_name in self._guide_pin_handles:
+                    self.selected_object = self._guide_pin_handles[sel_name]
+                self.update_selected_object_info(rebuild_props=True)
+                self.mark_dirty(reload_geometry=False)
+
+            label = f"Add {'Parent' if relation == 'parent' else 'Child'} Pin {primary_pin}"
+            self.undo_manager.record(
+                label,
+                lambda d=before_dict, s=anchor_pin: _restore_guides(d, s),
+                lambda d=after_dict, s=primary_pin: _restore_guides(d, s),
+            )
+
+        out = dict(hit)
+        out["created_pins"] = created
+        out["relation"] = relation
+        out["anchor_pin"] = anchor_pin
+        return out
+
     def build_rig_from_active_guides(
         self,
         model: Optional[Any] = None,
@@ -2505,21 +2588,29 @@ class PreviewRenderer:
             if bool(valid[i]):
                 proj[pname] = (float(sc[i, 0]), float(sc[i, 1]))
 
-        # Planned skeleton preview edges
-        preview_edges = [
-            ("pelvis", "spine"), ("spine", "chest"), ("chest", "neck"),
-            ("neck", "chin"), ("chin", "head_top"),
-            ("chin", "jaw"), ("jaw", "jaw_tip"),
-            ("jaw_tip", "mouth_l"), ("jaw_tip", "mouth_r"),
-            ("chest", "shoulder_l"), ("shoulder_l", "elbow_l"), ("elbow_l", "wrist_l"), ("wrist_l", "hand_l"),
-            ("chest", "shoulder_r"), ("shoulder_r", "elbow_r"), ("elbow_r", "wrist_r"), ("wrist_r", "hand_r"),
-            ("pelvis", "hip_l"), ("hip_l", "knee_l"), ("knee_l", "ankle_l"), ("ankle_l", "toe_l"),
-            ("pelvis", "hip_r"), ("hip_r", "knee_r"), ("knee_r", "ankle_r"), ("ankle_r", "toe_r"),
-        ]
+        # Planned skeleton preview edges (standard + user-added custom edges)
+        custom_edge_set = {
+            (str(a).lower(), str(b).lower())
+            for a, b in (getattr(self.rig_guides, "custom_edges", None) or [])
+        }
+        if hasattr(self.rig_guides, "get_all_edges"):
+            preview_edges = self.rig_guides.get_all_edges()
+        else:
+            preview_edges = [
+                ("pelvis", "spine"), ("spine", "chest"), ("chest", "neck"),
+                ("neck", "chin"), ("chin", "head_top"),
+                ("chin", "jaw"), ("jaw", "jaw_tip"),
+                ("jaw_tip", "mouth_l"), ("jaw_tip", "mouth_r"),
+                ("chest", "shoulder_l"), ("shoulder_l", "elbow_l"), ("elbow_l", "wrist_l"), ("wrist_l", "hand_l"),
+                ("chest", "shoulder_r"), ("shoulder_r", "elbow_r"), ("elbow_r", "wrist_r"), ("wrist_r", "hand_r"),
+                ("pelvis", "hip_l"), ("hip_l", "knee_l"), ("knee_l", "ankle_l"), ("ankle_l", "toe_l"),
+                ("pelvis", "hip_r"), ("hip_r", "knee_r"), ("knee_r", "ankle_r"), ("ankle_r", "toe_r"),
+            ]
         for a, b in preview_edges:
             if a in proj and b in proj:
+                edge_col = (90, 240, 190, 235) if (a, b) in custom_edge_set else (235, 130, 255, 220)
                 dpg.draw_line(proj[a], proj[b], color=(0, 0, 0, 170), thickness=4.0, parent=self.drawlist_tag)
-                dpg.draw_line(proj[a], proj[b], color=(235, 130, 255, 220), thickness=2.0, parent=self.drawlist_tag)
+                dpg.draw_line(proj[a], proj[b], color=edge_col, thickness=2.0, parent=self.drawlist_tag)
 
         sel_pin = getattr(self.selected_object, "pin_name", None) if getattr(self.selected_object, "object_type", "") == "GuidePin" else None
 
@@ -2816,15 +2907,35 @@ class PreviewRenderer:
         # Highlight active Auto-Rig Guide Pin mode banner
         if getattr(self, "rig_guides", None) is not None:
             mirror_tag = " [X-Mirror ON]" if getattr(self, "rig_mirror_x", False) else ""
-            if getattr(self, "tool_mode", "") == "place_pin":
-                banner_txt = f"🎯 AIM & PLACE PIN{mirror_tag}: Click any joint on mesh to center pin (click pin to switch, Esc exit)"
+            cur_mode = getattr(self, "tool_mode", "")
+            sel_pin_name = (
+                getattr(self.selected_object, "pin_name", None)
+                if getattr(self.selected_object, "object_type", "") == "GuidePin"
+                else None
+            )
+            if cur_mode == "place_pin":
+                banner_txt = f"AIM & PLACE PIN{mirror_tag}: Click any joint on mesh to center pin (click pin to switch, Esc exit)"
                 banner_w = 640
                 border_col = (255, 220, 70, 245)
                 fill_col = (68, 48, 12, 235)
                 txt_col = (255, 235, 130, 255)
+            elif cur_mode == "add_child_pin":
+                target_lbl = f"'{sel_pin_name}'" if sel_pin_name else "selected pin"
+                banner_txt = f"+ ADD CHILD PIN{mirror_tag}: Click mesh to add child under {target_lbl} (click pin to switch, Esc exit)"
+                banner_w = 670
+                border_col = (80, 240, 185, 245)
+                fill_col = (14, 58, 48, 235)
+                txt_col = (150, 255, 220, 255)
+            elif cur_mode == "add_parent_pin":
+                target_lbl = f"'{sel_pin_name}'" if sel_pin_name else "selected pin"
+                banner_txt = f"+ ADD PARENT PIN{mirror_tag}: Click mesh to insert parent above {target_lbl} (click pin to switch, Esc exit)"
+                banner_w = 690
+                border_col = (100, 195, 255, 245)
+                fill_col = (16, 44, 72, 235)
+                txt_col = (170, 225, 255, 255)
             else:
-                banner_txt = f"📌 AUTO-RIG GUIDES{mirror_tag}: Drag (W) or Shift+Click mesh to center selected pin"
-                banner_w = 570
+                banner_txt = f"AUTO-RIG GUIDES{mirror_tag}: Drag (W) | Shift+Click move | Ctrl+Shift+Click +Child | Alt+Shift+Click +Parent"
+                banner_w = 720
                 border_col = (235, 110, 255, 240)
                 fill_col = (58, 18, 68, 230)
                 txt_col = (250, 190, 255, 255)
@@ -3259,12 +3370,14 @@ class PreviewRenderer:
         elif not right_down:
             self._right_press_outside_viewport = False
 
-        # Check for Ctrl / Alt modifiers
+        # Check for Ctrl / Alt / Shift modifiers
         ctrl_down = False
         alt_down = False
+        shift_down = False
         try:
             ctrl_down = dpg.is_key_down(dpg.mvKey_LControl) or dpg.is_key_down(dpg.mvKey_RControl)
             alt_down = dpg.is_key_down(dpg.mvKey_LAlt) or dpg.is_key_down(dpg.mvKey_RAlt)
+            shift_down = bool(dpg.is_key_down(dpg.mvKey_LShift) or dpg.is_key_down(dpg.mvKey_RShift))
         except Exception:
             pass
 
@@ -3310,7 +3423,14 @@ class PreviewRenderer:
             return
 
         # ---------------- SCRATCHPAD DRAWING MODE (Ctrl + Left Mouse) ----------------
-        if getattr(self.scratchpad, "is_drawing", False) or (not eraser_mode_on and ctrl_down and left_just_pressed and is_in_viewport and not self.is_dragging):
+        is_guide_pin_shortcut = (
+            shift_down
+            and getattr(self.selected_object, "object_type", "") == "GuidePin"
+            and self.rig_guides is not None
+        )
+        if getattr(self.scratchpad, "is_drawing", False) or (
+            not eraser_mode_on and ctrl_down and not is_guide_pin_shortcut and left_just_pressed and is_in_viewport and not self.is_dragging
+        ):
             local_x = mouse_pos[0] - vx
             local_y = mouse_pos[1] - vy
             active_model = getattr(self, "_current_model", None) or self._cached_model_ref
@@ -3544,12 +3664,13 @@ class PreviewRenderer:
                     dpg.is_key_down(dpg.mvKey_LShift) or dpg.is_key_down(dpg.mvKey_RShift)
                 )
                 self._left_click_shift = shift_down
+                self._left_click_ctrl = bool(ctrl_down)
 
-                # Check if clicking directly on a gizmo handle (skip if Alt/Shift-clicking or in pivot/place_pin mode)
+                # Check if clicking directly on a gizmo handle (skip if Alt/Shift-clicking or in pivot/pin tool modes)
                 if (
                     not alt_down
                     and not (shift_down and getattr(self.selected_object, "object_type", "") == "GuidePin")
-                    and getattr(self, "tool_mode", "") not in ("pivot", "place_pin")
+                    and getattr(self, "tool_mode", "") not in ("pivot", "place_pin", "add_child_pin", "add_parent_pin")
                     and hasattr(self, "gizmo")
                     and self.gizmo.enabled
                     and self.gizmo.mode != GizmoMode.NONE
@@ -3644,30 +3765,43 @@ class PreviewRenderer:
                 self._was_left_down = False
                 was_alt_click = bool(getattr(self, "_left_click_alt", False))
                 was_shift_click = bool(getattr(self, "_left_click_shift", False))
+                was_ctrl_click = bool(getattr(self, "_left_click_ctrl", False))
                 self._left_click_alt = False
                 self._left_click_shift = False
+                self._left_click_ctrl = False
                 if self._click_start_pos is not None and self._click_max_drag < 5.0 and is_in_viewport:
                     local_x = self._click_start_pos[0] - vx
                     local_y = self._click_start_pos[1] - vy
 
-                    if was_alt_click or getattr(self, "tool_mode", "") == "pivot":
+                    is_pin_sel = (
+                        getattr(self.selected_object, "object_type", "") == "GuidePin"
+                        and self.rig_guides is not None
+                    )
+                    cur_mode = getattr(self, "tool_mode", "")
+
+                    if was_shift_click and was_ctrl_click and is_pin_sel:
+                        self.add_guide_pin_at_surface_midpoint(local_x, local_y, relation="child")
+                    elif was_shift_click and was_alt_click and is_pin_sel:
+                        self.add_guide_pin_at_surface_midpoint(local_x, local_y, relation="parent")
+                    elif was_alt_click or cur_mode == "pivot":
                         self.pick_orbit_pivot_at_screen(local_x, local_y)
-                        if getattr(self, "tool_mode", "") == "pivot":
+                        if cur_mode == "pivot":
                             prev_mode = getattr(self, "_prev_tool_mode_before_pivot", "translate")
                             self.set_tool_mode(prev_mode)
-                    elif (
-                        was_shift_click
-                        and getattr(self.selected_object, "object_type", "") == "GuidePin"
-                        and self.rig_guides is not None
-                    ):
+                    elif was_shift_click and is_pin_sel:
                         self.place_selected_pin_at_surface_midpoint(local_x, local_y)
-                    elif getattr(self, "tool_mode", "") == "place_pin" and self.rig_guides is not None:
-                        # In Aim & Place mode: clicking another pin switches selection; clicking mesh snaps selected pin!
+                    elif cur_mode in ("place_pin", "add_child_pin", "add_parent_pin") and self.rig_guides is not None:
+                        # In Pin tool modes: clicking another pin switches selection; clicking mesh acts on selected pin!
                         pin_hits = self._pick_guide_pins_at_screen(local_x, local_y)
                         if pin_hits:
                             self.pick_at_screen(local_x, local_y)
-                        elif getattr(self.selected_object, "object_type", "") == "GuidePin":
-                            self.place_selected_pin_at_surface_midpoint(local_x, local_y)
+                        elif is_pin_sel:
+                            if cur_mode == "add_child_pin":
+                                self.add_guide_pin_at_surface_midpoint(local_x, local_y, relation="child")
+                            elif cur_mode == "add_parent_pin":
+                                self.add_guide_pin_at_surface_midpoint(local_x, local_y, relation="parent")
+                            else:
+                                self.place_selected_pin_at_surface_midpoint(local_x, local_y)
                         else:
                             self.pick_at_screen(local_x, local_y)
                     elif hasattr(self, "measure_tool") and self.measure_tool.active:
