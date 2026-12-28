@@ -2228,10 +2228,11 @@ class PreviewRenderer:
         model: Optional[Any] = None,
         *,
         detect_eyes: bool = True,
-        detect_fingers: bool = True,
+        detect_fingers: Optional[bool] = None,
         fill_missing_guides: bool = False,
+        template: Optional[Any] = None,
     ) -> Any:
-        """Auto-detect editable humanoid Auto-Rig Guide Pins for the active model."""
+        """Auto-detect editable Auto-Rig Guide Pins for the active model using a RigTemplate."""
         from ..rigging.auto_rig import auto_detect_humanoid_guides
 
         target = model if model is not None else (
@@ -2245,6 +2246,7 @@ class PreviewRenderer:
             detect_fingers=detect_fingers,
             detect_eyes=detect_eyes,
             fill_missing_guides=fill_missing_guides,
+            template=template,
         )
         self.rig_guides = guides
         self.rig_symmetry_x = float(guides.symmetry_center)
@@ -2297,42 +2299,30 @@ class PreviewRenderer:
         guides = self.rig_guides
         pname = str(pin_name).strip()
 
-        # Determine source pins to mirror
-        sources: List[str] = []
-        fp = guides._parse_finger_pin_key(pname) if hasattr(guides, "_parse_finger_pin_key") else None
-        if fp is not None:
-            fname, idx, side = fp
-            fdict = guides.fingers_l if side == "l" else guides.fingers_r
-            n_j = len(fdict.get(fname, []))
-            if recursive:
-                sources = [f"finger_{fname}_{k}_{side}" for k in range(idx, n_j)]
-            else:
-                sources = [f"finger_{fname}_{idx}_{side}"]
+        # Determine source pins to mirror using the unified guide edge graph
+        low = pname.lower()
+        if not recursive:
+            sources: List[str] = [low]
         else:
-            low = pname.lower()
-            if not recursive:
-                sources = [low]
+            side = "l" if low.endswith("_l") else ("r" if low.endswith("_r") else None)
+            if side is None:
+                # Midline pin with Mirror Branch -> mirror all left pins to right
+                sources = [k for k in guides.pins if k.endswith("_l")]
             else:
-                side = "l" if low.endswith("_l") else ("r" if low.endswith("_r") else None)
-                if side is None:
-                    # Midline pin with Mirror Branch -> mirror all left pins + all left fingers to right
-                    sources = [k for k, _ in guides.iter_all_pins() if k.endswith("_l")]
-                else:
-                    base = low[:-2]
-                    arm_chain = ["shoulder", "elbow", "wrist", "hand"]
-                    leg_chain = ["hip", "knee", "ankle", "toe"]
-                    fdict = guides.fingers_l if side == "l" else guides.fingers_r
-                    if base in arm_chain:
-                        start_i = arm_chain.index(base)
-                        sources = [f"{b}_{side}" for b in arm_chain[start_i:] if guides.get_pin(f"{b}_{side}") is not None]
-                        for fn, jpts in (fdict or {}).items():
-                            for k in range(len(jpts)):
-                                sources.append(f"finger_{fn}_{k}_{side}")
-                    elif base in leg_chain:
-                        start_i = leg_chain.index(base)
-                        sources = [f"{b}_{side}" for b in leg_chain[start_i:] if guides.get_pin(f"{b}_{side}") is not None]
-                    else:
-                        sources = [low]
+                children_map: Dict[str, List[str]] = {}
+                for a, b in guides.get_all_edges():
+                    children_map.setdefault(a, []).append(b)
+                sources = []
+                queue = [low]
+                seen = {low}
+                while queue:
+                    cur = queue.pop(0)
+                    if cur in guides.pins:
+                        sources.append(cur)
+                    for ch in children_map.get(cur, []):
+                        if ch not in seen:
+                            seen.add(ch)
+                            queue.append(ch)
 
         # Snapshot before state for Undo/Redo
         before_snap: List[Tuple[str, np.ndarray]] = []
@@ -2973,72 +2963,32 @@ class PreviewRenderer:
                 dpg.draw_line(proj[a], proj[b], color=edge_col, thickness=2.0, parent=self.drawlist_tag)
 
         sel_pin = getattr(self.selected_object, "pin_name", None) if getattr(self.selected_object, "object_type", "") == "GuidePin" else None
-
-        # Planned finger preview chains (connected directly to hand_l / hand_r as part of the guide skeleton)
-        joint_tags = ("MCP", "PIP", "DIP", "Tip")
-        for side_char, side_dict, fcol in (
-            ("l", getattr(self.rig_guides, "fingers_l", None) or {}, (255, 130, 230, 230)),
-            ("r", getattr(self.rig_guides, "fingers_r", None) or {}, (110, 230, 255, 230)),
-        ):
-            hand_proj = proj.get(f"hand_{side_char}")
-            for fname, jpts in side_dict.items():
-                if not jpts or len(jpts) < 2:
-                    continue
-                farr = np.asarray(jpts, dtype=np.float64)
-                fsc, _, fval = self.camera.project_points(
-                    farr,
-                    view_width=self.width,
-                    view_height=self.height,
-                    origin_x=origin_x,
-                    origin_y=origin_y,
-                )
-                # Connect hand_l/hand_r -> MCP knuckle so fingers belong to the main guide skeleton visually
-                if hand_proj is not None and bool(fval[0]):
-                    p_mcp = (float(fsc[0, 0]), float(fsc[0, 1]))
-                    dpg.draw_line(hand_proj, p_mcp, color=(0, 0, 0, 150), thickness=3.0, parent=self.drawlist_tag)
-                    dpg.draw_line(hand_proj, p_mcp, color=fcol, thickness=1.5, parent=self.drawlist_tag)
-                for k in range(len(farr) - 1):
-                    if bool(fval[k]) and bool(fval[k + 1]):
-                        p0 = (float(fsc[k, 0]), float(fsc[k, 1]))
-                        p1 = (float(fsc[k + 1, 0]), float(fsc[k + 1, 1]))
-                        dpg.draw_line(p0, p1, color=(0, 0, 0, 160), thickness=3.0, parent=self.drawlist_tag)
-                        dpg.draw_line(p0, p1, color=fcol, thickness=1.5, parent=self.drawlist_tag)
-                finger_prefix = f"finger_{fname}_"
-                finger_selected = bool(
-                    sel_pin and sel_pin.startswith(finger_prefix) and sel_pin.endswith(f"_{side_char}")
-                )
-                for k in range(len(farr)):
-                    if bool(fval[k]):
-                        fkey = f"finger_{fname}_{k}_{side_char}"
-                        is_fsel = (sel_pin == fkey)
-                        px, py = float(fsc[k, 0]), float(fsc[k, 1])
-                        r = 6.0 if is_fsel else 3.5
-                        c = (255, 230, 50, 255) if is_fsel else fcol
-                        dpg.draw_circle((px, py), radius=r + 1.5, color=(0, 0, 0, 200), thickness=1.8, parent=self.drawlist_tag)
-                        dpg.draw_circle((px, py), radius=r, color=(255, 255, 255, 240), fill=c, thickness=1.2, parent=self.drawlist_tag)
-                        if finger_selected:
-                            dpg.draw_text((px + r + 4.0, py - 6.0), fkey, color=(0, 0, 0, 210), size=12, parent=self.drawlist_tag)
-                            dpg.draw_text((px + r + 3.0, py - 7.0), fkey, color=c, size=12, parent=self.drawlist_tag)
+        sel_pin_low = sel_pin.lower() if isinstance(sel_pin, str) else None
+        sel_fp = self.rig_guides._parse_finger_pin_key(sel_pin_low) if sel_pin_low else None
 
         for pname, (px, py) in proj.items():
-            is_sel = (pname == sel_pin)
+            is_sel = (pname == sel_pin_low)
+            fp = self.rig_guides._parse_finger_pin_key(pname)
+            is_finger = fp is not None
             if is_sel:
                 col = (255, 230, 50, 255)
-                r = 8.5
+                r = 6.0 if is_finger else 8.5
             elif pname.endswith("_l"):
-                col = (255, 95, 220, 255)
-                r = 6.5
+                col = (255, 130, 230, 235) if is_finger else (255, 95, 220, 255)
+                r = 3.5 if is_finger else 6.5
             elif pname.endswith("_r"):
-                col = (70, 220, 255, 255)
-                r = 6.5
+                col = (110, 230, 255, 235) if is_finger else (70, 220, 255, 255)
+                r = 3.5 if is_finger else 6.5
             else:
                 col = (255, 210, 80, 255)
                 r = 7.0
 
-            dpg.draw_circle((px, py), radius=r + 2.0, color=(0, 0, 0, 210), thickness=2.5, parent=self.drawlist_tag)
-            dpg.draw_circle((px, py), radius=r, color=(255, 255, 255, 255), fill=col, thickness=1.5, parent=self.drawlist_tag)
-            dpg.draw_text((px + r + 4.0, py - 6.0), pname, color=(0, 0, 0, 210), size=12, parent=self.drawlist_tag)
-            dpg.draw_text((px + r + 3.0, py - 7.0), pname, color=col, size=12, parent=self.drawlist_tag)
+            dpg.draw_circle((px, py), radius=r + (1.5 if is_finger else 2.0), color=(0, 0, 0, 210), thickness=1.8 if is_finger else 2.5, parent=self.drawlist_tag)
+            dpg.draw_circle((px, py), radius=r, color=(255, 255, 255, 255), fill=col, thickness=1.2 if is_finger else 1.5, parent=self.drawlist_tag)
+            show_label = (not is_finger) or (sel_fp is not None and fp[0] == sel_fp[0] and fp[2] == sel_fp[2])
+            if show_label:
+                dpg.draw_text((px + r + 4.0, py - 6.0), pname, color=(0, 0, 0, 210), size=12, parent=self.drawlist_tag)
+                dpg.draw_text((px + r + 3.0, py - 7.0), pname, color=col, size=12, parent=self.drawlist_tag)
 
     def draw_gizmos(self, model: Optional[MeshObject] = None, origin_x: float = 0.0, origin_y: float = 0.0) -> None:
         """

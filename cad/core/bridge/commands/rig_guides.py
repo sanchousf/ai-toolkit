@@ -26,6 +26,21 @@ class RigGuidesCommand(BridgeCommand):
     @classmethod
     def register_arguments(cls, parser: Any) -> None:
         parser.add_argument("--clear", action="store_true", help="Clear all Auto-Rig guide pins")
+        parser.add_argument(
+            "--template",
+            default=None,
+            help="Built-in RigTemplate name (e.g. 'humanoid', 'quadruped', 'horse', 'arachnid', 'scorpion', 'wyvern', 'chimera', 'centaur')",
+        )
+        parser.add_argument(
+            "--template-code",
+            default=None,
+            help="Python template builder code executed inside the OS sandbox (receives `templates`, returns a RigTemplate)",
+        )
+        parser.add_argument(
+            "--fill-missing",
+            action="store_true",
+            help="Incorporate missing template guides on top of an existing skeleton",
+        )
 
     def execute(self, args: argparse.Namespace, ctx: CommandContext) -> Any:
         target = getattr(args, "target", None)
@@ -37,7 +52,16 @@ class RigGuidesCommand(BridgeCommand):
             return res
 
         if target and target.lower() in ("auto", "detect", "auto-detect"):
-            res = ctx.send_command("rig/guides", {"action": "auto_detect", "target": value})
+            payload = {
+                "action": "auto_detect",
+                "target": value,
+                "fill_missing_guides": bool(getattr(args, "fill_missing", False)),
+            }
+            if getattr(args, "template", None):
+                payload["template"] = str(args.template)
+            if getattr(args, "template_code", None):
+                payload["template_code"] = str(args.template_code)
+            res = ctx.send_command("rig/guides", payload)
             print(json.dumps(res, indent=2) if getattr(args, "json", False) else f"Result: {res}")
             return res
 

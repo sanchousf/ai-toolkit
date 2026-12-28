@@ -23,6 +23,10 @@ class PostRigGuidesRequest(BridgeRequest):
             "position": data.get("position"),
             "mirror": data.get("mirror", True),
             "detect_eyes": bool(data.get("detect_eyes", True)),
+            "detect_fingers": data.get("detect_fingers"),
+            "fill_missing_guides": bool(data.get("fill_missing_guides", False)),
+            "template": data.get("template"),
+            "template_code": data.get("template_code"),
             "pins": data.get("pins"),
         }
         ctx.bridge.queue_action(payload)

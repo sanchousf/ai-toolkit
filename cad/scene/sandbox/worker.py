@@ -343,6 +343,68 @@ def _ensure_worker_tempdir(policy_dict: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+def _eval_rig_template_in_worker(code: str) -> Dict[str, Any]:
+    """
+    Evaluate Python rig-template construction code inside the isolated sandbox worker.
+
+    Supports:
+      1. A single expression returning a ``RigTemplate`` (e.g. ``templates["horse"].mod(...)``)
+      2. Function-body style with ``return template`` (wrapped in ``def _build_template(...)``)
+      3. Imperative script style assigning ``template = ...`` or ``result = ...``
+    """
+    import textwrap
+    from cad.core.rigging.templates import (
+        RIG_TEMPLATES,
+        RigTemplate,
+        RigTemplateNode,
+        resolve_template,
+    )
+
+    src = str(code or "").strip()
+    if not src:
+        raise ValueError("Template code is empty.")
+
+    # Allow optional outer braces like `{ template = ...; return template }`
+    if src.startswith("{") and src.endswith("}"):
+        inner = src[1:-1].strip("\r\n")
+        if inner.strip():
+            src = inner
+
+    ns: Dict[str, Any] = {
+        "templates": RIG_TEMPLATES,
+        "RIG_TEMPLATES": RIG_TEMPLATES,
+        "RigTemplate": RigTemplate,
+        "RigTemplateNode": RigTemplateNode,
+    }
+
+    result: Any = None
+    # 1. Try single expression first
+    try:
+        expr_code = compile(src, "<rig_template>", "eval")
+    except SyntaxError:
+        expr_code = None
+
+    if expr_code is not None:
+        result = eval(expr_code, ns)
+    else:
+        # 2. Wrap as function body so `return template` works naturally
+        indented = textwrap.indent(textwrap.dedent(src), "    ")
+        fn_src = (
+            "def _build_template(templates, RIG_TEMPLATES, RigTemplate, RigTemplateNode):\n"
+            f"{indented}\n"
+            "    return locals().get('template', locals().get('result'))\n"
+        )
+        exec(compile(fn_src, "<rig_template>", "exec"), ns)
+        result = ns["_build_template"](RIG_TEMPLATES, RIG_TEMPLATES, RigTemplate, RigTemplateNode)
+
+    if result is None:
+        raise ValueError(
+            "Template code must return a RigTemplate (via expression, `return template`, or `template = ...`)."
+        )
+    tpl = resolve_template(result)
+    return tpl.to_dict()
+
+
 def _run_worker_loop(
     cad_root: Path,
     user_site: Optional[Path] = None,
@@ -533,6 +595,20 @@ def _run_worker_loop(
                         "rebuilt": rebuilt,
                     },
                     buffers=buffers,
+                )
+
+            elif msg_type == "eval_rig_template":
+                policy_dict = msg.get("policy") or {}
+                if not audit_installed:
+                    _install_audit_hook(policy_dict, cad_root, user_site=user_site, extra_sites=extra_sites)
+                    audit_installed = True
+                tpl_dict = _eval_rig_template_in_worker(str(msg.get("code", "")))
+                send_frame(
+                    stdout_bin,
+                    {
+                        "type": "rig_template_result",
+                        "template": tpl_dict,
+                    },
                 )
 
             elif msg_type == "build_model":

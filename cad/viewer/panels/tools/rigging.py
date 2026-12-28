@@ -168,17 +168,31 @@ class RiggingPanelMixin(PanelSection):
             dpg.add_separator()
             dpg.add_text("Auto-Rig Pipeline (Guide Pins):", color=(235, 175, 255, 255))
             with dpg.group(horizontal=True):
+                dpg.add_text("Template:", color=(200, 200, 200, 255))
+                dpg.add_combo(
+                    items=[
+                        "Humanoid (Biped)",
+                        "Humanoid + 5 Fingers",
+                        "Humanoid + Fingers & Toes",
+                        "Quadruped / Horse",
+                        "Arachnid / Spider",
+                        "Scorpion",
+                        "Wyvern / Dragon",
+                        "Chimera",
+                        "Centaur",
+                        "Four-Armed Biped",
+                    ],
+                    default_value="Humanoid + 5 Fingers",
+                    tag="combo_autorig_template",
+                    width=255,
+                )
+            with dpg.group(horizontal=True):
                 dpg.add_text("Weights:", color=(200, 200, 200, 255))
                 dpg.add_combo(
                     items=["Geodesic Voxel", "Bone Heat", "Geodesic Surface", "Distance"],
                     default_value="Geodesic Voxel",
                     tag="combo_autorig_weight_method",
-                    width=170,
-                )
-                dpg.add_checkbox(
-                    label="5 Fingers",
-                    tag="chk_autorig_include_fingers",
-                    default_value=True,
+                    width=260,
                 )
             with dpg.group(horizontal=True):
                 dpg.add_checkbox(
@@ -431,24 +445,38 @@ class RiggingPanelMixin(PanelSection):
         if model is None:
             self._set_autorig_status("Load a 3D model first to auto-detect rig guides.")
             return
-        include_fingers = bool(dpg.get_value("chk_autorig_include_fingers")) if dpg.does_item_exist("chk_autorig_include_fingers") else True
         fill_missing = bool(dpg.get_value("chk_autorig_fill_missing")) if dpg.does_item_exist("chk_autorig_fill_missing") else False
+        label_to_template = {
+            "Humanoid (Biped)": "humanoid",
+            "Humanoid + 5 Fingers": "humanoid_fingers",
+            "Humanoid + Fingers & Toes": "humanoid_full",
+            "Quadruped / Horse": "quadruped",
+            "Arachnid / Spider": "arachnid",
+            "Scorpion": "scorpion",
+            "Wyvern / Dragon": "wyvern",
+            "Chimera": "chimera",
+            "Centaur": "centaur",
+            "Four-Armed Biped": "four_armed_biped",
+        }
+        tpl_label = dpg.get_value("combo_autorig_template") if dpg.does_item_exist("combo_autorig_template") else "Humanoid + 5 Fingers"
+        tpl_key = label_to_template.get(str(tpl_label), "humanoid_fingers")
         try:
             guides = self.renderer.auto_detect_rig_guides(
                 model,
-                detect_fingers=include_fingers,
+                detect_fingers=None,
                 fill_missing_guides=fill_missing,
+                template=tpl_key,
             )
             src = guides.metadata.get("source", "mesh")
-            f_cnt = len(guides.fingers_l)
+            f_cnt = sum(1 for k in guides.pins if k.startswith("finger_") and k.endswith("_0_l"))
             if src == "existing_skeleton":
                 msg = (
-                    f"Seeded {len(guides.pins)} pins + {f_cnt} fingers from existing skeleton! "
+                    f"Seeded {len(guides.pins)} pins ({f_cnt} fingers/hand) from existing skeleton! "
                     "Drag (W) or Shift+Click to refine, then '2. Build & Skin'."
                 )
             else:
                 msg = (
-                    f"Detected {len(guides.pins)} pins + {f_cnt} fingers from mesh. "
+                    f"Placed {len(guides.pins)} pins ({f_cnt} fingers/hand) from template '{tpl_key}'. "
                     "Drag (W) or Shift+Click to refine, then '2. Build & Skin'."
                 )
         except Exception as e:
@@ -469,7 +497,10 @@ class RiggingPanelMixin(PanelSection):
         }
         sel_label = dpg.get_value("combo_autorig_weight_method") if dpg.does_item_exist("combo_autorig_weight_method") else "Geodesic Voxel"
         method = label_to_method.get(str(sel_label), "voxel")
-        include_fingers = bool(dpg.get_value("chk_autorig_include_fingers")) if dpg.does_item_exist("chk_autorig_include_fingers") else True
+        active_guides = getattr(self.renderer, "rig_guides", None)
+        include_fingers = bool(
+            active_guides is not None and any(k.startswith("finger_") for k in active_guides.pins)
+        )
         try:
             res = self.renderer.build_rig_from_active_guides(
                 model,

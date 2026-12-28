@@ -261,23 +261,23 @@ def test_preview_renderer_guide_pin_workflow():
     assert renderer.rig_guides.pins["shoulder_r"][0] == pytest.approx(-renderer.rig_guides.pins["shoulder_l"][0])
 
     # Verify finger joint pins are also selectable, draggable, and live-mirrored
-    assert "finger_Index_0_l" in renderer._guide_pin_handles
-    f_handle = renderer._guide_pin_handles["finger_Index_0_l"]
+    assert "finger_index_0_l" in renderer._guide_pin_handles
+    f_handle = renderer._guide_pin_handles["finger_index_0_l"]
     f_orig = f_handle.position.copy()
     f_handle.position = f_orig + np.array([1.5, -0.5, 0.5], dtype=np.float32)
-    np.testing.assert_allclose(renderer.rig_guides.get_pin("finger_Index_0_l"), f_orig + [1.5, -0.5, 0.5], atol=1e-3)
-    assert renderer.rig_guides.get_pin("finger_Index_0_r")[0] == pytest.approx(-(f_orig[0] + 1.5), abs=1e-3)
+    np.testing.assert_allclose(renderer.rig_guides.get_pin("finger_index_0_l"), f_orig + [1.5, -0.5, 0.5], atol=1e-3)
+    assert renderer.rig_guides.get_pin("finger_index_0_r")[0] == pytest.approx(-(f_orig[0] + 1.5), abs=1e-3)
 
     # Verify Mirror Bone (single pin) and Mirror Branch (whole arm + all 5 fingers) with Undo/Redo
     renderer.rig_mirror_x = False
     renderer.set_rig_guide_pin("elbow_l", [42.0, -3.0, 134.0], mirror=False)
-    renderer.set_rig_guide_pin("finger_Middle_3_l", [85.0, 0.0, 136.0], mirror=False)
+    renderer.set_rig_guide_pin("finger_middle_3_l", [85.0, 0.0, 136.0], mirror=False)
     mirrored_branch = renderer.mirror_guide_pin("shoulder_l", recursive=True)
     assert "elbow_r" in mirrored_branch
-    assert "finger_Middle_3_r" in mirrored_branch
+    assert "finger_middle_3_r" in mirrored_branch
     assert len(mirrored_branch) >= 24  # 4 arm pins + 20 finger pins
     np.testing.assert_allclose(renderer.rig_guides.get_pin("elbow_r"), [-42.0, -3.0, 134.0], atol=1e-3)
-    np.testing.assert_allclose(renderer.rig_guides.get_pin("finger_Middle_3_r"), [-85.0, 0.0, 136.0], atol=1e-3)
+    np.testing.assert_allclose(renderer.rig_guides.get_pin("finger_middle_3_r"), [-85.0, 0.0, 136.0], atol=1e-3)
 
     # Verify entry/exit surface midpoint placement on a solid limb (Leg_L centered at [9.5, 0.0, 41.0])
     renderer.rig_mirror_x = True
@@ -559,7 +559,7 @@ def test_copy_and_paste_guide_and_bone_hierarchies_with_mirror_and_undo():
     renderer.auto_detect_rig_guides(humanoid, detect_eyes=False)
 
     # 1. Copy shoulder_l guide branch (4 arm pins + 20 unified finger pins = 24 nodes)
-    assert ("hand_l", "finger_Index_0_l") in renderer.rig_guides.get_all_edges()
+    assert ("hand_l", "finger_index_0_l") in renderer.rig_guides.get_all_edges()
     sh_handle = renderer._guide_pin_handles["shoulder_l"]
     renderer.select_object(sh_handle, sh_handle.name, {"name": sh_handle.name}, np.eye(4, dtype=np.float32))
     clip = renderer.copy_selected_rig_hierarchy()
@@ -648,13 +648,13 @@ def test_remove_guide_pin_single_recursive_finger_and_undo():
     assert renderer.undo_manager.undo() is not None
     assert "elbow_l" in renderer.rig_guides.pins and "elbow_r" in renderer.rig_guides.pins
 
-    # 2. Finger removal (finger_Pinky_0_l with mirror -> removes Pinky on both L and R)
-    fp_handle = renderer._guide_pin_handles["finger_Pinky_0_l"]
+    # 2. Finger branch removal (finger_pinky_0_l with mirror -> removes Pinky on both L and R)
+    fp_handle = renderer._guide_pin_handles["finger_pinky_0_l"]
     renderer.select_object(fp_handle, fp_handle.name, {"name": fp_handle.name}, np.eye(4, dtype=np.float32))
-    rem_f = renderer.remove_selected_guide_pin(recursive=False)
+    rem_f = renderer.remove_selected_guide_pin(recursive=True)
     assert rem_f is not None
-    assert "Pinky" not in renderer.rig_guides.fingers_l
-    assert "Pinky" not in renderer.rig_guides.fingers_r
+    assert "finger_pinky_0_l" not in renderer.rig_guides.pins
+    assert "finger_pinky_0_r" not in renderer.rig_guides.pins
 
     # 3. Recursive branch removal of shoulder_l (unmirrored) removes arm + remaining fingers on L only
     renderer.rig_mirror_x = False
@@ -664,7 +664,7 @@ def test_remove_guide_pin_single_recursive_finger_and_undo():
     assert rem_branch is not None
     assert "shoulder_l" not in renderer.rig_guides.pins
     assert "hand_l" not in renderer.rig_guides.pins
-    assert len(renderer.rig_guides.fingers_l) == 0
+    assert not any(k.startswith("finger_") and k.endswith("_l") for k in renderer.rig_guides.pins)
     assert "shoulder_r" in renderer.rig_guides.pins
 
 
@@ -681,7 +681,7 @@ def test_auto_guides_exact_skeleton_vs_fill_missing_guides():
     assert "ear_l" in g_exact.pins and "ear_tip_l" in g_exact.pins
     assert "ear_r" in g_exact.pins and "ear_tip_r" in g_exact.pins
     assert "mouth_l" not in g_exact.pins
-    assert len(g_exact.fingers_l) == 0
+    assert not any(k.startswith("finger_") for k in g_exact.pins)
     assert "toe_l_1" not in g_exact.pins
 
     # Fill missing mode: keeps existing skeleton pins (including clavicles & spine_upper) AND fills in missing mouth & 5 fingers
@@ -692,7 +692,7 @@ def test_auto_guides_exact_skeleton_vs_fill_missing_guides():
     assert ("chest", "shoulder_l") not in g_fill.get_all_edges()
     assert "tail_01" in g_fill.pins and "ear_l" in g_fill.pins
     assert "mouth_l" in g_fill.pins
-    assert len(g_fill.fingers_l) == 5
+    assert sum(1 for k in g_fill.pins if k.startswith("finger_") and k.endswith("_0_l")) == 5
 
 
 def test_auto_guides_non_humanoid_spider_skeleton_1_to_1():
@@ -729,6 +729,197 @@ def test_auto_guides_non_humanoid_spider_skeleton_1_to_1():
     # No hallucinated humanoid pins
     assert "pelvis" not in guides.pins
     assert "shoulder_l" not in guides.pins
+
+
+def test_auto_guides_leaf_foot_without_toe_preserves_knee_ankle_toe_hierarchy():
+    """When Foot_L/R is a leaf bone (no separate Toe_L/R bone), knee->ankle->toe must stay intact."""
+    from cad.scenes.autorig_showcase import AutoRigShowcaseScene
+
+    scene = AutoRigShowcaseScene()
+    scene.character = "Dragon Wyvern (Winged Biped)"
+    scene.rig_state = "Fully Rigged"
+    model = scene.construct_model()
+
+    guides = auto_detect_humanoid_guides(model, detect_fingers=False, fill_missing_guides=False)
+    edges = set(guides.get_all_edges())
+    for side in ("l", "r"):
+        assert (f"hip_{side}", f"knee_{side}") in edges
+        assert (f"knee_{side}", f"ankle_{side}") in edges
+        assert (f"ankle_{side}", f"toe_{side}") in edges
+        assert (f"knee_{side}", f"toe_{side}") not in edges
+        assert (f"knee_{side}", f"ankle_{side}") not in guides.removed_edges
+
+
+def test_composable_rig_template_fluent_and_pythonic_api():
+    """Templates compose from body parts via fluent .mod()/.remove() and indexing t['k'] = ... without mutating registry."""
+    from cad.core.rigging.templates import RIG_TEMPLATES, RigTemplate
+
+    # Fluent centaur + scorpion tail - left forearm
+    hybrid = (
+        RIG_TEMPLATES["horse"]
+        .mod("neck", RIG_TEMPLATES["humanoid"].get("chest"))
+        .mod("tail", RIG_TEMPLATES["scorpion"].get("tail_01"))
+        .remove("forearm_l")
+    )
+    assert "pelvis" in hybrid.nodes
+    assert "frontupper_l" in hybrid.nodes and "backupper_r" in hybrid.nodes
+    assert "chest" in hybrid.nodes
+    assert "shoulder_l" in hybrid.nodes
+    assert "elbow_l" not in hybrid.nodes and "wrist_l" not in hybrid.nodes
+    assert "elbow_r" in hybrid.nodes and "wrist_r" in hybrid.nodes
+    assert "stinger" in hybrid.nodes
+    assert ("pelvis", "tail_01") in hybrid.edges
+    assert ("tail_04", "stinger") in hybrid.edges
+
+    # Imperative Python indexing syntax produces equivalent structure
+    t2 = RIG_TEMPLATES["horse"]
+    t2["neck"] = RIG_TEMPLATES["humanoid"]["chest"]
+    t2["tail_01"] = RIG_TEMPLATES["scorpion"]["tail_01"]
+    t2.remove("forearm_l")
+    assert set(t2.nodes.keys()) == set(hybrid.nodes.keys())
+
+    # Global registry must remain unmutated
+    fresh_horse = RIG_TEMPLATES["horse"]
+    assert "stinger" not in fresh_horse.nodes
+    assert "shoulder_l" not in fresh_horse.nodes
+
+    # JSON round-trip preserves full graph
+    restored = RigTemplate.from_dict(hybrid.to_dict())
+    assert set(restored.nodes.keys()) == set(hybrid.nodes.keys())
+    assert restored.edges == hybrid.edges
+
+
+def test_graph_matching_before_between_after_and_fill_missing_splicing():
+    """Graph matching preserves extra bones before/between/after template nodes and splices missing nodes when fill=True."""
+    body = BoxModel(30.0, 20.0, 120.0, name="Body")
+    # Extra root BEFORE pelvis, Pelvis -> Chest (missing Spine in between!), Chest -> ExtraCollar -> UpperArm_L -> ExtraWristTip
+    world_root = Bone.from_points("WorldRoot", [0.0, 0.0, 0.0], [0.0, 0.0, 60.0], radius=2.0)
+    pelvis = world_root.add_child_bone_world("Pelvis", [0.0, 0.0, 60.0], [0.0, 0.0, 75.0], radius=3.0)
+    chest = pelvis.add_child_bone_world("Chest", [0.0, 0.0, 75.0], [0.0, 0.0, 100.0], radius=3.0)
+    extra_mid = chest.add_child_bone_world("ShoulderPad_L", [4.0, 0.0, 98.0], [12.0, 0.0, 98.0], radius=1.5)
+    uarm = extra_mid.add_child_bone_world("UpperArm_L", [12.0, 0.0, 98.0], [28.0, 0.0, 90.0], radius=2.0)
+    uarm.add_child_bone_world("BladeTip_L", [28.0, 0.0, 90.0], [42.0, 0.0, 82.0], radius=1.2)
+    grp = ObjectGroup(name="CustomChar", objects=[body, world_root])
+
+    # 1. Exact mode: preserves before (worldroot), between (shoulderpad_l), after (bladetip_l + tip)
+    g_exact = auto_detect_humanoid_guides(grp, detect_fingers=False, fill_missing_guides=False)
+    e_exact = set(g_exact.get_all_edges())
+    assert ("worldroot", "pelvis") in e_exact
+    assert ("pelvis", "chest") in e_exact
+    assert ("chest", "shoulderpad_l") in e_exact
+    assert ("shoulderpad_l", "shoulder_l") in e_exact
+    assert ("shoulder_l", "bladetip_l") in e_exact
+    assert ("bladetip_l", "bladetip_tip_l") in e_exact
+    assert "spine" not in g_exact.pins
+
+    # 2. Fill-missing mode: splices missing `spine` cleanly between pelvis and chest!
+    g_fill = auto_detect_humanoid_guides(grp, detect_fingers=False, fill_missing_guides=True)
+    e_fill = set(g_fill.get_all_edges())
+    assert "spine" in g_fill.pins
+    assert ("pelvis", "spine") in e_fill
+    assert ("spine", "chest") in e_fill
+    assert ("pelvis", "chest") not in e_fill
+    # Still preserves extra bones!
+    assert ("worldroot", "pelvis") in e_fill
+    assert ("chest", "shoulderpad_l") in e_fill
+    assert ("shoulderpad_l", "shoulder_l") in e_fill
+
+
+def test_partial_spider_with_arachnid_template_fills_missing_legs():
+    """Partially rigged spider + template='arachnid' + fill_missing_guides=True fills all 8 legs."""
+    from cad.scenes.autorig_showcase import AutoRigShowcaseScene
+
+    scene = AutoRigShowcaseScene()
+    scene.character = "Arachnid Spider (8-Legged)"
+    scene.rig_state = "Partially Rigged"
+    model = scene.construct_model()
+
+    g_exact = auto_detect_humanoid_guides(model, template="arachnid", detect_fingers=False, fill_missing_guides=False)
+    assert "leg1_femur_l" in g_exact.pins
+    assert "leg4_femur_r" not in g_exact.pins
+
+    g_fill = auto_detect_humanoid_guides(model, template="arachnid", detect_fingers=False, fill_missing_guides=True)
+    for idx in range(1, 5):
+        for side in ("l", "r"):
+            assert f"leg{idx}_coxa_{side}" in g_fill.pins
+            assert f"leg{idx}_femur_{side}" in g_fill.pins
+            assert f"leg{idx}_tibia_{side}" in g_fill.pins
+
+
+def test_sandboxed_rig_template_code_evaluation():
+    """eval_rig_template_sandboxed executes Python template code in the OS sandbox and blocks unsafe ops."""
+    from cad.scene.sandbox.runner import SandboxSceneError, eval_rig_template_sandboxed
+
+    # 1. Imperative block with return statement (including optional outer braces)
+    code_block = """
+{
+    template = templates["horse"]
+    template["neck"] = templates["humanoid"]["chest"]
+    template["tail_01"] = templates["scorpion"]["tail_01"]
+    template.remove("forearm_l")
+    return template
+}
+"""
+    tpl_dict = eval_rig_template_sandboxed(code_block, timeout=15.0)
+    assert isinstance(tpl_dict, dict)
+    assert "stinger" in tpl_dict["nodes"]
+    assert "shoulder_l" in tpl_dict["nodes"]
+    assert "elbow_l" not in tpl_dict["nodes"]
+    assert "elbow_r" in tpl_dict["nodes"]
+
+    # 2. Single fluent expression
+    expr = 'templates["humanoid"].attach("chest", templates["wing_l"]).attach("chest", templates["wing_r"])'
+    winged_dict = eval_rig_template_sandboxed(expr, timeout=15.0)
+    assert "wingupper_l" in winged_dict["nodes"] and "wingupper_r" in winged_dict["nodes"]
+
+    # 3. End-to-end: apply sandboxed custom template to an unrigged mesh
+    box = BoxModel(40.0, 80.0, 120.0, name="CentaurBody")
+    guides = auto_detect_humanoid_guides(box, template=tpl_dict, detect_fingers=False)
+    assert "stinger" in guides.pins
+    assert "elbow_r" in guides.pins
+    assert "elbow_l" not in guides.pins
+
+    # 4. Security: subprocess execution must be blocked inside the sandbox
+    with pytest.raises(SandboxSceneError):
+        eval_rig_template_sandboxed("import subprocess; subprocess.Popen(['cmd']); return templates['humanoid']", timeout=10.0)
+
+
+def test_humanoid_vs_fingers_vs_full_fingers_and_toes_templates():
+    """Template graph directly owns finger and toe nodes (and allows removing individual fingers)."""
+    from cad.core.rigging.templates import RIG_TEMPLATES
+
+    humanoid = _make_synthetic_humanoid()
+
+    g_basic = auto_detect_humanoid_guides(humanoid, template="humanoid")
+    assert not any(k.startswith("finger_") for k in g_basic.pins)
+    assert "bigtoe_l" not in g_basic.pins
+
+    g_fingers = auto_detect_humanoid_guides(humanoid, template="humanoid_fingers")
+    assert sum(1 for k in g_fingers.pins if k.startswith("finger_") and k.endswith("_0_l")) == 5
+    assert sum(1 for k in g_fingers.pins if k.startswith("finger_") and k.endswith("_0_r")) == 5
+    assert ("hand_l", "finger_index_0_l") in g_fingers.get_all_edges()
+    assert "bigtoe_l" not in g_fingers.pins
+
+    # Removing a single finger directly on the template graph produces a 4-fingered left hand
+    four_finger_tpl = RIG_TEMPLATES["humanoid_fingers"].remove("finger_pinky_0_l")
+    g_four = auto_detect_humanoid_guides(humanoid, template=four_finger_tpl)
+    assert "finger_pinky_0_l" not in g_four.pins
+    assert "finger_pinky_0_r" in g_four.pins
+    assert sum(1 for k in g_four.pins if k.startswith("finger_") and k.endswith("_0_l")) == 4
+
+    g_full = auto_detect_humanoid_guides(humanoid, template="humanoid_full")
+    assert sum(1 for k in g_full.pins if k.startswith("finger_") and k.endswith("_0_l")) == 5
+    assert sum(1 for k in g_full.pins if k.startswith("finger_") and k.endswith("_0_r")) == 5
+    edges = set(g_full.get_all_edges())
+    for side in ("l", "r"):
+        for toe in ("bigtoe", "indextoe", "middletoe", "ringtoe", "pinkytoe"):
+            assert f"{toe}_{side}" in g_full.pins
+            assert f"{toe}_tip_{side}" in g_full.pins
+            assert (f"toe_{side}", f"{toe}_{side}") in edges
+            assert (f"{toe}_{side}", f"{toe}_tip_{side}") in edges
+
+
+
 
 
 

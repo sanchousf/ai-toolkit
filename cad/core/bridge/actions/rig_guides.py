@@ -46,8 +46,22 @@ class RigGuidesAction(BridgeAction):
         target_obj = bridge._find_object_by_name(model, target_name) if (target_name and model is not None) else model
         if target_obj is None:
             return
+
+        tpl_arg = action.get("template")
+        tpl_code = action.get("template_code")
+        if tpl_code:
+            from ....scene.sandbox.runner import eval_rig_template_sandboxed
+            tpl_arg = eval_rig_template_sandboxed(str(tpl_code))
+
+        df_arg = action.get("detect_fingers")
         guides = renderer.auto_detect_rig_guides(
             target_obj,
             detect_eyes=bool(action.get("detect_eyes", True)),
+            detect_fingers=None if df_arg is None else bool(df_arg),
+            fill_missing_guides=bool(action.get("fill_missing_guides", False)),
+            template=tpl_arg,
         )
-        print(f"[CollabBridge] Auto-detected {len(guides.pins)} Auto-Rig Guide Pins.")
+        print(
+            f"[CollabBridge] Auto-detected {len(guides.pins)} Auto-Rig Guide Pins "
+            f"(template={guides.metadata.get('template', 'humanoid')})."
+        )

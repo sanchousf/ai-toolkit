@@ -30,6 +30,12 @@ from ..geometry.bone import Bone
 from ..geometry.object import MeshObject
 from ..geometry.object_group import ObjectGroup
 from ..geometry.skinning import SkinBinding, compute_bone_weights
+from .templates import (
+    RIG_TEMPLATES,
+    RigTemplate,
+    RigTemplateNode,
+    resolve_template,
+)
 
 
 STANDARD_GUIDE_PINS: Tuple[str, ...] = (
@@ -145,23 +151,20 @@ class RigGuideSet:
     pins: Dict[str, List[float]] = field(default_factory=dict)
     symmetry_axis: int = 0
     symmetry_center: float = 0.0
-    fingers_l: Dict[str, List[List[float]]] = field(default_factory=dict)
-    fingers_r: Dict[str, List[List[float]]] = field(default_factory=dict)
     custom_edges: List[Tuple[str, str]] = field(default_factory=list)
     removed_edges: List[Tuple[str, str]] = field(default_factory=list)
     metadata: Dict[str, Any] = field(default_factory=dict)
 
     @staticmethod
     def _parse_finger_pin_key(name: str) -> Optional[Tuple[str, int, str]]:
-        """Parse ``finger_<Name>_<idx>_<l|r>`` (e.g. ``finger_Index_0_l``) -> ``('Index', 0, 'l')``."""
-        raw = str(name).strip()
-        low = raw.lower()
-        if not low.startswith("finger_"):
+        """Parse ``finger_<name>_<idx>_<l|r>`` (e.g. ``finger_index_0_l``) -> ``('Index', 0, 'l')``."""
+        raw = str(name).strip().lower()
+        if not raw.startswith("finger_"):
             return None
         parts = raw.split("_")
         if len(parts) != 4:
             return None
-        side = parts[3].lower()
+        side = parts[3]
         if side not in ("l", "r"):
             return None
         try:
@@ -172,26 +175,13 @@ class RigGuideSet:
         return fname, idx, side
 
     def iter_all_pins(self) -> List[Tuple[str, np.ndarray]]:
-        """Return ``(pin_name, xyz)`` for all body pins AND all finger joint pins."""
-        out: List[Tuple[str, np.ndarray]] = [
+        """Return ``(pin_name, xyz)`` for all pins in this guide set."""
+        return [
             (k, np.asarray(v, dtype=np.float64).reshape(3))
             for k, v in self.pins.items()
         ]
-        for side_char, fdict in (("l", self.fingers_l), ("r", self.fingers_r)):
-            for fname, jpts in (fdict or {}).items():
-                for idx, pt in enumerate(jpts):
-                    out.append((f"finger_{fname}_{idx}_{side_char}", np.asarray(pt, dtype=np.float64).reshape(3)))
-        return out
 
     def get_pin(self, name: str) -> Optional[np.ndarray]:
-        fp = self._parse_finger_pin_key(name)
-        if fp is not None:
-            fname, idx, side = fp
-            fdict = self.fingers_l if side == "l" else self.fingers_r
-            jpts = fdict.get(fname)
-            if jpts is not None and 0 <= idx < len(jpts):
-                return np.asarray(jpts[idx], dtype=np.float64).reshape(3)
-            return None
         key = str(name).strip().lower()
         val = self.pins.get(key)
         return np.asarray(val, dtype=np.float64).reshape(3) if val is not None else None
@@ -205,25 +195,11 @@ class RigGuideSet:
         snap_mesh: Optional[Any] = None,
         snap_axis: Union[str, Sequence[float]] = "Z",
     ) -> np.ndarray:
-        """Set a body or finger guide pin position (optionally snapping inside ``snap_mesh`` and mirroring L<->R)."""
+        """Set a guide pin position (optionally snapping inside ``snap_mesh`` and mirroring L<->R)."""
         pt = np.asarray(point, dtype=np.float64).reshape(3)
         if snap_mesh is not None:
             pt = _snap_to_slice_center(snap_mesh, pt, snap_axis)
         rounded = [round(float(x), 4) for x in pt]
-
-        fp = self._parse_finger_pin_key(name)
-        if fp is not None:
-            fname, idx, side = fp
-            fdict = self.fingers_l if side == "l" else self.fingers_r
-            if fname in fdict and 0 <= idx < len(fdict[fname]):
-                fdict[fname][idx] = rounded
-            if mirror:
-                opp_dict = self.fingers_r if side == "l" else self.fingers_l
-                if fname in opp_dict and 0 <= idx < len(opp_dict[fname]):
-                    mir = pt.copy()
-                    mir[int(self.symmetry_axis)] = 2.0 * float(self.symmetry_center) - mir[int(self.symmetry_axis)]
-                    opp_dict[fname][idx] = [round(float(x), 4) for x in mir]
-            return pt
 
         key = str(name).strip().lower()
         self.pins[key] = rounded
@@ -237,7 +213,7 @@ class RigGuideSet:
         return pt
 
     def mirror_left_to_right(self) -> None:
-        """Mirror all ``*_l`` pins and ``fingers_l`` onto ``*_r`` across ``symmetry_axis``."""
+        """Mirror all ``*_l`` pins onto ``*_r`` across ``symmetry_axis``."""
         ax = int(self.symmetry_axis)
         c = float(self.symmetry_center)
         for k, v in list(self.pins.items()):
@@ -245,54 +221,22 @@ class RigGuideSet:
                 mir = list(v)
                 mir[ax] = round(2.0 * c - float(mir[ax]), 4)
                 self.pins[k[:-2] + "_r"] = mir
-        if self.fingers_l:
-            self.fingers_r = {}
-            for fname, pts in self.fingers_l.items():
-                mir_pts = []
-                for p in pts:
-                    mp = [float(x) for x in p]
-                    mp[ax] = round(2.0 * c - mp[ax], 4)
-                    mir_pts.append([round(x, 4) for x in mp])
-                self.fingers_r[fname] = mir_pts
 
     def get_all_edges(self) -> List[Tuple[str, str]]:
-        """Return all active ``(parent_pin, child_pin)`` preview/skeleton edges (including fingers under hand_l/hand_r)."""
+        """Return all active ``(parent_pin, child_pin)`` preview/skeleton edges."""
         removed = {(str(a).lower(), str(b).lower()) for a, b in self.removed_edges}
         edges: List[Tuple[str, str]] = []
         seen = set()
-
-        def _has_pin(k: str) -> bool:
-            return k in self.pins or self.get_pin(k) is not None
 
         for a, b in STANDARD_GUIDE_EDGES:
             if (a, b) not in removed and a in self.pins and b in self.pins:
                 edges.append((a, b))
                 seen.add((a, b))
 
-        # Attach 5-finger chains directly under hand_l / hand_r as part of the unified guide skeleton
-        for side_char, fdict in (("l", self.fingers_l), ("r", self.fingers_r)):
-            hand_key = f"hand_{side_char}"
-            for fname, jpts in (fdict or {}).items():
-                if not jpts:
-                    continue
-                first_fk = f"finger_{fname}_0_{side_char}"
-                if hand_key in self.pins and (hand_key, first_fk.lower()) not in removed:
-                    if (hand_key, first_fk) not in seen:
-                        edges.append((hand_key, first_fk))
-                        seen.add((hand_key, first_fk))
-                for k in range(len(jpts) - 1):
-                    fa = f"finger_{fname}_{k}_{side_char}"
-                    fb = f"finger_{fname}_{k + 1}_{side_char}"
-                    if (fa.lower(), fb.lower()) not in removed and (fa, fb) not in seen:
-                        edges.append((fa, fb))
-                        seen.add((fa, fb))
-
         for a, b in self.custom_edges:
-            a_k = str(a).strip()
-            b_k = str(b).strip()
-            a_norm = a_k if self._parse_finger_pin_key(a_k) is not None else a_k.lower()
-            b_norm = b_k if self._parse_finger_pin_key(b_k) is not None else b_k.lower()
-            if (a_norm, b_norm) not in seen and _has_pin(a_norm) and _has_pin(b_norm):
+            a_norm = str(a).strip().lower()
+            b_norm = str(b).strip().lower()
+            if (a_norm, b_norm) not in seen and a_norm in self.pins and b_norm in self.pins:
                 edges.append((a_norm, b_norm))
                 seen.add((a_norm, b_norm))
         return edges
@@ -474,23 +418,6 @@ class RigGuideSet:
         removed_names: List[str] = []
 
         def _remove_one(target: str) -> None:
-            fp = self._parse_finger_pin_key(target)
-            if fp is not None:
-                fname, idx, side = fp
-                fdict = self.fingers_l if side == "l" else self.fingers_r
-                jpts = fdict.get(fname)
-                if not jpts or idx < 0 or idx >= len(jpts):
-                    return
-                if recursive or idx == 0:
-                    for k in range(len(jpts)):
-                        removed_names.append(f"finger_{fname}_{k}_{side}")
-                    del fdict[fname]
-                else:
-                    for k in range(idx, len(jpts)):
-                        removed_names.append(f"finger_{fname}_{k}_{side}")
-                    fdict[fname] = jpts[:idx]
-                return
-
             key = str(target).strip().lower()
             if key not in self.pins:
                 return
@@ -503,7 +430,7 @@ class RigGuideSet:
                 parent_map.setdefault(b, []).append(a)
 
             if recursive:
-                # BFS all descendants (body/custom + any attached finger pins)
+                # BFS all descendants
                 to_drop: List[str] = []
                 queue = [key]
                 seen = {key}
@@ -516,12 +443,7 @@ class RigGuideSet:
                             queue.append(ch)
                 drop_set = set(to_drop)
                 for dn in to_drop:
-                    fp_d = self._parse_finger_pin_key(dn)
-                    if fp_d is not None:
-                        f_n, _, f_s = fp_d
-                        fd = self.fingers_l if f_s == "l" else self.fingers_r
-                        fd.pop(f_n, None)
-                    elif dn in self.pins:
+                    if dn in self.pins:
                         del self.pins[dn]
                     removed_names.append(dn)
                 self.custom_edges = [
@@ -545,7 +467,7 @@ class RigGuideSet:
             if parents:
                 p0 = parents[0]
                 for ch in children:
-                    if (p0, ch) not in self.custom_edges and self.get_pin(p0) is not None and self.get_pin(ch) is not None:
+                    if (p0, ch) not in self.custom_edges and p0 in self.pins and ch in self.pins:
                         self.custom_edges.append((p0, ch))
 
         _remove_one(pin_name)
@@ -702,8 +624,6 @@ class RigGuideSet:
             "pins": {k: [round(float(x), 4) for x in v] for k, v in sorted(self.pins.items())},
             "symmetry_axis": int(self.symmetry_axis),
             "symmetry_center": round(float(self.symmetry_center), 4),
-            "fingers_l": {k: [[round(float(x), 4) for x in p] for p in pts] for k, pts in self.fingers_l.items()},
-            "fingers_r": {k: [[round(float(x), 4) for x in p] for p in pts] for k, pts in self.fingers_r.items()},
             "custom_edges": [[str(a), str(b)] for a, b in self.custom_edges],
             "removed_edges": [[str(a), str(b)] for a, b in self.removed_edges],
             "metadata": dict(self.metadata),
@@ -715,8 +635,6 @@ class RigGuideSet:
             pins={str(k).lower(): [float(x) for x in v] for k, v in (data.get("pins") or {}).items()},
             symmetry_axis=int(data.get("symmetry_axis", 0)),
             symmetry_center=float(data.get("symmetry_center", 0.0)),
-            fingers_l={str(k): [[float(x) for x in p] for p in pts] for k, pts in (data.get("fingers_l") or {}).items()},
-            fingers_r={str(k): [[float(x) for x in p] for p in pts] for k, pts in (data.get("fingers_r") or {}).items()},
             custom_edges=[(str(e[0]).lower(), str(e[1]).lower()) for e in (data.get("custom_edges") or []) if len(e) == 2],
             removed_edges=[(str(e[0]).lower(), str(e[1]).lower()) for e in (data.get("removed_edges") or []) if len(e) == 2],
             metadata=dict(data.get("metadata") or {}),
@@ -767,356 +685,392 @@ def _collect_existing_bones(root_obj: Any) -> List[Bone]:
     return bones
 
 
+def _norm_bone_name(name: str) -> str:
+    s = str(name).lower().strip()
+    for prefix in ("mixamorig:", "mixamorig_", "bip01_", "bip001_", "def-", "def_", "jnt_", "bone_"):
+        if s.startswith(prefix):
+            s = s[len(prefix):]
+    return s
+
+
+def _bone_side(n: str) -> Optional[str]:
+    if n.endswith(("_l", ".l", "-l", " left", "_left")) or n.startswith(("left", "l_", "l.")):
+        return "l"
+    if n.endswith(("_r", ".r", "-r", " right", "_right")) or n.startswith(("right", "r_", "r.")):
+        return "r"
+    return None
+
+
+def _strip_bone_side(n: str) -> str:
+    for suf in ("_left", "_right", " left", " right", "_l", "_r", ".l", ".r", "-l", "-r"):
+        if n.endswith(suf):
+            return n[: -len(suf)]
+    for pre in ("left_", "right_", "left", "right", "l_", "r_", "l.", "r."):
+        if n.startswith(pre) and len(n) > len(pre):
+            return n[len(pre):]
+    return n
+
+
+def match_bones_to_template(
+    bones: Sequence[Bone],
+    template: RigTemplate,
+) -> Tuple[Dict[int, str], Dict[str, Bone]]:
+    """
+    Graph-match existing skeleton ``bones`` against a ``RigTemplate`` graph.
+
+    Combines normalized side-aware alias matching (exact > unambiguous substring)
+    with structural ancestry consistency (preferring matches whose parent bone
+    aligns with an ancestor in ``template``).
+
+    Returns ``(bone_id_to_node_name, node_name_to_bone)`` as a 1-to-1 assignment.
+    """
+    bone_meta: Dict[int, Tuple[Bone, Optional[str], str]] = {}
+    for b in bones:
+        n = _norm_bone_name(b.name)
+        side = _bone_side(n)
+        base = _strip_bone_side(n).replace("_", "").replace("-", "").replace(".", "").replace(" ", "")
+        bone_meta[id(b)] = (b, side, base)
+
+    # Pass 1: Base name/alias compatibility scores for all (bone, template_node) pairs
+    name_scores: Dict[Tuple[int, str], float] = {}
+    bone_cands: Dict[int, set[str]] = {id(b): set() for b in bones}
+    for bid, (_b, b_side, b_base) in bone_meta.items():
+        if not b_base:
+            continue
+        for nkey, node in template.nodes.items():
+            if node.side != b_side:
+                continue
+            best_s = 0.0
+            for idx, tok in enumerate(node.aliases):
+                if not tok:
+                    continue
+                if b_base == tok:
+                    best_s = max(best_s, 100.0 - idx * 0.5)
+                    break
+                if tok not in node.exact_only_aliases and tok in b_base:
+                    best_s = max(best_s, 50.0 - idx * 0.5)
+            if best_s > 0.0:
+                name_scores[(bid, nkey)] = best_s
+                bone_cands[bid].add(nkey)
+
+    # Pass 2: Structural hierarchy bonus (parent bone matches template parent/ancestor)
+    tpl_parents = {k: set(template.parents_of(k)) for k in template.nodes}
+    tpl_ancestors = {k: template.ancestors_of(k) for k in template.nodes}
+    scored_pairs: List[Tuple[float, int, str]] = []
+    for (bid, nkey), base_s in name_scores.items():
+        bonus = 0.0
+        b_obj = bone_meta[bid][0]
+        p_b = b_obj.parent_bone
+        if p_b is not None:
+            p_cands = bone_cands.get(id(p_b), set())
+            if p_cands & tpl_parents[nkey]:
+                bonus += 25.0
+            elif p_cands & tpl_ancestors[nkey]:
+                bonus += 12.0
+        scored_pairs.append((base_s + bonus, bid, nkey))
+
+    # Pass 3: Greedy highest-score 1-to-1 matching
+    scored_pairs.sort(key=lambda item: -item[0])
+    bone_to_node: Dict[int, str] = {}
+    node_to_bone: Dict[str, Bone] = {}
+    for _score, bid, nkey in scored_pairs:
+        if bid in bone_to_node or nkey in node_to_bone:
+            continue
+        bone_to_node[bid] = nkey
+        node_to_bone[nkey] = bone_meta[bid][0]
+
+    return bone_to_node, node_to_bone
+
+
+def _populate_guides_from_template(
+    guides: RigGuideSet,
+    template: RigTemplate,
+    *,
+    mesh_landmarks: Dict[str, np.ndarray],
+    bbox_center: np.ndarray,
+    height_mm: float,
+    detect_eyes: bool = True,
+) -> None:
+    """
+    Populate ``guides`` directly from a ``RigTemplate`` graph for an unrigged mesh.
+    Uses ``mesh_landmarks`` wherever a template node matches a detected landmark,
+    and places remaining nodes relative to their placed parent using ``rel_offset``.
+    """
+    guides.pins.clear()
+    guides.custom_edges.clear()
+    guides.removed_edges.clear()
+
+    active_edges: List[Tuple[str, str]] = []
+    active_set: set[Tuple[str, str]] = set()
+
+    def _add_edge(a: str, b: str) -> None:
+        if a and b and a != b and a in guides.pins and b in guides.pins and (a, b) not in active_set:
+            active_edges.append((a, b))
+            active_set.add((a, b))
+
+    for nkey in template.topological_order():
+        nd = template.nodes[nkey]
+        if nd.metadata.get("optional_in_fill"):
+            continue
+        if nkey in ("eye_l", "eye_r") and (not detect_eyes or nkey not in mesh_landmarks):
+            continue
+
+        # Determine position
+        parents = [p for p in template.parents_of(nkey) if p in guides.pins]
+        if not parents:
+            # Walk up ancestors in case an optional parent (like clavicle_l) was skipped
+            ancs = template.ancestors_of(nkey)
+            for a in reversed(template.topological_order()):
+                if a in ancs and a in guides.pins:
+                    parents = [a]
+                    break
+        if nkey in mesh_landmarks:
+            pos = np.asarray(mesh_landmarks[nkey], dtype=np.float64)
+        elif parents and nd.rel_offset is not None:
+            p_pos = guides.get_pin(parents[0])
+            pos = p_pos + np.asarray(nd.rel_offset, dtype=np.float64) * height_mm
+        elif parents:
+            p_pos = guides.get_pin(parents[0])
+            pos = p_pos + np.array([0.0, 0.0, 0.05 * height_mm], dtype=np.float64)
+        else:
+            pos = np.asarray(bbox_center, dtype=np.float64)
+
+        guides.set_pin(nkey, pos, mirror=False)
+        for p in parents:
+            _add_edge(p, nkey)
+
+        # Emit tip_name pin whenever tip_name is not already modeled as its own template node
+        if nd.tip_name and nd.tip_name not in guides.pins and nd.tip_name not in template.nodes:
+            if nd.tip_name in mesh_landmarks:
+                t_pos = np.asarray(mesh_landmarks[nd.tip_name], dtype=np.float64)
+            elif nd.rel_offset is not None:
+                t_pos = pos + np.asarray(nd.rel_offset, dtype=np.float64) * (0.65 * height_mm)
+            else:
+                t_pos = pos + np.array([0.0, -0.05 * height_mm, 0.0], dtype=np.float64)
+            guides.set_pin(nd.tip_name, t_pos, mirror=False)
+            _add_edge(nkey, nd.tip_name)
+
+    guides.removed_edges = [e for e in STANDARD_GUIDE_EDGES if e not in active_set]
+    guides.custom_edges = [e for e in active_edges if e not in STANDARD_GUIDE_EDGES]
+
+
 def _extract_guides_from_skeleton(
     bones: Sequence[Bone],
     guides: RigGuideSet,
     *,
-    detect_fingers: bool = True,
+    template: Optional[Union[RigTemplate, str, Dict[str, Any]]] = None,
+    detect_fingers: Optional[bool] = None,
     exact_mode: bool = False,
+    mesh_landmarks: Optional[Dict[str, np.ndarray]] = None,
+    height_mm: float = 160.0,
+    detect_eyes: bool = True,
 ) -> int:
     """
-    Populate Guide Pins (and 5-finger joint chains + any extra custom bone chains such as
-    tails, ears, or wings) from an existing skeleton onto ``guides``.
-    Supports AI-Toolkit, Mixamo, Rigify/Blender, and Unity/Unreal naming.
+    Populate Guide Pins by graph-matching an existing skeleton against a ``RigTemplate``.
 
-    When ``exact_mode=True``, clears any pre-populated mesh-guessed pins first so the
-    resulting ``RigGuideSet`` matches the existing skeleton 1:1 without inventing missing guides.
-    Returns the number of pins populated from existing bones.
+    1. Matches ALL existing bones (body, limbs, fingers, toes, etc.) to template nodes
+       via ``match_bones_to_template``.
+    2. Incorporates ALL unmatched extra bones (before, in between, or after matched
+       template nodes) in their exact 1:1 parent->child skeleton topology.
+    3. When ``exact_mode=False`` (i.e. ``fill_missing_guides=True``), incorporates any
+       missing template nodes into the resolved hierarchy (splicing in between matched
+       ancestors/descendants or attaching as missing branches).
     """
     if len(bones) < 1:
         return 0
 
-    if exact_mode:
-        guides.pins.clear()
-        guides.fingers_l.clear()
-        guides.fingers_r.clear()
-        guides.custom_edges.clear()
-        guides.removed_edges.clear()
+    default_tpl = "humanoid_fingers" if (detect_fingers is None or detect_fingers) else "humanoid"
+    tpl = resolve_template(template, default=default_tpl)
+    has_tpl_fingers = any(nd.metadata.get("is_finger") for nd in tpl.nodes.values())
+    eff_detect_fingers = bool(detect_fingers) if detect_fingers is not None else has_tpl_fingers
 
-    def _norm(name: str) -> str:
-        s = str(name).lower().strip()
-        for prefix in ("mixamorig:", "mixamorig_", "bip01_", "bip001_", "def-", "def_", "jnt_", "bone_"):
-            if s.startswith(prefix):
-                s = s[len(prefix):]
-        return s
+    saved_landmarks: Dict[str, np.ndarray] = dict(mesh_landmarks or {})
+    if not saved_landmarks:
+        for k, v in guides.pins.items():
+            saved_landmarks[k] = np.asarray(v, dtype=np.float64).reshape(3)
 
-    norm_bones = [(_norm(b.name), b) for b in bones]
+    guides.pins.clear()
+    guides.custom_edges.clear()
+    guides.removed_edges.clear()
 
-    def _side_of(n: str) -> Optional[str]:
-        if n.endswith(("_l", ".l", "-l", " left", "_left")) or n.startswith(("left", "l_", "l.")):
-            return "l"
-        if n.endswith(("_r", ".r", "-r", " right", "_right")) or n.startswith(("right", "r_", "r.")):
-            return "r"
-        return None
+    # 1. Graph-match ALL existing bones against the template
+    bone_to_node, _node_to_bone = match_bones_to_template(bones, tpl)
 
-    def _strip_side(n: str) -> str:
-        for suf in ("_left", "_right", " left", " right", "_l", "_r", ".l", ".r", "-l", "-r"):
-            if n.endswith(suf):
-                return n[: -len(suf)]
-        for pre in ("left_", "right_", "left", "right", "l_", "r_", "l.", "r."):
-            if n.startswith(pre) and len(n) > len(pre):
-                return n[len(pre):]
-        return n
+    # 2. Assign canonical pin names & head positions to ALL existing bones (matched + extra)
+    def _depth(bn: Bone) -> int:
+        d = 0
+        cur = bn.parent_bone
+        while cur is not None and d < 64:
+            d += 1
+            cur = cur.parent_bone
+        return d
 
-    _AMBIGUOUS_EXACT_ONLY = {"leg", "arm", "hip", "hips", "root", "foot", "toe", "hand", "thorax", "abdomen", "ball"}
-
-    def _find(tokens: Sequence[str], side: Optional[str] = None) -> Optional[Bone]:
-        # 1. Exact stripped match (token priority first so 'chest' beats 'spineupper')
-        for tok in tokens:
-            for n, b in norm_bones:
-                if side is not None and _side_of(n) != side:
-                    continue
-                if side is None and _side_of(n) is not None:
-                    continue
-                base = _strip_side(n).replace("_", "").replace("-", "").replace(".", "").replace(" ", "")
-                if base == tok:
-                    return b
-        # 2. Substring match (only for unambiguous tokens so e.g. 'leg1coxa' or 'cephalothorax' stay intact)
-        for tok in tokens:
-            if tok in _AMBIGUOUS_EXACT_ONLY:
-                continue
-            for n, b in norm_bones:
-                if side is not None and _side_of(n) != side:
-                    continue
-                if side is None and _side_of(n) is not None:
-                    continue
-                base = _strip_side(n).replace("_", "").replace("-", "").replace(".", "").replace(" ", "")
-                if tok in base:
-                    return b
-        return None
-
+    ordered_bones = sorted(bones, key=_depth)
+    bone_pin: Dict[int, str] = {}
     count = 0
-    mapped_bone_to_pin: Dict[int, str] = {}
-    finger_bone_ids: set[int] = set()
 
-    def _put(pin_name: str, pt: Sequence[float], bone_obj: Optional[Bone] = None) -> None:
-        nonlocal count
+    for b in ordered_bones:
+        matched_node = bone_to_node.get(id(b))
+        if matched_node is not None:
+            nd = tpl.nodes[matched_node]
+            pin_name = nd.name
+            # Separate Toe bone maps its tip (world_tail) to toe_l/r
+            pt = b.world_tail if nd.metadata.get("is_toe_bone") else b.world_head
+        else:
+            raw_name = str(b.name).strip().lower().replace(" ", "_")
+            pin_name = raw_name or "bone"
+            if pin_name in guides.pins:
+                idx = 1
+                while f"{pin_name}_{idx}" in guides.pins:
+                    idx += 1
+                pin_name = f"{pin_name}_{idx}"
+            pt = b.world_head
+
         guides.set_pin(pin_name, pt, mirror=False)
-        if bone_obj is not None:
-            mapped_bone_to_pin[id(bone_obj)] = pin_name
+        bone_pin[id(b)] = pin_name
         count += 1
 
-    # Midline
-    b_pelvis = _find(("pelvis", "hips", "hip", "root"))
-    b_spine = _find(("spinelower", "spine1", "spine"))
-    if b_spine is None and b_pelvis is not None:
-        b_spine = _find(("abdomen",))
-    b_chest = _find(("chest", "spine2", "spineupper", "upperchest", "thorax"))
-    b_neck = _find(("neck", "neck1"))
-    b_head = _find(("head",))
-    b_jaw = _find(("jaw", "mandible", "chin"))
+    # 3. Build exact 1:1 parent->child edges from the actual skeleton hierarchy
+    active_edges: List[Tuple[str, str]] = []
+    active_set: set[Tuple[str, str]] = set()
 
-    if b_pelvis is not None:
-        _put("pelvis", b_pelvis.world_head, b_pelvis)
-    if b_spine is not None:
-        _put("spine", b_spine.world_head, b_spine)
-    elif b_pelvis is not None and not exact_mode:
-        _put("spine", b_pelvis.world_tail)
-    if b_chest is not None:
-        _put("chest", b_chest.world_head, b_chest)
-    elif b_spine is not None and not exact_mode:
-        _put("chest", b_spine.world_tail)
-    if b_neck is not None:
-        _put("neck", b_neck.world_head, b_neck)
-    elif b_chest is not None and not exact_mode:
-        _put("neck", b_chest.world_tail)
-    if b_head is not None:
-        _put("chin", b_head.world_head, b_head)
-        _put("head_top", b_head.world_tail, b_head)
-    if b_jaw is not None:
-        _put("jaw", b_jaw.world_head, b_jaw)
-        _put("jaw_tip", b_jaw.world_tail, b_jaw)
+    def _add_edge(a: str, b: str) -> None:
+        if a and b and a != b and a in guides.pins and b in guides.pins and (a, b) not in active_set:
+            active_edges.append((a, b))
+            active_set.add((a, b))
 
-    # Bilateral limbs + eyes
-    for s in ("l", "r"):
-        b_clav = _find(("clavicle", "collar", "shoulder"), side=s)
-        b_uarm = _find(("upperarm", "arm", "humerus"), side=s)
-        b_farm = _find(("forearm", "lowerarm", "elbow"), side=s)
-        b_hand = _find(("hand", "wrist"), side=s)
-        b_thigh = _find(("thigh", "upleg", "upperleg", "hip"), side=s)
-        b_shin = _find(("shin", "lowerleg", "calf", "leg", "knee"), side=s)
-        b_foot = _find(("foot", "ankle"), side=s)
-        b_toe = _find(("toe", "toebase", "ball"), side=s)
-        b_eye = _find(("eye", "eyeball"), side=s)
-        b_mouth = _find(("mouth", "lip", "mouthcorner"), side=s)
+    def _remove_edge(a: str, b: str) -> None:
+        if (a, b) in active_set:
+            active_set.remove((a, b))
+            active_edges[:] = [e for e in active_edges if e != (a, b)]
 
-        if b_clav is not None:
-            _put(f"clavicle_{s}", b_clav.world_head, b_clav)
-        if b_uarm is not None:
-            _put(f"shoulder_{s}", b_uarm.world_head, b_uarm)
-        elif b_clav is not None:
-            _put(f"shoulder_{s}", b_clav.world_tail, b_clav)
-
-        if b_farm is not None:
-            _put(f"elbow_{s}", b_farm.world_head, b_farm)
-        elif b_uarm is not None:
-            _put(f"elbow_{s}", b_uarm.world_tail)
-
-        if b_hand is not None:
-            _put(f"wrist_{s}", b_hand.world_head, b_hand)
-            if not exact_mode and detect_fingers and not b_hand.child_bones:
-                # Leaf Hand bone spans wrist -> fingertips; place palm pin at ~40% so missing fingers radiate forward
-                h_head = np.asarray(b_hand.world_head, dtype=np.float64)
-                h_tail = np.asarray(b_hand.world_tail, dtype=np.float64)
-                _put(f"hand_{s}", h_head + 0.40 * (h_tail - h_head), b_hand)
-            else:
-                _put(f"hand_{s}", b_hand.world_tail, b_hand)
-        elif b_farm is not None:
-            _put(f"wrist_{s}", b_farm.world_tail)
-
-        if b_thigh is not None:
-            _put(f"hip_{s}", b_thigh.world_head, b_thigh)
-        if b_shin is not None:
-            _put(f"knee_{s}", b_shin.world_head, b_shin)
-        elif b_thigh is not None:
-            _put(f"knee_{s}", b_thigh.world_tail)
-        if b_foot is not None:
-            _put(f"ankle_{s}", b_foot.world_head, b_foot)
-            _put(
-                f"toe_{s}",
-                b_toe.world_tail if b_toe is not None else b_foot.world_tail,
-                b_toe if b_toe is not None else b_foot,
-            )
-        elif b_shin is not None:
-            _put(f"ankle_{s}", b_shin.world_tail)
-
-        if b_eye is not None:
-            _put(f"eye_{s}", b_eye.world_head, b_eye)
-        if b_mouth is not None:
-            _put(f"mouth_{s}", b_mouth.world_head, b_mouth)
-
-    # Finger chains (Thumb, Index, Middle, Ring, Pinky; 3 phalanges -> 4 joint pins each)
-    if detect_fingers:
-        finger_aliases = {
-            "Thumb": ("thumb",),
-            "Index": ("index",),
-            "Middle": ("middle",),
-            "Ring": ("ring",),
-            "Pinky": ("pinky", "little"),
-        }
-        for s in ("l", "r"):
-            f_out: Dict[str, List[List[float]]] = {}
-            for fname, aliases in finger_aliases.items():
-                seg_bones: List[Tuple[int, Bone]] = []
-                for n, b in norm_bones:
-                    if _side_of(n) != s:
-                        continue
-                    base = _strip_side(n).replace("_", "").replace("-", "").replace(".", "").replace(" ", "")
-                    if any(al in base for al in aliases):
-                        # Extract phalanx index (1, 2, 3 or proximal/intermediate/distal)
-                        idx = 1
-                        if "3" in base or "distal" in base or "tip" in base:
-                            idx = 3
-                        elif "2" in base or "inter" in base or "mid" in base:
-                            idx = 2
-                        elif "1" in base or "prox" in base or "meta" in base:
-                            idx = 1
-                        seg_bones.append((idx, b))
-                if not seg_bones:
-                    continue
-                seg_bones.sort(key=lambda item: item[0])
-                ordered = [b for _, b in seg_bones[:3]]
-                for fb in ordered:
-                    finger_bone_ids.add(id(fb))
-                if len(ordered) == 3:
-                    pts = [ordered[0].world_head, ordered[1].world_head, ordered[2].world_head, ordered[2].world_tail]
-                elif len(ordered) == 2:
-                    p0, p1, p3 = ordered[0].world_head, ordered[1].world_head, ordered[1].world_tail
-                    pts = [p0, p1, 0.5 * (p1 + p3), p3]
-                else:
-                    p0, p3 = ordered[0].world_head, ordered[0].world_tail
-                    pts = [p0, p0 + 0.44 * (p3 - p0), p0 + 0.76 * (p3 - p0), p3]
-                f_out[fname] = [[round(float(x), 4) for x in p] for p in pts]
-                count += len(pts)
-            if f_out:
-                if s == "l":
-                    guides.fingers_l = f_out
-                else:
-                    guides.fingers_r = f_out
-
-    # Extract any extra non-standard bones (e.g. Tail_01..04, Ear_L/R, Spine_Upper, wings)
-    # preserving exact bone hierarchy and leaf tips!
-    extra_bones = [
-        b for b in bones
-        if id(b) not in mapped_bone_to_pin and id(b) not in finger_bone_ids
-    ]
-    if extra_bones:
-        # Order parent-before-child via depth from root
-        def _depth(bn: Bone) -> int:
-            d = 0
-            cur = bn.parent_bone
-            while cur is not None and d < 64:
-                d += 1
-                cur = cur.parent_bone
-            return d
-
-        extra_bones.sort(key=_depth)
-        for eb in extra_bones:
-            pname = str(eb.name).strip().lower().replace(" ", "_")
-            if not pname:
-                continue
-            if pname in guides.pins:
-                idx = 1
-                while f"{pname}_{idx}" in guides.pins:
-                    idx += 1
-                pname = f"{pname}_{idx}"
-
-            parent_b = eb.parent_bone
-            parent_pin = mapped_bone_to_pin.get(id(parent_b)) if parent_b is not None else None
-
-            _put(pname, eb.world_head, eb)
-            if parent_pin is not None and (parent_pin, pname) not in guides.custom_edges:
-                guides.custom_edges.append((parent_pin, pname))
-
-            # If this extra bone has no child bones (leaf bone like Tail_04 or Ear_L), add its tip pin too
-            if not eb.child_bones:
-                if float(np.linalg.norm(np.asarray(eb.world_tail) - np.asarray(eb.world_head))) > 1e-3:
-                    tip_name = f"{pname}_tip"
-                    if pname.endswith("_l"):
-                        tip_name = f"{pname[:-2]}_tip_l"
-                    elif pname.endswith("_r"):
-                        tip_name = f"{pname[:-2]}_tip_r"
-                    _put(tip_name, eb.world_tail)
-                    if (pname, tip_name) not in guides.custom_edges:
-                        guides.custom_edges.append((pname, tip_name))
-
-    # Always mirror the existing skeleton's exact parent -> child edge topology
-    # (for humanoids, spiders, chimeras, etc.) so every bone — known or unknown — is preserved 1:1.
-    bone_head_pin: Dict[int, str] = dict(mapped_bone_to_pin)
-    if b_head is not None and "chin" in guides.pins:
-        bone_head_pin[id(b_head)] = "chin"
-    if b_jaw is not None and "jaw" in guides.pins:
-        bone_head_pin[id(b_jaw)] = "jaw"
-    for s in ("l", "r"):
-        b_hand_s = _find(("hand", "wrist"), side=s)
-        if b_hand_s is not None and f"wrist_{s}" in guides.pins:
-            bone_head_pin[id(b_hand_s)] = f"wrist_{s}"
-
-    exact_edges: List[Tuple[str, str]] = []
-    exact_set: set[Tuple[str, str]] = set()
-    skeleton_pins: set[str] = set()
-
-    def _add_exact(a: str, b: str) -> None:
-        if a and b and a != b and a in guides.pins and b in guides.pins and (a, b) not in exact_set:
-            exact_edges.append((a, b))
-            exact_set.add((a, b))
-            skeleton_pins.add(a)
-            skeleton_pins.add(b)
-
-    for b in bones:
-        if id(b) in finger_bone_ids:
-            continue
-        cur_pin = bone_head_pin.get(id(b))
-        if cur_pin is None:
-            continue
-        skeleton_pins.add(cur_pin)
+    for b in ordered_bones:
+        cur_pin = bone_pin.get(id(b))
         p_b = b.parent_bone
-        if p_b is not None:
-            p_pin = bone_head_pin.get(id(p_b))
-            if p_pin is not None:
-                _add_exact(p_pin, cur_pin)
+        if cur_pin and p_b is not None and id(p_b) in bone_pin:
+            _add_edge(bone_pin[id(p_b)], cur_pin)
 
-    # Keep leaf tip edges (head_top, jaw_tip, hand_l/r, toe_l/r, and extra bone tips)
-    if b_head is not None:
-        _add_exact("chin", "head_top")
-    if b_jaw is not None:
-        _add_exact("jaw", "jaw_tip")
-    for s in ("l", "r"):
-        b_hand_s = _find(("hand", "wrist"), side=s)
-        if b_hand_s is not None:
-            _add_exact(f"wrist_{s}", f"hand_{s}")
-        b_foot_s = _find(("foot", "ankle"), side=s)
-        if b_foot_s is not None:
-            _add_exact(f"ankle_{s}", f"toe_{s}")
-    for a, b in list(guides.custom_edges):
-        if b.endswith("_tip") or b.endswith("_tip_l") or b.endswith("_tip_r"):
-            _add_exact(a, b)
+    # 4. Add leaf tip pins for leaf bones (both template-matched with tip_name and extra leaf bones)
+    for b in ordered_bones:
+        if b.child_bones:
+            continue
+        length = float(np.linalg.norm(np.asarray(b.world_tail, dtype=np.float64) - np.asarray(b.world_head, dtype=np.float64)))
+        if length <= 1e-3:
+            continue
 
-    if exact_mode:
-        # Suppress any standard edges that aren't in the exact skeleton topology
-        guides.removed_edges = [e for e in STANDARD_GUIDE_EDGES if e not in exact_set]
-        guides.custom_edges = [e for e in exact_edges if e not in STANDARD_GUIDE_EDGES]
-    else:
-        # Fill-missing mode: still suppress standard shortcut edges when BOTH endpoints exist
-        # in the skeleton (e.g. chest->shoulder_l replaced by chest->clavicle_l->shoulder_l,
-        # spine->chest replaced by spine->spine_upper->chest), while keeping standard edges
-        # that connect newly filled missing humanoid pins.
-        guides.removed_edges = [
-            e for e in STANDARD_GUIDE_EDGES
-            if e not in exact_set and e[0] in skeleton_pins and e[1] in skeleton_pins
-        ]
-        for e in exact_edges:
-            if e not in STANDARD_GUIDE_EDGES and e not in guides.custom_edges:
-                guides.custom_edges.append(e)
+        cur_pin = bone_pin[id(b)]
+        matched_node = bone_to_node.get(id(b))
+        if matched_node is not None:
+            nd = tpl.nodes[matched_node]
+            if nd.metadata.get("is_toe_bone"):
+                continue  # Already placed at world_tail
+            tip_name = nd.tip_name
+            if tip_name and tip_name not in guides.pins:
+                if not exact_mode and eff_detect_fingers and tip_name in ("hand_l", "hand_r"):
+                    # Leaf Hand bone spans wrist->fingertips: place palm pin at 40% so missing fingers radiate forward
+                    h_head = np.asarray(b.world_head, dtype=np.float64)
+                    h_tail = np.asarray(b.world_tail, dtype=np.float64)
+                    tip_pt = h_head + 0.40 * (h_tail - h_head)
+                else:
+                    tip_pt = b.world_tail
+                guides.set_pin(tip_name, tip_pt, mirror=False)
+                _add_edge(cur_pin, tip_name)
+                count += 1
+        else:
+            tip_name = f"{cur_pin}_tip"
+            if cur_pin.endswith("_l"):
+                tip_name = f"{cur_pin[:-2]}_tip_l"
+            elif cur_pin.endswith("_r"):
+                tip_name = f"{cur_pin[:-2]}_tip_r"
+            if tip_name not in guides.pins:
+                guides.set_pin(tip_name, b.world_tail, mirror=False)
+                _add_edge(cur_pin, tip_name)
+                count += 1
+
+    # 5. When fill_missing_guides=True (exact_mode=False), incorporate missing template nodes
+    if not exact_mode:
+        if guides.pins:
+            existing_pts = np.asarray(list(guides.pins.values()), dtype=np.float64)
+            ref_center = np.mean(existing_pts, axis=0)
+        else:
+            ref_center = np.zeros(3, dtype=np.float64)
+
+        for nkey in tpl.topological_order():
+            if nkey in guides.pins:
+                continue
+            nd = tpl.nodes[nkey]
+            if nd.metadata.get("optional_in_fill"):
+                continue
+            if nd.metadata.get("is_finger") and not eff_detect_fingers:
+                continue
+            if nkey in ("eye_l", "eye_r") and (not detect_eyes or nkey not in saved_landmarks):
+                continue
+
+            # Find nearest placed ancestor in template (prefer direct parent)
+            placed_parent: Optional[str] = None
+            for p in tpl.parents_of(nkey):
+                if p in guides.pins:
+                    placed_parent = p
+                    break
+            if placed_parent is None:
+                ancs = tpl.ancestors_of(nkey)
+                for a in reversed(tpl.topological_order()):
+                    if a in ancs and a in guides.pins:
+                        placed_parent = a
+                        break
+
+            # Find any placed descendants in template (for splicing in between)
+            desc_set = set(tpl.descendants_of(nkey, include_self=False))
+            placed_desc = [d for d in desc_set if d in guides.pins]
+
+            # Compute position for missing node
+            if nkey in saved_landmarks:
+                pos = np.asarray(saved_landmarks[nkey], dtype=np.float64)
+            elif placed_parent is not None and placed_desc:
+                pos = 0.5 * (guides.get_pin(placed_parent) + guides.get_pin(placed_desc[0]))
+            elif placed_parent is not None and nd.rel_offset is not None:
+                pos = guides.get_pin(placed_parent) + np.asarray(nd.rel_offset, dtype=np.float64) * height_mm
+            elif placed_parent is not None:
+                pos = guides.get_pin(placed_parent) + np.array([0.0, 0.0, 0.05 * height_mm], dtype=np.float64)
+            else:
+                pos = ref_center
+
+            guides.set_pin(nkey, pos, mirror=False)
+
+            if placed_parent is not None:
+                spliced = False
+                for d_pin in placed_desc:
+                    if (placed_parent, d_pin) in active_set:
+                        _remove_edge(placed_parent, d_pin)
+                        _add_edge(placed_parent, nkey)
+                        _add_edge(nkey, d_pin)
+                        spliced = True
+                if not spliced:
+                    _add_edge(placed_parent, nkey)
+
+            # Emit tip_name pin whenever tip_name is not already modeled as its own template node
+            if nd.tip_name and nd.tip_name not in guides.pins and nd.tip_name not in tpl.nodes:
+                if nd.tip_name in saved_landmarks:
+                    t_pos = np.asarray(saved_landmarks[nd.tip_name], dtype=np.float64)
+                elif nd.rel_offset is not None:
+                    t_pos = pos + np.asarray(nd.rel_offset, dtype=np.float64) * (0.65 * height_mm)
+                else:
+                    t_pos = pos + np.array([0.0, -0.05 * height_mm, 0.0], dtype=np.float64)
+                guides.set_pin(nd.tip_name, t_pos, mirror=False)
+                _add_edge(nkey, nd.tip_name)
+
+    # 6. Sync RigGuideSet edges so get_all_edges() matches active_edges exactly
+    guides.removed_edges = [e for e in STANDARD_GUIDE_EDGES if e not in active_set]
+    guides.custom_edges = [e for e in active_edges if e not in STANDARD_GUIDE_EDGES]
 
     # Update symmetry center from existing skeleton midline / bilateral pairs
     ax = int(guides.symmetry_axis)
     sym_samples: List[float] = []
-    for mid_k in ("pelvis", "chest", "neck"):
+    for mid_k in ("pelvis", "chest", "neck", "cephalothorax"):
         p = guides.get_pin(mid_k)
         if p is not None:
             sym_samples.append(float(p[ax]))
-    for pair_base in ("shoulder", "hip"):
+    for pair_base in ("shoulder", "hip", "frontupper", "backupper", "leg1_coxa"):
         pl = guides.get_pin(f"{pair_base}_l")
         pr = guides.get_pin(f"{pair_base}_r")
         if pl is not None and pr is not None:
@@ -1124,6 +1078,7 @@ def _extract_guides_from_skeleton(
     if sym_samples:
         guides.symmetry_center = float(np.median(sym_samples))
 
+    guides.metadata["template"] = tpl.name
     return count
 
 
@@ -1324,14 +1279,20 @@ def auto_detect_humanoid_guides(
     mesh_or_group: Any,
     *,
     symmetry_axis: int = 0,
-    detect_fingers: bool = True,
+    detect_fingers: Optional[bool] = None,
     detect_eyes: bool = True,
     prefer_existing_skeleton: bool = True,
     fill_missing_guides: bool = False,
+    template: Optional[Union[RigTemplate, str, Dict[str, Any]]] = None,
 ) -> RigGuideSet:
     """
-    Analyze a bipedal humanoid mesh (A-pose or T-pose, +Z up) and return a populated
-    ``RigGuideSet`` with anatomically centered landmark pins.
+    Analyze a mesh (or rigged character) and return a populated ``RigGuideSet`` using
+    composable ``RigTemplate`` graph matching.
+
+    When ``template`` is provided (a ``RigTemplate``, built-in name like ``'quadruped'``,
+    ``'arachnid'``, ``'centaur'``, or serialized dict), existing bones are graph-matched
+    against that template, extra bones are preserved 1:1, and missing template nodes are
+    incorporated when ``fill_missing_guides=True`` (or laid out directly on unrigged meshes).
     """
     meshes, all_v, all_f = _combine_mesh_geometry(mesh_or_group)
     if len(all_v) == 0:
@@ -1609,50 +1570,88 @@ def auto_detect_humanoid_guides(
         except Exception:
             pass
 
-    # 9. If the model already has an existing skeleton, seed Guide Pins directly from its bones FIRST
-    extracted_from_skeleton = False
-    if prefer_existing_skeleton:
-        existing_bones = _collect_existing_bones(mesh_or_group)
-        if len(existing_bones) >= 1:
-            extracted = _extract_guides_from_skeleton(
-                existing_bones,
-                guides,
-                detect_fingers=detect_fingers,
-                exact_mode=not fill_missing_guides,
-            )
-            if extracted > 0:
-                extracted_from_skeleton = True
-                guides.metadata["source"] = "existing_skeleton"
-                guides.metadata["extracted_bone_pins"] = int(extracted)
-                guides.metadata["fill_missing_guides"] = bool(fill_missing_guides)
-
-    # 10. Automatic Hand Finger Extraction from mesh (only when no existing skeleton, or when fill_missing_guides=True)
-    should_detect_mesh_fingers = detect_fingers and not guides.fingers_l and (
-        not extracted_from_skeleton or fill_missing_guides
+    # 9. Resolve template and compute finger mesh landmarks when template has finger nodes
+    default_tpl_name = "humanoid_fingers" if (detect_fingers is None or detect_fingers) else "humanoid"
+    resolved_tpl = resolve_template(
+        template,
+        default=default_tpl_name,
     )
-    if should_detect_mesh_fingers:
-        eff_wrist_l = guides.get_pin("wrist_l")
-        eff_hand_l = guides.get_pin("hand_l")
-        if eff_wrist_l is not None and eff_hand_l is not None:
-            eff_len = float(np.linalg.norm(eff_hand_l - eff_wrist_l))
-            if eff_len > 0.005 * H:
-                try:
-                    fingers_l = _detect_hand_fingers(
-                        primary_mesh,
-                        all_v,
-                        eff_wrist_l,
-                        eff_hand_l,
-                        height_mm=H,
-                        facing_sign=facing_sign,
-                    )
-                    if fingers_l:
-                        guides.fingers_l = fingers_l
-                        guides.mirror_left_to_right()
-                except Exception:
-                    pass
-    elif not detect_fingers and extracted_from_skeleton:
-        guides.fingers_l = {}
-        guides.fingers_r = {}
+    has_tpl_fingers = any(nd.metadata.get("is_finger") for nd in resolved_tpl.nodes.values())
+    eff_detect_fingers = bool(detect_fingers) if detect_fingers is not None else has_tpl_fingers
+
+    mesh_landmarks: Dict[str, np.ndarray] = {
+        k: np.asarray(v, dtype=np.float64).reshape(3)
+        for k, v in guides.pins.items()
+    }
+    bbox_center = 0.5 * (bmin + bmax)
+
+    def _populate_finger_landmarks(w_l: np.ndarray, h_l: np.ndarray, sym_center: float) -> None:
+        if float(np.linalg.norm(h_l - w_l)) <= 0.005 * H:
+            return
+        try:
+            f_l = _detect_hand_fingers(
+                primary_mesh,
+                all_v,
+                w_l,
+                h_l,
+                height_mm=H,
+                facing_sign=facing_sign,
+            )
+        except Exception:
+            return
+        ax_i = int(symmetry_axis)
+        for fname, jpts in (f_l or {}).items():
+            f_low = fname.lower()
+            for idx_j, pt in enumerate(jpts):
+                p_arr = np.asarray(pt, dtype=np.float64).reshape(3)
+                mesh_landmarks[f"finger_{f_low}_{idx_j}_l"] = p_arr
+                mir = p_arr.copy()
+                mir[ax_i] = 2.0 * sym_center - mir[ax_i]
+                mesh_landmarks[f"finger_{f_low}_{idx_j}_r"] = mir
+
+    existing_bones = _collect_existing_bones(mesh_or_group) if prefer_existing_skeleton else []
+    extracted_from_skeleton = False
+
+    if len(existing_bones) >= 1:
+        # Pre-compute finger landmarks anchored to the skeleton's hand bone if fill_missing_guides is on
+        if eff_detect_fingers and fill_missing_guides:
+            b_to_n, n_to_b = match_bones_to_template(existing_bones, resolved_tpl)
+            hand_b = n_to_b.get("wrist_l")
+            if hand_b is not None:
+                h_head = np.asarray(hand_b.world_head, dtype=np.float64)
+                h_tail = np.asarray(hand_b.world_tail, dtype=np.float64)
+                _populate_finger_landmarks(h_head, h_head + 0.40 * (h_tail - h_head), sym_x)
+            else:
+                _populate_finger_landmarks(wrist_l, hand_l, sym_x)
+        extracted = _extract_guides_from_skeleton(
+            existing_bones,
+            guides,
+            template=resolved_tpl,
+            detect_fingers=eff_detect_fingers,
+            exact_mode=not fill_missing_guides,
+            mesh_landmarks=mesh_landmarks,
+            height_mm=H,
+            detect_eyes=detect_eyes,
+        )
+        if extracted > 0:
+            extracted_from_skeleton = True
+            guides.metadata["source"] = "existing_skeleton"
+            guides.metadata["extracted_bone_pins"] = int(extracted)
+            guides.metadata["fill_missing_guides"] = bool(fill_missing_guides)
+
+    if not extracted_from_skeleton:
+        if eff_detect_fingers:
+            _populate_finger_landmarks(wrist_l, hand_l, sym_x)
+        _populate_guides_from_template(
+            guides,
+            resolved_tpl,
+            mesh_landmarks=mesh_landmarks,
+            bbox_center=bbox_center,
+            height_mm=H,
+            detect_eyes=detect_eyes,
+        )
+        guides.metadata["source"] = "template" if template is not None else "mesh"
+        guides.metadata["template"] = resolved_tpl.name
 
     return guides
 
@@ -1776,30 +1775,12 @@ def build_rig_from_guides(
         palm_inward = np.array([-sign, 0.0, 0.0], dtype=np.float64)
         bones[f"Hand_{side}"] = bones[f"Forearm_{side}"].add_child_bone_world(f"Hand_{side}", wr, ha, radius=r_hand, bend_direction=palm_inward)
 
-        # Fingers: auto-refit to current wrist/hand pins if missing or if user moved wrist/hand pins
+        # Fingers: built directly from unified `finger_<name>_<0..3>_<l|r>` pins in guides.pins
         if include_fingers:
-            if side == "L":
-                need_refit = not bool(guides.fingers_l)
-                if not need_refit and "Middle" in guides.fingers_l:
-                    mid_mcp = np.asarray(guides.fingers_l["Middle"][0], dtype=np.float64)
-                    if float(np.linalg.norm(mid_mcp - ha)) > 0.06 * H:
-                        need_refit = True
-                if need_refit:
-                    primary_m = max(meshes, key=lambda m: getattr(m, "vertex_count", 0)) if meshes else None
-                    detected = _detect_hand_fingers(
-                        primary_m,
-                        all_v,
-                        wr,
-                        ha,
-                        height_mm=H,
-                        facing_sign=facing_sign,
-                    )
-                    if detected:
-                        guides.fingers_l = detected
-                        guides.mirror_left_to_right()
-            fdict = guides.fingers_l if side == "L" else guides.fingers_r
-            for fname, jpts in fdict.items():
-                if len(jpts) < 4:
+            for fname in ("Thumb", "Index", "Middle", "Ring", "Pinky"):
+                f_low = fname.lower()
+                jpts = [guides.get_pin(f"finger_{f_low}_{k}_{s}") for k in range(4)]
+                if any(p is None for p in jpts):
                     continue
                 prev_b = bones[f"Hand_{side}"]
                 for k in range(3):
@@ -1855,6 +1836,14 @@ def build_rig_from_guides(
                 pin_to_bone[f"mouth_{s}"] = bones[f"Mouth_{side}"]
             if f"Eye_{side}" in bones:
                 pin_to_bone[f"eye_{s}"] = bones[f"Eye_{side}"]
+            for fname in ("Thumb", "Index", "Middle", "Ring", "Pinky"):
+                f_low = fname.lower()
+                for k in range(3):
+                    bn = f"{fname}{k + 1}_{side}"
+                    if bn in bones:
+                        pin_to_bone[f"finger_{f_low}_{k}_{s}"] = bones[bn]
+                if f"{fname}3_{side}" in bones:
+                    pin_to_bone[f"finger_{f_low}_3_{s}"] = bones[f"{fname}3_{side}"]
 
         # Iteratively attach custom pins whose parent (or child, for root-parent pins) is already mapped
         pending = [(str(a).lower(), str(b).lower()) for a, b in guides.custom_edges]

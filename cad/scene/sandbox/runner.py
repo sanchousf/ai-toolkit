@@ -564,6 +564,19 @@ class SceneSandboxRunner:
         model = self._resolve_model_update(msg, bufs, existing_model) if msg.get("rebuilt") else None
         return dict(msg.get("params") or {}), model, bool(msg.get("is_animated", False))
 
+    def eval_rig_template(self, code: str) -> Dict[str, Any]:
+        """Evaluate Python rig-template code inside the isolated sandbox worker and return its JSON dict."""
+        self._start_worker()
+        msg, _bufs = self._request({
+            "type": "eval_rig_template",
+            "code": str(code),
+            "policy": self.policy.to_worker_dict(),
+        })
+        tpl = msg.get("template")
+        if not isinstance(tpl, dict):
+            raise SandboxSceneError("Sandbox worker did not return a valid rig template dictionary.")
+        return tpl
+
     def build_model(
         self,
         progress_cb: Optional[Callable[[Optional[float], Optional[str]], None]] = None,
@@ -619,4 +632,34 @@ class SceneSandboxRunner:
             pass
 
 
-__all__ = ["SandboxSceneError", "SceneSandboxRunner", "cleanup_stale_tmp_dirs"]
+def eval_rig_template_sandboxed(
+    code: str,
+    *,
+    timeout: float = 15.0,
+    strict: bool = False,
+) -> Dict[str, Any]:
+    """
+    Execute untrusted Python rig-template construction code inside an isolated
+    OS-sandboxed worker (no network, no subprocesses) and return the serialized
+    ``RigTemplate`` JSON dictionary.
+    """
+    policy = SandboxPolicy(
+        tier="untrusted",
+        strict=bool(strict),
+        timeout_s=float(timeout),
+        allow_network=False,
+        allow_subprocesses=False,
+    )
+    runner = SceneSandboxRunner(policy=policy)
+    try:
+        return runner.eval_rig_template(code)
+    finally:
+        runner.close()
+
+
+__all__ = [
+    "SandboxSceneError",
+    "SceneSandboxRunner",
+    "cleanup_stale_tmp_dirs",
+    "eval_rig_template_sandboxed",
+]

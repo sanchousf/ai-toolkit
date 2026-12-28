@@ -80,11 +80,13 @@ def test_auto_rig_multi_loop_fingers_eyes_and_skeleton_extraction():
     snapped = g.set_pin("pelvis", [3.0, 2.0, 20.0], mirror=False, snap_mesh=box, snap_axis="Z")
     assert np.all(np.isfinite(snapped))
 
-    g.fingers_l = fingers
+    for fname, jpts in fingers.items():
+        for idx_j, pt in enumerate(jpts):
+            g.set_pin(f"finger_{fname.lower()}_{idx_j}_l", pt, mirror=False)
     g.mirror_left_to_right()
     g2 = RigGuideSet.from_dict(g.to_dict())
-    assert len(g2.fingers_l) == len(fingers)
-    assert len(g2.fingers_r) == len(fingers)
+    assert sum(1 for k in g2.pins if k.startswith("finger_") and k.endswith("_0_l")) == len(fingers)
+    assert sum(1 for k in g2.pins if k.startswith("finger_") and k.endswith("_0_r")) == len(fingers)
 
     # 3. _extract_guides_from_skeleton with Mixamo/Rigify names + 1-bone, 2-bone, 3-bone fingers + Eye/Jaw/Mouth
     root = Bone.from_points("mixamorig:Hips", [0, 0, 90], [0, 0, 108], radius=3.0)
@@ -120,8 +122,8 @@ def test_auto_rig_multi_loop_fingers_eyes_and_skeleton_extraction():
     cnt = _extract_guides_from_skeleton(root.skeleton_bones, g_sk, detect_fingers=True)
     assert cnt >= 30
     assert "jaw" in g_sk.pins and "eye_l" in g_sk.pins and "mouth_l" in g_sk.pins
-    assert "Index" in g_sk.fingers_l and "Middle" in g_sk.fingers_l and "Thumb" in g_sk.fingers_l
-    assert _extract_guides_from_skeleton([root], RigGuideSet()) == 0
+    assert "finger_index_0_l" in g_sk.pins and "finger_middle_0_l" in g_sk.pins and "finger_thumb_0_l" in g_sk.pins
+    assert _extract_guides_from_skeleton([], RigGuideSet()) == 0
 
     # 4. Eyeball island detection on a humanoid with separate eye spheres
     body_g = ObjectGroup(name="WithEyes")
@@ -396,4 +398,5 @@ def test_skinning_bone_transform_and_slice_coverage():
     sp_root.add_child_bone_world("Thigh_L", [9, 0, 90], [9, 0, 48], radius=2.0)
     sp_root.add_child_bone_world("Thigh_R", [-9, 0, 90], [-9, 0, 48], radius=2.0)
     g_sp = RigGuideSet()
-    assert _extract_guides_from_skeleton(sp_root.skeleton_bones, g_sp, detect_fingers=False) >= 6
+    assert _extract_guides_from_skeleton(sp_root.skeleton_bones, g_sp, detect_fingers=False) >= 5
+    assert len(g_sp.pins) >= 6
