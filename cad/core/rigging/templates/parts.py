@@ -219,6 +219,7 @@ def part_wing(side: str = "l") -> RigTemplate:
             RigTemplateNode("wingupper", ("wingupper", "wingarm", "wingbase", "wing1"), rel_offset=(0.24, 0.04, 0.14)),
             RigTemplateNode("wingtip", ("wingtip", "wingfore", "wing2"), tip_name="wingtip_tip", rel_offset=(0.28, 0.06, 0.06)),
         ],
+        landmark_profile="branch_guided",
     ).with_side(side)
 
 
@@ -249,6 +250,7 @@ def part_tail_scorpion() -> RigTemplate:
             RigTemplateNode("tail_04", ("tail04", "tail4", "metasoma4"), rel_offset=(0.0, -0.08, 0.12)),
             RigTemplateNode("stinger", ("stinger", "telson", "tail05", "tail5"), tip_name="stinger_tip", rel_offset=(0.0, -0.14, 0.02)),
         ],
+        landmark_profile="branch_guided",
     )
 
 

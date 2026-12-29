@@ -958,21 +958,51 @@ def match_template_to_branch_tree(
                 total_l = float(cum_l[-1]) if len(cum_l) > 0 else 1.0
                 fracs = cum_l / max(1e-6, total_l)
 
+                # For midline chains (e.g. spine -> neck -> head, or dorsal goatneck -> goathead),
+                # trim any trailing off-midline horn/ear branch BEFORE searching for the base fork
+                # so a bilateral horn/ear split at the top of the head is never mistaken for the
+                # limb's attachment fork on the torso.
+                trimmed_midline_tip = False
+                eff_path = path
+                is_midline_chain = (
+                    last_nd.side is None
+                    and abs(float(hint_dirs[ci][int(symmetry_axis)])) < 0.25
+                )
+                if is_midline_chain and len(eff_path) >= 3:
+                    sym_ax_m = int(symmetry_axis)
+                    sym_c_m = float(symmetry_center)
+                    lat_hi = max(1.6 * tree.pitch_mm, 0.05 * float(height_mm))
+                    lat_lo = max(1.2 * tree.pitch_mm, 0.035 * float(height_mm))
+                    if abs(float(tree.nodes[eff_path[-1]].center[sym_ax_m]) - sym_c_m) > lat_hi:
+                        # Walk back to the last genuinely midline node along the path
+                        last_mid = len(eff_path) - 1
+                        while (
+                            last_mid >= 2
+                            and abs(float(tree.nodes[eff_path[last_mid]].center[sym_ax_m]) - sym_c_m) > lat_lo
+                        ):
+                            last_mid -= 1
+                        if (
+                            last_mid < len(eff_path) - 1
+                            and abs(float(tree.nodes[eff_path[last_mid]].center[sym_ax_m]) - sym_c_m) <= lat_lo
+                        ):
+                            eff_path = eff_path[: last_mid + 1]
+                            trimmed_midline_tip = True
+
                 # For unbranched terminal limbs (e.g. spider legs, arms, wings, tails), start
-                # sampling at the limb's actual exclusive fork (last bifurcation on `path`) so
+                # sampling at the limb's actual exclusive fork (last bifurcation on `eff_path`) so
                 # the base joint (coxa/shoulder/frontupper) sits at the limb's true attachment
                 # rather than inside a shared abdomen or halfway down the leg.
                 has_mid_sprout = any(len(tpl.children_of(nk)) > 1 for nk in chain[:-1])
-                sample_path = path
+                sample_path = eff_path
                 socket_pt: Optional[np.ndarray] = None
-                if not last_children and not has_mid_sprout and len(path) >= 3:
+                if not last_children and not has_mid_sprout and len(eff_path) >= 3:
                     fork_idx = 0
-                    for pi in range(len(path) - 2, 0, -1):
-                        if len(tree.nodes[path[pi]].children) > 1:
+                    for pi in range(len(eff_path) - 2, 0, -1):
+                        if len(tree.nodes[eff_path[pi]].children) > 1:
                             fork_idx = pi
                             break
-                    if fork_idx > 0 and len(path) - fork_idx >= 2:
-                        sample_path = path[fork_idx:]
+                    if fork_idx > 0 and len(eff_path) - fork_idx >= 2:
+                        sample_path = eff_path[fork_idx:]
                     # If this is a lateral limb (L/R) and sample_path[0] still sits on the
                     # midline trunk fork, step 1 node outward into the lateral limb itself
                     # and prepend a lateral socket point at the fork's height/depth so
@@ -1025,23 +1055,6 @@ def match_template_to_branch_tree(
                                         socket_pt = cand_sock
                                         if lat0 < 0.75 * tree.pitch_mm:
                                             sample_path = sample_path[1:]
-
-                # For midline chains (e.g. spine -> neck -> head), trim any trailing node
-                # that veers sharply off the symmetry plane (such as a lateral horn/ear tip
-                # whose geodesic shell happened to be 1-2 voxels longer than the midline snout).
-                trimmed_midline_tip = False
-                if last_nd.side is None and len(sample_path) >= 3:
-                    sym_ax_m = int(symmetry_axis)
-                    sym_c_m = float(symmetry_center)
-                    lat_hi = max(1.8 * tree.pitch_mm, 0.05 * float(height_mm))
-                    lat_lo = max(1.2 * tree.pitch_mm, 0.035 * float(height_mm))
-                    while (
-                        len(sample_path) >= 3
-                        and abs(float(tree.nodes[sample_path[-1]].center[sym_ax_m]) - sym_c_m) > lat_hi
-                        and abs(float(tree.nodes[sample_path[-2]].center[sym_ax_m]) - sym_c_m) <= lat_lo
-                    ):
-                        sample_path = sample_path[:-1]
-                        trimmed_midline_tip = True
 
                 # When a lateral socket point was prepended at the limb's true body entry,
                 # place chain[0] at fraction 0.0 (the socket) and distribute chain[1:] + tip across (0.0, 1.0].

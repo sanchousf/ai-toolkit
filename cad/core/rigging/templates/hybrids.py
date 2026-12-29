@@ -37,9 +37,10 @@ def build_chimera_template() -> RigTemplate:
     goat = build_chain(
         "goat_head",
         [
-            RigTemplateNode("goatneck", ("goatneck", "neck2"), rel_offset=(0.0, -0.05, 0.16)),
-            RigTemplateNode("goathead", ("goathead", "head2"), tip_name="goathead_tip", rel_offset=(0.0, -0.08, 0.12)),
+            RigTemplateNode("goatneck", ("goatneck", "neck2"), rel_offset=(0.0, 0.02, 0.08)),
+            RigTemplateNode("goathead", ("goathead", "head2"), tip_name="goathead_tip", rel_offset=(0.0, -0.06, 0.18)),
         ],
+        landmark_profile="branch_guided",
     )
     tpl.attach("chest", goat)
     return tpl

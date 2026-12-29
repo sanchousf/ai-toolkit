@@ -1873,3 +1873,60 @@ def test_dragon_wyvern_end_to_end_built_bones_match_ground_truth():
 
     assert float(np.median(head_errs)) <= 6.0
     assert float(np.median(tail_errs)) <= 5.0
+
+
+def test_winged_chimera_end_to_end_built_bones_match_ground_truth():
+    """End-to-end auto-rig (auto_detect_guides + build_rig_from_guides) on unrigged Winged Chimera matches all 22 ground-truth bones (spine, lion head, dorsal goat head, wings, serpent tail, 4 legs)."""
+    from cad.core import Bone
+    from cad.core.rigging import auto_detect_guides, build_rig_from_guides
+    from cad.scenes.autorig_showcase import AutoRigShowcaseScene
+
+    sc_u = AutoRigShowcaseScene()
+    sc_u.character = "Winged Chimera (Multi-Head)"
+    sc_u.rig_state = "Unrigged"
+    m_u = sc_u.construct_model()
+    guides = auto_detect_guides(m_u, template="chimera")
+    built = build_rig_from_guides(m_u, guides, weight_method="distance", verify=False)
+
+    sc_r = AutoRigShowcaseScene()
+    sc_r.character = "Winged Chimera (Multi-Head)"
+    sc_r.rig_state = "Fully Rigged"
+    m_r = sc_r.construct_model()
+    gt_root = next(o for o in m_r.children if isinstance(o, Bone))
+    gt_bones = {b.name: b for b in gt_root.get_all_bones()}
+
+    bone_map = {
+        "Pelvis": "Pelvis",
+        "Spine": "Spine",
+        "Chest": "Chest",
+        "Neck": "LionNeck",
+        "Head": "LionHead",
+        "Goatneck": "GoatNeck",
+        "Goathead": "GoatHead",
+        "Tail_01": "SerpentTail_01",
+        "Tail_02": "SerpentTail_02",
+        "Tail_03": "SerpentHead",
+    }
+    for side in ("L", "R"):
+        bone_map[f"Wingupper_{side}"] = f"WingRoot_{side}"
+        bone_map[f"Wingtip_{side}"] = f"WingTip_{side}"
+        bone_map[f"Frontupper_{side}"] = f"FrontUpper_{side}"
+        bone_map[f"Frontlower_{side}"] = f"FrontLower_{side}"
+        bone_map[f"Backupper_{side}"] = f"HindUpper_{side}"
+        bone_map[f"Backlower_{side}"] = f"HindLower_{side}"
+
+    head_errs = []
+    tail_errs = []
+    for built_name, gt_name in bone_map.items():
+        assert built_name in built.bones, f"Missing built bone '{built_name}'"
+        bb = built.bones[built_name]
+        gb = gt_bones[gt_name]
+        he = float(np.linalg.norm(bb.world_head - gb.world_head))
+        te = float(np.linalg.norm(bb.world_tail - gb.world_tail))
+        head_errs.append(he)
+        tail_errs.append(te)
+        assert he < 14.0, f"{built_name} world_head error {he:.1f}mm ({bb.world_head} vs {gb.world_head})"
+        assert te < 14.0, f"{built_name} world_tail error {te:.1f}mm ({bb.world_tail} vs {gb.world_tail})"
+
+    assert float(np.median(head_errs)) <= 8.5
+    assert float(np.median(tail_errs)) <= 7.5
