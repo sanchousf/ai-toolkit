@@ -1818,3 +1818,58 @@ def test_arachnid_spider_end_to_end_built_bones_match_ground_truth():
 
     assert float(np.median(head_errs)) <= 4.0
     assert float(np.median(tail_errs)) <= 4.0
+
+
+def test_dragon_wyvern_end_to_end_built_bones_match_ground_truth():
+    """End-to-end auto-rig (auto_detect_guides + build_rig_from_guides) on unrigged Dragon Wyvern matches all 17 ground-truth bones (trunk, head, wings, tail, legs)."""
+    from cad.core import Bone
+    from cad.core.rigging import auto_detect_guides, build_rig_from_guides
+    from cad.scenes.autorig_showcase import AutoRigShowcaseScene
+
+    sc_u = AutoRigShowcaseScene()
+    sc_u.character = "Dragon Wyvern (Winged Biped)"
+    sc_u.rig_state = "Unrigged"
+    m_u = sc_u.construct_model()
+    guides = auto_detect_guides(m_u, template="wyvern")
+    built = build_rig_from_guides(m_u, guides, weight_method="distance", verify=False)
+
+    sc_r = AutoRigShowcaseScene()
+    sc_r.character = "Dragon Wyvern (Winged Biped)"
+    sc_r.rig_state = "Fully Rigged"
+    m_r = sc_r.construct_model()
+    gt_root = next(o for o in m_r.children if isinstance(o, Bone))
+    gt_bones = {b.name: b for b in gt_root.get_all_bones()}
+
+    bone_map = {
+        "Pelvis": "Pelvis",
+        "Chest": "Chest",
+        "Neck": "Neck",
+        "Head": "Head",
+        "Tail_01": "Tail_01",
+        "Tail_02": "Tail_02",
+        "Tail_03": "Tail_03",
+    }
+    for side in ("L", "R"):
+        bone_map[f"Wingupper_{side}"] = f"WingUpper_{side}"
+        bone_map[f"Wingtip_{side}"] = f"WingTip_{side}"
+        bone_map[f"Thigh_{side}"] = f"Thigh_{side}"
+        bone_map[f"Shin_{side}"] = f"Shin_{side}"
+        bone_map[f"Foot_{side}"] = f"Foot_{side}"
+
+    head_errs = []
+    tail_errs = []
+    for built_name, gt_name in bone_map.items():
+        assert built_name in built.bones, f"Missing built bone '{built_name}'"
+        bb = built.bones[built_name]
+        gb = gt_bones[gt_name]
+        he = float(np.linalg.norm(bb.world_head - gb.world_head))
+        te = float(np.linalg.norm(bb.world_tail - gb.world_tail))
+        head_errs.append(he)
+        tail_errs.append(te)
+        assert he < 12.0, f"{built_name} world_head error {he:.1f}mm ({bb.world_head} vs {gb.world_head})"
+        # Pelvis tail connects to the extra Spine bone in the wyvern template
+        max_te = 16.0 if built_name == "Pelvis" else 12.0
+        assert te < max_te, f"{built_name} world_tail error {te:.1f}mm ({bb.world_tail} vs {gb.world_tail})"
+
+    assert float(np.median(head_errs)) <= 6.0
+    assert float(np.median(tail_errs)) <= 5.0

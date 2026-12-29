@@ -232,7 +232,7 @@ def part_tail(segments: int = 3) -> RigTemplate:
                 name,
                 aliases,
                 tip_name=f"{name}_tip" if i == segments else None,
-                rel_offset=(0.0, 0.15, -0.02 if i == 1 else 0.02),
+                rel_offset=(0.0, 0.05 if i == 1 else 0.15, -0.02 if i == 1 else 0.02),
                 exact_only_aliases=("tail",) if i == 1 else (),
             )
         )

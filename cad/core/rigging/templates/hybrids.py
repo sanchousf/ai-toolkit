@@ -13,12 +13,15 @@ def build_wyvern_template() -> RigTemplate:
         "wyvern",
         [
             RigTemplateNode("pelvis", ("pelvis", "hips", "hip", "root"), exact_only_aliases=("hip", "hips", "root")),
-            RigTemplateNode("spine", ("spinelower", "spine1", "spine"), rel_offset=(0.0, -0.06, 0.12)),
-            RigTemplateNode("chest", ("chest", "spine2", "spineupper", "thorax"), rel_offset=(0.0, -0.08, 0.14), exact_only_aliases=("thorax",)),
-            RigTemplateNode("neck", ("neck", "neck1"), rel_offset=(0.0, -0.10, 0.16)),
+            RigTemplateNode("spine", ("spinelower", "spine1", "spine"), rel_offset=(0.0, -0.04, 0.06)),
+            RigTemplateNode("chest", ("chest", "spine2", "spineupper", "thorax"), rel_offset=(0.0, -0.04, 0.07), exact_only_aliases=("thorax",)),
+            RigTemplateNode("neck", ("neck", "neck1"), rel_offset=(0.0, -0.08, 0.15)),
         ],
     )
     tpl.attach("neck", part_head_animal())
+    # Wyverns / dragons have a long neck leading to the head base (`chin`)
+    if "chin" in tpl.nodes:
+        tpl.nodes["chin"].rel_offset = (0.0, -0.12, 0.22)
     tpl.attach("pelvis", part_tail(segments=3))
     for s in ("l", "r"):
         tpl.attach("chest", part_wing(s))

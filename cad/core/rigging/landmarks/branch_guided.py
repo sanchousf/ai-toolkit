@@ -19,6 +19,84 @@ from ..branch_tree import (
 from .base import BaseLandmarkDetector, LandmarkContext
 
 
+def _estimate_biped_pelvis_root(ctx: LandmarkContext) -> Optional[np.ndarray]:
+    """
+    When the template root has both upward trunk children (dz > 0) and downward leg
+    children (dz < 0) — e.g. a wyvern, dinosaur, or biped — anchor the geodesic root
+    at the midline lower-torso / leg-merge junction instead of the widest chest voxel.
+    """
+    tpl = ctx.template
+    rkey = tpl.root
+    if not rkey or rkey not in tpl.nodes:
+        return None
+    children = tpl.children_of(rkey)
+    has_up = False
+    down_legs = 0
+    for c in children:
+        nd_c = tpl.nodes[c]
+        ro_c = nd_c.rel_offset
+        if ro_c is None:
+            continue
+        if ro_c[2] > 0.03:
+            has_up = True
+        if nd_c.side in ("l", "r") and ro_c[2] < -0.01:
+            down_legs += 1
+    if not (has_up and down_legs >= 2):
+        return None
+
+    all_v = ctx.all_v
+    if len(all_v) < 20:
+        return None
+    z0 = float(ctx.bbox_min[2])
+    H = float(ctx.height_mm)
+    Ly = max(float(ctx.bbox_max[1] - ctx.bbox_min[1]), 1.0)
+    sym_x = float(ctx.symmetry_center)
+
+    # Locate the leg Y-band from low-Z lateral vertices so a low-hanging midline tail
+    # (e.g. wyvern/dinosaur tail behind the legs) cannot hijack the leg-merge crotch scan.
+    low_lat = all_v[
+        (all_v[:, 2] <= z0 + 0.22 * H)
+        & (np.abs(all_v[:, 0] - sym_x) > max(2.0, 0.03 * H))
+    ]
+    if len(low_lat) >= 6:
+        y_legs = float(np.median(low_lat[:, 1]))
+    else:
+        y_legs = float(0.5 * (ctx.bbox_min[1] + ctx.bbox_max[1]))
+    y_band_tol = max(12.0, 0.18 * Ly)
+
+    # Scan Z-bands in [0.12H, 0.58H] within the leg Y-band for the lowest Z where midline
+    # vertices appear (leg merge / crotch).
+    z_crotch = z0 + 0.34 * H
+    n_bands = 16
+    band_edges = np.linspace(z0 + 0.12 * H, z0 + 0.58 * H, n_bands + 1)
+    mid_tol = max(4.0, 0.04 * H)
+    for bi in range(n_bands):
+        zlo, zhi = float(band_edges[bi]), float(band_edges[bi + 1])
+        band = all_v[
+            (all_v[:, 2] >= zlo)
+            & (all_v[:, 2] <= zhi)
+            & (np.abs(all_v[:, 1] - y_legs) <= y_band_tol)
+        ]
+        if len(band) < 4:
+            continue
+        mid_pts = band[np.abs(band[:, 0] - sym_x) <= mid_tol]
+        if len(mid_pts) >= 2:
+            z_crotch = 0.5 * (zlo + zhi)
+            break
+
+    z_pelvis = z_crotch + 0.06 * H
+    pelv_band = all_v[
+        (np.abs(all_v[:, 2] - z_pelvis) <= 0.06 * H)
+        & (np.abs(all_v[:, 0] - sym_x) <= max(8.0, 0.08 * H))
+        & (np.abs(all_v[:, 1] - y_legs) <= y_band_tol)
+    ]
+    if len(pelv_band) >= 4:
+        y_pelvis = float(np.median(pelv_band[:, 1]))
+    else:
+        y_pelvis = y_legs
+    return np.array([sym_x, y_pelvis, z_pelvis], dtype=np.float64)
+
+
 def get_or_build_branch_tree(
     ctx: LandmarkContext,
     *,
@@ -35,6 +113,8 @@ def get_or_build_branch_tree(
             if rkey in ctx.existing_landmarks:
                 root_point = np.asarray(ctx.existing_landmarks[rkey], dtype=np.float64)
                 break
+    if root_point is None:
+        root_point = _estimate_biped_pelvis_root(ctx)
 
     tree = build_geodesic_branch_tree(
         ctx.all_v,

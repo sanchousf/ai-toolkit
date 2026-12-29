@@ -942,13 +942,14 @@ def match_template_to_branch_tree(
                 # the trunk doesn't stretch all the way to the leaf tip!
                 last_nd = tpl.nodes[chain[-1]]
                 last_children = tpl.children_of(chain[-1])
-                has_tip = bool(last_nd.tip_name) and not last_children
+                has_tip = bool(last_nd.tip_name) and (last_nd.tip_name not in last_children)
                 seg_lens: List[float] = []
                 for nk in chain:
                     ro = tpl.nodes[nk].rel_offset
                     seg_lens.append(max(0.02, float(np.linalg.norm(ro))) if ro is not None else 0.15)
                 if has_tip:
-                    seg_lens.append(max(0.03, seg_lens[-1] * 0.5))
+                    tip_mult = 1.0 if len(chain) == 2 else (0.65 if last_nd.side is None else 0.5)
+                    seg_lens.append(max(0.03, seg_lens[-1] * tip_mult))
                 elif last_children:
                     rem_len = max(_subtree_max_offset_len(tpl, gc) for gc in last_children)
                     seg_lens.append(rem_len)
@@ -998,21 +999,49 @@ def match_template_to_branch_tree(
                                 did_vert_sock = True
                         if not did_vert_sock:
                             # Radial lateral limb whose fork/entry sits far from the parent body (e.g. spider
-                            # legs merging near the cephalothorax or abdomen): prepend a body-rim socket
-                            # at parent_radius aimed toward this limb's own mid-curve point.
+                            # legs merging near the cephalothorax or wings exiting at the upper chest fork):
+                            # anchor at the midline trunk fork when it exits vertically above p_pos (wings/arms),
+                            # otherwise anchor at p_pos (spider cephalothorax), aimed toward the limb's mid-curve.
+                            fork_pt0 = tree.nodes[sample_path[0]].center
+                            use_fork_origin = (
+                                lat0 < 0.75 * tree.pitch_mm
+                                and float(fork_pt0[2] - p_pos[2]) > 0.5 * p_rad
+                            )
+                            sock_origin = fork_pt0 if use_fork_origin else p_pos
+                            sock_rad = max(
+                                float(tree.nodes[sample_path[0]].radius_mm) if use_fork_origin else p_rad,
+                                2.5 * tree.pitch_mm,
+                            )
                             check_c = tree.nodes[sample_path[1 if lat0 < 0.75 * tree.pitch_mm else 0]].center
-                            if float(np.linalg.norm(check_c - p_pos)) > 1.35 * p_rad:
+                            if float(np.linalg.norm(check_c - sock_origin)) > 1.35 * sock_rad or use_fork_origin:
                                 aim_c = tree.nodes[sample_path[max(1, len(sample_path) // 3)]].center
-                                dir_xy = aim_c - p_pos
+                                dir_xy = aim_c - sock_origin
                                 dir_xy[2] = 0.0
                                 d_norm = float(np.linalg.norm(dir_xy))
                                 if d_norm > 1e-6:
-                                    cand_sock = p_pos + (dir_xy / d_norm) * min(p_rad * 1.05, 0.45 * d_norm)
+                                    cand_sock = sock_origin + (dir_xy / d_norm) * min(sock_rad * 1.05, 0.45 * d_norm)
                                     cand_sock = tree.clamp_point_inside(cand_sock)
                                     if abs(float(cand_sock[sym_ax_i]) - float(symmetry_center)) >= 0.75 * tree.pitch_mm:
                                         socket_pt = cand_sock
                                         if lat0 < 0.75 * tree.pitch_mm:
                                             sample_path = sample_path[1:]
+
+                # For midline chains (e.g. spine -> neck -> head), trim any trailing node
+                # that veers sharply off the symmetry plane (such as a lateral horn/ear tip
+                # whose geodesic shell happened to be 1-2 voxels longer than the midline snout).
+                trimmed_midline_tip = False
+                if last_nd.side is None and len(sample_path) >= 3:
+                    sym_ax_m = int(symmetry_axis)
+                    sym_c_m = float(symmetry_center)
+                    lat_hi = max(1.8 * tree.pitch_mm, 0.05 * float(height_mm))
+                    lat_lo = max(1.2 * tree.pitch_mm, 0.035 * float(height_mm))
+                    while (
+                        len(sample_path) >= 3
+                        and abs(float(tree.nodes[sample_path[-1]].center[sym_ax_m]) - sym_c_m) > lat_hi
+                        and abs(float(tree.nodes[sample_path[-2]].center[sym_ax_m]) - sym_c_m) <= lat_lo
+                    ):
+                        sample_path = sample_path[:-1]
+                        trimmed_midline_tip = True
 
                 # When a lateral socket point was prepended at the limb's true body entry,
                 # place chain[0] at fraction 0.0 (the socket) and distribute chain[1:] + tip across (0.0, 1.0].
@@ -1024,7 +1053,11 @@ def match_template_to_branch_tree(
                 # Sample strictly along this branch's own medial path (never clamping onto an adjacent branch!)
                 # Snap intermediate joints (idx > 0) of multi-joint limbs to sharp 3D bend corners when present.
                 for idx_c, nk in enumerate(chain):
-                    is_mid_joint = (idx_c > 0) and (not last_children) and (len(chain) >= 3)
+                    is_mid_joint = (
+                        (idx_c > 0)
+                        and (not last_children)
+                        and (len(chain) >= 3 or (len(chain) == 2 and has_tip))
+                    )
                     pos, nid = _sample_limb_polyline(
                         tree,
                         sample_path,
@@ -1040,6 +1073,23 @@ def match_template_to_branch_tree(
 
                 if has_tip and last_nd.tip_name:
                     tip_pos, tip_nid = _sample_limb_polyline(tree, sample_path, 1.0, socket_pt)
+                    if trimmed_midline_tip and len(sample_path) >= 2:
+                        # Advance from the trimmed midline snout node to the mesh front boundary
+                        # along the local midline tangent (staying inside the mesh).
+                        tang = tree.nodes[sample_path[-1]].center - tree.nodes[sample_path[-2]].center
+                        tang[int(symmetry_axis)] = 0.0
+                        tn = float(np.linalg.norm(tang))
+                        if tn > 1e-6:
+                            tang = tang / tn
+                            best_p = tip_pos.copy()
+                            step = 0.5 * tree.pitch_mm
+                            for si in range(1, 14):
+                                cand_p = tip_pos + tang * (si * step)
+                                if tree.is_inside(cand_p):
+                                    best_p = cand_p
+                                else:
+                                    break
+                            tip_pos = best_p
                     if not tree.is_inside(tip_pos):
                         tip_pos = tree.nodes[tip_nid].center.copy()
                     placed_pos[last_nd.tip_name] = tip_pos
