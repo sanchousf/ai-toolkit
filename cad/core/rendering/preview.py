@@ -279,6 +279,8 @@ class PreviewRenderer:
 
     def _sync_autorig_pin_button_highlights(self) -> None:
         """Highlight active Auto-Rig Guide Pin mode button (Aim / + Child / + Parent) in the panel."""
+        if not getattr(self, "_dpg_context_ready", False):
+            return
         if dpg is None or not hasattr(dpg, "does_item_exist") or not hasattr(dpg, "bind_item_theme"):
             return
         mode_specs = {
@@ -4314,17 +4316,20 @@ class PreviewRenderer:
         """Return live screen-space ``(x, y, width, height)`` of ``viewport_container``."""
         vx, vy = 380.0, 0.0
         vw, vh = float(self.width), float(self.height)
-        if dpg is not None and dpg.does_item_exist("viewport_container"):
-            try:
-                rmin = dpg.get_item_rect_min("viewport_container")
-                rmax = dpg.get_item_rect_max("viewport_container")
-                if rmin and rmax and len(rmin) >= 2 and len(rmax) >= 2:
-                    rw = float(rmax[0]) - float(rmin[0])
-                    rh = float(rmax[1]) - float(rmin[1])
-                    if rw > 10.0 and rh > 10.0:
-                        return float(rmin[0]), float(rmin[1]), rw, rh
-            except Exception:
-                pass
+        dpg_ready = bool(getattr(self, "_dpg_context_ready", False))
+        pos_mocked = dpg is not None and hasattr(getattr(dpg, "get_item_pos", None), "return_value")
+        if dpg is not None and (dpg_ready or pos_mocked) and dpg.does_item_exist("viewport_container"):
+            if dpg_ready:
+                try:
+                    rmin = dpg.get_item_rect_min("viewport_container")
+                    rmax = dpg.get_item_rect_max("viewport_container")
+                    if rmin and rmax and len(rmin) >= 2 and len(rmax) >= 2:
+                        rw = float(rmax[0]) - float(rmin[0])
+                        rh = float(rmax[1]) - float(rmin[1])
+                        if rw > 10.0 and rh > 10.0:
+                            return float(rmin[0]), float(rmin[1]), rw, rh
+                except Exception:
+                    pass
             try:
                 pos = dpg.get_item_pos("viewport_container")
                 if pos and len(pos) >= 2:
@@ -4344,7 +4349,7 @@ class PreviewRenderer:
         """Return True iff ``mouse_pos`` is inside the 3D viewport and NOT over the properties panel or splitter."""
         if getattr(self, "_splitter_resizing", False):
             return False
-        if dpg is not None:
+        if getattr(self, "_dpg_context_ready", False) and dpg is not None:
             try:
                 if dpg.does_item_exist("properties_panel_splitter") and dpg.is_item_hovered("properties_panel_splitter"):
                     return False

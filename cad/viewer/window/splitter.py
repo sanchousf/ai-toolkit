@@ -61,6 +61,8 @@ class PanelSplitterMixin:
         min_width: int = 160,
     ) -> None:
         """Fit a bordered badge child_window's width, text word-wrap, and height snugly to all lines."""
+        if not getattr(self, "_dpg_context_ready", False):
+            return
         if not dpg.does_item_exist(box_tag):
             return
         box_w = self._get_properties_panel_inner_width(margin=margin, min_width=min_width)

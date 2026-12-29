@@ -54,7 +54,7 @@ def test_preview_renderer_guide_pins_hud_draw_and_mirror_coverage():
     assert "shoulder_r" in d["pins"]
 
     # Auto-detect guides + exercise _GuidePinHandle full property interface
-    guides = renderer.auto_detect_rig_guides(humanoid, detect_eyes=False)
+    guides = renderer.auto_detect_rig_guides(humanoid, template="humanoid_fingers", detect_eyes=False)
     sh = renderer._guide_pin_handles["shoulder_l"]
     sh.rotation = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
     assert len(sh.rotation_quaternion) == 4
@@ -68,7 +68,7 @@ def test_preview_renderer_guide_pins_hud_draw_and_mirror_coverage():
     sh.invalidate_transform_cache()
 
     # Select a finger pin & draw _draw_rig_guides + draw_hud across all banner states
-    fp_handle = renderer._guide_pin_handles["finger_Index_0_l"]
+    fp_handle = renderer._guide_pin_handles["finger_index_0_l"]
     renderer.select_object(fp_handle, fp_handle.name, {"name": fp_handle.name}, np.eye(4, dtype=np.float32))
 
     with patch.multiple(

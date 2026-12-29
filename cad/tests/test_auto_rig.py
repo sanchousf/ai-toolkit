@@ -1692,7 +1692,7 @@ def test_four_armed_biped_composed_and_disjoint_branch_claiming():
     from pathlib import Path
     from cad.scene.sandbox import SandboxPolicy, SandboxSceneProxy, SceneSandboxRunner
 
-    sc_path = Path("cad/scenes/autorig_showcase.py").resolve()
+    sc_path = Path(__file__).resolve().parent.parent / "scenes" / "autorig_showcase.py"
     pol = SandboxPolicy(tier="trusted_project", read_only_dirs=(sc_path.parent,), project_root=sc_path.parent, timeout_s=15.0)
     runner = SceneSandboxRunner(policy=pol)
     init_d = runner.init_scene(mode="file", scene_name="Auto-Rig Creature Showcase", file_path=sc_path)

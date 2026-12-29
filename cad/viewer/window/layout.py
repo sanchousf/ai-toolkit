@@ -91,6 +91,9 @@ class WindowLayoutMixin:
                 pass
 
         dpg.create_context()
+        self._dpg_context_ready = True
+        if getattr(self, "renderer", None) is not None:
+            self.renderer._dpg_context_ready = True
         self._setup_fonts()
         icon_file = WORKSPACE_ROOT / "assets" / ("app_icon.ico" if sys.platform == "win32" else "app_icon.png")
         viewport_kwargs: Dict[str, Any] = {

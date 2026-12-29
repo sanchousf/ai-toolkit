@@ -24,7 +24,7 @@ class RemeshPanelMixin(PanelSection):
                 "Polygon reduction for selected mesh:",
                 tag="text_remesh_desc",
                 color=(180, 200, 220, 255),
-                wrap=self._register_responsive_wrap("text_remesh_desc"),
+                wrap=self._register_responsive_wrap("text_remesh_desc") if hasattr(self, "_register_responsive_wrap") else 340,
             )
             with dpg.group(horizontal=True):
                 dpg.add_text("Reduction:")
@@ -52,7 +52,7 @@ class RemeshPanelMixin(PanelSection):
             dpg.add_text(
                 "",
                 tag="text_remesh_status",
-                wrap=self._register_responsive_wrap("text_remesh_status"),
+                wrap=self._register_responsive_wrap("text_remesh_status") if hasattr(self, "_register_responsive_wrap") else 340,
                 color=(120, 230, 150, 255),
             )
 

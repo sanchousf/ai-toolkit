@@ -123,6 +123,8 @@ packages = [
     "cad.core.primitives",
     "cad.core.rendering",
     "cad.core.rigging",
+    "cad.core.rigging.landmarks",
+    "cad.core.rigging.templates",
     "cad.core.scratchpad",
     "cad.core.sdf",
     "cad.core.sdf.sdf_operations",

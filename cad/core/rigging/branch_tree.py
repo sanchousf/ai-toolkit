@@ -111,6 +111,8 @@ class GeodesicBranchTree:
                     coords = deep
             self._occ_coords = self.origin[None, :] + (coords + 0.5) * self.pitch_mm
             self._occ_kdtree = cKDTree(self._occ_coords)
+        if self._occ_coords is None:
+            return p.copy()
         _, idx = self._occ_kdtree.query(p)
         return self._occ_coords[int(idx)].copy()
 

@@ -7,7 +7,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from pathlib import Path
 import threading
-from typing import Callable, Dict, Iterator, Optional, Sequence, Tuple, Any, Union
+from typing import Callable, Dict, Iterator, List, Optional, Sequence, Tuple, Any, Union
 import inspect
 import numpy as np
 from cad.core.geometry.object import MeshObject
