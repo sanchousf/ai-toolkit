@@ -1,9 +1,9 @@
 """
-Auto-discovering package of modular Auto-Rig Landmark Detectors.
+Auto-discovering package of modular, composable Auto-Rig Landmark Detectors.
 
-Every sibling ``*.py`` module (excluding ``base.py`` and ``__init__.py``) is imported
-automatically on package load so any ``BaseLandmarkDetector`` subclass registers itself
-into ``LANDMARK_DETECTORS``.
+Every sibling ``*.py`` module (excluding ``base.py``, ``__init__.py``, and private
+``_*.py`` helpers) is imported automatically on package load so any
+``BaseLandmarkDetector`` subclass registers itself into ``LANDMARK_DETECTORS``.
 """
 
 from __future__ import annotations
@@ -16,8 +16,10 @@ import numpy as np
 from .base import (
     LANDMARK_DETECTORS,
     BaseLandmarkDetector,
+    CompositeLandmarkDetector,
     LandmarkContext,
     LandmarkDetectorCallable,
+    mirror_side_landmarks,
     register_landmark_detector,
 )
 
@@ -33,48 +35,48 @@ def _discover_builtin_detectors() -> None:
 _discover_builtin_detectors()
 
 
-def _detector_priority(profile: str) -> int:
-    det = LANDMARK_DETECTORS.get(profile)
-    return int(getattr(det, "priority", 50)) if det is not None else 50
-
-
 def detect_landmarks_for_template(
     ctx: LandmarkContext,
     *,
     scene: Optional[Any] = None,
 ) -> Dict[str, np.ndarray]:
     """
-    Run all landmark detectors required by ``ctx.template`` (supporting mixed / hybrid
-    templates where different body parts carry different ``landmark_profile`` values).
+    Run all landmark detectors required by ``ctx.template`` in **template topological
+    (parent-before-child) order**, supporting both part-level composition (e.g.
+    ``biped_torso`` -> ``biped_arm`` -> ``hand_fingers``) and mixed/hybrid templates
+    (e.g. a Centaur combining ``quadruped_*`` lower body + ``biped_*`` upper torso).
 
     For each distinct profile present in ``ctx.template``:
       1. Collects the exact set of nodes (+ their ``tip_name``s) belonging to that profile.
       2. Queries ``scene.detect_rig_landmarks(profile, ...)`` first (supporting OS-sandboxed
          scenes), then falls back to ``LANDMARK_DETECTORS[profile]``.
       3. Merges ONLY the landmarks corresponding to that profile's nodes so mixed templates
-         (e.g. a Centaur combining ``quadruped`` lower body + ``biped`` upper torso) combine
-         cleanly without overwriting each other's landmarks.
+         combine cleanly without overwriting each other's landmarks, while passing already
+         detected parent landmarks via ``ctx.existing_landmarks``.
     """
     tpl = ctx.template
 
-    # Partition template nodes (and their tips) by effective landmark_profile
+    # Partition template nodes (and their tips) by effective landmark_profile in
+    # topological (parent-before-child) order so parent part detectors always run first.
     profile_nodes: Dict[str, Set[str]] = {}
+    ordered_profiles: List[str] = []
     for nkey in tpl.topological_order():
         nd = tpl.nodes[nkey]
         prof = nd.landmark_profile or tpl.landmark_profile
         if not prof:
             continue
         p_low = str(prof).strip().lower()
-        bucket = profile_nodes.setdefault(p_low, set())
+        if p_low not in profile_nodes:
+            profile_nodes[p_low] = set()
+            ordered_profiles.append(p_low)
+        bucket = profile_nodes[p_low]
         bucket.add(nkey)
         if nd.tip_name:
             bucket.add(nd.tip_name)
 
-    if not profile_nodes:
+    if not ordered_profiles:
         return {}
 
-    # Order profiles by detector priority (base body detectors run before grafted parts)
-    ordered_profiles: List[str] = sorted(profile_nodes.keys(), key=_detector_priority)
     merged: Dict[str, np.ndarray] = {}
 
     for prof in ordered_profiles:
@@ -97,7 +99,6 @@ def detect_landmarks_for_template(
         if not isinstance(raw, dict):
             continue
 
-        # Normalize & filter to this profile's nodes (or accept all if single profile)
         single_profile = len(ordered_profiles) == 1
         for k, v in raw.items():
             if v is None:
@@ -112,8 +113,10 @@ def detect_landmarks_for_template(
 __all__ = [
     "LANDMARK_DETECTORS",
     "BaseLandmarkDetector",
+    "CompositeLandmarkDetector",
     "LandmarkContext",
     "LandmarkDetectorCallable",
+    "mirror_side_landmarks",
     "register_landmark_detector",
     "detect_landmarks_for_template",
 ]

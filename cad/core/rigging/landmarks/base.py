@@ -1,5 +1,5 @@
 """
-Base class, context, and self-registering registry for Auto-Rig Landmark Detectors.
+Base classes, context, and self-registering registry for Auto-Rig Landmark Detectors.
 
 To add a new built-in landmark detector, drop a new module into
 ``cad/core/rigging/landmarks/`` containing a subclass of ``BaseLandmarkDetector``
@@ -11,10 +11,26 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any, Callable, ClassVar, Dict, List, Optional, Set, Union
+from typing import Any, Callable, ClassVar, Dict, List, Optional, Set, Tuple, Union
 import numpy as np
 
 from ..templates import RigTemplate
+
+
+def mirror_side_landmarks(
+    pins: Dict[str, np.ndarray],
+    sym_axis: int,
+    sym_center: float,
+) -> Dict[str, np.ndarray]:
+    """Return a copy of ``pins`` with every ``*_l`` pin mirrored across ``sym_axis`` to ``*_r``."""
+    out = dict(pins)
+    ax = int(sym_axis)
+    for k, v in list(pins.items()):
+        if k.endswith("_l"):
+            mir = np.asarray(v, dtype=np.float64).copy()
+            mir[ax] = 2.0 * float(sym_center) - mir[ax]
+            out[k[:-2] + "_r"] = mir
+    return out
 
 
 @dataclass
@@ -90,7 +106,7 @@ class BaseLandmarkDetector(ABC):
     """
 
     profile: ClassVar[str] = ""
-    aliases: ClassVar[tuple[str, ...]] = ()
+    aliases: ClassVar[Tuple[str, ...]] = ()
     priority: ClassVar[int] = 50
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
@@ -112,3 +128,30 @@ class BaseLandmarkDetector(ABC):
     def detect(self, ctx: LandmarkContext) -> Dict[str, np.ndarray]:
         """Analyze ``ctx`` and return a dict of ``{pin_name: xyz}`` landmarks."""
         raise NotImplementedError
+
+
+class CompositeLandmarkDetector(BaseLandmarkDetector):
+    """
+    Detector that composes a sequence of part-level landmark detectors in order,
+    feeding each part's output into ``ctx.existing_landmarks`` for the next part.
+    """
+
+    parts: ClassVar[Tuple[str, ...]] = ()
+
+    def detect(self, ctx: LandmarkContext) -> Dict[str, np.ndarray]:
+        merged: Dict[str, np.ndarray] = {}
+        orig_existing = dict(ctx.existing_landmarks)
+        try:
+            for part_prof in self.parts:
+                det = LANDMARK_DETECTORS.get(part_prof)
+                if det is None:
+                    continue
+                ctx.existing_landmarks = {**orig_existing, **merged}
+                res = det(ctx)
+                if isinstance(res, dict):
+                    for k, v in res.items():
+                        if v is not None:
+                            merged[str(k).strip().lower()] = np.asarray(v, dtype=np.float64).reshape(3)
+        finally:
+            ctx.existing_landmarks = orig_existing
+        return merged

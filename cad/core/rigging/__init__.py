@@ -13,6 +13,7 @@ from .auto_rig import (
 from .landmarks import (
     LANDMARK_DETECTORS,
     BaseLandmarkDetector,
+    CompositeLandmarkDetector,
     LandmarkContext,
     detect_landmarks_for_template,
     register_landmark_detector,
@@ -22,6 +23,7 @@ from .templates import (
     RigTemplate,
     RigTemplateNode,
     TemplateRegistry,
+    register_template,
     resolve_template,
     templates,
 )
@@ -30,6 +32,7 @@ from .ik import solve_two_bone_ik, solve_fabrik_ik
 __all__ = [
     "LANDMARK_DETECTORS",
     "BaseLandmarkDetector",
+    "CompositeLandmarkDetector",
     "STANDARD_GUIDE_PINS",
     "LandmarkContext",
     "RigGuideSet",
@@ -45,6 +48,7 @@ __all__ = [
     "RigTemplate",
     "RigTemplateNode",
     "TemplateRegistry",
+    "register_template",
     "resolve_template",
     "templates",
     "solve_two_bone_ik",

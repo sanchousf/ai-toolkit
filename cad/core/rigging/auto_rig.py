@@ -1545,7 +1545,7 @@ def auto_detect_guides(
     # Run all modular landmark detectors required by the template (supports mixed/hybrid templates!)
     if len(existing_bones) == 0 or fill_missing_guides:
         mesh_landmarks = detect_landmarks_for_template(ctx, scene=scene)
-        guides.metadata.update(ctx.metadata)
+        guides.metadata.update({k: v for k, v in ctx.metadata.items() if not str(k).startswith("_")})
 
     if len(existing_bones) >= 1:
         # Re-anchor finger landmarks to the skeleton's hand bone when filling missing fingers

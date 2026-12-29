@@ -1278,14 +1278,39 @@ def test_modular_landmark_detectors_auto_register_and_mixed_template():
     from cad.core.rigging.landmarks import LANDMARK_DETECTORS, BaseLandmarkDetector
     from cad.core.rigging.templates import RIG_TEMPLATES
 
-    # 1. Built-in modules auto-discovered and self-registered
-    for prof in ("biped", "quadruped", "arachnid"):
+    # 1. Built-in part-level & composite modules auto-discovered and self-registered
+    for prof in (
+        "biped",
+        "biped_torso",
+        "humanoid_head",
+        "biped_arm",
+        "biped_leg",
+        "hand_fingers",
+        "quadruped",
+        "quadruped_torso",
+        "quadruped_leg",
+        "animal_head",
+        "tail",
+        "arachnid",
+        "arachnid_body",
+        "arachnid_leg",
+    ):
         assert prof in LANDMARK_DETECTORS
         assert isinstance(LANDMARK_DETECTORS[prof], BaseLandmarkDetector)
 
-    # 2. Centaur mixes quadruped lower body + biped upper torso -> carries BOTH profiles
+    # 2. Composed templates automatically inherit part-level profiles in topological order
+    humanoid_f = RIG_TEMPLATES["humanoid_fingers"]
+    hp = humanoid_f.landmark_profiles()
+    assert hp.index("biped_torso") < hp.index("biped_arm") < hp.index("hand_fingers")
+    assert "humanoid_head" in hp and "biped_leg" in hp
+
+    # Centaur mixes quadruped lower body + humanoid upper torso -> carries BOTH sets of part profiles
     centaur = RIG_TEMPLATES["centaur"]
-    assert centaur.landmark_profiles() == ["quadruped", "biped"]
+    cp = centaur.landmark_profiles()
+    assert cp[0] == "quadruped_torso"
+    assert "quadruped_leg" in cp and "tail" in cp
+    assert cp.index("quadruped_torso") < cp.index("biped_torso") < cp.index("biped_arm")
+    assert "humanoid_head" in cp
 
     # 3. Subclassing BaseLandmarkDetector self-registers and mixed templates invoke every profile's detector
     called_profiles = []
