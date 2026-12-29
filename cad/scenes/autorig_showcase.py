@@ -214,23 +214,29 @@ def _build_humanoid(rig_state: str, *, four_armed: bool = False) -> ObjectGroup:
     meshes.append(_make_ellipsoid("Head", [0, 0, 156], [11.5, 12.5, 13.5], accent_col))
     meshes.append(_make_ellipsoid("Nose", [0, -12.5, 154], [2.0, 2.5, 2.2], accent_col))
 
-    # Upper Arms (and Lower Arms for Four-Armed Hybrid)
-    arm_rows = [("Upper", 129.0, 108.0, 88.0, 79.0)]
+    # Upper Arms (and Lower Arms for Four-Armed Hybrid, with clean separation & wrist overlap)
     if four_armed:
-        arm_rows.append(("Lower", 110.0, 91.0, 74.0, 66.0))
+        arm_rows = [
+            ("Upper", 130.0, 120.0, 108.0, 104.0, 36.0, 52.0, 56.0),
+            ("Lower", 108.0, 92.0, 76.0, 72.0, 34.0, 48.0, 52.0),
+        ]
+    else:
+        arm_rows = [
+            ("Upper", 129.0, 108.0, 88.0, 82.0, 34.0, 48.0, 52.0),
+        ]
 
-    for row_lbl, z_sh, z_el, z_wr, z_ha in arm_rows:
+    for row_lbl, z_sh, z_el, z_wr, z_ha, x_el, x_wr, x_ha in arm_rows:
         for side, s in (("L", 1.0), ("R", -1.0)):
             meshes.append(_make_ellipsoid(f"Shoulder_{row_lbl}_{side}", [s * 18.5, 0, z_sh], [6.5, 6.5, 6.5], suit_col))
             meshes.append(
                 _make_tube(
                     f"Arm_{row_lbl}_{side}",
-                    [[s * 17, 0, z_sh], [s * 34, 1, z_el], [s * 48, -2, z_wr]],
+                    [[s * 17, 0, z_sh], [s * x_el, 1, z_el], [s * x_wr, -2, z_wr]],
                     [(5.8, 5.6), (4.6, 4.6), (3.6, 3.4)],
                     suit_col if row_lbl == "Upper" else COL_HUMAN_DARK,
                 )
             )
-            meshes.append(_make_ellipsoid(f"Hand_{row_lbl}_{side}", [s * 53, -3.5, z_ha], [4.2, 3.2, 5.2], accent_col, rot_deg=(0, s * 32, 0)))
+            meshes.append(_make_ellipsoid(f"Hand_{row_lbl}_{side}", [s * x_ha, -2.5, z_ha], [4.8, 3.4, 4.8], accent_col, rot_deg=(0, s * 25, 0)))
 
     # Legs & Feet
     for side, s in (("L", 1.0), ("R", -1.0)):
@@ -263,16 +269,22 @@ def _build_humanoid(rig_state: str, *, four_armed: bool = False) -> ObjectGroup:
         # Partially Rigged: only Spine/Head + Left upper arm & Left leg (missing Right side & lower arms)
         sides = (("L", 1.0),) if rig_state == "Partially Rigged" else (("L", 1.0), ("R", -1.0))
         for side, s in sides:
-            clav = chest.add_child_bone_world(f"Clavicle_{side}", [s * 4, 0, 129], [s * 18.5, 0, 129], radius=2.0, bend_direction=[0, -1, 0])
-            ua = clav.add_child_bone_world(f"UpperArm_{side}", [s * 18.5, 0, 129], [s * 34, 1, 108], radius=2.2, bend_direction=[0, -1, 0])
-            fa = ua.add_child_bone_world(f"Forearm_{side}", [s * 34, 1, 108], [s * 48, -2, 88], radius=1.9, bend_direction=[0, -1, 0])
-            fa.add_child_bone_world(f"Hand_{side}", [s * 48, -2, 88], [s * 54, -3.5, 78], radius=1.6, bend_direction=[0, -1, 0])
+            if four_armed:
+                clav = chest.add_child_bone_world(f"Clavicle_{side}", [s * 4, 0, 130], [s * 18.5, 0, 130], radius=2.0, bend_direction=[0, -1, 0])
+                ua = clav.add_child_bone_world(f"UpperArm_{side}", [s * 18.5, 0, 130], [s * 36, 1, 120], radius=2.2, bend_direction=[0, -1, 0])
+                fa = ua.add_child_bone_world(f"Forearm_{side}", [s * 36, 1, 120], [s * 52, -2, 108], radius=1.9, bend_direction=[0, -1, 0])
+                fa.add_child_bone_world(f"Hand_{side}", [s * 52, -2, 108], [s * 57, -2.5, 103], radius=1.6, bend_direction=[0, -1, 0])
+            else:
+                clav = chest.add_child_bone_world(f"Clavicle_{side}", [s * 4, 0, 129], [s * 18.5, 0, 129], radius=2.0, bend_direction=[0, -1, 0])
+                ua = clav.add_child_bone_world(f"UpperArm_{side}", [s * 18.5, 0, 129], [s * 34, 1, 108], radius=2.2, bend_direction=[0, -1, 0])
+                fa = ua.add_child_bone_world(f"Forearm_{side}", [s * 34, 1, 108], [s * 48, -2, 88], radius=1.9, bend_direction=[0, -1, 0])
+                fa.add_child_bone_world(f"Hand_{side}", [s * 48, -2, 88], [s * 53, -2.5, 81], radius=1.6, bend_direction=[0, -1, 0])
 
             if four_armed and rig_state == "Fully Rigged":
-                l_clav = spine.add_child_bone_world(f"LowerClavicle_{side}", [s * 4, 0, 110], [s * 18.5, 0, 110], radius=1.8, bend_direction=[0, -1, 0])
-                l_ua = l_clav.add_child_bone_world(f"LowerUpperArm_{side}", [s * 18.5, 0, 110], [s * 34, 1, 91], radius=2.0, bend_direction=[0, -1, 0])
-                l_fa = l_ua.add_child_bone_world(f"LowerForearm_{side}", [s * 34, 1, 91], [s * 48, -2, 74], radius=1.7, bend_direction=[0, -1, 0])
-                l_fa.add_child_bone_world(f"LowerHand_{side}", [s * 48, -2, 74], [s * 54, -3.5, 65], radius=1.4, bend_direction=[0, -1, 0])
+                l_clav = spine.add_child_bone_world(f"LowerClavicle_{side}", [s * 4, 0, 108], [s * 18.5, 0, 108], radius=1.8, bend_direction=[0, -1, 0])
+                l_ua = l_clav.add_child_bone_world(f"LowerUpperArm_{side}", [s * 18.5, 0, 108], [s * 34, 1, 92], radius=2.0, bend_direction=[0, -1, 0])
+                l_fa = l_ua.add_child_bone_world(f"LowerForearm_{side}", [s * 34, 1, 92], [s * 48, -2, 76], radius=1.7, bend_direction=[0, -1, 0])
+                l_fa.add_child_bone_world(f"LowerHand_{side}", [s * 48, -2, 76], [s * 53, -2.5, 71], radius=1.4, bend_direction=[0, -1, 0])
 
             th = pelvis.add_child_bone_world(f"Thigh_{side}", [s * 10.5, 0, 78], [s * 11, -1, 44], radius=2.6, bend_axis=[1, 0, 0])
             sh = th.add_child_bone_world(f"Shin_{side}", [s * 11, -1, 44], [s * 11, 1, 10], radius=2.1, bend_axis=[1, 0, 0])

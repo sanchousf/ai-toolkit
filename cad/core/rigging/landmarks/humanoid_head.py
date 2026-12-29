@@ -34,10 +34,15 @@ class HumanoidHeadLandmarkDetector(BaseLandmarkDetector):
             y_neck = info["y_neck"]
 
         head_v = all_v[all_v[:, 2] >= z_neck + 0.01 * H]
-        y_head_ctr = float(np.median(head_v[:, 1])) if len(head_v) > 0 else y_neck
         if len(head_v) > 0:
-            y_face_front = float(np.percentile(head_v[:, 1], 5 if facing_sign < 0 else 95))
+            y_p05 = float(np.percentile(head_v[:, 1], 5))
+            y_p95 = float(np.percentile(head_v[:, 1], 95))
+            # Use front/back span midpoint instead of vertex-count-biased median so
+            # high-poly facial features (nose, eyes, lips) never pull head_top/chin forward.
+            y_head_ctr = 0.5 * (y_p05 + y_p95)
+            y_face_front = y_p05 if facing_sign < 0 else y_p95
         else:
+            y_head_ctr = y_neck
             y_face_front = y_neck + facing_sign * 0.05 * H
 
         chin = np.array([sym_x, y_head_ctr, z_neck + 0.045 * H], dtype=np.float64)

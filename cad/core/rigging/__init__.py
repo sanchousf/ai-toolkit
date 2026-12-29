@@ -27,6 +27,12 @@ from .templates import (
     resolve_template,
     templates,
 )
+from .branch_tree import (
+    GeodesicBranchTree,
+    MedialNode,
+    build_geodesic_branch_tree,
+    match_template_to_branch_tree,
+)
 from .ik import solve_two_bone_ik, solve_fabrik_ik
 
 __all__ = [
@@ -51,6 +57,10 @@ __all__ = [
     "register_template",
     "resolve_template",
     "templates",
+    "GeodesicBranchTree",
+    "MedialNode",
+    "build_geodesic_branch_tree",
+    "match_template_to_branch_tree",
     "solve_two_bone_ik",
     "solve_fabrik_ik",
 ]

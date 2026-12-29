@@ -1278,8 +1278,9 @@ def test_modular_landmark_detectors_auto_register_and_mixed_template():
     from cad.core.rigging.landmarks import LANDMARK_DETECTORS, BaseLandmarkDetector
     from cad.core.rigging.templates import RIG_TEMPLATES
 
-    # 1. Built-in part-level & composite modules auto-discovered and self-registered
+    # 1. Built-in specialized, universal branch_guided, & composite modules auto-discovered and self-registered
     for prof in (
+        "branch_guided",
         "biped",
         "biped_torso",
         "humanoid_head",
@@ -1288,12 +1289,9 @@ def test_modular_landmark_detectors_auto_register_and_mixed_template():
         "hand_fingers",
         "quadruped",
         "quadruped_torso",
-        "quadruped_leg",
         "animal_head",
-        "tail",
         "arachnid",
         "arachnid_body",
-        "arachnid_leg",
     ):
         assert prof in LANDMARK_DETECTORS
         assert isinstance(LANDMARK_DETECTORS[prof], BaseLandmarkDetector)
@@ -1304,11 +1302,11 @@ def test_modular_landmark_detectors_auto_register_and_mixed_template():
     assert hp.index("biped_torso") < hp.index("biped_arm") < hp.index("hand_fingers")
     assert "humanoid_head" in hp and "biped_leg" in hp
 
-    # Centaur mixes quadruped lower body + humanoid upper torso -> carries BOTH sets of part profiles
+    # Centaur mixes quadruped lower body + humanoid upper torso + branch_guided legs/tail
     centaur = RIG_TEMPLATES["centaur"]
     cp = centaur.landmark_profiles()
     assert cp[0] == "quadruped_torso"
-    assert "quadruped_leg" in cp and "tail" in cp
+    assert "branch_guided" in cp
     assert cp.index("quadruped_torso") < cp.index("biped_torso") < cp.index("biped_arm")
     assert "humanoid_head" in cp
 
@@ -1346,7 +1344,7 @@ def test_modular_landmark_detectors_auto_register_and_mixed_template():
         mixed = lower_tpl.mod("neck", upper_tpl)
         assert mixed.landmark_profiles() == ["mix_lower_test", "mix_upper_test"]
 
-        box = BoxModel(40.0, 80.0, 110.0, name="MixedCreature").translate(0.0, 0.0, 55.0)
+        box = BoxModel(40.0, 80.0, 110.0, name="MixedCreature")
         g = auto_detect_humanoid_guides(box, template=mixed)
         assert [p for p, _ in called_profiles] == ["lower", "upper"]
         np.testing.assert_allclose(g.get_pin("pelvis"), [0.0, 10.0, 40.0], atol=1e-3)
@@ -1394,12 +1392,18 @@ def test_hybrid_templates_build_end_to_end_with_template_node_specs():
     from cad.core.rigging import RIG_TEMPLATES, auto_detect_guides
     from cad.scenes.autorig_showcase import AutoRigShowcaseScene
 
-    # 1. Four-Armed Biped (prefixed lower arms keep distinct bone names & hinge groups)
+    # 1. Four-Armed Biped (prefixed lower arms detected independently & keep distinct bone names)
     sc4 = AutoRigShowcaseScene()
     sc4.character = "Four-Armed Biped (Hybrid)"
     sc4.rig_state = "Unrigged"
     m4 = sc4.construct_model()
     g4 = auto_detect_guides(m4, template="four_armed_biped")
+    # Upper & lower arms must both track their own geometry (lower arm strictly below upper arm, reaching out to hand)
+    assert g4.get_pin("shoulder_l")[2] > g4.get_pin("lower_shoulder_l")[2] + 12.0
+    assert g4.get_pin("elbow_l")[2] > g4.get_pin("lower_elbow_l")[2] + 15.0
+    assert g4.get_pin("wrist_l")[2] > g4.get_pin("lower_wrist_l")[2] + 15.0
+    assert g4.get_pin("lower_hand_l")[0] > 42.0 and 62.0 <= g4.get_pin("lower_hand_l")[2] <= 82.0
+    assert g4.get_pin("hand_l")[0] > 42.0 and 92.0 <= g4.get_pin("hand_l")[2] <= 115.0
     res4 = build_rig_from_guides(m4, g4, weight_method="distance", verify=False)
     assert "UpperArm_L" in res4.bones and "Forearm_L" in res4.bones
     assert "Lower_UpperArm_L" in res4.bones and "Lower_Forearm_L" in res4.bones
@@ -1422,16 +1426,284 @@ def test_hybrid_templates_build_end_to_end_with_template_node_specs():
     assert "Stinger" in res_hyb.bones
 
 
+def test_branch_guided_detector_ball_of_arms_and_sprouting_limbs():
+    """Geodesic Reeb-graph branch matcher handles radial 'ball of arms' and recursive sprouting limbs (Nico Robin style)."""
+    from cad.core import CylinderModel, ObjectGroup, SphereModel
+    from cad.core.rigging import RigTemplate, RigTemplateNode, auto_detect_guides, build_rig_from_guides
+
+    # --- Case 1: 6-Arm Radial "Ball of Arms" (+X, -X, +Y, -Y, +Z, -Z) ---
+    dirs = [
+        ("px", np.array([1.0, 0.0, 0.0])),
+        ("nx", np.array([-1.0, 0.0, 0.0])),
+        ("py", np.array([0.0, 1.0, 0.0])),
+        ("ny", np.array([0.0, -1.0, 0.0])),
+        ("pz", np.array([0.0, 0.0, 1.0])),
+        ("nz", np.array([0.0, 0.0, -1.0])),
+    ]
+    def _centered_bar(name: str, p0: np.ndarray, p1: np.ndarray, thick: float = 9.0):
+        vec = p1 - p0
+        ctr = 0.5 * (p0 + p1)
+        dims = np.maximum(np.abs(vec), thick)
+        b = BoxModel(float(dims[0]), float(dims[1]), float(dims[2]), name=name)
+        return b.translate(float(ctr[0]), float(ctr[1]), float(ctr[2] - 0.5 * dims[2]))
+
+    core = SphereModel(radius=14.0, name="Core").translate(0.0, 0.0, -14.0)
+    ball_objs = [core]
+    ball_tpl = RigTemplate(name="ball_of_arms")
+    ball_tpl.add_node(RigTemplateNode("core"))
+    for tag, d in dirs:
+        ball_objs.append(_centered_bar(f"Arm_{tag}", d * 10.0, d * 56.0, thick=9.0))
+
+        # Rough directional hint
+        hint = tuple(float(x) * 0.25 for x in d)
+        ball_tpl.add_node(RigTemplateNode(f"arm_{tag}_base", rel_offset=hint), parent="core")
+        ball_tpl.add_node(
+            RigTemplateNode(f"arm_{tag}_mid", tip_name=f"arm_{tag}_tip", rel_offset=hint),
+            parent=f"arm_{tag}_base",
+        )
+    ball_tpl.set_landmark_profile("branch_guided")
+
+    ball_group = ObjectGroup(name="BallOfArms", objects=ball_objs)
+    g_ball = auto_detect_guides(ball_group, template=ball_tpl)
+    assert np.linalg.norm(g_ball.get_pin("core")) < 8.0
+    for tag, d in dirs:
+        tip = g_ball.get_pin(f"arm_{tag}_tip")
+        # Each detected tip must point cleanly along its own radial arm near r ~ 50..56 mm
+        proj = float(np.dot(tip, d))
+        perp = float(np.linalg.norm(tip - proj * d))
+        assert proj > 44.0, f"Arm {tag} tip {tip} did not reach outward along {d}"
+        assert perp < 8.0, f"Arm {tag} tip {tip} drifted off axis {d}"
+
+    res_ball = build_rig_from_guides(ball_group, g_ball, weight_method="distance", verify=False)
+    assert res_ball.root_bone.name == "Core"
+    assert len(res_ball.bones) >= 13
+
+    # --- Case 2: Recursive Sprouting Limb (arm going +X, with secondary arm sprouting +Z from its elbow) ---
+    body = SphereModel(radius=14.0, name="Body").translate(0.0, 0.0, -14.0)
+    sprout_objs = [
+        body,
+        _centered_bar("MainArm", np.array([10.0, 0.0, 0.0]), np.array([70.0, 0.0, 0.0]), thick=9.0),
+        _centered_bar("SproutArm", np.array([38.0, 0.0, 0.0]), np.array([38.0, 0.0, 44.0]), thick=8.0),
+    ]
+    sprout_tpl = RigTemplate(name="nico_robin_sprout")
+    sprout_tpl.add_node(RigTemplateNode("body"))
+    sprout_tpl.add_node(RigTemplateNode("arm_upper", rel_offset=(0.25, 0.0, 0.0)), parent="body")
+    sprout_tpl.add_node(RigTemplateNode("arm_elbow", rel_offset=(0.25, 0.0, 0.0)), parent="arm_upper")
+    sprout_tpl.add_node(RigTemplateNode("arm_wrist", tip_name="arm_tip", rel_offset=(0.25, 0.0, 0.0)), parent="arm_elbow")
+    sprout_tpl.add_node(RigTemplateNode("sprout_upper", rel_offset=(0.0, 0.0, 0.25)), parent="arm_elbow")
+    sprout_tpl.add_node(RigTemplateNode("sprout_wrist", tip_name="sprout_tip", rel_offset=(0.0, 0.0, 0.25)), parent="sprout_upper")
+    sprout_tpl.set_landmark_profile("branch_guided")
+
+    sprout_group = ObjectGroup(name="SproutCreature", objects=sprout_objs)
+    g_sp = auto_detect_guides(sprout_group, template=sprout_tpl)
+    arm_tip = g_sp.get_pin("arm_tip")
+    sprout_tip = g_sp.get_pin("sprout_tip")
+    assert arm_tip[0] > 55.0 and abs(arm_tip[2]) < 12.0, f"Unexpected main arm tip: {arm_tip}"
+    assert sprout_tip[2] > 32.0 and 25.0 <= sprout_tip[0] <= 50.0, f"Unexpected sprouted arm tip: {sprout_tip}"
 
 
+def test_unrigged_predefined_creatures_inside_mesh_and_accurate():
+    """All 6 predefined unrigged showcase creatures place 0 pins outside the mesh and match real limb geometry."""
+    from scipy import ndimage
+    from cad.core.rigging import auto_detect_guides
+    from cad.core.rigging.auto_rig import _combine_mesh_geometry
+    from cad.core.rigging.branch_tree import _rasterize_mesh_to_voxels
+    from cad.scenes.autorig_showcase import AutoRigShowcaseScene
+
+    cases = [
+        ("Stylized Humanoid", "humanoid", 10.0),
+        ("Four-Armed Biped (Hybrid)", "four_armed_biped", 10.0),
+        ("Quadruped Fox (Animal)", "quadruped", 10.0),
+        ("Arachnid Spider (8-Legged)", "arachnid", 18.0),
+        ("Winged Chimera (Multi-Head)", "chimera", 18.0),
+        ("Dragon Wyvern (Winged Biped)", "wyvern", 20.0),
+    ]
+
+    for char, tpl, max_med_err in cases:
+        sc_u = AutoRigShowcaseScene()
+        sc_u.character = char
+        sc_u.rig_state = "Unrigged"
+        m_u = sc_u.construct_model()
+        g_u = auto_detect_guides(m_u, template=tpl)
+
+        # 1. Hard invariant: EVERY placed guide pin must be inside (or on the boundary of) the mesh
+        _, all_v, all_f = _combine_mesh_geometry(m_u)
+        occ, origin, pitch = _rasterize_mesh_to_voxels(all_v, all_f, resolution=56)
+        edt_out = ndimage.distance_transform_edt(~occ) * pitch
+        dims = np.array(occ.shape)
+
+        outside = []
+        for k, p in g_u.pins.items():
+            pa = np.asarray(p, dtype=np.float64)
+            ijk = np.floor((pa - origin) / pitch).astype(int)
+            if np.any(ijk < 0) or np.any(ijk >= dims):
+                d_out = 999.0
+            else:
+                d_out = float(edt_out[ijk[0], ijk[1], ijk[2]])
+            if d_out > pitch * 1.15:
+                outside.append((k, round(d_out, 1)))
+        assert not outside, f"{char} ({tpl}) had pins outside mesh: {outside}"
+
+        # 2. Ground-truth comparison against the Fully Rigged skeleton of the exact same creature
+        sc_r = AutoRigShowcaseScene()
+        sc_r.character = char
+        sc_r.rig_state = "Fully Rigged"
+        m_r = sc_r.construct_model()
+        g_gt = auto_detect_guides(m_r, template=tpl, fill_missing_guides=False)
+
+        common = sorted(set(g_u.pins) & set(g_gt.pins))
+        assert len(common) >= 12
+        errs = [
+            float(np.linalg.norm(np.asarray(g_u.pins[k]) - np.asarray(g_gt.pins[k])))
+            for k in common
+        ]
+        # Spider ground-truth bones use 3-bone naming (Femur/Tibia/Tarsus) vs 4-node template (Coxa/Femur/Tibia/Tip),
+        # so verify all 8 spider leg tips directly against their true floor tips below.
+        if tpl != "arachnid":
+            med_err = float(np.median(errs))
+            assert med_err <= max_med_err, f"{char} ({tpl}) median joint error {med_err:.1f}mm > {max_med_err}mm"
+            if tpl == "humanoid":
+                # Head chin & head_top must stay centered in the skull, NOT squished onto the front nose
+                assert abs(float(g_u.get_pin("chin")[1])) < 5.0
+                assert abs(float(g_u.get_pin("head_top")[1])) < 5.0
+        else:
+            # Verify all 8 spider legs reach their actual 4 left & 4 right floor tips AND have
+            # disjoint leg bases (never collapsed into the abdomen or a neighboring leg).
+            expected_l_tips = [
+                np.array([49.8, -56.0, 1.5]),
+                np.array([66.1, -27.1, 1.5]),
+                np.array([66.1, 7.2, 1.5]),
+                np.array([49.8, 36.4, 1.5]),
+            ]
+            coxas_l = []
+            for idx, exp_l in enumerate(expected_l_tips, start=1):
+                got_l = np.asarray(g_u.get_pin(f"leg{idx}_tibia_tip_l"), dtype=np.float64)
+                got_r = np.asarray(g_u.get_pin(f"leg{idx}_tibia_tip_r"), dtype=np.float64)
+                exp_r = exp_l.copy()
+                exp_r[0] = -exp_r[0]
+                assert float(np.linalg.norm(got_l - exp_l)) < 8.0, f"Spider leg{idx}_l tip {got_l} vs {exp_l}"
+                assert float(np.linalg.norm(got_r - exp_r)) < 8.0, f"Spider leg{idx}_r tip {got_r} vs {exp_r}"
+                cx_l = np.asarray(g_u.get_pin(f"leg{idx}_coxa_l"), dtype=np.float64)
+                assert cx_l[0] > 8.0, f"Spider leg{idx}_coxa_l {cx_l} collapsed into midline body/abdomen"
+                coxas_l.append(cx_l)
+            for i in range(len(coxas_l)):
+                for j in range(i + 1, len(coxas_l)):
+                    assert float(np.linalg.norm(coxas_l[i] - coxas_l[j])) > 8.0, (
+                        f"Spider leg{i + 1}_coxa_l and leg{j + 1}_coxa_l overlapped: {coxas_l[i]} vs {coxas_l[j]}"
+                    )
 
 
+def test_four_armed_biped_composed_and_disjoint_branch_claiming():
+    """
+    1. Composing regular ``humanoid`` + 2 extra lower arms detects both upper & lower arms accurately with 0 outside pins.
+    2. Pre-claiming already-placed limbs in ``GeodesicBranchTree`` marks their exclusive medial branches as owned so
+       remaining ``branch_guided`` arms claim ONLY the remaining unclaimed branches and never jump across limbs.
+    """
+    from cad.core import ObjectGroup, SphereModel
+    from cad.core.rigging import (
+        RIG_TEMPLATES,
+        RigTemplate,
+        RigTemplateNode,
+        auto_detect_guides,
+        build_geodesic_branch_tree,
+        match_template_to_branch_tree,
+    )
+    from cad.core.rigging.auto_rig import _combine_mesh_geometry
+    from cad.scenes.autorig_showcase import AutoRigShowcaseScene
 
+    # --- Part 1: Test the actual built-in `four_armed_biped` template on Four-Armed Biped showcase mesh ---
+    sc = AutoRigShowcaseScene()
+    sc.character = "Four-Armed Biped (Hybrid)"
+    sc.rig_state = "Unrigged"
+    m4 = sc.construct_model()
+    g4 = auto_detect_guides(m4, template="four_armed_biped")
 
+    # Every joint of the upper arm must sit cleanly on the upper arm (~130..103) and strictly above lower arm (~108..71)
+    for j in ("shoulder", "elbow", "wrist", "hand"):
+        up_l = np.asarray(g4.get_pin(f"{j}_l"), dtype=np.float64)
+        lo_l = np.asarray(g4.get_pin(f"lower_{j}_l"), dtype=np.float64)
+        up_r = np.asarray(g4.get_pin(f"{j}_r"), dtype=np.float64)
+        lo_r = np.asarray(g4.get_pin(f"lower_{j}_r"), dtype=np.float64)
+        assert up_l[2] > lo_l[2] + 12.0, f"Upper {j}_l {up_l} not cleanly above lower_{j}_l {lo_l}"
+        assert up_r[2] > lo_r[2] + 12.0, f"Upper {j}_r {up_r} not cleanly above lower_{j}_r {lo_r}"
 
+    # --- Part 2: Explicit branch-claiming & no-jump test on a 4-armed torso ---
+    def _bar(name: str, p0: np.ndarray, p1: np.ndarray, thick: float = 8.0):
+        vec = p1 - p0
+        ctr = 0.5 * (p0 + p1)
+        dims = np.maximum(np.abs(vec), thick)
+        b = BoxModel(float(dims[0]), float(dims[1]), float(dims[2]), name=name)
+        return b.translate(float(ctr[0]), float(ctr[1]), float(ctr[2] - 0.5 * dims[2]))
 
+    # Torso from z=60..140, upper arms at z=125 (extending to x=+-55), lower arms at z=85 (extending to x=+-55)
+    torso = _bar("Torso", np.array([0.0, 0.0, 60.0]), np.array([0.0, 0.0, 140.0]), thick=18.0)
+    up_arm_l = _bar("UpperArm_L", np.array([6.0, 0.0, 125.0]), np.array([56.0, 0.0, 125.0]), thick=8.0)
+    up_arm_r = _bar("UpperArm_R", np.array([-6.0, 0.0, 125.0]), np.array([-56.0, 0.0, 125.0]), thick=8.0)
+    lo_arm_l = _bar("LowerArm_L", np.array([6.0, 0.0, 85.0]), np.array([56.0, 0.0, 85.0]), thick=8.0)
+    lo_arm_r = _bar("LowerArm_R", np.array([-6.0, 0.0, 85.0]), np.array([-56.0, 0.0, 85.0]), thick=8.0)
+    grp = ObjectGroup(name="FourArmTorso", objects=[torso, up_arm_l, up_arm_r, lo_arm_l, lo_arm_r])
 
+    tpl = RigTemplate(name="four_arm_branch_test")
+    tpl.add_node(RigTemplateNode("spine"))
+    tpl.add_node(RigTemplateNode("chest", rel_offset=(0.0, 0.0, 0.35)), parent="spine")
+    for s, sx in (("l", 1.0), ("r", -1.0)):
+        tpl.add_node(RigTemplateNode(f"shoulder_{s}", side=s, rel_offset=(sx * 0.2, 0.0, 0.0)), parent="chest")
+        tpl.add_node(RigTemplateNode(f"hand_{s}", side=s, rel_offset=(sx * 0.3, 0.0, 0.0)), parent=f"shoulder_{s}")
+        tpl.add_node(RigTemplateNode(f"lower_shoulder_{s}", side=s, rel_offset=(sx * 0.2, 0.0, -0.05)), parent="spine")
+        tpl.add_node(RigTemplateNode(f"lower_hand_{s}", side=s, rel_offset=(sx * 0.3, 0.0, -0.05)), parent=f"lower_shoulder_{s}")
 
+    # Simulate regular biped already placing spine, chest, and upper arms -> branch_guided claims remaining lower arms
+    existing = {
+        "spine": np.array([0.0, 0.0, 85.0]),
+        "chest": np.array([0.0, 0.0, 125.0]),
+        "shoulder_l": np.array([20.0, 0.0, 125.0]),
+        "hand_l": np.array([54.0, 0.0, 125.0]),
+        "shoulder_r": np.array([-20.0, 0.0, 125.0]),
+        "hand_r": np.array([-54.0, 0.0, 125.0]),
+    }
+    _, all_v, all_f = _combine_mesh_geometry(grp)
+    tree = build_geodesic_branch_tree(all_v, all_f, root_point=existing["spine"], resolution=48)
+    claims = {}
+    res = match_template_to_branch_tree(
+        tpl,
+        tree,
+        existing_landmarks=existing,
+        height_mm=80.0,
+        branch_claims_out=claims,
+    )
 
+    # Lower arms must claim the z=85 branches (NOT jump to the already-claimed z=125 upper arms!)
+    assert abs(res["lower_hand_l"][2] - 85.0) < 8.0 and res["lower_hand_l"][0] > 42.0
+    assert abs(res["lower_hand_r"][2] - 85.0) < 8.0 and res["lower_hand_r"][0] < -42.0
+    assert abs(res["lower_shoulder_l"][2] - 85.0) < 8.0
+    assert abs(res["lower_shoulder_r"][2] - 85.0) < 8.0
 
+    # Verify disjoint ownership: upper-arm owners and lower-arm owners claim distinct medial nodes
+    owners = set(claims.values())
+    assert "hand_l" in owners and "hand_r" in owners
+    assert "lower_hand_l" in owners and "lower_hand_r" in owners
+    upper_nodes = {nid for nid, o in claims.items() if o in ("hand_l", "hand_r")}
+    lower_nodes = {nid for nid, o in claims.items() if o in ("lower_hand_l", "lower_hand_r")}
+    assert upper_nodes.isdisjoint(lower_nodes)
+    assert all(tree.nodes[nid].center[2] > 110.0 for nid in upper_nodes)
+    assert all(tree.nodes[nid].center[2] < 100.0 for nid in lower_nodes)
 
+    # --- Part 3: Verify SandboxSceneProxy (exact live-viewer path) matches direct auto_detect_guides ---
+    from pathlib import Path
+    from cad.scene.sandbox import SandboxPolicy, SandboxSceneProxy, SceneSandboxRunner
+
+    sc_path = Path("cad/scenes/autorig_showcase.py").resolve()
+    pol = SandboxPolicy(tier="trusted_project", read_only_dirs=(sc_path.parent,), project_root=sc_path.parent, timeout_s=15.0)
+    runner = SceneSandboxRunner(policy=pol)
+    init_d = runner.init_scene(mode="file", scene_name="Auto-Rig Creature Showcase", file_path=sc_path)
+    proxy = SandboxSceneProxy(runner, init_d, source_path=sc_path)
+    try:
+        proxy.set_param("character", "Four-Armed Biped (Hybrid)")
+        proxy.set_param("rig_state", "Unrigged")
+        proxy.construct_model()
+        g_sbx = auto_detect_guides(proxy.get_model(), template="four_armed_biped", scene=proxy)
+        for j in ("shoulder", "elbow", "wrist", "hand"):
+            np.testing.assert_allclose(g_sbx.get_pin(f"{j}_l"), g4.get_pin(f"{j}_l"), atol=1e-2)
+            np.testing.assert_allclose(g_sbx.get_pin(f"lower_{j}_l"), g4.get_pin(f"lower_{j}_l"), atol=1e-2)
+    finally:
+        proxy.close()

@@ -101,13 +101,13 @@ class BaseScene:
         """Run a scene-registered (or module-registered) landmark detector for ``profile``."""
         import numpy as np
         from cad.core.rigging.auto_rig import _combine_mesh_geometry
-        from cad.core.rigging.landmarks import LANDMARK_DETECTORS, LandmarkContext
+        from cad.core.rigging.landmarks import BUILTIN_LANDMARK_PROFILES, LANDMARK_DETECTORS, LandmarkContext
         from cad.core.rigging.templates import resolve_template
 
         key = str(profile).strip().lower()
         detectors = getattr(self, "_landmark_detectors", None) or {}
         fn = detectors.get(key)
-        if fn is None and key not in ("biped", "quadruped", "arachnid"):
+        if fn is None and key not in BUILTIN_LANDMARK_PROFILES:
             # Also pick up custom detectors registered via cad.scene.register_landmark_detector() inside this scene
             fn = LANDMARK_DETECTORS.get(key)
         if fn is None:
@@ -123,6 +123,12 @@ class BaseScene:
         sym_ax = int(cd.get("symmetry_axis", 0))
         sym_c = float(cd.get("symmetry_center", 0.5 * (bmin[sym_ax] + bmax[sym_ax])))
         tpl = resolve_template(cd.get("template"))
+        target_nodes = {str(x).strip().lower() for x in (cd.get("target_nodes") or ())}
+        existing_landmarks = {
+            str(k).strip().lower(): np.asarray(v, dtype=np.float64).reshape(3)
+            for k, v in (cd.get("existing_landmarks") or {}).items()
+            if v is not None
+        }
 
         ctx = LandmarkContext(
             mesh_or_group=model,
@@ -138,6 +144,8 @@ class BaseScene:
             detect_eyes=bool(cd.get("detect_eyes", True)),
             detect_fingers=bool(cd.get("detect_fingers", False)),
             template=tpl,
+            target_nodes=target_nodes,
+            existing_landmarks=existing_landmarks,
         )
         raw = fn(ctx)
         if not isinstance(raw, dict):

@@ -146,8 +146,23 @@ def get_quadruped_analysis(ctx: LandmarkContext) -> Dict[str, Any]:
     left_leg_v = leg_v[leg_v[:, 0] > sym_x + 0.02 * ext[0]] if len(leg_v) else np.zeros((0, 3))
     leg_x = float(np.median(left_leg_v[:, 0])) if len(left_leg_v) >= 6 else (sym_x + 0.28 * ext[0])
 
-    torso_v = all_v[(all_v[:, 1] >= y_front) & (all_v[:, 1] <= y_back) & (all_v[:, 2] >= z0 + 0.30 * Lz)]
-    z_body = float(np.median(torso_v[:, 2])) if len(torso_v) >= 10 else (z0 + 0.56 * Lz)
+    # Restrict torso spine height to narrow midline vertices near pelvis/mid-back
+    # (excludes lateral wings/arms and dorsal heads like Chimera's goat head).
+    mid_half_x = max(5.0, 0.08 * ext[0])
+    mid_torso_v = all_v[
+        (all_v[:, 1] >= y_front)
+        & (all_v[:, 1] <= y_back)
+        & (np.abs(all_v[:, 0] - sym_x) <= mid_half_x)
+        & (all_v[:, 2] >= z0 + 0.25 * Lz)
+    ]
+    if len(mid_torso_v) >= 10:
+        z_lo_t = float(np.percentile(mid_torso_v[:, 2], 5))
+        # Take vertices within the main torso thickness band above the belly bottom
+        belly_band = mid_torso_v[mid_torso_v[:, 2] <= z_lo_t + 0.32 * Lz]
+        z_body = float(np.median(belly_band[:, 2])) if len(belly_band) >= 6 else float(np.percentile(mid_torso_v[:, 2], 30))
+    else:
+        torso_v = all_v[(all_v[:, 1] >= y_front) & (all_v[:, 1] <= y_back) & (all_v[:, 2] >= z0 + 0.30 * Lz)]
+        z_body = float(np.median(torso_v[:, 2])) if len(torso_v) >= 10 else (z0 + 0.56 * Lz)
 
     info = {
         "ext": ext,

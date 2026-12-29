@@ -34,6 +34,11 @@ def _discover_builtin_detectors() -> None:
 
 _discover_builtin_detectors()
 
+# Exact set of built-in profile names discovered from cad/core/rigging/landmarks/.
+# Used by BaseScene.detect_rig_landmarks so built-in detectors run in the host
+# process (sharing scan/branch-tree caches) while custom scene detectors run in-sandbox.
+BUILTIN_LANDMARK_PROFILES: Set[str] = set(LANDMARK_DETECTORS.keys())
+
 
 def detect_landmarks_for_template(
     ctx: LandmarkContext,
@@ -58,13 +63,12 @@ def detect_landmarks_for_template(
 
     # Partition template nodes (and their tips) by effective landmark_profile in
     # topological (parent-before-child) order so parent part detectors always run first.
+    # Nodes without an explicit specialized profile default to 'branch_guided'.
     profile_nodes: Dict[str, Set[str]] = {}
     ordered_profiles: List[str] = []
     for nkey in tpl.topological_order():
         nd = tpl.nodes[nkey]
-        prof = nd.landmark_profile or tpl.landmark_profile
-        if not prof:
-            continue
+        prof = nd.landmark_profile or tpl.landmark_profile or "branch_guided"
         p_low = str(prof).strip().lower()
         if p_low not in profile_nodes:
             profile_nodes[p_low] = set()
@@ -76,6 +80,16 @@ def detect_landmarks_for_template(
 
     if not ordered_profiles:
         return {}
+
+    # If both specialized detectors AND 'branch_guided' are present, run 'branch_guided'
+    # last (unless it owns the template root) so specialized detectors pre-anchor & claim
+    # their limbs before branch_guided traces the remaining branches.
+    root_prof = None
+    if tpl.root and tpl.root in tpl.nodes:
+        root_prof = (tpl.nodes[tpl.root].landmark_profile or tpl.landmark_profile or "branch_guided").strip().lower()
+    if "branch_guided" in ordered_profiles and len(ordered_profiles) > 1 and root_prof != "branch_guided":
+        ordered_profiles.remove("branch_guided")
+        ordered_profiles.append("branch_guided")
 
     merged: Dict[str, np.ndarray] = {}
 
@@ -111,6 +125,7 @@ def detect_landmarks_for_template(
 
 
 __all__ = [
+    "BUILTIN_LANDMARK_PROFILES",
     "LANDMARK_DETECTORS",
     "BaseLandmarkDetector",
     "CompositeLandmarkDetector",

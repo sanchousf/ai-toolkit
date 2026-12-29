@@ -24,8 +24,10 @@ class ArachnidBodyLandmarkDetector(BaseLandmarkDetector):
         z0 = float(bmin[2])
 
         z_body = z0 + 0.52 * Lz
-        y_ceph = y0 + 0.34 * Ly
-        y_abd = y0 + 0.56 * Ly
+        # Place cephalothorax at the central leg-hub region (where all 8 legs converge,
+        # behind the front leg tips and ahead of the abdomen)
+        y_ceph = y0 + 0.44 * Ly
+        y_abd = y0 + 0.62 * Ly
         y_abd_tip = y1 - 0.06 * Ly
 
         return {

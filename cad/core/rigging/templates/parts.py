@@ -196,7 +196,7 @@ def part_leg_quadruped_front(side: str = "l") -> RigTemplate:
             RigTemplateNode("frontlower", ("frontlower", "frontshin", "frontleglower", "elbow"), rel_offset=(0.0, 0.0, -0.22), bend_axis=(1.0, 0.0, 0.0), hinge_group="frontleg"),
             RigTemplateNode("frontpaw", ("frontpaw", "frontfoot", "fronthoof"), tip_name="frontpaw_tip", rel_offset=(0.0, -0.02, -0.18), bend_axis=(1.0, 0.0, 0.0), hinge_group="frontleg"),
         ],
-        landmark_profile="quadruped_leg",
+        landmark_profile="branch_guided",
     ).with_side(side)
 
 
@@ -208,7 +208,7 @@ def part_leg_quadruped_back(side: str = "l") -> RigTemplate:
             RigTemplateNode("backlower", ("backlower", "backshin", "hindshin", "rearlower"), rel_offset=(0.0, 0.04, -0.22), bend_axis=(1.0, 0.0, 0.0), hinge_group="backleg"),
             RigTemplateNode("backpaw", ("backpaw", "backfoot", "hindfoot", "hindhoof"), tip_name="backpaw_tip", rel_offset=(0.0, -0.02, -0.18), bend_axis=(1.0, 0.0, 0.0), hinge_group="backleg"),
         ],
-        landmark_profile="quadruped_leg",
+        landmark_profile="branch_guided",
     ).with_side(side)
 
 
@@ -236,7 +236,7 @@ def part_tail(segments: int = 3) -> RigTemplate:
                 exact_only_aliases=("tail",) if i == 1 else (),
             )
         )
-    return build_chain("tail", nodes, landmark_profile="tail")
+    return build_chain("tail", nodes, landmark_profile="branch_guided")
 
 
 def part_tail_scorpion() -> RigTemplate:
@@ -261,7 +261,7 @@ def part_spider_leg(index: int = 1, side: str = "l") -> RigTemplate:
             RigTemplateNode(f"leg{index}_femur", (f"leg{index}femur", f"leg{index}upper"), rel_offset=(0.18, y_spread * 0.6, 0.12)),
             RigTemplateNode(f"leg{index}_tibia", (f"leg{index}tibia", f"leg{index}tarsus", f"leg{index}lower"), tip_name=f"leg{index}_tibia_tip", rel_offset=(0.16, y_spread * 0.4, -0.26)),
         ],
-        landmark_profile="arachnid_leg",
+        landmark_profile="branch_guided",
     ).with_side(side)
 
 

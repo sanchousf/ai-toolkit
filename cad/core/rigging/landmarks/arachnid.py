@@ -6,9 +6,9 @@ from .base import CompositeLandmarkDetector
 
 
 class ArachnidLandmarkDetector(CompositeLandmarkDetector):
-    """Composite detector combining ``arachnid_body`` and ``arachnid_leg``."""
+    """Composite detector combining ``arachnid_body`` and ``branch_guided`` (8 radial legs)."""
 
     profile = "arachnid"
     aliases = ("spider",)
     priority = 30
-    parts = ("arachnid_body", "arachnid_leg")
+    parts = ("arachnid_body", "branch_guided")

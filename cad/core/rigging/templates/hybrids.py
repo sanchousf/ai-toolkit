@@ -23,7 +23,7 @@ def build_wyvern_template() -> RigTemplate:
     for s in ("l", "r"):
         tpl.attach("chest", part_wing(s))
         tpl.attach("pelvis", part_leg_biped(s))
-    return tpl
+    return tpl.set_landmark_profile("branch_guided")
 
 
 def build_chimera_template() -> RigTemplate:

@@ -1604,6 +1604,19 @@ def auto_detect_guides(
             height_mm=H,
             detect_eyes=detect_eyes,
         )
+        # Hard invariant: no auto-detected guide pin should float outside the mesh
+        from .landmarks.branch_guided import get_or_build_branch_tree
+        try:
+            clamp_tree = get_or_build_branch_tree(ctx)
+            tol_mm = clamp_tree.pitch_mm * 1.05
+            for pk, pv in list(guides.pins.items()):
+                if pk.startswith("finger_"):
+                    continue
+                p_arr = np.asarray(pv, dtype=np.float64).reshape(3)
+                if clamp_tree.distance_outside(p_arr) > tol_mm:
+                    guides.set_pin(pk, clamp_tree.clamp_point_inside(p_arr), mirror=False)
+        except Exception:
+            pass
         guides.metadata["source"] = "template" if template is not None else "mesh"
         guides.metadata["template"] = resolved_tpl.name
 
