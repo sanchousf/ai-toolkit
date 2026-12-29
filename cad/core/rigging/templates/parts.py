@@ -204,9 +204,9 @@ def part_leg_quadruped_back(side: str = "l") -> RigTemplate:
     return build_chain(
         "leg_quadruped_back",
         [
-            RigTemplateNode("backupper", ("backupper", "backthigh", "hindthigh", "rearupper"), rel_offset=(0.12, 0.02, -0.10), bend_axis=(1.0, 0.0, 0.0), hinge_group="backleg"),
-            RigTemplateNode("backlower", ("backlower", "backshin", "hindshin", "rearlower"), rel_offset=(0.0, 0.04, -0.22), bend_axis=(1.0, 0.0, 0.0), hinge_group="backleg"),
-            RigTemplateNode("backpaw", ("backpaw", "backfoot", "hindfoot", "hindhoof"), tip_name="backpaw_tip", rel_offset=(0.0, -0.02, -0.18), bend_axis=(1.0, 0.0, 0.0), hinge_group="backleg"),
+            RigTemplateNode("backupper", ("backupper", "hindupper", "backthigh", "hindthigh", "rearupper"), rel_offset=(0.12, 0.02, -0.10), bend_axis=(1.0, 0.0, 0.0), hinge_group="backleg"),
+            RigTemplateNode("backlower", ("backlower", "hindlower", "backshin", "hindshin", "rearlower"), rel_offset=(0.0, 0.04, -0.22), bend_axis=(1.0, 0.0, 0.0), hinge_group="backleg"),
+            RigTemplateNode("backpaw", ("backpaw", "hindpaw", "backfoot", "hindfoot", "hindhoof"), tip_name="backpaw_tip", rel_offset=(0.0, -0.02, -0.18), bend_axis=(1.0, 0.0, 0.0), hinge_group="backleg"),
         ],
         landmark_profile="branch_guided",
     ).with_side(side)

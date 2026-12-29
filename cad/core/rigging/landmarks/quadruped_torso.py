@@ -29,11 +29,11 @@ class QuadrupedTorsoLandmarkDetector(BaseLandmarkDetector):
 
         head_v = all_v[all_v[:, 1] <= y_front - 0.04 * Ly]
         if len(head_v) >= 6:
-            z_head = float(np.percentile(head_v[:, 2], 65))
-            y_head = float(np.percentile(head_v[:, 1], 45))
+            z_head = float(np.percentile(head_v[:, 2], 55))
+            y_head = float(np.percentile(head_v[:, 1], 70))
         else:
             z_head = z0 + 0.78 * Lz
-            y_head = y0 + 0.14 * Ly
+            y_head = y0 + 0.18 * Ly
 
         neck = np.array([sym_x, 0.5 * (y_front + y_head), 0.5 * (chest[2] + z_head)], dtype=np.float64)
         return {

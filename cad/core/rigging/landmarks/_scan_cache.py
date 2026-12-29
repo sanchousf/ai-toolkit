@@ -135,7 +135,11 @@ def get_quadruped_analysis(ctx: LandmarkContext) -> Dict[str, Any]:
     Ly = float(ext[1])
     Lz = float(ext[2])
 
-    leg_v = all_v[all_v[:, 2] <= z0 + 0.35 * Lz]
+    # Sample leg shafts above the forward-protruding paws (0.15..0.40 Lz) so dense paw
+    # geometry never pulls y_front / y_back forward.
+    leg_v = all_v[(all_v[:, 2] >= z0 + 0.15 * Lz) & (all_v[:, 2] <= z0 + 0.40 * Lz)]
+    if len(leg_v) < 12:
+        leg_v = all_v[all_v[:, 2] <= z0 + 0.35 * Lz]
     y_mid = 0.5 * (y0 + y1)
     front_v = leg_v[leg_v[:, 1] < y_mid] if len(leg_v) else np.zeros((0, 3))
     back_v = leg_v[leg_v[:, 1] >= y_mid] if len(leg_v) else np.zeros((0, 3))

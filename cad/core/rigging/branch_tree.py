@@ -668,6 +668,27 @@ def _subtree_max_offset_len(tpl: RigTemplate, start_key: str) -> float:
     return own + max(_subtree_max_offset_len(tpl, ch) for ch in children)
 
 
+def _sample_limb_polyline(
+    tree: GeodesicBranchTree,
+    sample_path: Sequence[int],
+    frac: float,
+    socket_pt: Optional[np.ndarray] = None,
+) -> Tuple[np.ndarray, int]:
+    """Sample a 3D point along ``sample_path``, optionally prepending a lateral body socket point."""
+    if socket_pt is None:
+        return tree.sample_path_at_fraction(sample_path, frac)
+    sp_pts, _ = tree.path_arc_points(sample_path)
+    poly_pts = np.vstack([socket_pt[None, :], sp_pts])
+    poly_segs = np.linalg.norm(np.diff(poly_pts, axis=0), axis=1)
+    poly_cum = np.concatenate([[0.0], np.cumsum(poly_segs)])
+    tgt = float(np.clip(frac, 0.0, 1.0)) * float(poly_cum[-1])
+    i_s = max(0, min(len(poly_pts) - 2, int(np.searchsorted(poly_cum, tgt, side="right")) - 1))
+    t_s = (tgt - float(poly_cum[i_s])) / max(1e-9, float(poly_cum[i_s + 1] - poly_cum[i_s]))
+    pt_s = (1.0 - t_s) * poly_pts[i_s] + t_s * poly_pts[i_s + 1]
+    nid_idx = max(0, min(len(sample_path) - 1, i_s - 1))
+    return pt_s, int(sample_path[nid_idx])
+
+
 def match_template_to_branch_tree(
     tpl: RigTemplate,
     tree: GeodesicBranchTree,
@@ -875,10 +896,11 @@ def match_template_to_branch_tree(
 
                 # For unbranched terminal limbs (e.g. spider legs, arms, wings, tails), start
                 # sampling at the limb's actual exclusive fork (last bifurcation on `path`) so
-                # the base joint (coxa/shoulder) never lands inside a shared abdomen or neighbor leg.
-                # Skip trimming if an intermediate node in `chain` has its own sprouting children.
+                # the base joint (coxa/shoulder/frontupper) sits at the limb's true attachment
+                # rather than inside a shared abdomen or halfway down the leg.
                 has_mid_sprout = any(len(tpl.children_of(nk)) > 1 for nk in chain[:-1])
                 sample_path = path
+                socket_pt: Optional[np.ndarray] = None
                 if not last_children and not has_mid_sprout and len(path) >= 3:
                     fork_idx = 0
                     for pi in range(len(path) - 2, 0, -1):
@@ -887,10 +909,39 @@ def match_template_to_branch_tree(
                             break
                     if fork_idx > 0 and len(path) - fork_idx >= 2:
                         sample_path = path[fork_idx:]
+                    # If this is a lateral limb (L/R) and sample_path[0] still sits on the
+                    # midline trunk fork, step 1 node outward into the lateral limb itself
+                    # and prepend a lateral socket point at the fork's height/depth so
+                    # frontupper/backupper sits inside the body socket rather than halfway
+                    # down the leg.
+                    ch_nd0 = tpl.nodes[chain[0]]
+                    ch_side0 = ch_nd0.side
+                    if ch_side0 in ("l", "r") and not ch_nd0.metadata.get("optional_in_fill") and len(sample_path) >= 3:
+                        sym_ax_i = int(symmetry_axis)
+                        lat0 = abs(float(tree.nodes[sample_path[0]].center[sym_ax_i]) - float(symmetry_center))
+                        if lat0 < 0.75 * tree.pitch_mm:
+                            fork_c = tree.nodes[sample_path[0]].center.copy()
+                            entry_c = tree.nodes[sample_path[1]].center.copy()
+                            # Only project a vertical body socket for downward-hanging legs (e.g. quadruped legs)
+                            # where |dz| > |d_lat|, not laterally extending arms.
+                            if abs(float(entry_c[2] - fork_c[2])) > abs(float(entry_c[sym_ax_i] - fork_c[sym_ax_i])):
+                                cand_sock = fork_c.copy()
+                                cand_sock[sym_ax_i] = entry_c[sym_ax_i]
+                                cand_sock = tree.clamp_point_inside(cand_sock)
+                                if abs(float(cand_sock[sym_ax_i]) - float(symmetry_center)) >= 0.75 * tree.pitch_mm:
+                                    socket_pt = cand_sock
+                                sample_path = sample_path[1:]
+
+                # When a lateral socket point was prepended at the limb's true body entry,
+                # place chain[0] at fraction 0.0 (the socket) and distribute chain[1:] + tip across (0.0, 1.0].
+                if socket_pt is not None and len(seg_lens) > 1:
+                    rem = np.cumsum(seg_lens[1:])
+                    rem_total = float(rem[-1]) if len(rem) > 0 else 1.0
+                    fracs = np.concatenate([[0.0], rem / max(1e-6, rem_total)])
 
                 # Sample strictly along this branch's own medial path (never clamping onto an adjacent branch!)
                 for idx_c, nk in enumerate(chain):
-                    pos, nid = tree.sample_path_at_fraction(sample_path, float(fracs[idx_c]))
+                    pos, nid = _sample_limb_polyline(tree, sample_path, float(fracs[idx_c]), socket_pt)
                     if not tree.is_inside(pos):
                         pos = tree.nodes[nid].center.copy()
                     placed_pos[nk] = pos
@@ -898,7 +949,7 @@ def match_template_to_branch_tree(
                     queue.append(nk)
 
                 if has_tip and last_nd.tip_name:
-                    tip_pos, tip_nid = tree.sample_path_at_fraction(sample_path, 1.0)
+                    tip_pos, tip_nid = _sample_limb_polyline(tree, sample_path, 1.0, socket_pt)
                     if not tree.is_inside(tip_pos):
                         tip_pos = tree.nodes[tip_nid].center.copy()
                     placed_pos[last_nd.tip_name] = tip_pos

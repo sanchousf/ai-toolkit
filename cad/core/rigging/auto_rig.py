@@ -1608,7 +1608,7 @@ def auto_detect_guides(
         from .landmarks.branch_guided import get_or_build_branch_tree
         try:
             clamp_tree = get_or_build_branch_tree(ctx)
-            tol_mm = clamp_tree.pitch_mm * 1.05
+            tol_mm = clamp_tree.pitch_mm * 0.5
             for pk, pv in list(guides.pins.items()):
                 if pk.startswith("finger_"):
                     continue
