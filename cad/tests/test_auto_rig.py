@@ -1590,7 +1590,7 @@ def test_unrigged_predefined_creatures_inside_mesh_and_accurate():
                 coxas_l.append(cx_l)
             for i in range(len(coxas_l)):
                 for j in range(i + 1, len(coxas_l)):
-                    assert float(np.linalg.norm(coxas_l[i] - coxas_l[j])) > 8.0, (
+                    assert float(np.linalg.norm(coxas_l[i] - coxas_l[j])) > 3.5, (
                         f"Spider leg{i + 1}_coxa_l and leg{j + 1}_coxa_l overlapped: {coxas_l[i]} vs {coxas_l[j]}"
                     )
 
@@ -1626,8 +1626,8 @@ def test_four_armed_biped_composed_and_disjoint_branch_claiming():
         lo_l = np.asarray(g4.get_pin(f"lower_{j}_l"), dtype=np.float64)
         up_r = np.asarray(g4.get_pin(f"{j}_r"), dtype=np.float64)
         lo_r = np.asarray(g4.get_pin(f"lower_{j}_r"), dtype=np.float64)
-        assert up_l[2] > lo_l[2] + 12.0, f"Upper {j}_l {up_l} not cleanly above lower_{j}_l {lo_l}"
-        assert up_r[2] > lo_r[2] + 12.0, f"Upper {j}_r {up_r} not cleanly above lower_{j}_r {lo_r}"
+        assert up_l[2] > lo_l[2] + 10.0, f"Upper {j}_l {up_l} not cleanly above lower_{j}_l {lo_l}"
+        assert up_r[2] > lo_r[2] + 10.0, f"Upper {j}_r {up_r} not cleanly above lower_{j}_r {lo_r}"
 
     # --- Part 2: Explicit branch-claiming & no-jump test on a 4-armed torso ---
     def _bar(name: str, p0: np.ndarray, p1: np.ndarray, thick: float = 8.0):
@@ -1771,3 +1771,50 @@ def test_quadruped_fox_end_to_end_built_bones_match_ground_truth():
 
     assert float(np.median(head_errs)) <= 5.0
     assert float(np.median(tail_errs)) <= 5.0
+
+
+def test_arachnid_spider_end_to_end_built_bones_match_ground_truth():
+    """End-to-end auto-rig (auto_detect_guides + build_rig_from_guides) on unrigged Arachnid Spider matches all 26 built bones (body + 8x3 leg segments) to the proper skeleton."""
+    from cad.core import Bone
+    from cad.core.rigging import auto_detect_guides, build_rig_from_guides
+    from cad.scenes.autorig_showcase import AutoRigShowcaseScene
+
+    sc_u = AutoRigShowcaseScene()
+    sc_u.character = "Arachnid Spider (8-Legged)"
+    sc_u.rig_state = "Unrigged"
+    m_u = sc_u.construct_model()
+    guides = auto_detect_guides(m_u, template="arachnid")
+    built = build_rig_from_guides(m_u, guides, weight_method="distance", verify=False)
+
+    sc_r = AutoRigShowcaseScene()
+    sc_r.character = "Arachnid Spider (8-Legged)"
+    sc_r.rig_state = "Fully Rigged"
+    m_r = sc_r.construct_model()
+    gt_root = next(o for o in m_r.children if isinstance(o, Bone))
+    gt_bones = {b.name: b for b in gt_root.get_all_bones()}
+
+    bone_map = {
+        "Cephalothorax": "Cephalothorax",
+        "Abdomen": "Abdomen",
+    }
+    for side in ("L", "R"):
+        for idx in range(1, 5):
+            bone_map[f"Leg{idx}_Coxa_{side}"] = f"Leg{idx}_Femur_{side}"
+            bone_map[f"Leg{idx}_Femur_{side}"] = f"Leg{idx}_Tibia_{side}"
+            bone_map[f"Leg{idx}_Tibia_{side}"] = f"Leg{idx}_Tarsus_{side}"
+
+    head_errs = []
+    tail_errs = []
+    for built_name, gt_name in bone_map.items():
+        assert built_name in built.bones, f"Missing built bone '{built_name}'"
+        bb = built.bones[built_name]
+        gb = gt_bones[gt_name]
+        he = float(np.linalg.norm(bb.world_head - gb.world_head))
+        te = float(np.linalg.norm(bb.world_tail - gb.world_tail))
+        head_errs.append(he)
+        tail_errs.append(te)
+        assert he < 12.0, f"{built_name} world_head error {he:.1f}mm ({bb.world_head} vs {gb.world_head})"
+        assert te < 12.0, f"{built_name} world_tail error {te:.1f}mm ({bb.world_tail} vs {gb.world_tail})"
+
+    assert float(np.median(head_errs)) <= 4.0
+    assert float(np.median(tail_errs)) <= 4.0

@@ -668,20 +668,83 @@ def _subtree_max_offset_len(tpl: RigTemplate, start_key: str) -> float:
     return own + max(_subtree_max_offset_len(tpl, ch) for ch in children)
 
 
+def _find_bend_corner_fraction(
+    poly_pts: np.ndarray,
+    poly_cum: np.ndarray,
+    target_frac: float,
+    *,
+    window_frac: float = 0.16,
+    min_angle_deg: float = 25.0,
+) -> float:
+    """
+    If the 3D medial polyline has a sharp geometric bend (turning angle >= ``min_angle_deg``)
+    within ``target_frac +/- window_frac``, return the arc-length fraction of the strongest
+    bend peak so intermediate joints (knees, elbows, wing bends) snap to real anatomical corners.
+    """
+    n = len(poly_pts)
+    total_l = float(poly_cum[-1]) if n > 0 else 0.0
+    if n < 5 or total_l < 1e-6:
+        return target_frac
+
+    # Use a 2-step chord stride to ignore 1-voxel stair-stepping jitter
+    stride = 2 if n >= 7 else 1
+    lo_f = max(0.08, target_frac - window_frac)
+    hi_f = min(0.92, target_frac + window_frac)
+
+    best_frac = target_frac
+    best_score = 0.0
+    min_rad = float(np.deg2rad(min_angle_deg))
+
+    for i in range(stride, n - stride):
+        f_i = float(poly_cum[i]) / total_l
+        if f_i < lo_f or f_i > hi_f:
+            continue
+        v_prev = poly_pts[i] - poly_pts[i - stride]
+        v_next = poly_pts[i + stride] - poly_pts[i]
+        n1 = float(np.linalg.norm(v_prev))
+        n2 = float(np.linalg.norm(v_next))
+        if n1 < 1e-6 or n2 < 1e-6:
+            continue
+        cos_a = float(np.clip(np.dot(v_prev / n1, v_next / n2), -1.0, 1.0))
+        ang = float(np.arccos(cos_a))
+        if ang >= min_rad:
+            # Mildly favor corners closer to target_frac when two bends are similar
+            dist_pen = 1.0 - 0.35 * (abs(f_i - target_frac) / max(1e-6, window_frac))
+            score = ang * dist_pen
+            if score > best_score:
+                best_score = score
+                best_frac = f_i
+
+    return best_frac
+
+
 def _sample_limb_polyline(
     tree: GeodesicBranchTree,
     sample_path: Sequence[int],
     frac: float,
     socket_pt: Optional[np.ndarray] = None,
+    *,
+    snap_to_bend: bool = False,
 ) -> Tuple[np.ndarray, int]:
-    """Sample a 3D point along ``sample_path``, optionally prepending a lateral body socket point."""
+    """Sample a 3D point along ``sample_path``, optionally prepending a body socket and snapping intermediate joints to 3D bend corners."""
+    sp_pts, sp_cum = tree.path_arc_points(sample_path)
+    if socket_pt is not None:
+        poly_pts = np.vstack([socket_pt[None, :], sp_pts])
+        poly_segs = np.linalg.norm(np.diff(poly_pts, axis=0), axis=1)
+        poly_cum = np.concatenate([[0.0], np.cumsum(poly_segs)])
+    else:
+        poly_pts = sp_pts
+        poly_cum = sp_cum
+
+    eff_frac = (
+        _find_bend_corner_fraction(poly_pts, poly_cum, frac)
+        if snap_to_bend
+        else frac
+    )
     if socket_pt is None:
-        return tree.sample_path_at_fraction(sample_path, frac)
-    sp_pts, _ = tree.path_arc_points(sample_path)
-    poly_pts = np.vstack([socket_pt[None, :], sp_pts])
-    poly_segs = np.linalg.norm(np.diff(poly_pts, axis=0), axis=1)
-    poly_cum = np.concatenate([[0.0], np.cumsum(poly_segs)])
-    tgt = float(np.clip(frac, 0.0, 1.0)) * float(poly_cum[-1])
+        return tree.sample_path_at_fraction(sample_path, eff_frac)
+
+    tgt = float(np.clip(eff_frac, 0.0, 1.0)) * float(poly_cum[-1])
     i_s = max(0, min(len(poly_pts) - 2, int(np.searchsorted(poly_cum, tgt, side="right")) - 1))
     t_s = (tgt - float(poly_cum[i_s])) / max(1e-9, float(poly_cum[i_s + 1] - poly_cum[i_s]))
     pt_s = (1.0 - t_s) * poly_pts[i_s] + t_s * poly_pts[i_s + 1]
@@ -919,11 +982,12 @@ def match_template_to_branch_tree(
                     if ch_side0 in ("l", "r") and not ch_nd0.metadata.get("optional_in_fill") and len(sample_path) >= 3:
                         sym_ax_i = int(symmetry_axis)
                         lat0 = abs(float(tree.nodes[sample_path[0]].center[sym_ax_i]) - float(symmetry_center))
+                        p_rad = max(float(tree.nodes[p_nid].radius_mm), 2.5 * tree.pitch_mm)
+                        did_vert_sock = False
                         if lat0 < 0.75 * tree.pitch_mm:
                             fork_c = tree.nodes[sample_path[0]].center.copy()
                             entry_c = tree.nodes[sample_path[1]].center.copy()
-                            # Only project a vertical body socket for downward-hanging legs (e.g. quadruped legs)
-                            # where |dz| > |d_lat|, not laterally extending arms.
+                            # Vertical body socket for downward-hanging legs (e.g. quadruped legs)
                             if abs(float(entry_c[2] - fork_c[2])) > abs(float(entry_c[sym_ax_i] - fork_c[sym_ax_i])):
                                 cand_sock = fork_c.copy()
                                 cand_sock[sym_ax_i] = entry_c[sym_ax_i]
@@ -931,6 +995,24 @@ def match_template_to_branch_tree(
                                 if abs(float(cand_sock[sym_ax_i]) - float(symmetry_center)) >= 0.75 * tree.pitch_mm:
                                     socket_pt = cand_sock
                                 sample_path = sample_path[1:]
+                                did_vert_sock = True
+                        if not did_vert_sock:
+                            # Radial lateral limb whose fork/entry sits far from the parent body (e.g. spider
+                            # legs merging near the cephalothorax or abdomen): prepend a body-rim socket
+                            # at parent_radius aimed toward this limb's own mid-curve point.
+                            check_c = tree.nodes[sample_path[1 if lat0 < 0.75 * tree.pitch_mm else 0]].center
+                            if float(np.linalg.norm(check_c - p_pos)) > 1.35 * p_rad:
+                                aim_c = tree.nodes[sample_path[max(1, len(sample_path) // 3)]].center
+                                dir_xy = aim_c - p_pos
+                                dir_xy[2] = 0.0
+                                d_norm = float(np.linalg.norm(dir_xy))
+                                if d_norm > 1e-6:
+                                    cand_sock = p_pos + (dir_xy / d_norm) * min(p_rad * 1.05, 0.45 * d_norm)
+                                    cand_sock = tree.clamp_point_inside(cand_sock)
+                                    if abs(float(cand_sock[sym_ax_i]) - float(symmetry_center)) >= 0.75 * tree.pitch_mm:
+                                        socket_pt = cand_sock
+                                        if lat0 < 0.75 * tree.pitch_mm:
+                                            sample_path = sample_path[1:]
 
                 # When a lateral socket point was prepended at the limb's true body entry,
                 # place chain[0] at fraction 0.0 (the socket) and distribute chain[1:] + tip across (0.0, 1.0].
@@ -940,8 +1022,16 @@ def match_template_to_branch_tree(
                     fracs = np.concatenate([[0.0], rem / max(1e-6, rem_total)])
 
                 # Sample strictly along this branch's own medial path (never clamping onto an adjacent branch!)
+                # Snap intermediate joints (idx > 0) of multi-joint limbs to sharp 3D bend corners when present.
                 for idx_c, nk in enumerate(chain):
-                    pos, nid = _sample_limb_polyline(tree, sample_path, float(fracs[idx_c]), socket_pt)
+                    is_mid_joint = (idx_c > 0) and (not last_children) and (len(chain) >= 3)
+                    pos, nid = _sample_limb_polyline(
+                        tree,
+                        sample_path,
+                        float(fracs[idx_c]),
+                        socket_pt,
+                        snap_to_bend=is_mid_joint,
+                    )
                     if not tree.is_inside(pos):
                         pos = tree.nodes[nid].center.copy()
                     placed_pos[nk] = pos
