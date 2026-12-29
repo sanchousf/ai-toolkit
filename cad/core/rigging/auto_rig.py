@@ -1691,6 +1691,7 @@ def build_rig_from_guides(
     verify: bool = True,
     smooth_iters: int = 1,
     voxel_res: int = 56,
+    progress_cb: Optional[Callable[[float, str], None]] = None,
 ) -> AutoRigResult:
     """
     Universal, zero-hardcode graph-driven rig builder: constructs a hierarchical ``Bone``
@@ -1701,6 +1702,15 @@ def build_rig_from_guides(
     """
     import time
     t0 = time.perf_counter()
+
+    def _report(frac: float, stage: str) -> None:
+        if progress_cb is not None:
+            try:
+                progress_cb(float(max(0.0, min(1.0, frac))), stage)
+            except Exception:
+                pass
+
+    _report(0.02, "Building skeleton...")
     meshes, all_v, _ = _combine_mesh_geometry(mesh_or_group)
     H = float(guides.metadata.get("height_mm", 170.0))
     if H <= 1.0 and len(all_v) > 0:
@@ -1884,6 +1894,7 @@ def build_rig_from_guides(
         root.add_child(extra_root)
 
     # Orient hinge chains & hand digits declared by template node_specs, then mirror L -> R
+    _report(0.10, "Orienting joints...")
     if orient_hinges:
         for _hg_name, entries in hinge_groups.items():
             if len(entries) >= 2:
@@ -1916,10 +1927,28 @@ def build_rig_from_guides(
     bone_list = root.skeleton_bones
 
     # Skin all target meshes
+    _report(0.14, "Computing skin weights...")
     bindings: List[SkinBinding] = []
-    for m in meshes:
-        if getattr(m, "vertex_count", 0) == 0:
-            continue
+    valid_meshes = [m for m in meshes if getattr(m, "vertex_count", 0) > 0]
+    total_verts = float(sum(max(1, int(getattr(m, "vertex_count", 1))) for m in valid_meshes)) or 1.0
+    done_verts = 0.0
+    n_valid = len(valid_meshes)
+    for mi, m in enumerate(valid_meshes):
+        v_cnt = float(max(1, int(getattr(m, "vertex_count", 1))))
+        span_lo = 0.14 + 0.74 * (done_verts / total_verts)
+        span_hi = 0.14 + 0.74 * ((done_verts + v_cnt) / total_verts)
+        m_name = str(getattr(m, "name", f"mesh_{mi + 1}"))
+        stage_lbl = f"Skinning {m_name} ({mi + 1}/{n_valid})..." if n_valid > 1 else f"Skinning {m_name}..."
+        _report(span_lo, stage_lbl)
+
+        def _mesh_progress(
+            f: float,
+            _lo: float = span_lo,
+            _hi: float = span_hi,
+            _lbl: str = stage_lbl,
+        ) -> None:
+            _report(_lo + (_hi - _lo) * float(max(0.0, min(1.0, f))), _lbl)
+
         W = compute_bone_weights(
             m,
             bone_list,
@@ -1931,18 +1960,24 @@ def build_rig_from_guides(
             symmetry_center=float(guides.symmetry_center),
             smooth_iters=int(smooth_iters),
             voxel_res=int(voxel_res),
+            progress_cb=_mesh_progress if progress_cb is not None else None,
         )
         b = root.skin(m, bones=bone_list, weights=W, skin_method=skin_method)
         bindings.append(b)
+        done_verts += v_cnt
+        _report(span_hi, stage_lbl)
 
     report = None
     if verify:
+        _report(0.90, "Verifying rig...")
         report = verify_rig(
             mesh_or_group,
             bones=bone_list,
             symmetry_axis=int(guides.symmetry_axis),
             symmetry_center=float(guides.symmetry_center),
         )
+
+    _report(1.0, "Done")
 
     return AutoRigResult(
         root_bone=root,

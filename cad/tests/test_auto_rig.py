@@ -1930,3 +1930,33 @@ def test_winged_chimera_end_to_end_built_bones_match_ground_truth():
 
     assert float(np.median(head_errs)) <= 8.5
     assert float(np.median(tail_errs)) <= 7.5
+
+
+def test_build_rig_from_guides_progress_callback_monotonic():
+    """Verify build_rig_from_guides emits monotonic [0..1] progress updates across skeleton, skinning, and verification."""
+    from cad.core.rigging import auto_detect_guides, build_rig_from_guides
+    from cad.scenes.autorig_showcase import AutoRigShowcaseScene
+
+    sc = AutoRigShowcaseScene()
+    sc.character = "Quadruped Fox (Animal)"
+    sc.rig_state = "Unrigged"
+    model = sc.construct_model()
+    guides = auto_detect_guides(model, template="quadruped")
+
+    events = []
+    res = build_rig_from_guides(
+        model,
+        guides,
+        weight_method="voxel",
+        voxel_res=24,
+        verify=True,
+        progress_cb=lambda frac, stage: events.append((frac, stage)),
+    )
+    assert res.bone_count > 0
+    assert len(events) >= 10
+    fracs = [f for f, _ in events]
+    assert fracs[0] <= 0.05
+    assert fracs[-1] == 1.0
+    assert all(fracs[i] <= fracs[i + 1] + 1e-9 for i in range(len(fracs) - 1))
+    assert any("Skinning" in s for _, s in events)
+    assert any("Verifying" in s for _, s in events)

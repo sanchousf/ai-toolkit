@@ -2981,6 +2981,26 @@ class PreviewRenderer:
 
         return None
 
+    def apply_built_rig_result(
+        self,
+        target: Any,
+        result: Any,
+        *,
+        clear_guides: bool = True,
+    ) -> Any:
+        """Attach a completed ``AutoRigResult`` onto ``target`` on the main/render thread."""
+        from ..geometry.bone import Bone
+        from ..geometry.object_group import ObjectGroup
+
+        if isinstance(target, ObjectGroup):
+            target.children = [c for c in target.children if not isinstance(c, Bone)]
+            target.add(result.root_bone)
+
+        if clear_guides:
+            self.clear_rig_guides()
+        self.mark_dirty(reload_geometry=True)
+        return result
+
     def build_rig_from_active_guides(
         self,
         model: Optional[Any] = None,
@@ -2990,13 +3010,12 @@ class PreviewRenderer:
         voxel_res: int = 56,
         auto_detect_if_missing: bool = True,
         clear_guides: bool = True,
+        progress_cb: Optional[Callable[[float, str], None]] = None,
     ) -> Any:
         """
         Build a complete oriented skeleton and skinning weights from the active Guide Pins,
         attaching the generated skeleton cleanly onto the active model hierarchy.
         """
-        from ..geometry.bone import Bone
-        from ..geometry.object_group import ObjectGroup
         from ..rigging.auto_rig import build_rig_from_guides
 
         target = model if model is not None else (
@@ -3016,17 +3035,10 @@ class PreviewRenderer:
             include_fingers=include_fingers,
             voxel_res=voxel_res,
             verify=True,
+            progress_cb=progress_cb,
         )
 
-        # Attach generated root bone into ObjectGroup (replacing any previous root Bone)
-        if isinstance(target, ObjectGroup):
-            target.children = [c for c in target.children if not isinstance(c, Bone)]
-            target.add(result.root_bone)
-
-        if clear_guides:
-            self.clear_rig_guides()
-        self.mark_dirty(reload_geometry=True)
-        return result
+        return self.apply_built_rig_result(target, result, clear_guides=clear_guides)
 
     def _pick_guide_pins_at_screen(
         self,

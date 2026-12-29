@@ -1,6 +1,7 @@
 """Skeletal Rigging & Auto-Rig section and callbacks."""
 
 from __future__ import annotations
+import copy
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Type, Union
 from cad.viewer._compat import dpg
 from ..base import PanelSection
@@ -210,10 +211,17 @@ class RiggingPanelMixin(PanelSection):
                     width=172,
                     callback=lambda: self._on_autorig_detect_guides_clicked(),
                 )
-                dpg.add_button(
+                self.add_async_button(
                     label="2. Build & Skin",
+                    tag="btn_autorig_build",
                     width=172,
-                    callback=lambda: self._on_autorig_build_clicked(),
+                    busy_label="Building {percent}%",
+                    progress_bar_tag="progress_autorig_build",
+                    on_start=self._prepare_autorig_build,
+                    worker=self._run_autorig_build_worker,
+                    on_progress=self._on_autorig_build_progress,
+                    on_complete=self._on_autorig_build_complete,
+                    on_error=self._on_autorig_build_error,
                 )
             with dpg.group(horizontal=True):
                 dpg.add_button(
@@ -246,6 +254,13 @@ class RiggingPanelMixin(PanelSection):
                     width=172,
                     callback=lambda: self._on_autorig_clear_guides_clicked(),
                 )
+            dpg.add_progress_bar(
+                tag="progress_autorig_build",
+                default_value=0.0,
+                overlay="0%",
+                width=-1,
+                show=False,
+            )
             dpg.add_text(
                 "Tip: Shift+Click move | Ctrl+Shift +Child | Alt+Shift +Parent | Del remove (Shift+Del branch).",
                 tag="text_autorig_status",
@@ -487,12 +502,12 @@ class RiggingPanelMixin(PanelSection):
             msg = f"Guide detection failed: {e}"
         self._set_autorig_status(msg)
 
-    def _on_autorig_build_clicked(self) -> None:
-        """Build full skeleton & skinning weights from active Guide Pins."""
+    def _prepare_autorig_build(self) -> Optional[Dict[str, Any]]:
+        """Validate model & guides on the main thread and return a snapshot payload for the worker."""
         model = self.active_scene.get_model() if self.active_scene else None
         if model is None:
             self._set_autorig_status("Load a 3D model first to build a rig.")
-            return
+            return None
         label_to_method = {
             "Geodesic Voxel": "voxel",
             "Bone Heat": "heat",
@@ -501,25 +516,65 @@ class RiggingPanelMixin(PanelSection):
         }
         sel_label = dpg.get_value("combo_autorig_weight_method") if dpg.does_item_exist("combo_autorig_weight_method") else "Geodesic Voxel"
         method = label_to_method.get(str(sel_label), "voxel")
+
+        if getattr(self.renderer, "rig_guides", None) is None:
+            try:
+                self.renderer.auto_detect_rig_guides(model)
+            except Exception as e:
+                self._set_autorig_status(f"Guide detection failed: {e}")
+                return None
+
         active_guides = getattr(self.renderer, "rig_guides", None)
-        include_fingers = bool(
-            active_guides is not None and any(k.startswith("finger_") for k in active_guides.pins)
+        if active_guides is None:
+            self._set_autorig_status("No active guide pins. Run '1. Auto Guides' first.")
+            return None
+
+        guides_snapshot = copy.deepcopy(active_guides)
+        include_fingers = bool(any(k.startswith("finger_") for k in guides_snapshot.pins))
+        self._set_autorig_status("Starting Auto-Rig build... (0%)")
+        return {
+            "model": model,
+            "guides": guides_snapshot,
+            "method": method,
+            "include_fingers": include_fingers,
+        }
+
+    @staticmethod
+    def _run_autorig_build_worker(
+        payload: Dict[str, Any],
+        progress_cb: Callable[[float, str], None],
+    ) -> Any:
+        """Background worker that builds the skeleton and computes skinning weights."""
+        from cad.core.rigging.auto_rig import build_rig_from_guides
+
+        return build_rig_from_guides(
+            payload["model"],
+            payload["guides"],
+            weight_method=payload["method"],
+            include_fingers=payload["include_fingers"],
+            voxel_res=56,
+            verify=True,
+            progress_cb=progress_cb,
         )
-        try:
-            res = self.renderer.build_rig_from_active_guides(
-                model,
-                weight_method=method,
-                include_fingers=include_fingers,
-            )
-            self.check_scene_hierarchy_changes(model=model, force=True)
-            out_cnt = res.verification.outside_count if res.verification is not None else 0
-            msg = (
-                f"Auto-Rig built {res.bone_count} bones ({method}, {res.elapsed_seconds:.2f}s) "
-                f"— {out_cnt} outside."
-            )
-        except Exception as e:
-            msg = f"Auto-Rig build failed: {e}"
-        self._set_autorig_status(msg)
+
+    def _on_autorig_build_progress(self, progress: float, _elapsed_s: float, stage: str) -> None:
+        if stage:
+            pct = int(round(max(0.0, min(1.0, progress)) * 100.0))
+            self._set_autorig_status(f"{stage} ({pct}%)")
+
+    def _on_autorig_build_complete(self, payload: Dict[str, Any], res: Any) -> None:
+        target_model = payload["model"]
+        method = str(payload["method"])
+        self.renderer.apply_built_rig_result(target_model, res, clear_guides=True)
+        self.check_scene_hierarchy_changes(model=target_model, force=True)
+        out_cnt = len(res.verification.outside_bones) if res.verification is not None else 0
+        self._set_autorig_status(
+            f"Finished rig: {res.bone_count} bones ({method}, {res.elapsed_seconds:.2f}s) "
+            f"— {out_cnt} outside."
+        )
+
+    def _on_autorig_build_error(self, _payload: Dict[str, Any], exc: Exception) -> None:
+        self._set_autorig_status(f"Auto-Rig build failed: {exc}")
 
     def _on_autorig_clear_guides_clicked(self) -> None:
         """Clear active Auto-Rig Guide Pins from the viewport."""

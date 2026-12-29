@@ -1224,6 +1224,7 @@ def _compute_geodesic_voxel_distances(
     raw_dists: np.ndarray,
     allowed: np.ndarray,
     voxel_res: int = 56,
+    progress_cb: Optional[Callable[[float], None]] = None,
 ) -> np.ndarray:
     """
     Geodesic Voxel Binding (Maya / IKMAX style): rasterizes the mesh onto a sparse 3D
@@ -1323,9 +1324,14 @@ def _compute_geodesic_voxel_distances(
     closest_bone = np.argmin(masked_euclid, axis=1)
     eff_dists = np.full((N, K), np.inf, dtype=np.float64)
 
+    if progress_cb is not None:
+        progress_cb(0.20)
+
     for j in range(K):
         valid_j = allowed[:, j]
         if not np.any(valid_j):
+            if progress_cb is not None:
+                progress_cb(0.20 + 0.78 * (float(j + 1) / float(max(1, K))))
             continue
 
         seg_len = float(np.linalg.norm(tails[j] - heads[j]))
@@ -1354,6 +1360,8 @@ def _compute_geodesic_voxel_distances(
         d_vert = np.where(vert_vid >= 0, v_geo[np.maximum(vert_vid, 0)], np.inf)
         combined = np.where(np.isfinite(d_vert), np.maximum(raw_dists[:, j], d_vert + 0.5 * h), np.inf)
         eff_dists[:, j] = np.where(valid_j, combined, np.inf)
+        if progress_cb is not None:
+            progress_cb(0.20 + 0.78 * (float(j + 1) / float(max(1, K))))
 
     unreached = np.all(~np.isfinite(eff_dists), axis=1)
     if np.any(unreached):
@@ -1378,6 +1386,7 @@ def compute_bone_weights(
     smooth_alpha: float = 0.35,
     voxel_res: int = 56,
     eps: float = 1e-4,
+    progress_cb: Optional[Callable[[float], None]] = None,
 ) -> np.ndarray:
     """
     Compute a normalized ``(N_verts, N_bones)`` float32 skinning weight matrix for ``mesh``
@@ -1487,10 +1496,14 @@ def compute_bone_weights(
 
     weights: Optional[np.ndarray] = None
     if method_key in ("heat", "bone_heat") and faces is not None and len(faces) > 0:
+        if progress_cb is not None:
+            progress_cb(0.15)
         weights = _compute_bone_heat_weights(verts, faces, raw_dists, allowed, eps=eps)
+        if progress_cb is not None:
+            progress_cb(0.95)
     elif method_key in ("voxel", "geodesic_voxel"):
         eff_dists = _compute_geodesic_voxel_distances(
-            verts, faces, heads, tails, raw_dists, allowed, voxel_res=voxel_res
+            verts, faces, heads, tails, raw_dists, allowed, voxel_res=voxel_res, progress_cb=progress_cb
         )
     elif method_key == "geodesic" and faces is not None and len(faces) > 0:
         from scipy.sparse.csgraph import dijkstra
@@ -1499,10 +1512,14 @@ def compute_bone_weights(
         masked_euclid = np.where(allowed, raw_dists, np.inf)
         closest_bone = np.argmin(masked_euclid, axis=1)
         eff_dists = np.full((N, K), np.inf, dtype=np.float64)
+        if progress_cb is not None:
+            progress_cb(0.15)
 
         for j, b in enumerate(bone_list):
             valid_j = allowed[:, j]
             if not np.any(valid_j):
+                if progress_cb is not None:
+                    progress_cb(0.15 + 0.80 * (float(j + 1) / float(max(1, K))))
                 continue
 
             # Primary seeds: vertices owned by bone j in Voronoi sense (prevents crossing air gaps)
@@ -1512,10 +1529,14 @@ def compute_bone_weights(
                 d_col = masked_euclid[:, j]
                 d_min = float(np.min(d_col))
                 if not np.isfinite(d_min):
+                    if progress_cb is not None:
+                        progress_cb(0.15 + 0.80 * (float(j + 1) / float(max(1, K))))
                     continue
                 thresh = d_min + max(float(b.radius) * 0.5, d_min * 0.25, 1e-3)
                 seeds = np.where(d_col <= thresh)[0]
             if len(seeds) == 0:
+                if progress_cb is not None:
+                    progress_cb(0.15 + 0.80 * (float(j + 1) / float(max(1, K))))
                 continue
 
             geo = dijkstra(graph, directed=False, indices=seeds, min_only=True)
@@ -1523,6 +1544,8 @@ def compute_bone_weights(
             # Combine geodesic surface distance with small radial offset; keep Euclidean inside seed patch
             combined = np.where(np.isfinite(geo), np.maximum(raw_dists[:, j], geo + base_offset), np.inf)
             eff_dists[:, j] = np.where(valid_j, combined, np.inf)
+            if progress_cb is not None:
+                progress_cb(0.15 + 0.80 * (float(j + 1) / float(max(1, K))))
 
         # Fallback to masked Euclidean for disconnected islands without seeds
         unreached = np.all(~np.isfinite(eff_dists), axis=1)
