@@ -288,6 +288,10 @@ def render_scene_to_image(
     xray_bones: bool = False,
     bone_labels: bool = False,
     bone_axes: bool = False,
+    rig_guides: Optional[Any] = None,
+    show_guides: bool = False,
+    xray_guides: bool = False,
+    guide_labels: bool = False,
     show_rulers: bool = False,
     ruler_step: Optional[float] = None,
     ruler_bbox: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None,
@@ -303,6 +307,8 @@ def render_scene_to_image(
     w_render = width * scale
     h_render = height * scale
     draw_bones = bool(show_bones or xray_bones or bone_axes)
+    draw_guides = bool((show_guides or xray_guides or guide_labels) and rig_guides is not None)
+    xray_mesh = bool(xray_bones or xray_guides)
     bones = _collect_bones(model) if draw_bones else []
 
     # Setup camera if not provided
@@ -314,7 +320,7 @@ def render_scene_to_image(
     faces = model.faces
     normals = model.normals
 
-    if (len(verts) == 0 or len(faces) == 0) and not bones:
+    if (len(verts) == 0 or len(faces) == 0) and not bones and not draw_guides:
         base_color = bg_color if bg_color is not None else (0, 0, 0, 0)
         return Image.new("RGBA", (width, height), base_color)
 
@@ -336,7 +342,7 @@ def render_scene_to_image(
 
     if len(verts) > 0 and len(faces) > 0:
         rendered_via_gl = False
-        want_gl = (use_opengl is True) or (use_opengl is None and not xray_bones)
+        want_gl = (use_opengl is True) or (use_opengl is None and not xray_mesh)
         if want_gl:
             try:
                 from .gl_preview import HAS_OPENGL, OpenGLOffscreenRenderer
@@ -438,7 +444,7 @@ def render_scene_to_image(
                 mode_clean = render_mode.strip().lower()
                 is_shaded = "shaded" in mode_clean
                 is_wire = "wire" in mode_clean
-                alpha_scale = 0.65 if xray_bones else 1.0
+                alpha_scale = 0.65 if xray_mesh else 1.0
 
                 line_w = max(1, scale)
 
@@ -467,6 +473,13 @@ def render_scene_to_image(
         _draw_bones_overlay(
             draw, camera, bones, w_render, h_render,
             scale=scale, show_labels=bone_labels, show_axes=bone_axes,
+        )
+
+    # 8b. Draw optional Auto-Rig Guide Pins & edges overlay on top
+    if draw_guides and rig_guides is not None:
+        _draw_rig_guides_overlay(
+            draw, camera, rig_guides, w_render, h_render,
+            scale=scale, show_labels=guide_labels,
         )
 
     # 9. Draw optional bounding box cage
@@ -685,6 +698,65 @@ def _collect_bones(model: Any) -> List[Any]:
 
     _walk(model)
     return bones
+
+
+def _draw_rig_guides_overlay(
+    draw: ImageDraw.ImageDraw,
+    camera: FlyingCamera,
+    rig_guides: Any,
+    view_width: int,
+    view_height: int,
+    scale: int = 1,
+    show_labels: bool = False,
+) -> None:
+    """Draw Auto-Rig Guide Pin spheres, hierarchy edges, and optional labels over a rendered image."""
+    pins = getattr(rig_guides, "pins", None)
+    if not isinstance(pins, dict) or not pins:
+        return
+
+    pin_names = sorted(pins.keys())
+    coords = np.asarray([pins[k] for k in pin_names], dtype=np.float32)
+    screen_pts, _, valid = camera.project_points(coords, view_width, view_height)
+    name_to_idx = {name: i for i, name in enumerate(pin_names)}
+
+    # 1. Draw guide hierarchy edges
+    edges_fn = getattr(rig_guides, "get_all_edges", None)
+    edges = edges_fn() if callable(edges_fn) else getattr(rig_guides, "custom_edges", [])
+    edge_w = max(2, int(2.0 * scale))
+    for a, b in edges:
+        ia = name_to_idx.get(str(a).strip().lower())
+        ib = name_to_idx.get(str(b).strip().lower())
+        if ia is None or ib is None or not (valid[ia] and valid[ib]):
+            continue
+        p0 = (float(screen_pts[ia, 0]), float(screen_pts[ia, 1]))
+        p1 = (float(screen_pts[ib, 0]), float(screen_pts[ib, 1]))
+        draw.line([p0, p1], fill=(255, 220, 90, 235), width=edge_w)
+
+    # 2. Draw guide pin markers (L=green, R=coral/orange, midline=cyan, root=gold)
+    root_pin = str((getattr(rig_guides, "metadata", None) or {}).get("root_pin", "pelvis")).lower()
+    r = max(4, int(4.5 * scale))
+    outline_w = max(1, scale)
+    for i, name in enumerate(pin_names):
+        if not valid[i]:
+            continue
+        sx, sy = float(screen_pts[i, 0]), float(screen_pts[i, 1])
+        low = name.lower()
+        if low == root_pin:
+            fill = (255, 215, 0, 255)
+        elif low.endswith("_l"):
+            fill = (70, 230, 120, 255)
+        elif low.endswith("_r"):
+            fill = (255, 110, 80, 255)
+        else:
+            fill = (60, 220, 255, 255)
+        draw.ellipse([sx - r, sy - r, sx + r, sy + r], fill=fill, outline=(12, 16, 24, 255), width=outline_w)
+        if show_labels:
+            lx = sx + r + 3 * scale
+            ly = sy - 6 * scale
+            tw = len(name) * 6 * scale + 6 * scale
+            th = 13 * scale
+            draw.rectangle([lx - 2, ly - 1, lx + tw, ly + th], fill=(12, 16, 24, 185))
+            draw.text((lx + 2, ly + 1), name, fill=(240, 248, 255, 255))
 
 
 def _draw_bones_overlay(

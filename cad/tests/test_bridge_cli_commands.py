@@ -246,7 +246,7 @@ def test_build_action_map_rejects_duplicates():
 
 def test_request_discovery_and_router_resolution():
     classes = discover_request_classes()
-    assert len(classes) == 51
+    assert len(classes) == 52
     for cls in classes:
         assert issubclass(cls, BridgeRequest)
         assert cls.method in ("GET", "POST")
@@ -263,6 +263,7 @@ def test_request_discovery_and_router_resolution():
         "/analysis/print_check", "/print_check", "/printability",
         "/analysis/topology", "/diagnostics/topology", "/topology",
         "/analysis/scan_sections", "/scan_sections", "/scan-sections", "/analysis/anatomy",
+        "/rig/guides/check", "/rig-guides/check", "/analysis/rig_guides_check",
         "/analysis/rig_check", "/rig_check", "/rig-check", "/analysis/verify_rig",
         "/rig/guides", "/rig-guides", "/analysis/rig_guides",
         "/assembly/status", "/assembly", "/object",
@@ -1121,3 +1122,230 @@ def test_dynamic_command_argument_registration_and_shared_merging(caplog):
     # build_parser still succeeds with global --port intact
     p_res = build_parser(command_map={"cmd-reserved": CmdReserved()})
     assert p_res.parse_args(["cmd-reserved", "--port", "8765"]).port == 8765
+
+
+def _make_rig_guide_mock_ctx():
+    from types import SimpleNamespace
+
+    sent = []
+    got = []
+
+    def _send(endpoint: str, payload: dict, timeout: float = 15.0):
+        sent.append((endpoint, payload))
+        return {"status": "queued", **payload}
+
+    def _get(endpoint: str, timeout: float = 15.0):
+        got.append(endpoint)
+        return {
+            "active": True,
+            "passed": True,
+            "pin_count": 2,
+            "outside_pins": [],
+            "asymmetric_pairs": [],
+            "warnings": [],
+        }
+
+    ctx = SimpleNamespace(port=8765, get_json=_get, send_command=_send)
+    return ctx, sent, got
+
+
+def test_rig_guides_cli_set_pins_json_and_file(tmp_path):
+    import json
+
+    cmd = get_command_map(refresh=True)["rig-guides"]
+    ctx, sent, _ = _make_rig_guide_mock_ctx()
+
+    payload_str = json.dumps({"pelvis": [0, 22, 36.5], "ear_r": [-6.5, -36.0, 63.0]})
+    args = parse_bridge_args(["rig-guides", "set-pins", payload_str])[0]
+    cmd.execute(args, ctx)
+    assert sent[-1][0] == "rig/guides"
+    assert sent[-1][1] == {
+        "action": "set_pins",
+        "pins": {"pelvis": [0.0, 22.0, 36.5], "ear_r": [-6.5, -36.0, 63.0]},
+    }
+
+    pins_file = tmp_path / "pins.json"
+    pins_file.write_text(json.dumps({"chest": [0.0, -16.0, 40.3]}), encoding="utf-8")
+    args2 = parse_bridge_args(["rig-guides", "set-pins", "--pins-file", str(pins_file)])[0]
+    cmd.execute(args2, ctx)
+    assert sent[-1][1] == {"action": "set_pins", "pins": {"chest": [0.0, -16.0, 40.3]}}
+
+    args3 = parse_bridge_args(["rig-guides", "set-pins", "-"])[0]
+    with patch("sys.stdin", io.StringIO(json.dumps({"neck": [0, -26, 44]}))):
+        cmd.execute(args3, ctx)
+    assert sent[-1][1] == {"action": "set_pins", "pins": {"neck": [0.0, -26.0, 44.0]}}
+
+
+def test_rig_guides_cli_pos_negative_and_no_mirror():
+    cmd = get_command_map(refresh=True)["rig-guides"]
+    ctx, sent, _ = _make_rig_guide_mock_ctx()
+
+    args = parse_bridge_args(["rig-guides", "frontupper_r", "--pos=-9.5,-19.0,36.0", "--no-mirror"])[0]
+    cmd.execute(args, ctx)
+    assert sent[-1][1] == {
+        "action": "set_pin",
+        "pin": "frontupper_r",
+        "position": [-9.5, -19.0, 36.0],
+        "mirror": False,
+    }
+
+    args2 = parse_bridge_args(["rig-guides", "ear_l", "--pos=6.5,-36.0,63.0"])[0]
+    cmd.execute(args2, ctx)
+    assert sent[-1][1]["mirror"] is True
+
+    args3 = parse_bridge_args(["rig-guides", "set-pin", "frontupper_l", "--pos=9.5,-10.63,36.0", "--no-mirror"])[0]
+    cmd.execute(args3, ctx)
+    assert sent[-1][1] == {
+        "action": "set_pin",
+        "pin": "frontupper_l",
+        "position": [9.5, -10.63, 36.0],
+        "mirror": False,
+    }
+
+
+def test_rig_guides_check_cli_and_endpoint():
+    from http import HTTPStatus
+    from types import SimpleNamespace
+
+    from cad.core.bridge.collab_bridge import CollabBridge
+    from cad.core.bridge.requests.get_rig_guides_check import evaluate_rig_guides
+    from cad.core.geometry.object_group import ObjectGroup
+    from cad.core.primitives import BoxModel
+    from cad.core.rigging.auto_rig import RigGuideSet
+
+    cmd = get_command_map(refresh=True)["rig-guides"]
+    ctx, _, got = _make_rig_guide_mock_ctx()
+    args = parse_bridge_args(["rig-guides", "check", "--json"])[0]
+    cmd.execute(args, ctx)
+    assert got == ["rig/guides/check"]
+
+    body = BoxModel(20.0, 20.0, 20.0, name="Body")
+    leg_l = BoxModel(6.0, 6.0, 12.0, name="Leg_L")
+    leg_l.position = [10.0, 5.0, 0.0]
+    leg_r = BoxModel(6.0, 6.0, 12.0, name="Leg_R")
+    leg_r.position = [-10.0, 0.0, 0.0]
+    group = ObjectGroup(name="Creature", objects=[body, leg_l, leg_r])
+
+    guides = RigGuideSet(
+        pins={
+            "pelvis": [0.0, 0.0, 10.0],
+            "leg_l": [10.0, 5.0, 6.0],
+            "leg_r": [-10.0, 0.0, 6.0],
+            "floating": [50.0, 50.0, 50.0],
+        },
+        symmetry_axis=0,
+        symmetry_center=0.0,
+    )
+
+    report = evaluate_rig_guides(group, guides)
+    assert report["active"] is True
+    assert report["passed"] is False
+    assert report["pin_count"] == 4
+    assert report["outside_pins"] == ["floating"]
+    assert report["pins"]["pelvis"]["inside"] is True
+    assert report["pins"]["pelvis"]["part"] == "Body"
+    assert report["pins"]["leg_l"]["part"] == "Leg_L"
+    assert report["pins"]["floating"]["inside"] is False
+    assert len(report["asymmetric_pairs"]) == 1
+    assert report["asymmetric_pairs"][0]["delta_mm"] == pytest.approx(5.0, abs=0.05)
+
+    router = get_request_router(refresh=True)
+    handler = router.resolve("GET", "/rig/guides/check")
+    assert handler is not None
+    bridge = CollabBridge()
+    bridge.app = SimpleNamespace(
+        active_scene=SimpleNamespace(get_model=lambda: group),
+        renderer=SimpleNamespace(rig_guides=guides),
+    )
+    code, resp = handler.handle(
+        RequestContext(bridge=bridge, method="GET", path="/rig/guides/check", raw_path="/rig/guides/check", query={}, data={})
+    )
+    assert code == HTTPStatus.OK
+    assert resp["outside_pins"] == ["floating"]
+
+
+def test_screenshot_xray_guides_cli_and_render(tmp_path):
+    from http import HTTPStatus
+    from types import SimpleNamespace
+
+    from cad.core.bridge.collab_bridge import CollabBridge
+    from cad.core.primitives import BoxModel
+    from cad.core.rendering.image_renderer import render_scene_to_image
+    from cad.core.rigging.auto_rig import RigGuideSet
+
+    cmd = get_command_map(refresh=True)["screenshot"]
+    ctx, sent, _ = _make_rig_guide_mock_ctx()
+    out_file = tmp_path / "guides_xray.png"
+
+    args = parse_bridge_args(
+        ["screenshot", str(out_file), "front,side", "--xray-guides", "--guide-labels", "--rulers"]
+    )[0]
+    cmd.execute(args, ctx)
+    assert sent[-1][0] == "screenshot"
+    assert sent[-1][1]["xray_guides"] is True
+    assert sent[-1][1]["guide_labels"] is True
+    assert sent[-1][1]["show_rulers"] is True
+
+    box = BoxModel(20.0, 20.0, 20.0, name="Cube")
+    guides = RigGuideSet(
+        pins={"pelvis": [0.0, 0.0, 10.0], "hip_l": [5.0, 0.0, 10.0], "hip_r": [-5.0, 0.0, 10.0]},
+        custom_edges=[("pelvis", "hip_l"), ("pelvis", "hip_r")],
+    )
+    img = render_scene_to_image(
+        box,
+        width=200,
+        height=150,
+        rig_guides=guides,
+        xray_guides=True,
+        guide_labels=True,
+    )
+    assert img.size == (200, 150)
+
+    router = get_request_router(refresh=True)
+    handler = router.resolve("POST", "/screenshot")
+    bridge = CollabBridge()
+    bridge.app = SimpleNamespace(
+        active_scene=SimpleNamespace(get_model=lambda: box),
+        renderer=SimpleNamespace(rig_guides=guides, camera=None),
+    )
+    code, resp = handler.handle(
+        RequestContext(
+            bridge=bridge,
+            method="POST",
+            path="/screenshot",
+            raw_path="/screenshot",
+            query={},
+            data={"filepath": str(out_file), "views": "front,side", "width": 160, "height": 120, "xray_guides": True, "guide_labels": True},
+        )
+    )
+    assert code == HTTPStatus.OK
+    assert resp["xray_guides"] is True
+    assert resp["guide_count"] == 3
+    assert out_file.is_file()
+
+
+def test_status_live_scene_objects_and_tree_world_bounds():
+    from types import SimpleNamespace
+
+    from cad.core.bridge.collab_bridge import CollabBridge
+    from cad.core.geometry.object_group import ObjectGroup
+    from cad.core.primitives import BoxModel
+
+    initial_model = BoxModel(10.0, 10.0, 10.0, name="OldModel")
+    new_part = BoxModel(10.0, 20.0, 30.0, name="MovedPart")
+    new_part.position = [5.0, -4.0, 10.0]
+    new_model = ObjectGroup(name="LiveModel", objects=[new_part])
+
+    bridge = CollabBridge()
+    bridge.update_scene("Showcase", "showcase.py", model=initial_model)
+    bridge.app = SimpleNamespace(active_scene=SimpleNamespace(get_model=lambda: new_model))
+
+    snap = bridge.get_snapshot()
+    assert [o["name"] for o in snap["scene_objects"]] == ["LiveModel", "MovedPart"]
+
+    tree_resp = bridge.get_scene_tree()
+    child = tree_resp["tree"]["children"][0]
+    assert child["name"] == "MovedPart"
+    assert child["bounds_min"] == [0.0, -14.0, 10.0]
+    assert child["bounds_max"] == [10.0, 6.0, 40.0]
+    assert child["center"] == [5.0, -4.0, 25.0]

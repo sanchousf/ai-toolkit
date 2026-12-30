@@ -43,6 +43,24 @@ class ScreenshotCommand(BridgeCommand):
             help="Draw local RGB hinge (+X Red), dorsal (+Y Green), and shaft (+Z Blue) axes on each bone",
         )
         parser.add_argument(
+            "--show-guides",
+            dest="show_guides",
+            action="store_true",
+            help="Render active Auto-Rig Guide Pins and edges in screenshot output",
+        )
+        parser.add_argument(
+            "--xray-guides",
+            dest="xray_guides",
+            action="store_true",
+            help="Render translucent mesh with X-ray Auto-Rig Guide Pins and edges in screenshot output",
+        )
+        parser.add_argument(
+            "--guide-labels",
+            dest="guide_labels",
+            action="store_true",
+            help="Draw Auto-Rig Guide Pin name labels in screenshot output",
+        )
+        parser.add_argument(
             "--views",
             dest="views",
             type=str,
@@ -144,6 +162,12 @@ class ScreenshotCommand(BridgeCommand):
             payload["bone_labels"] = True
         if getattr(args, "bone_axes", False):
             payload["bone_axes"] = True
+        if getattr(args, "show_guides", False):
+            payload["show_guides"] = True
+        if getattr(args, "xray_guides", False):
+            payload["xray_guides"] = True
+        if getattr(args, "guide_labels", False):
+            payload["guide_labels"] = True
         if getattr(args, "focus", None):
             payload["focus"] = str(args.focus)
         if getattr(args, "show_rulers", False):
@@ -159,9 +183,15 @@ class ScreenshotCommand(BridgeCommand):
                 print(f"Error: {res['error']}")
             else:
                 src = res.get("source", "render")
+                guide_info = (
+                    f", guides={res.get('guide_count', 0)}"
+                    if (res.get("show_guides") or res.get("xray_guides"))
+                    else ""
+                )
                 print(
                     f"[SUCCESS] Saved snapshot: {res.get('filepath')} "
                     f"({res.get('width')}x{res.get('height')}, source={src}, views={res.get('views')}, "
-                    f"bones={res.get('bone_count', 0)}, xray={res.get('xray_bones', False)})"
+                    f"bones={res.get('bone_count', 0)}, xray={res.get('xray_bones', False) or res.get('xray_guides', False)}"
+                    f"{guide_info})"
                 )
         return res

@@ -30,6 +30,9 @@ class PostScreenshotRequest(BridgeRequest):
         show_bones = bool(ctx.data.get("show_bones", xray_bones))
         bone_labels = bool(ctx.data.get("bone_labels", False))
         bone_axes = bool(ctx.data.get("bone_axes", False))
+        xray_guides = bool(ctx.data.get("xray_guides", False))
+        show_guides = bool(ctx.data.get("show_guides", xray_guides))
+        guide_labels = bool(ctx.data.get("guide_labels", False))
         show_rulers = bool(ctx.data.get("show_rulers", ctx.data.get("rulers", False)))
         ruler_step_raw = ctx.data.get("ruler_step")
         ruler_step = float(ruler_step_raw) if ruler_step_raw is not None else None
@@ -50,6 +53,9 @@ class PostScreenshotRequest(BridgeRequest):
                 "show_bones",
                 "bone_labels",
                 "bone_axes",
+                "xray_guides",
+                "show_guides",
+                "guide_labels",
                 "show_rulers",
                 "rulers",
                 "render_mode",
@@ -110,6 +116,8 @@ class PostScreenshotRequest(BridgeRequest):
             )
 
             bones = _collect_bones(model)
+            rig_guides = getattr(renderer, "rig_guides", None) if renderer is not None else None
+            guide_count = len(getattr(rig_guides, "pins", {}) or {}) if rig_guides is not None else 0
             # If the scene contains bones and neither show_bones nor xray_bones was explicitly False, show them
             if bones and "show_bones" not in ctx.data and "xray_bones" not in ctx.data:
                 show_bones = True
@@ -132,6 +140,10 @@ class PostScreenshotRequest(BridgeRequest):
                     xray_bones=xray_bones,
                     bone_labels=bone_labels,
                     bone_axes=bone_axes,
+                    rig_guides=rig_guides if (show_guides or xray_guides or guide_labels) else None,
+                    show_guides=show_guides,
+                    xray_guides=xray_guides,
+                    guide_labels=guide_labels,
                     show_rulers=show_rulers,
                     ruler_step=ruler_step,
                 )
@@ -147,6 +159,9 @@ class PostScreenshotRequest(BridgeRequest):
                     "show_bones": show_bones,
                     "xray_bones": xray_bones,
                     "bone_count": len(bones),
+                    "show_guides": show_guides,
+                    "xray_guides": xray_guides,
+                    "guide_count": guide_count,
                     "focus": focus_obj.name if focus_obj is not None else None,
                 }
 
@@ -183,6 +198,10 @@ class PostScreenshotRequest(BridgeRequest):
                 xray_bones=xray_bones,
                 bone_labels=bone_labels,
                 bone_axes=bone_axes,
+                rig_guides=rig_guides if (show_guides or xray_guides or guide_labels) else None,
+                show_guides=show_guides,
+                xray_guides=xray_guides,
+                guide_labels=guide_labels,
                 show_rulers=show_rulers,
                 ruler_step=ruler_step,
                 ruler_bbox=(focus_obj.bounding_box if focus_obj is not None else None),
@@ -197,6 +216,9 @@ class PostScreenshotRequest(BridgeRequest):
                 "show_bones": show_bones,
                 "xray_bones": xray_bones,
                 "bone_count": len(bones),
+                "show_guides": show_guides,
+                "xray_guides": xray_guides,
+                "guide_count": guide_count,
                 "focus": focus_obj.name if focus_obj is not None else None,
             }
         except Exception as e:

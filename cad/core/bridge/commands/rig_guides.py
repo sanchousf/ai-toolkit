@@ -21,9 +21,9 @@ class RigGuidesCommand(BridgeCommand):
     aliases = ("guides",)
     category = "Analysis & Operations"
     usage = (
-        "rig-guides [auto|clear|attach|add-child|add-parent|remove|mirror|copy|paste|symmetry|<pin> <x,y,z>]"
+        "rig-guides [auto|check|clear|set-pins|attach|add-child|add-parent|remove|mirror|copy|paste|symmetry|<pin> <x,y,z>]"
     )
-    help = "Inspect, auto-detect, attach template parts, add, remove, mirror, copy/paste, move, or clear Auto-Rig Guide Pins"
+    help = "Inspect, auto-detect, validate, batch-update, attach template parts, add, remove, mirror, copy/paste, move, or clear Auto-Rig Guide Pins"
 
     @classmethod
     def register_arguments(cls, parser: Any) -> None:
@@ -45,8 +45,10 @@ class RigGuidesCommand(BridgeCommand):
         )
         parser.add_argument("--pin", default=None, help="Target guide pin name (for add-child, add-parent, remove, mirror, copy, paste)")
         parser.add_argument("--name", dest="pin_name", default=None, help="Optional custom name for newly added guide pin")
-        parser.add_argument("--pos", default=None, help="3D position 'x,y,z' for add-child / add-parent / set-pin")
+        parser.add_argument("--pos", default=None, help="3D position 'x,y,z' for add-child / add-parent / set-pin (use --pos=\"-x,y,z\" for negative coords)")
+        parser.add_argument("--pins-file", dest="pins_file", default=None, help="JSON file path (or '-' for stdin) mapping pin names to [x,y,z] for 'set-pins'")
         parser.add_argument("--mirror", action="store_true", help="Mirror L<->R when adding, removing, or pasting guide pins")
+        parser.add_argument("--no-mirror", dest="no_mirror", action="store_true", help="Disable L<->R mirroring when moving a single guide pin")
         parser.add_argument("--recursive", action="store_true", help="Operate on the entire descendant branch (for remove / mirror)")
         parser.add_argument("--symmetry-axis", default=None, help="Symmetry axis ('X', 'Y', or 'Z') for symmetry command")
         parser.add_argument("--prefix", default="", help="Optional name prefix when attaching a template body part")
@@ -75,6 +77,73 @@ class RigGuidesCommand(BridgeCommand):
             return res
 
         target_low = target.lower() if target else ""
+
+        if target_low in ("check", "verify", "qa"):
+            import urllib.parse
+
+            qs = f"?target={urllib.parse.quote(str(value))}" if value else ""
+            res = ctx.get_json(f"rig/guides/check{qs}", timeout=30.0)
+            if getattr(args, "json", False):
+                print(json.dumps(res, indent=2))
+            else:
+                if "error" in res:
+                    print(f"Error: {res['error']}")
+                elif not res.get("active", True):
+                    print(res.get("message", "No active rig guides."))
+                else:
+                    status_str = "PASS" if res.get("passed") else "WARN"
+                    print(
+                        f"Rig Guide Check [{status_str}]: {res.get('pin_count', 0)} pins, "
+                        f"{len(res.get('outside_pins', []))} outside mesh, "
+                        f"{len(res.get('asymmetric_pairs', []))} asymmetric pair(s)"
+                    )
+                    for w in res.get("warnings", []):
+                        print(f"  - {w}")
+            return res
+
+        if target_low in ("set-pins", "set_pins", "batch"):
+            import sys
+            from pathlib import Path
+
+            pins_file = getattr(args, "pins_file", None)
+            if pins_file == "-" or value == "-":
+                raw_json = sys.stdin.read()
+            elif pins_file:
+                raw_json = Path(str(pins_file)).expanduser().read_text(encoding="utf-8")
+            elif value is not None:
+                raw_json = str(value)
+            else:
+                raise ValueError(
+                    "set-pins requires a JSON object string, --pins-file <path>, or '-' for stdin."
+                )
+            parsed = json.loads(raw_json)
+            if not isinstance(parsed, dict) or not parsed:
+                raise ValueError("set-pins expects a non-empty JSON object mapping pin names to [x, y, z].")
+            norm_pins = {}
+            for k, v in parsed.items():
+                if isinstance(v, str):
+                    norm_pins[str(k)] = _parse_vec3(v)
+                elif isinstance(v, (list, tuple)) and len(v) == 3:
+                    norm_pins[str(k)] = [float(v[0]), float(v[1]), float(v[2])]
+                else:
+                    raise ValueError(f"Pin '{k}' must map to [x, y, z], got {v!r}")
+            res = ctx.send_command("rig/guides", {"action": "set_pins", "pins": norm_pins})
+            print(json.dumps(res, indent=2) if getattr(args, "json", False) else f"Result: {res}")
+            return res
+
+        if target_low in ("set-pin", "set_pin", "move"):
+            pin = getattr(args, "pin", None) or value
+            pos_raw = getattr(args, "pos", None)
+            if not pin or not pos_raw:
+                raise ValueError("set-pin requires --pin <pin> --pos <x,y,z> (or `rig-guides <pin> --pos=<x,y,z>`).")
+            pos = _parse_vec3(str(pos_raw))
+            do_mirror = not bool(getattr(args, "no_mirror", False))
+            res = ctx.send_command(
+                "rig/guides",
+                {"action": "set_pin", "pin": str(pin), "position": pos, "mirror": do_mirror},
+            )
+            print(json.dumps(res, indent=2) if getattr(args, "json", False) else f"Result: {res}")
+            return res
 
         if target_low in ("attach", "attach-part", "attach_part", "attach-template", "attach_template"):
             parent = getattr(args, "pin", None) or value
@@ -183,11 +252,13 @@ class RigGuidesCommand(BridgeCommand):
             print(json.dumps(res, indent=2) if getattr(args, "json", False) else f"Result: {res}")
             return res
 
-        if target and value is not None:
-            pos = _parse_vec3(str(value))
+        pos_raw = value if value is not None else getattr(args, "pos", None)
+        if target and pos_raw is not None:
+            pos = _parse_vec3(str(pos_raw))
+            do_mirror = not bool(getattr(args, "no_mirror", False))
             res = ctx.send_command(
                 "rig/guides",
-                {"action": "set_pin", "pin": str(target), "position": pos, "mirror": True},
+                {"action": "set_pin", "pin": str(target), "position": pos, "mirror": do_mirror},
             )
             print(json.dumps(res, indent=2) if getattr(args, "json", False) else f"Result: {res}")
             return res

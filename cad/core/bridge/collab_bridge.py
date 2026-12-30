@@ -479,11 +479,11 @@ class CollabBridge:
             self._extract_scene_objects_locked(model)
         self._save_state_file()
 
-    def _extract_scene_objects_locked(self, root: Any) -> None:
-        """Traverse scene graph and catalog all objects with metadata."""
-        items = []
+    def _collect_scene_objects(self, root: Any) -> List[Dict[str, Any]]:
+        """Traverse scene graph and return flat object metadata list."""
+        items: List[Dict[str, Any]] = []
 
-        def _walk(node: Any, parent_name: Optional[str] = None):
+        def _walk(node: Any, parent_name: Optional[str] = None) -> None:
             if node is None:
                 return
             n_name = getattr(node, "name", None) or f"Obj_{id(node) & 0xFFFF}"
@@ -513,7 +513,11 @@ class CollabBridge:
                 _walk(child, n_name)
 
         _walk(root, None)
-        self._state["scene_objects"] = items
+        return items
+
+    def _extract_scene_objects_locked(self, root: Any) -> None:
+        """Traverse scene graph and catalog all objects with metadata."""
+        self._state["scene_objects"] = self._collect_scene_objects(root)
 
     def _save_state_file(self) -> None:
         """Optionally mirror current state into a JSON file on disk."""
@@ -577,6 +581,12 @@ class CollabBridge:
                         for m in rend.measure_tool.measurements
                     ]
             if self.app and getattr(self.app, "active_scene", None):
+                try:
+                    live_model = self.get_active_model()
+                    if live_model is not None:
+                        snap["scene_objects"] = self._collect_scene_objects(live_model)
+                except Exception:
+                    pass
                 try:
                     m = getattr(self.app, "_last_valid_model", None)
                     if m is not None and hasattr(m, "to_dict"):
@@ -764,15 +774,21 @@ class CollabBridge:
             f_count = int(getattr(node, "face_count", 0))
             v_count = int(getattr(node, "vertex_count", 0))
             dim = [0.0, 0.0, 0.0]
+            bmin_out = None
+            bmax_out = None
+            center_out = None
             if hasattr(node, "bounding_box"):
                 try:
-                    _, _, size = node.bounding_box
+                    bmin, bmax, size = node.bounding_box
                     dim = [round(float(s), 2) for s in size]
+                    bmin_out = [round(float(v), 2) for v in bmin]
+                    bmax_out = [round(float(v), 2) for v in bmax]
+                    center_out = [round(float((bmin[i] + bmax[i]) * 0.5), 2) for i in range(3)]
                 except Exception:
                     pass
 
             children = getattr(node, "children", [])
-            return {
+            entry: Dict[str, Any] = {
                 "name": name,
                 "class": c_name,
                 "type": getattr(node, "object_type", c_name),
@@ -784,6 +800,11 @@ class CollabBridge:
                 "vertex_count": v_count,
                 "children": [_node_to_dict(c) for c in children] if children else [],
             }
+            if bmin_out is not None and bmax_out is not None and center_out is not None:
+                entry["bounds_min"] = bmin_out
+                entry["bounds_max"] = bmax_out
+                entry["center"] = center_out
+            return entry
 
         return {
             "active_scene": active_scene_name,
