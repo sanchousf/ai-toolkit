@@ -68,7 +68,13 @@ Instead of manually placing 50+ bones from scratch, start with the **Guide-Pin A
 2. **Collaboratively Refine Pins**:
    - **Drag with `W` Move gizmo** (with `Live Mirror L<>R`, or **`Mirror Bone L<>R`** / **`Mirror Branch L<>R`** which mirror single pins or entire limb+5-finger branches).
    - **Entry/Exit Surface Volume Midpoint Placement**: **`Shift + Left-Click`** (or toggle **`Aim Pin`**) on any joint of the mesh — casts a 9-ray cluster through the cursor, detects the front entry & back exit surfaces, and drops the selected pin dead-center inside the volume (`raycast_surface_midpoint`).
-   - **Agent / Bridge control**: `guides.set_pin("shoulder_l", [20.5, 5.5, 145.0], mirror=True)` or `cad-bridge rig-guides shoulder_l 20.5,5.5,145.0` / `cad-bridge rig-guides finger_Index_0_l ...`.
+   - **Agent / Bridge control**:
+     - Inspect live parts (with world `bounds_min` / `bounds_max` / `center`) and active pins: `cad-bridge tree --json` and `cad-bridge rig-guides --json`.
+     - Auto-detect with a creature template: `cad-bridge rig-guides auto --template quadruped` (or `humanoid`, `humanoid_fingers`, `arachnid`, `wyvern`, `chimera`, `centaur`).
+     - Move a single pin (use `--pos="-x,y,z"` for negative coordinates, and `--no-mirror` for asymmetric limbs): `cad-bridge rig-guides frontupper_r --pos="-9.5,-19.0,36.0" --no-mirror`.
+     - **Batch-update many pins in one request** (no mirroring): `cad-bridge rig-guides set-pins '{"pelvis":[0,22,36.5],"spine":[0,4,38.3]}'` or `--pins-file pins.json` / `-` (stdin).
+     - **Validate & visually inspect pins before building**: `cad-bridge rig-guides check --json` (SDF containment, containing part, L/R symmetry) and `cad-bridge screenshot guides.png front,side,iso --xray-guides --guide-labels --rulers`.
+     - *(Windows PowerShell tip: always quote coordinate strings like `"0,22,36.5"` or `--pos="-6.5,-36.0,63.0"` so PowerShell doesn't split on commas or treat `-` as a CLI flag.)*
 3. **Build & Skin**: `result = build_rig_from_guides(model, guides, weight_method="voxel")` (or click **`2. Build & Skin`**, or run `cad-bridge auto-rig voxel`). Builds the full 52–54 bone hinge-oriented humanoid skeleton (including 3-phalanx fingers, `Jaw`, `Mouth_L/R`, and `Eye_L/R`), binds weights using **Geodesic Voxel Binding (`"voxel"`)** (handles non-manifold/multi-island/layered clothing meshes!) or **Bone Heat Diffusion (`"heat"`)**, and runs `verify_rig(model)`.
 4. **One-Shot Headless Auto-Rig**: `result = auto_rig_humanoid(model, weight_method="voxel")`.
 
@@ -366,11 +372,13 @@ cad-bridge drawings --json
 # 5. Project any surface point onto the true interior cross-section centroid (supports cardinal or oblique normal)
 cad-bridge slice-center 15.2,-3.4,110.0 Z --json
 
-# 6. Quantitatively verify bones sit inside mesh, L/R symmetry matches, digit/chain hinges are untwisted, and weights have zero cross-side leaks
+# 6. Quantitatively verify guide pins (before build) or built bones (after build)
+cad-bridge rig-guides check --json
 cad-bridge rig-check --json
 
-# 7. Visually inspect with millimeter coordinate rulers (--rulers), local RGB hinge axes (--bone-axes), & X-ray bone contact sheets
+# 7. Visually inspect with millimeter coordinate rulers (--rulers), X-ray guide pins (--xray-guides), local RGB hinge axes (--bone-axes), & X-ray bone contact sheets
 cad-bridge screenshot ortho_rulers.png front,side --rulers
+cad-bridge screenshot guides_xray.png front,side,iso --xray-guides --guide-labels --rulers
 cad-bridge screenshot rig_xray.png front,side,iso --xray-bones --bone-labels --bone-axes --rulers
 cad-bridge screenshot hand_check.png front,side --xray-bones --bone-axes --rulers --focus Hand_L
 cad save -s my_rig.py -i pose_wave.png --views front,side,iso --xray-bones --bone-axes --rulers --param pose="Wave Hello"

@@ -440,9 +440,12 @@ cad-bridge topology --json
 cad-bridge print-check --details --json                         # Live printability & exact defect edge coordinates/shell breakdown
 cad-bridge slice-center 15.0,-2.0,110.0 Z --json
 cad-bridge scan-sections Z 24 --json
+cad-bridge rig-guides check --json                              # Validate guide pin SDF containment, part & L/R symmetry
+cad-bridge rig-guides set-pins --pins-file pins.json            # Batch-update guide pins in one call (no mirroring)
 cad-bridge rig-check --json
 cad-bridge snapshot preview.png                                 # Instant live viewport framebuffer grab (no scene rebuild)
 cad-bridge snapshot preview.png --live --resolution 1280x720    # Resized live viewport snapshot
+cad-bridge screenshot guides_xray.png front,side,iso --xray-guides --guide-labels --rulers
 cad-bridge screenshot rig_xray.png front,side,iso --xray-bones --bone-labels
 cad-bridge screenshot hand_check.png front,side --xray-bones --focus Hand_L
 ```

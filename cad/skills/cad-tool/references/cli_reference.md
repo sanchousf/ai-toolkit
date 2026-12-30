@@ -371,7 +371,11 @@ cad-bridge fill-cavity                                          # Alias for soli
 cad-bridge topology --json
 cad-bridge slice-center 15.0,-2.0,110.0 Z --json          # Project surface hit to interior contour centroid
 cad-bridge scan-sections Z 24 --json                      # Sweep slices for limb transitions, pinches & islands
+cad-bridge rig-guides check --json                        # Validate guide pin SDF containment, containing part & L/R symmetry
+cad-bridge rig-guides set-pins '{"pelvis":[0,22,36.5]}'   # Batch-update guide pins in one request (or --pins-file / '-' stdin)
+cad-bridge rig-guides frontupper_r --pos="-9.5,-19,36" --no-mirror  # Move single pin with negative coords & no L<->R mirroring
 cad-bridge rig-check --json                               # Validate bone SDF containment, L/R symmetry & weights
+cad-bridge screenshot guides.png front,side,iso --xray-guides --guide-labels --rulers
 cad-bridge screenshot rig.png front,side,iso --xray-bones --bone-labels
 cad-bridge screenshot hand.png front,side --xray-bones --focus Hand_L
 ```
@@ -379,8 +383,9 @@ cad-bridge screenshot hand.png front,side --xray-bones --focus Hand_L
 #### Additional Rigging & Inspection HTTP Endpoints
 - `POST /analysis/slice_center` (`/slice-center`): `{ "point": [x, y, z], "normal": "Z", "target": optional }` -> returns enclosing contour `centroid`, `radius_mm`, `area_mm2`, `signed_distance_mm`, `is_inside`, and all slice `loops`.
 - `GET /analysis/scan_sections` (`/scan-sections`): query params `axis=Z&slices=20&min_coord=...&max_coord=...` -> returns `slices`, loop `transitions`, `area_minima` pinches, `islands`, and `materials`.
+- `GET /rig/guides/check` (`/rig-guides/check`, `/analysis/rig_guides_check`): returns `passed`, `pin_count`, `outside_pins`, `asymmetric_pairs`, per-pin `sd_mm` / `inside` / `part`, and `warnings`.
 - `GET /analysis/rig_check` (`/rig-check`): returns `passed`, per-bone SDF containment, `outside_bones`, `symmetry_pairs`, `symmetry_warnings`, and `skinning_checks`.
-- `POST /screenshot` (`/snapshot`): `{ "filepath": "...", "views": "front,side,iso", "xray_bones": true, "bone_labels": false, "focus": "Hand_L", "width": 800, "height": 600 }`.
+- `POST /screenshot` (`/snapshot`): `{ "filepath": "...", "views": "front,side,iso", "xray_bones": true, "bone_labels": false, "xray_guides": true, "guide_labels": false, "show_rulers": true, "focus": "Hand_L", "width": 800, "height": 600 }`.
 
 ### Checking Bridge Output & Error Reference
 
