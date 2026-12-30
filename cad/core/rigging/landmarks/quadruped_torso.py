@@ -22,13 +22,21 @@ class QuadrupedTorsoLandmarkDetector(BaseLandmarkDetector):
         y0, Ly = info["y0"], info["Ly"]
         z0, Lz = info["z0"], info["Lz"]
         y_front, y_back, z_body = info["y_front"], info["y_back"], info["z_body"]
+        z_body_back = info.get("z_body_back", z_body)
+        z_body_front = info.get("z_body_front", z_body + 0.03 * Lz)
+        stance_half_x = info.get("stance_half_x", 6.0)
 
-        pelvis = np.array([sym_x, y_back, z_body], dtype=np.float64)
-        chest = np.array([sym_x, y_front, z_body + 0.03 * Lz], dtype=np.float64)
+        pelvis = np.array([sym_x, y_back, z_body_back], dtype=np.float64)
+        chest = np.array([sym_x, y_front, z_body_front], dtype=np.float64)
         spine = 0.5 * (pelvis + chest)
 
-        head_v = all_v[all_v[:, 1] <= y_front - 0.04 * Ly]
-        if len(head_v) >= 6:
+        # Restrict head scan above the torso centerline so front legs/paws never pull neck/head backward
+        head_v = all_v[(all_v[:, 1] <= y_front - 0.04 * Ly) & (all_v[:, 2] >= z_body - 0.04 * Lz)]
+        head_mid = head_v[np.abs(head_v[:, 0] - sym_x) <= max(4.0, 0.45 * stance_half_x)] if len(head_v) else np.zeros((0, 3))
+        if len(head_mid) >= 6:
+            z_head = float(np.percentile(head_mid[:, 2], 55))
+            y_head = float(np.percentile(head_mid[:, 1], 82))
+        elif len(head_v) >= 6:
             z_head = float(np.percentile(head_v[:, 2], 55))
             y_head = float(np.percentile(head_v[:, 1], 70))
         else:

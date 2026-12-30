@@ -150,28 +150,48 @@ def get_quadruped_analysis(ctx: LandmarkContext) -> Dict[str, Any]:
     left_leg_v = leg_v[leg_v[:, 0] > sym_x + 0.02 * ext[0]] if len(leg_v) else np.zeros((0, 3))
     leg_x = float(np.median(left_leg_v[:, 0])) if len(left_leg_v) >= 6 else (sym_x + 0.28 * ext[0])
 
-    # Restrict torso spine height to a narrow midline strip (scaled by leg stance width,
-    # not wingspan) over the torso Y-span, then isolate the lower torso barrel
+    # Restrict torso spine height to a narrow midline strip strictly inside the inter-leg
+    # corridor (scaled by leg stance width, not wingspan) over the torso Y-span so inner
+    # leg shafts cannot drag z_belly downward, then isolate the lower torso barrel
     # [z_belly, z_belly + 2.6 * stance_half_x] so dense dorsal heads/wings/saddles
     # (e.g. Chimera's goat head) cannot skew percentiles upward.
     stance_half_x = max(4.0, abs(leg_x - sym_x))
-    mid_half_x = min(9.0, max(4.0, 0.60 * stance_half_x))
+    mid_half_x = min(4.0, max(2.0, 0.35 * stance_half_x))
     mid_torso_v = all_v[
         (all_v[:, 1] >= y_front)
         & (all_v[:, 1] <= y_back)
         & (np.abs(all_v[:, 0] - sym_x) <= mid_half_x)
         & (all_v[:, 2] >= z0 + 0.25 * Lz)
     ]
-    if len(mid_torso_v) >= 6:
-        z_belly = float(np.min(mid_torso_v[:, 2]))
-        barrel = mid_torso_v[mid_torso_v[:, 2] <= z_belly + 2.6 * stance_half_x]
-        if len(barrel) >= 4:
-            z_body = 0.5 * (float(np.min(barrel[:, 2])) + float(np.max(barrel[:, 2])))
-        else:
-            z_body = z_belly + 1.2 * stance_half_x
+    if len(mid_torso_v) < 4:
+        mid_half_x = min(9.0, max(4.0, 0.60 * stance_half_x))
+        mid_torso_v = all_v[
+            (all_v[:, 1] >= y_front)
+            & (all_v[:, 1] <= y_back)
+            & (np.abs(all_v[:, 0] - sym_x) <= mid_half_x)
+            & (all_v[:, 2] >= z0 + 0.25 * Lz)
+        ]
+
+    def _barrel_center_z(pts: np.ndarray, fallback: float) -> float:
+        if len(pts) < 4:
+            return fallback
+        zb = float(np.min(pts[:, 2]))
+        brl = pts[pts[:, 2] <= zb + 2.6 * stance_half_x]
+        if len(brl) >= 4:
+            return 0.5 * (float(np.min(brl[:, 2])) + float(np.max(brl[:, 2])))
+        return zb + 1.2 * stance_half_x
+
+    if len(mid_torso_v) >= 4:
+        z_body = _barrel_center_z(mid_torso_v, z0 + 0.56 * Lz)
     else:
         torso_v = all_v[(all_v[:, 1] >= y_front) & (all_v[:, 1] <= y_back) & (all_v[:, 2] >= z0 + 0.30 * Lz)]
         z_body = float(np.median(torso_v[:, 2])) if len(torso_v) >= 10 else (z0 + 0.56 * Lz)
+
+    torso_span = max(4.0, abs(y_back - y_front))
+    back_band = mid_torso_v[mid_torso_v[:, 1] >= y_back - 0.30 * torso_span] if len(mid_torso_v) else np.zeros((0, 3))
+    front_band = mid_torso_v[mid_torso_v[:, 1] <= y_front + 0.30 * torso_span] if len(mid_torso_v) else np.zeros((0, 3))
+    z_body_back = _barrel_center_z(back_band, z_body)
+    z_body_front = _barrel_center_z(front_band, z_body + 0.03 * Lz)
 
     info = {
         "ext": ext,
@@ -185,7 +205,10 @@ def get_quadruped_analysis(ctx: LandmarkContext) -> Dict[str, Any]:
         "y_front": y_front,
         "y_back": y_back,
         "leg_x": leg_x,
+        "stance_half_x": stance_half_x,
         "z_body": z_body,
+        "z_body_back": z_body_back,
+        "z_body_front": z_body_front,
     }
     ctx.metadata["_quadruped_cache"] = info
     return info

@@ -1617,6 +1617,48 @@ def auto_detect_guides(
                     guides.set_pin(pk, clamp_tree.clamp_point_inside(p_arr), mirror=False)
         except Exception:
             pass
+
+        # Exact triangle-mesh SDF inward pull for any pin sitting slightly outside the surface
+        # (coarse dilated voxel occupancy can leave limb/tip pins 0.5–2 mm outside thin tubes/paws).
+        try:
+            if len(all_v) > 0 and len(all_f) > 0:
+                from ..sdf.mesh_sdf import TriangleMeshSDF
+
+                sdf_eval = TriangleMeshSDF(all_v.astype(np.float32), all_f.astype(np.int32))
+                if sdf_eval.is_watertight:
+                    check_keys = [pk for pk in guides.pins.keys() if not pk.startswith("finger_")]
+                    if check_keys:
+                        pts_arr = np.asarray([guides.pins[pk] for pk in check_keys], dtype=np.float64).reshape(-1, 3)
+                        sds = np.asarray(sdf_eval(pts_arr.astype(np.float32)), dtype=np.float64).reshape(-1)
+                        out_indices = [i for i, sd in enumerate(sds) if sd > 0.1]
+                        if out_indices:
+                            eps = 0.25
+                            axes = np.eye(3, dtype=np.float64) * eps
+                            for _ in range(2):
+                                still_out = []
+                                for idx in out_indices:
+                                    p = pts_arr[idx]
+                                    sd = float(sds[idx])
+                                    probe = np.vstack([p + axes, p - axes]).astype(np.float32)
+                                    pv = np.asarray(sdf_eval(probe), dtype=np.float64).reshape(6)
+                                    grad = (pv[:3] - pv[3:]) / (2.0 * eps)
+                                    gn = float(np.linalg.norm(grad))
+                                    if gn < 1e-6:
+                                        continue
+                                    step = sd + min(0.8, max(0.25, 0.25 * sd))
+                                    cand = p - (grad / gn) * step
+                                    cand_sd = float(np.asarray(sdf_eval(cand.reshape(1, 3).astype(np.float32))).reshape(-1)[0])
+                                    if cand_sd < sd:
+                                        pts_arr[idx] = cand
+                                        sds[idx] = cand_sd
+                                        guides.set_pin(check_keys[idx], cand, mirror=False)
+                                        if cand_sd > 0.1:
+                                            still_out.append(idx)
+                                out_indices = still_out
+                                if not out_indices:
+                                    break
+        except Exception:
+            pass
         guides.metadata["source"] = "template" if template is not None else "mesh"
         guides.metadata["template"] = resolved_tpl.name
 
