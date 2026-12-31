@@ -31,11 +31,11 @@ def part_spine_biped() -> RigTemplate:
 def part_head_humanoid() -> RigTemplate:
     tpl = RigTemplate(name="head_humanoid")
     tpl.add_node(RigTemplateNode("chin", ("head",), tip_name="head_top", rel_offset=(0.0, 0.0, 0.05), bone_name="Head"))
-    tpl.add_node(RigTemplateNode("jaw", ("jaw", "mandible", "chin"), tip_name="jaw_tip", rel_offset=(0.0, -0.05, 0.01), bone_name="Jaw", bend_axis=(1.0, 0.0, 0.0)), parent="chin")
-    tpl.add_node(RigTemplateNode("mouth_l", ("mouth", "lip", "mouthcorner"), side="l", rel_offset=(0.025, -0.04, 0.005), bone_name="Mouth_L", leaf_length_frac=0.010), parent="jaw")
-    tpl.add_node(RigTemplateNode("mouth_r", ("mouth", "lip", "mouthcorner"), side="r", rel_offset=(-0.025, -0.04, 0.005), bone_name="Mouth_R", leaf_length_frac=0.010), parent="jaw")
-    tpl.add_node(RigTemplateNode("eye_l", ("eye", "eyeball"), side="l", rel_offset=(0.028, -0.06, 0.065), bone_name="Eye_L", leaf_length_frac=0.018), parent="chin")
-    tpl.add_node(RigTemplateNode("eye_r", ("eye", "eyeball"), side="r", rel_offset=(-0.028, -0.06, 0.065), bone_name="Eye_R", leaf_length_frac=0.018), parent="chin")
+    tpl.add_node(RigTemplateNode("jaw", ("jaw", "mandible", "chin"), tip_name="jaw_tip", rel_offset=(0.0, -0.05, 0.01), bone_name="Jaw", bend_axis=(1.0, 0.0, 0.0), center_on_sdf=False), parent="chin")
+    tpl.add_node(RigTemplateNode("mouth_l", ("mouth", "lip", "mouthcorner"), side="l", rel_offset=(0.025, -0.04, 0.005), bone_name="Mouth_L", leaf_length_frac=0.010, center_on_sdf=False), parent="jaw")
+    tpl.add_node(RigTemplateNode("mouth_r", ("mouth", "lip", "mouthcorner"), side="r", rel_offset=(-0.025, -0.04, 0.005), bone_name="Mouth_R", leaf_length_frac=0.010, center_on_sdf=False), parent="jaw")
+    tpl.add_node(RigTemplateNode("eye_l", ("eye", "eyeball"), side="l", rel_offset=(0.028, -0.06, 0.065), bone_name="Eye_L", leaf_length_frac=0.018, center_on_sdf=False), parent="chin")
+    tpl.add_node(RigTemplateNode("eye_r", ("eye", "eyeball"), side="r", rel_offset=(-0.028, -0.06, 0.065), bone_name="Eye_R", leaf_length_frac=0.018, center_on_sdf=False), parent="chin")
     return tpl.set_landmark_profile("humanoid_head")
 
 

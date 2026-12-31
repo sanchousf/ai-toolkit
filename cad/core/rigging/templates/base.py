@@ -70,6 +70,7 @@ class RigTemplateNode:
     hinge_group: Optional[str] = None
     orient_digits: bool = False
     bridge_bone_name: Optional[str] = None
+    center_on_sdf: bool = True
     metadata: Dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -124,6 +125,7 @@ class RigTemplateNode:
             hinge_group=self.hinge_group,
             orient_digits=bool(self.orient_digits),
             bridge_bone_name=self.bridge_bone_name,
+            center_on_sdf=bool(self.center_on_sdf),
             metadata=dict(self.metadata),
         )
 
@@ -146,6 +148,8 @@ class RigTemplateNode:
             spec["orient_digits"] = True
         if self.bridge_bone_name:
             spec["bridge_bone_name"] = self.bridge_bone_name
+        if not self.center_on_sdf:
+            spec["center_on_sdf"] = False
         return spec
 
     def to_dict(self) -> Dict[str, Any]:
@@ -164,6 +168,7 @@ class RigTemplateNode:
             "hinge_group": self.hinge_group,
             "orient_digits": bool(self.orient_digits),
             "bridge_bone_name": self.bridge_bone_name,
+            "center_on_sdf": bool(self.center_on_sdf),
             "metadata": dict(self.metadata),
         }
 
@@ -187,6 +192,7 @@ class RigTemplateNode:
             hinge_group=data.get("hinge_group"),
             orient_digits=bool(data.get("orient_digits", False)),
             bridge_bone_name=data.get("bridge_bone_name"),
+            center_on_sdf=bool(data.get("center_on_sdf", True)),
             metadata=dict(data.get("metadata") or {}),
         )
 

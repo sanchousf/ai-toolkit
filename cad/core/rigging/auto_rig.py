@@ -1604,7 +1604,9 @@ def auto_detect_guides(
             height_mm=H,
             detect_eyes=detect_eyes,
         )
-        # Hard invariant: no auto-detected guide pin should float outside the mesh
+        # Hard invariant: no auto-detected guide pin should float outside the mesh,
+        # followed by template-driven SDF medial-ridge centering for all nodes with
+        # `center_on_sdf=True` (torso, spine, chest, neck, limbs, wings, tails, etc.).
         from .landmarks.branch_guided import get_or_build_branch_tree
         try:
             clamp_tree = get_or_build_branch_tree(ctx)
@@ -1615,6 +1617,72 @@ def auto_detect_guides(
                 p_arr = np.asarray(pv, dtype=np.float64).reshape(3)
                 if clamp_tree.distance_outside(p_arr) > tol_mm:
                     guides.set_pin(pk, clamp_tree.clamp_point_inside(p_arr), mirror=False)
+
+            # Universal SDF medial-ridge centering pass guided by template node flags
+            from .landmarks import BUILTIN_LANDMARK_PROFILES
+
+            sym_ax = int(guides.symmetry_axis)
+            sym_c = float(guides.symmetry_center)
+            pitch = float(clamp_tree.pitch_mm)
+            orig_pins = {k: np.asarray(v, dtype=np.float64).reshape(3) for k, v in guides.pins.items()}
+            for nk, nd in resolved_tpl.nodes.items():
+                if not nd.center_on_sdf or nk.startswith("finger_") or nk not in orig_pins:
+                    continue
+                eff_prof = str(nd.landmark_profile or resolved_tpl.landmark_profile or "branch_guided").strip().lower()
+                if eff_prof not in BUILTIN_LANDMARK_PROFILES:
+                    continue
+                p_arr = orig_pins[nk]
+                if not clamp_tree.is_inside(p_arr):
+                    continue
+                # Compute local bone tangent from template parent/child pins so pins center
+                # strictly in their cross-section without sliding along the bone axis.
+                parents = [p for p in resolved_tpl.parents_of(nk) if p in orig_pins]
+                children = [c for c in resolved_tpl.children_of(nk) if c in orig_pins]
+                # Prefer same-side (or midline) primary child for tangent direction
+                prim_child: Optional[str] = None
+                for c in children:
+                    if resolved_tpl.nodes[c].side == nd.side:
+                        prim_child = c
+                        break
+                if prim_child is None and children:
+                    prim_child = children[0]
+                if prim_child is None and nd.tip_name and nd.tip_name in orig_pins:
+                    prim_child = nd.tip_name
+
+                is_lateral_socket = False
+                tang: Optional[np.ndarray] = None
+                if parents and prim_child is not None:
+                    p_nd = resolved_tpl.nodes.get(parents[0])
+                    if p_nd is not None and p_nd.side == nd.side:
+                        tang = orig_pins[prim_child] - orig_pins[parents[0]]
+                    else:
+                        is_lateral_socket = nd.side in ("l", "r") and (p_nd is None or p_nd.side is None)
+                        tang = orig_pins[prim_child] - p_arr
+                elif prim_child is not None:
+                    tang = orig_pins[prim_child] - p_arr
+                elif parents:
+                    tang = p_arr - orig_pins[parents[0]]
+
+                if tang is None or float(np.linalg.norm(tang)) < 1e-6:
+                    continue
+
+                nid = clamp_tree.nearest_node(p_arr)
+                local_rad = float(clamp_tree.nodes[nid].radius_mm) if (nid is not None and nid in clamp_tree.nodes) else pitch
+                cap = min(1.4 * pitch, max(0.7 * pitch, 0.55 * local_rad))
+                centered = clamp_tree.center_point_on_sdf_ridge(p_arr, tangent=tang, max_travel_mm=cap)
+
+                # Keep midline pins cleanly on the symmetry plane, and prevent lateral body-rim
+                # sockets (hip/shoulder/coxa) from getting sucked inward into the thicker torso.
+                if nd.side is None and abs(float(p_arr[sym_ax]) - sym_c) <= 0.5 * pitch:
+                    centered[sym_ax] = sym_c
+                    if not clamp_tree.is_inside(centered):
+                        continue
+                elif is_lateral_socket:
+                    centered[sym_ax] = p_arr[sym_ax]
+                    if not clamp_tree.is_inside(centered):
+                        continue
+
+                guides.set_pin(nk, centered, mirror=False)
         except Exception:
             pass
 
@@ -1665,6 +1733,8 @@ def auto_detect_guides(
     guides.metadata["node_specs"] = resolved_tpl.export_build_specs()
     if resolved_tpl.root:
         guides.metadata["root_pin"] = resolved_tpl.root
+    if isinstance(ctx.metadata.get("_branch_shapes"), dict):
+        guides.metadata["branch_shapes"] = dict(ctx.metadata["_branch_shapes"])
 
     return guides
 
@@ -1935,8 +2005,10 @@ def build_rig_from_guides(
     for extra_root in root_bones[1:]:
         root.add_child(extra_root)
 
-    # Orient hinge chains & hand digits declared by template node_specs, then mirror L -> R
+    # Orient hinge chains & hand digits declared by template node_specs (falling back to
+    # Stage 2 Hessian plane/cross-section bend_normal when available), then mirror L -> R
     _report(0.10, "Orienting joints...")
+    branch_shapes: Dict[str, Any] = dict(guides.metadata.get("branch_shapes") or {})
     if orient_hinges:
         for _hg_name, entries in hinge_groups.items():
             if len(entries) >= 2:
@@ -1944,6 +2016,13 @@ def build_rig_from_guides(
                 first_spec = entries[0][1]
                 b_ax = first_spec.get("bend_axis")
                 b_dir = first_spec.get("bend_direction")
+                if b_ax is None and b_dir is None:
+                    # Check Stage 2 Hessian bend_normal for this limb's root pin
+                    for pin_k, sh_info in branch_shapes.items():
+                        if isinstance(sh_info, dict) and sh_info.get("bend_normal") is not None:
+                            if pin_k == _hg_name or (first_spec.get("bone_name") and str(first_spec["bone_name"]).lower().startswith(pin_k.split("_")[0])):
+                                b_ax = sh_info["bend_normal"]
+                                break
                 if b_ax is not None:
                     Bone.orient_chain_hinges(chain_bones, bend_axis=b_ax)
                 else:
