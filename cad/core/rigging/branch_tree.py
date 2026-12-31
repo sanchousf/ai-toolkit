@@ -20,6 +20,7 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import dijkstra
 from scipy.spatial import cKDTree
 
+from ..math import GridScalarField, descend_to_medial_ridge
 from .templates import RigTemplate
 
 
@@ -61,6 +62,7 @@ class GeodesicBranchTree:
         self._occ_coords: Optional[np.ndarray] = None
         self._occ_kdtree: Optional[cKDTree] = None
         self._edt_out: Optional[np.ndarray] = None
+        self._sdf_field: Optional[GridScalarField] = None
         self._node_ids: List[int] = sorted(nodes.keys())
         if self._node_ids:
             self._centers = np.vstack([nodes[nid].center for nid in self._node_ids])
@@ -68,6 +70,70 @@ class GeodesicBranchTree:
         else:
             self._centers = np.zeros((0, 3), dtype=np.float64)
             self._kdtree = None
+
+    @property
+    def sdf_field(self) -> Optional[GridScalarField]:
+        """Lazily constructed continuous voxel SDF (``SDF < 0`` inside, ``> 0`` outside)."""
+        if self._sdf_field is not None:
+            return self._sdf_field
+        if self.occ is None or self.origin is None:
+            return None
+        if self.edt is not None:
+            if self._edt_out is None:
+                self._edt_out = ndimage.distance_transform_edt(~self.occ) * self.pitch_mm
+            half_p = 0.5 * self.pitch_mm
+            sdf_vals = np.where(self.occ, -(self.edt - half_p), self._edt_out - half_p)
+            # GeodesicBranchTree voxel (i, j, k) is centered at origin + (i+0.5)*pitch
+            self._sdf_field = GridScalarField(
+                sdf_vals,
+                origin=self.origin + half_p,
+                spacing=self.pitch_mm,
+                interp_order=1,
+            )
+        else:
+            self._sdf_field = GridScalarField.from_occupancy_sdf(
+                self.occ,
+                origin=self.origin + 0.5 * self.pitch_mm,
+                spacing=self.pitch_mm,
+                interp_order=1,
+            )
+        return self._sdf_field
+
+    def center_point_on_sdf_ridge(
+        self,
+        point: np.ndarray,
+        *,
+        tangent: Optional[np.ndarray] = None,
+        max_travel_mm: Optional[float] = None,
+        sigma: float = 1.1,
+        max_iters: int = 18,
+    ) -> np.ndarray:
+        """
+        Center ``point`` onto the local SDF medial ridge (minimum of ``SDF < 0``) via
+        constrained gradient descent. When ``tangent`` is provided, motion is restricted
+        orthogonal to ``tangent`` so pins center cleanly inside limbs without sliding
+        along the bone or jumping across air gaps.
+        """
+        p = np.asarray(point, dtype=np.float64).reshape(3)
+        sdf = self.sdf_field
+        if sdf is None or not self.is_inside(p):
+            return p.copy()
+        cap = float(max_travel_mm) if max_travel_mm is not None else (1.5 * self.pitch_mm)
+        res = descend_to_medial_ridge(
+            sdf,
+            p,
+            tangent=tangent,
+            sigma=sigma,
+            max_iters=max_iters,
+            max_travel_mm=cap,
+            stay_inside=True,
+        )
+        cand = res.point
+        if not self.is_inside(cand):
+            return p.copy()
+        if float(sdf.sample(cand, sigma=0.0)) > float(sdf.sample(p, sigma=0.0)) + 1e-3:
+            return p.copy()
+        return cand
 
     def is_inside(self, point: np.ndarray) -> bool:
         """Return True if ``point`` falls inside an occupied mesh voxel."""
@@ -725,8 +791,9 @@ def _sample_limb_polyline(
     socket_pt: Optional[np.ndarray] = None,
     *,
     snap_to_bend: bool = False,
+    center_on_ridge: bool = False,
 ) -> Tuple[np.ndarray, int]:
-    """Sample a 3D point along ``sample_path``, optionally prepending a body socket and snapping intermediate joints to 3D bend corners."""
+    """Sample a 3D point along ``sample_path``, optionally prepending a body socket, snapping to 3D bend corners, and centering onto the SDF medial ridge."""
     sp_pts, sp_cum = tree.path_arc_points(sample_path)
     if socket_pt is not None:
         poly_pts = np.vstack([socket_pt[None, :], sp_pts])
@@ -742,14 +809,29 @@ def _sample_limb_polyline(
         else frac
     )
     if socket_pt is None:
-        return tree.sample_path_at_fraction(sample_path, eff_frac)
+        pt_s, nid = tree.sample_path_at_fraction(sample_path, eff_frac)
+        tgt = float(np.clip(eff_frac, 0.0, 1.0)) * float(poly_cum[-1])
+        i_s = max(0, min(len(poly_pts) - 2, int(np.searchsorted(poly_cum, tgt, side="right")) - 1))
+    else:
+        tgt = float(np.clip(eff_frac, 0.0, 1.0)) * float(poly_cum[-1])
+        i_s = max(0, min(len(poly_pts) - 2, int(np.searchsorted(poly_cum, tgt, side="right")) - 1))
+        t_s = (tgt - float(poly_cum[i_s])) / max(1e-9, float(poly_cum[i_s + 1] - poly_cum[i_s]))
+        pt_s = (1.0 - t_s) * poly_pts[i_s] + t_s * poly_pts[i_s + 1]
+        nid_idx = max(0, min(len(sample_path) - 1, i_s - 1))
+        nid = int(sample_path[nid_idx])
 
-    tgt = float(np.clip(eff_frac, 0.0, 1.0)) * float(poly_cum[-1])
-    i_s = max(0, min(len(poly_pts) - 2, int(np.searchsorted(poly_cum, tgt, side="right")) - 1))
-    t_s = (tgt - float(poly_cum[i_s])) / max(1e-9, float(poly_cum[i_s + 1] - poly_cum[i_s]))
-    pt_s = (1.0 - t_s) * poly_pts[i_s] + t_s * poly_pts[i_s + 1]
-    nid_idx = max(0, min(len(sample_path) - 1, i_s - 1))
-    return pt_s, int(sample_path[nid_idx])
+    if center_on_ridge and len(poly_pts) >= 2 and 0.0 < eff_frac < 0.98:
+        # Use symmetric central tangent (i_s - 1 -> i_s + 1) so bends (e.g. ankle->paw)
+        # don't tilt the orthogonal plane upward into a thicker parent segment.
+        i_prev = max(0, i_s - 1) if i_s > 0 else 0
+        i_next = min(len(poly_pts) - 1, i_s + 1)
+        tang = poly_pts[i_next] - poly_pts[i_prev]
+        if float(np.linalg.norm(tang)) > 1e-6:
+            local_rad = float(tree.nodes[nid].radius_mm) if nid in tree.nodes else tree.pitch_mm
+            cap = min(1.0 * tree.pitch_mm, max(0.5 * tree.pitch_mm, 0.5 * local_rad))
+            pt_s = tree.center_point_on_sdf_ridge(pt_s, tangent=tang, max_travel_mm=cap)
+
+    return pt_s, nid
 
 
 def match_template_to_branch_tree(
@@ -1077,6 +1159,7 @@ def match_template_to_branch_tree(
                         float(fracs[idx_c]),
                         socket_pt,
                         snap_to_bend=is_mid_joint,
+                        center_on_ridge=True,
                     )
                     if not tree.is_inside(pos):
                         pos = tree.nodes[nid].center.copy()
@@ -1115,7 +1198,11 @@ def match_template_to_branch_tree(
                 # Fallback: place by rel_offset relative to parent and clamp inside mesh
                 nd = tpl.nodes[ch]
                 off = np.asarray(nd.rel_offset, dtype=np.float64) * float(height_mm) if nd.rel_offset else np.zeros(3)
-                pos = tree.clamp_point_inside(p_pos + off)
+                raw_pos = p_pos + off
+                was_outside = not tree.is_inside(raw_pos)
+                pos = tree.clamp_point_inside(raw_pos)
+                if was_outside:
+                    pos = tree.center_point_on_sdf_ridge(pos, max_travel_mm=1.0 * tree.pitch_mm)
                 placed_pos[ch] = pos
                 nid = tree.nearest_node(pos)
                 if nid is not None:
