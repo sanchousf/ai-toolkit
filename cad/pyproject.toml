@@ -117,6 +117,7 @@ packages = [
     "cad.core.geometry",
     "cad.core.io",
     "cad.core.io.brep",
+    "cad.core.math",
     "cad.core.modeling",
     "cad.core.noise_generator",
     "cad.core.presets",
