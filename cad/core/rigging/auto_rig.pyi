@@ -1,6 +1,6 @@
 from __future__ import annotations
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 import numpy as np
 
 from ..analysis.anatomy import RigVerificationReport
@@ -58,6 +58,26 @@ class AutoRigResult:
     def bone_count(self) -> int: ...
     def to_dict(self) -> Dict[str, Any]: ...
 
+def auto_detect_guides(
+    mesh_or_group: Any,
+    *,
+    template: Union[str, Any] = ...,
+    symmetry_axis: int = ...,
+    detect_fingers: Optional[bool] = ...,
+    detect_eyes: Optional[bool] = ...,
+    prefer_existing_skeleton: bool = ...,
+    fill_missing_from_mesh: bool = ...,
+    scene: Optional[Any] = ...,
+) -> RigGuideSet: ...
+
+def match_bones_to_template(
+    bones: Sequence[Bone],
+    template: Union[str, Any],
+    *,
+    symmetry_axis: int = ...,
+    symmetry_center: float = ...,
+) -> Dict[str, Bone]: ...
+
 def auto_detect_humanoid_guides(
     mesh_or_group: Any,
     *,
@@ -78,6 +98,7 @@ def build_rig_from_guides(
     verify: bool = ...,
     smooth_iters: int = ...,
     voxel_res: int = ...,
+    progress_cb: Optional[Callable[[float, str], None]] = ...,
 ) -> AutoRigResult: ...
 
 def auto_rig_humanoid(

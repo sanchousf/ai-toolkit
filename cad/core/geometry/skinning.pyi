@@ -29,6 +29,7 @@ def compute_bone_weights(
     smooth_alpha: float = ...,
     voxel_res: int = ...,
     eps: float = ...,
+    progress_cb: Optional[Callable[[float], None]] = ...,
 ) -> np.ndarray: ...
 
 class SkinMethod(str, Enum):

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 import numpy as np
 from scipy import ndimage
 from scipy.optimize import linear_sum_assignment
@@ -20,7 +20,14 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import dijkstra
 from scipy.spatial import cKDTree
 
-from ..math import GridScalarField, descend_to_medial_ridge
+from ..math import (
+    GridScalarField,
+    LocalShapeInfo,
+    ShapeType,
+    classify_local_shape,
+    descend_to_medial_ridge,
+    multiscale_hessian_shape,
+)
 from .templates import RigTemplate
 
 
@@ -63,6 +70,7 @@ class GeodesicBranchTree:
         self._occ_kdtree: Optional[cKDTree] = None
         self._edt_out: Optional[np.ndarray] = None
         self._sdf_field: Optional[GridScalarField] = None
+        self._node_shapes: Dict[int, LocalShapeInfo] = {}
         self._node_ids: List[int] = sorted(nodes.keys())
         if self._node_ids:
             self._centers = np.vstack([nodes[nid].center for nid in self._node_ids])
@@ -134,6 +142,121 @@ class GeodesicBranchTree:
         if float(sdf.sample(cand, sigma=0.0)) > float(sdf.sample(p, sigma=0.0)) + 1e-3:
             return p.copy()
         return cand
+
+    def classify_point_shape(
+        self,
+        point: np.ndarray,
+        *,
+        sigmas: Sequence[float] = (1.1, 2.0),
+    ) -> LocalShapeInfo:
+        """
+        Classify the local 3D geometry around ``point`` using the multi-scale Hessian
+        of the interior SDF (``SPHERE``, ``CYLINDER``, ``PLANE``, ``SADDLE``, ``FLAT``),
+        returning principal axes and cross-sectional symmetry ratio.
+        """
+        sdf = self.sdf_field
+        if sdf is None:
+            return classify_local_shape(np.zeros((3, 3), dtype=np.float64), mode="sdf_valley")
+        return multiscale_hessian_shape(sdf, point, sigmas=sigmas, mode="sdf_valley")
+
+    def classify_node_shape(
+        self,
+        node_id: int,
+        *,
+        sigmas: Sequence[float] = (1.1, 2.0),
+    ) -> LocalShapeInfo:
+        """Cached multi-scale Hessian shape classification for ``MedialNode`` ``node_id``."""
+        cached = self._node_shapes.get(int(node_id))
+        if cached is not None:
+            return cached
+        nd = self.nodes.get(int(node_id))
+        if nd is None:
+            return classify_local_shape(np.zeros((3, 3), dtype=np.float64), mode="sdf_valley")
+        info = self.classify_point_shape(nd.center, sigmas=sigmas)
+        self._node_shapes[int(node_id)] = info
+        return info
+
+    def path_shape_coherence(self, path: Sequence[int]) -> float:
+        """
+        Score in ``[0.0, 1.0]`` measuring how faithfully ``path`` follows a continuous
+        cylindrical/planar SDF medial attractor (high when interior steps align with
+        local ``CYLINDER`` axes or lie inside ``PLANE`` sheets; low when jumping across
+        saddles or cutting perpendicular to a limb axis).
+        """
+        n = len(path)
+        if n < 3 or self.sdf_field is None:
+            return 1.0
+        # Sample up to 5 evenly spaced interior nodes for speed
+        interior = list(range(1, n - 1))
+        if len(interior) > 5:
+            pick = np.linspace(0, len(interior) - 1, 5).round().astype(int)
+            interior = [interior[int(i)] for i in pick]
+
+        scores: List[float] = []
+        for idx in interior:
+            p_prev = self.nodes[path[idx - 1]].center
+            p_next = self.nodes[path[idx + 1]].center
+            seg = p_next - p_prev
+            sn = float(np.linalg.norm(seg))
+            if sn < 1e-6:
+                continue
+            seg_u = seg / sn
+            info = self.classify_node_shape(path[idx])
+            if info.curvature_sign <= 0 or info.shape_type == ShapeType.SADDLE:
+                scores.append(0.25)
+            elif info.shape_type == ShapeType.CYLINDER and info.primary_axis is not None:
+                scores.append(float(abs(np.dot(seg_u, info.primary_axis))))
+            elif info.shape_type == ShapeType.PLANE and info.plane_normal is not None:
+                scores.append(float(1.0 - abs(np.dot(seg_u, info.plane_normal))))
+            elif info.shape_type == ShapeType.SPHERE:
+                scores.append(0.85)
+            else:
+                scores.append(0.5)
+        return float(np.mean(scores)) if scores else 1.0
+
+    def estimate_branch_bend_normal(
+        self,
+        path: Sequence[int],
+        *,
+        ellipticity_threshold: float = 0.80,
+    ) -> Optional[np.ndarray]:
+        """
+        Estimate the natural hinge / flap bend normal of a branch from its Hessian
+        cross-section: returns the consensus ``plane_normal`` (narrowest curvature axis)
+        when the branch is a ``PLANE`` (e.g. wing/fin/palm) or an elliptical ``CYLINDER``
+        (``symmetry_ratio < ellipticity_threshold``), or ``None`` if circular/isotropic.
+        """
+        if len(path) < 2 or self.sdf_field is None:
+            return None
+        indices = list(range(1, len(path) - 1)) if len(path) >= 3 else [len(path) - 1]
+        if len(indices) > 5:
+            pick = np.linspace(0, len(indices) - 1, 5).round().astype(int)
+            indices = [indices[int(i)] for i in pick]
+
+        normals: List[np.ndarray] = []
+        weights: List[float] = []
+        for idx in indices:
+            info = self.classify_node_shape(path[idx])
+            if info.curvature_sign <= 0 or info.plane_normal is None:
+                continue
+            if info.shape_type == ShapeType.PLANE:
+                normals.append(info.plane_normal)
+                weights.append(max(0.2, info.planarity))
+            elif info.shape_type == ShapeType.CYLINDER and info.symmetry_ratio < ellipticity_threshold:
+                normals.append(info.plane_normal)
+                weights.append(max(0.1, 1.0 - info.symmetry_ratio))
+
+        if not normals:
+            return None
+        # Align signs consistently with the highest-weight normal before averaging
+        ref_i = int(np.argmax(weights))
+        ref = normals[ref_i]
+        acc = np.zeros(3, dtype=np.float64)
+        for n_vec, w in zip(normals, weights):
+            s = 1.0 if float(np.dot(n_vec, ref)) >= 0.0 else -1.0
+            acc += (s * w) * n_vec
+        norm = float(np.linalg.norm(acc))
+        return (acc / norm) if norm > 1e-6 else None
 
     def is_inside(self, point: np.ndarray) -> bool:
         """Return True if ``point`` falls inside an occupied mesh voxel."""
@@ -843,6 +966,7 @@ def match_template_to_branch_tree(
     symmetry_axis: int = 0,
     symmetry_center: float = 0.0,
     branch_claims_out: Optional[Dict[int, str]] = None,
+    branch_shapes_out: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> Dict[str, np.ndarray]:
     """
     Progressively match ``tpl`` onto ``tree`` starting from the root and expanding
@@ -940,9 +1064,11 @@ def match_template_to_branch_tree(
             cand_lens: List[float] = []
             cand_mids: List[np.ndarray] = []
             cand_forks: List[np.ndarray] = []
+            cand_coherences: List[float] = []
             for path in cand_paths:
                 _, cum = tree.path_arc_points(path)
                 cand_lens.append(float(cum[-1]))
+                cand_coherences.append(tree.path_shape_coherence(path))
                 tip_pt = tree.nodes[path[-1]].center
                 mid_pt = tree.nodes[path[max(1, len(path) // 2)]].center
                 cand_mids.append(mid_pt)
@@ -973,10 +1099,12 @@ def match_template_to_branch_tree(
                 is_midline = (ch_side is None) and (abs(float(hd[sym_ax])) < 0.25)
                 expected_len = _subtree_max_offset_len(tpl, ch) * float(height_mm)
 
-                for pj, (cd, clen, cmid, cfork) in enumerate(zip(cand_dirs, cand_lens, cand_mids, cand_forks)):
+                for pj, (cd, clen, cmid, cfork, ccoh) in enumerate(
+                    zip(cand_dirs, cand_lens, cand_mids, cand_forks, cand_coherences)
+                ):
                     dot = float(np.clip(np.dot(hd, cd), -1.0, 1.0))
                     ang_dots[ci, pj] = dot
-                    c_val = 1.0 - dot
+                    c_val = (1.0 - dot) + 0.25 * (1.0 - ccoh)
                     # Prefer branches whose attachment fork is closest to this parent anchor
                     # (normalized by max(height, limb_len) so flat creatures like spiders aren't over-penalized).
                     fork_delta = cfork - p_pos
@@ -1192,6 +1320,17 @@ def match_template_to_branch_tree(
 
                 # Claim this branch's leaf tip & exclusive limb trunk when the chain reached a
                 # terminal limb, leaving shared body shells & sprouting forks open for children.
+                if branch_shapes_out is not None and len(sample_path) >= 2:
+                    mid_nid = sample_path[len(sample_path) // 2]
+                    mid_shape = tree.classify_node_shape(mid_nid)
+                    bend_n = tree.estimate_branch_bend_normal(sample_path)
+                    branch_shapes_out[ch] = {
+                        "shape_type": mid_shape.shape_type.value,
+                        "curvature_sign": int(mid_shape.curvature_sign),
+                        "symmetry_ratio": float(mid_shape.symmetry_ratio),
+                        "coherence": float(tree.path_shape_coherence(sample_path)),
+                        "bend_normal": bend_n.tolist() if bend_n is not None else None,
+                    }
                 if not last_children:
                     _mark_exclusive_limb_nodes(tree, path[-1], chain[-1], claimed_tips, claimed_limb_nodes)
             else:

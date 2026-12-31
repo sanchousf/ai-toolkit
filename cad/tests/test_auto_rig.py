@@ -2016,3 +2016,55 @@ def test_branch_tree_sdf_field_and_ridge_centering():
     assert abs(float(centered2[0]) - (-18.0)) < 2.0
     assert abs(float(centered2[1])) < 2.0
     assert abs(float(centered2[2]) - 35.0) < 1e-6
+
+
+def test_branch_tree_hessian_shape_classification_coherence_and_bend_normal():
+    """Verify Stage 2 Hessian shape classification (SPHERE/CYLINDER/PLANE), path coherence, and wing/slab bend-normal estimation."""
+    from cad.core import CylinderModel, SphereModel
+    from cad.core.math import ShapeType
+    from cad.core.rigging import build_geodesic_branch_tree
+    from cad.core.rigging.auto_rig import _combine_mesh_geometry
+
+    # 1. Sphere (sits on Z=0 build plate, centered at [0, 0, 18]) -> SPHERE (+1)
+    sph = SphereModel(radius=18.0, name="CoreSphere")
+    _, vs, fs = _combine_mesh_geometry(sph)
+    t_sph = build_geodesic_branch_tree(vs, fs, root_point=np.array([0.0, 0.0, 18.0]), resolution=32)
+    s_info = t_sph.classify_point_shape(np.array([0.0, 0.0, 18.0]))
+    assert s_info.shape_type == ShapeType.SPHERE
+    assert s_info.curvature_sign == 1
+    assert s_info.symmetry_ratio > 0.75
+
+    # 2. Vertical cylinder -> CYLINDER (+1) aligned with Z, high path coherence, isotropic (bend_normal=None)
+    cyl = CylinderModel(radius=10.0, height=80.0, segments=24, name="VerticalLimb")
+    _, vc, fc = _combine_mesh_geometry(cyl)
+    t_cyl = build_geodesic_branch_tree(vc, fc, root_point=np.array([0.0, 0.0, 10.0]), resolution=40)
+    c_info = t_cyl.classify_point_shape(np.array([0.0, 0.0, 40.0]))
+    assert c_info.shape_type == ShapeType.CYLINDER
+    assert c_info.curvature_sign == 1
+    assert c_info.primary_axis is not None
+    assert abs(float(np.dot(c_info.primary_axis, [0.0, 0.0, 1.0]))) > 0.95
+
+    # Longest root-to-leaf path along the cylinder has high shape coherence
+    leaves = [nid for nid, nd in t_cyl.nodes.items() if not nd.children]
+    far_leaf = max(leaves, key=lambda lid: t_cyl.nodes[lid].dist_mm)
+    cyl_path = t_cyl.path_between(t_cyl.root_id, far_leaf)
+    assert len(cyl_path) >= 4
+    assert t_cyl.path_shape_coherence(cyl_path) > 0.80
+    assert t_cyl.estimate_branch_bend_normal(cyl_path) is None
+
+    # 3. Flat wing slab (60 x 8 x 40, thin along Y) -> PLANE (+1) with Y bend normal
+    slab = BoxModel(60.0, 8.0, 40.0, name="WingSlab")
+    _, vw, fw = _combine_mesh_geometry(slab)
+    t_wing = build_geodesic_branch_tree(vw, fw, root_point=np.array([-20.0, 0.0, 20.0]), resolution=40)
+    w_info = t_wing.classify_point_shape(np.array([0.0, 0.0, 20.0]))
+    assert w_info.shape_type == ShapeType.PLANE
+    assert w_info.curvature_sign == 1
+    assert w_info.plane_normal is not None
+    assert abs(float(np.dot(w_info.plane_normal, [0.0, 1.0, 0.0]))) > 0.95
+
+    w_leaves = [nid for nid, nd in t_wing.nodes.items() if not nd.children]
+    w_far = max(w_leaves, key=lambda lid: t_wing.nodes[lid].dist_mm)
+    w_path = t_wing.path_between(t_wing.root_id, w_far)
+    bend_n = t_wing.estimate_branch_bend_normal(w_path)
+    assert bend_n is not None
+    assert abs(float(np.dot(bend_n, [0.0, 1.0, 0.0]))) > 0.90

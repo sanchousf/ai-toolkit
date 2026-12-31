@@ -136,6 +136,7 @@ class BranchGuidedLandmarkDetector(BaseLandmarkDetector):
     def detect(self, ctx: LandmarkContext) -> Dict[str, np.ndarray]:
         tree = get_or_build_branch_tree(ctx)
         claims: Dict[int, str] = {}
+        shapes: Dict[str, Dict[str, object]] = {}
         res = match_template_to_branch_tree(
             ctx.template,
             tree,
@@ -144,6 +145,8 @@ class BranchGuidedLandmarkDetector(BaseLandmarkDetector):
             symmetry_axis=ctx.symmetry_axis,
             symmetry_center=ctx.symmetry_center,
             branch_claims_out=claims,
+            branch_shapes_out=shapes,
         )
         ctx.metadata["_branch_claims"] = claims
+        ctx.metadata["_branch_shapes"] = shapes
         return res
