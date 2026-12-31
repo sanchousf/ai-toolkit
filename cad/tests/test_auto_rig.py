@@ -1960,3 +1960,59 @@ def test_build_rig_from_guides_progress_callback_monotonic():
     assert all(fracs[i] <= fracs[i + 1] + 1e-9 for i in range(len(fracs) - 1))
     assert any("Skinning" in s for _, s in events)
     assert any("Verifying" in s for _, s in events)
+
+
+def test_branch_tree_sdf_field_and_ridge_centering():
+    """Verify GeodesicBranchTree.sdf_field and center_point_on_sdf_ridge center off-axis points without sliding along the limb or jumping across air gaps."""
+    from cad.core import CylinderModel, ObjectGroup
+    from cad.core.rigging import build_geodesic_branch_tree
+    from cad.core.rigging.auto_rig import _combine_mesh_geometry
+
+    # 1. Single vertical cylinder centered at (0, 0, z), radius 12mm, height 80mm
+    cyl = CylinderModel(radius=12.0, height=80.0, segments=24, name="LimbCyl")
+    _, v, f = _combine_mesh_geometry(cyl)
+    tree = build_geodesic_branch_tree(v, f, root_point=np.array([0.0, 0.0, 40.0]), resolution=40)
+
+    sdf = tree.sdf_field
+    assert sdf is not None
+    assert tree.sdf_field is sdf  # cached instance
+    assert float(sdf.sample(np.array([0.0, 0.0, 40.0]))) < -8.0
+    assert float(sdf.sample(np.array([25.0, 0.0, 40.0]))) > 1.0
+
+    # Off-center point inside the cylinder should snap tightly to (0, 0, 40) without sliding in Z
+    off_pt = np.array([6.5, -4.5, 40.0], dtype=np.float64)
+    assert tree.is_inside(off_pt)
+    centered = tree.center_point_on_sdf_ridge(
+        off_pt,
+        tangent=np.array([0.0, 0.0, 1.0]),
+        max_travel_mm=10.0,
+    )
+    assert tree.is_inside(centered)
+    assert float(np.linalg.norm(centered[:2])) < 1.5
+    assert abs(float(centered[2]) - 40.0) < 1e-6
+    assert float(sdf.sample(centered, sigma=0.0)) < float(sdf.sample(off_pt, sigma=0.0))
+
+    # Outside point is returned unchanged
+    out_pt = np.array([30.0, 0.0, 40.0], dtype=np.float64)
+    np.testing.assert_allclose(tree.center_point_on_sdf_ridge(out_pt), out_pt)
+
+    # 2. Two parallel limbs separated by a clear air gap: centering in the thinner limb
+    # must stay strictly inside that limb and never jump across air into the thicker limb.
+    thin_limb = CylinderModel(radius=6.0, height=70.0, segments=20, name="ThinLimb").translate(-18.0, 0.0, 0.0)
+    thick_limb = CylinderModel(radius=14.0, height=70.0, segments=20, name="ThickLimb").translate(16.0, 0.0, 0.0)
+    pair = ObjectGroup(name="AdjacentLimbs", objects=[thin_limb, thick_limb])
+    _, v2, f2 = _combine_mesh_geometry(pair)
+    tree2 = build_geodesic_branch_tree(v2, f2, root_point=np.array([-18.0, 0.0, 35.0]), resolution=44)
+
+    # Start on the inner edge of the thin limb (facing the thicker limb)
+    edge_pt = np.array([-14.5, 1.5, 35.0], dtype=np.float64)
+    assert tree2.is_inside(edge_pt)
+    centered2 = tree2.center_point_on_sdf_ridge(
+        edge_pt,
+        tangent=np.array([0.0, 0.0, 1.0]),
+        max_travel_mm=8.0,
+    )
+    assert tree2.is_inside(centered2)
+    assert abs(float(centered2[0]) - (-18.0)) < 2.0
+    assert abs(float(centered2[1])) < 2.0
+    assert abs(float(centered2[2]) - 35.0) < 1e-6
