@@ -179,10 +179,6 @@ class LiveSlicingPanelMixin(PanelSection):
             if enabled is None:
                 enabled = bool(dpg.get_value("chk_slice_enable")) if dpg.does_item_exist("chk_slice_enable") else False
 
-            if not enabled:
-                self.renderer.clear_clip_plane()
-                return
-
             target, center, ext = self._get_slice_target_info()
             if target is None:
                 self.renderer.clear_clip_plane()
@@ -200,9 +196,9 @@ class LiveSlicingPanelMixin(PanelSection):
             if mode in ("X", "Y", "Z"):
                 ax_idx = 0 if mode == "X" else (1 if mode == "Y" else 2)
                 world_pos = float(center[ax_idx] + offset)
-                self.renderer.set_clip_plane(axis=mode, offset=world_pos, flip=flip, enabled=True, cap=cap)
+                self.renderer.set_clip_plane(axis=mode, offset=world_pos, flip=flip, enabled=bool(enabled), cap=cap)
             else:
-                self.renderer.set_clip_plane(axis=axis_str, offset=offset, flip=flip, enabled=True, cap=cap)
+                self.renderer.set_clip_plane(axis=axis_str, offset=offset, flip=flip, enabled=bool(enabled), cap=cap)
         except Exception as e:
             print(f"[WARN] Failed to apply slicing plane: {e}")
 
@@ -233,18 +229,15 @@ class LiveSlicingPanelMixin(PanelSection):
             dpg.configure_item("slider_slice_pos", min_value=-half_size, max_value=half_size)
             dpg.set_value("slider_slice_pos", clamped_pos)
 
-        if dpg.does_item_exist("chk_slice_enable") and dpg.get_value("chk_slice_enable"):
-            self._apply_slicing_plane(enabled=True)
+        self._apply_slicing_plane()
 
     def _on_slice_pos_changed(self, sender: Optional[str] = None, app_data: Optional[Any] = None) -> None:
         """Callback when slicing slider position changes."""
-        if dpg.does_item_exist("chk_slice_enable") and dpg.get_value("chk_slice_enable"):
-            self._apply_slicing_plane(enabled=True)
+        self._apply_slicing_plane()
 
     def _on_slice_flip_toggled(self, sender: Optional[str] = None, app_data: Optional[Any] = None) -> None:
         """Callback when normal flip is toggled."""
-        if dpg.does_item_exist("chk_slice_enable") and dpg.get_value("chk_slice_enable"):
-            self._apply_slicing_plane(enabled=True)
+        self._apply_slicing_plane()
 
     def _on_slice_cap_toggled(self, sender: Optional[str] = None, app_data: Optional[Any] = None) -> None:
         """Callback when cap cut surface checkbox is toggled."""

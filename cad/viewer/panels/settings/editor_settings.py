@@ -189,6 +189,46 @@ class EditorSettingsPanelMixin(PanelSection):
             if "measure_show_bbox_dims" in settings:
                 r.measure_tool.show_bounding_box_dims = bool(settings["measure_show_bbox_dims"])
 
+        # SDF Inspection
+        if hasattr(r, "get_sdf_inspection_config"):
+            from cad.core.analysis.sdf_inspection import SDFDisplayMode
+
+            scfg = r.get_sdf_inspection_config()
+            if "sdf_enabled" in settings:
+                scfg.enabled = bool(settings["sdf_enabled"])
+            if "sdf_mode" in settings:
+                raw_m = str(settings["sdf_mode"])
+                for m in SDFDisplayMode:
+                    if m.value == raw_m:
+                        scfg.mode = m
+                        break
+            if "sdf_slice_with_slicer" in settings:
+                scfg.slice_with_live_slicer = bool(settings["sdf_slice_with_slicer"])
+            if "sdf_hide_mesh" in settings:
+                scfg.hide_original_mesh = bool(settings["sdf_hide_mesh"])
+            if "sdf_min_val" in settings:
+                scfg.min_val = float(settings["sdf_min_val"]) if settings["sdf_min_val"] is not None else None
+            if "sdf_max_val" in settings:
+                scfg.max_val = float(settings["sdf_max_val"]) if settings["sdf_max_val"] is not None else None
+            if "sdf_opacity" in settings:
+                scfg.opacity = float(max(0.05, min(1.0, float(settings["sdf_opacity"]))))
+            if "sdf_opaque_threshold_enabled" in settings:
+                scfg.opaque_threshold_enabled = bool(settings["sdf_opaque_threshold_enabled"])
+            if "sdf_opaque_threshold" in settings:
+                scfg.opaque_threshold = float(settings["sdf_opaque_threshold"])
+            if "sdf_resolution" in settings:
+                scfg.resolution = int(max(16, min(128, int(settings["sdf_resolution"]))))
+            if "sdf_iso_levels" in settings:
+                scfg.iso_levels = int(max(1, min(16, int(settings["sdf_iso_levels"]))))
+            if "sdf_point_size" in settings:
+                scfg.point_size = float(max(1.5, min(10.0, float(settings["sdf_point_size"]))))
+            if "sdf_hessian_point_size" in settings:
+                scfg.hessian_point_size = float(max(1.5, min(16.0, float(settings["sdf_hessian_point_size"]))))
+            if "sdf_streamline_stride" in settings:
+                scfg.streamline_stride = float(max(0.5, min(6.0, float(settings["sdf_streamline_stride"]))))
+            if "sdf_show_hessian_minima" in settings:
+                scfg.show_hessian_minima = bool(settings["sdf_show_hessian_minima"])
+
         if sync_ui:
             self._sync_editor_settings_ui()
             r.mark_dirty(reload_geometry=True)
@@ -238,6 +278,25 @@ class EditorSettingsPanelMixin(PanelSection):
             "measure_snap_to_vertices": bool(getattr(r.measure_tool, "snap_to_vertices", True)),
             "measure_show_bbox_dims": bool(getattr(r.measure_tool, "show_bounding_box_dims", False)),
         }
+        if hasattr(r, "get_sdf_inspection_config"):
+            scfg = r.get_sdf_inspection_config()
+            data.update({
+                "sdf_enabled": bool(scfg.enabled),
+                "sdf_mode": str(scfg.mode.value),
+                "sdf_slice_with_slicer": bool(scfg.slice_with_live_slicer),
+                "sdf_hide_mesh": bool(scfg.hide_original_mesh),
+                "sdf_min_val": round(float(scfg.min_val), 4) if scfg.min_val is not None else None,
+                "sdf_max_val": round(float(scfg.max_val), 4) if scfg.max_val is not None else None,
+                "sdf_opacity": round(float(scfg.opacity), 4),
+                "sdf_opaque_threshold_enabled": bool(scfg.opaque_threshold_enabled),
+                "sdf_opaque_threshold": round(float(scfg.opaque_threshold), 4),
+                "sdf_resolution": int(scfg.resolution),
+                "sdf_iso_levels": int(scfg.iso_levels),
+                "sdf_point_size": round(float(scfg.point_size), 2),
+                "sdf_hessian_point_size": round(float(scfg.hessian_point_size), 2),
+                "sdf_streamline_stride": round(float(scfg.streamline_stride), 2),
+                "sdf_show_hessian_minima": bool(scfg.show_hessian_minima),
+            })
         if dpg.does_item_exist("combo_printer_bed"):
             pb = dpg.get_value("combo_printer_bed")
             if pb and pb != "[NONE]":
@@ -351,6 +410,27 @@ class EditorSettingsPanelMixin(PanelSection):
             "sld_scratchpad_eraser_size": float(r.scratchpad.eraser_radius_px),
             "chk_show_drawings": bool(r.scratchpad.is_enabled),
         }
+        if hasattr(r, "get_sdf_inspection_config"):
+            scfg = r.get_sdf_inspection_config()
+            widget_vals.update({
+                "chk_sdf_enable": bool(scfg.enabled),
+                "combo_sdf_mode": str(scfg.mode.value),
+                "chk_sdf_slice": bool(scfg.slice_with_live_slicer),
+                "chk_sdf_hide_mesh": bool(scfg.hide_original_mesh),
+                "slider_sdf_opacity": float(scfg.opacity),
+                "chk_sdf_opaque_thr": bool(scfg.opaque_threshold_enabled),
+                "slider_sdf_opaque_thr": float(scfg.opaque_threshold),
+                "slider_sdf_res": int(scfg.resolution),
+                "slider_sdf_iso_levels": int(scfg.iso_levels),
+                "slider_sdf_point_size": float(scfg.point_size),
+                "slider_sdf_hessian_pt_size": float(scfg.hessian_point_size),
+                "slider_sdf_stride": float(scfg.streamline_stride),
+                "chk_sdf_hessian_minima": bool(scfg.show_hessian_minima),
+            })
+            if scfg.min_val is not None:
+                widget_vals["slider_sdf_min"] = float(scfg.min_val)
+            if scfg.max_val is not None:
+                widget_vals["slider_sdf_max"] = float(scfg.max_val)
         if s.get("printer_bed"):
             widget_vals["combo_printer_bed"] = str(s["printer_bed"])
 

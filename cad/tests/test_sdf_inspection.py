@@ -1,0 +1,207 @@
+"""Unit tests for the realtime SDF Inspection engine and all 8 visualization modes."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from cad.core import BoxModel, CylinderModel, ObjectGroup, SphereModel
+from cad.core.analysis.sdf_inspection import (
+    SDFDisplayMode,
+    SDFInspectionCache,
+    SDFInspectionConfig,
+    sdf_value_to_rgba,
+)
+
+
+def test_sdf_value_to_rgba_diverging_and_opaque_threshold():
+    """Negative values map to cool tones, positive to warm tones, and <= opaque_threshold becomes opaque."""
+    vals = np.array([-10.0, -3.0, 0.0, 5.0, 10.0], dtype=np.float64)
+    cols = sdf_value_to_rgba(vals, -10.0, 10.0, alpha=0.3, opaque_threshold=-2.0)
+    assert cols.shape == (5, 4)
+    # Deep interior (-10, -3) <= -2.0 -> alpha == 1.0; >= 0.0 -> alpha == 0.3
+    np.testing.assert_allclose(cols[:2, 3], [1.0, 1.0], atol=1e-5)
+    np.testing.assert_allclose(cols[2:, 3], [0.3, 0.3, 0.3], atol=1e-5)
+    # Deep interior is blue-dominant, far exterior is red-dominant
+    assert cols[0, 2] > cols[0, 0]
+    assert cols[-1, 0] > cols[-1, 2]
+
+
+@pytest.mark.parametrize("mode", list(SDFDisplayMode))
+def test_all_sdf_display_modes_produce_valid_geometry(mode: SDFDisplayMode):
+    """Every SDF display mode generates non-empty, valid float32 buffers for a closed mesh."""
+    sph = SphereModel(radius=16.0, name="TestSphere")
+    cache = SDFInspectionCache()
+    cfg = SDFInspectionConfig(
+        enabled=True,
+        mode=mode,
+        resolution=20,
+        min_val=-20.0,
+        max_val=0.0,
+        opacity=0.35,
+        opaque_threshold_enabled=True,
+        opaque_threshold=-6.0,
+        iso_levels=3,
+        streamline_stride=2,
+        show_hessian_minima=True,
+    )
+    clip = (np.array([0.0, 0.0, 1.0]), 16.0)
+    data = cache.get_or_build(sph, cfg, clip_plane=clip)
+    assert data is not None
+    assert data.actual_min < -10.0
+    assert data.actual_max > 0.0
+    # Effective range must be clamped inside [actual_min, actual_max]
+    assert data.effective_min >= data.actual_min - 1e-6
+    assert data.effective_max <= data.actual_max + 1e-6
+    # Hessian minima overlay should be populated
+    assert len(data.marker_verts) > 0 and len(data.marker_verts) == len(data.marker_colors)
+
+    if mode == SDFDisplayMode.OPAQUE_3D_HEATMAP:
+        assert len(data.opaque_tri_verts) > 0
+        assert len(data.opaque_tri_verts) == len(data.opaque_tri_colors)
+    elif mode == SDFDisplayMode.TRANSPARENT_3D_HEATMAP:
+        # Both opaque core (<= -6) and translucent outer shell (> -6) present
+        assert len(data.opaque_tri_verts) > 0
+        assert len(data.trans_tri_verts) > 0
+    elif mode == SDFDisplayMode.GRID_POINTS:
+        assert len(data.point_verts) > 0
+        assert np.any(data.point_colors[:, 3] > 0.95)  # opaque core points
+        assert np.any(data.point_colors[:, 3] < 0.85)  # translucent outer points
+    elif mode == SDFDisplayMode.STREAMLINES:
+        assert len(data.line_verts) > 0 and len(data.line_verts) % 2 == 0
+    elif mode == SDFDisplayMode.ISO_OPAQUE:
+        assert len(data.opaque_tri_verts) > 0
+    elif mode == SDFDisplayMode.ISO_TRANSPARENT:
+        assert len(data.opaque_tri_verts) > 0 or len(data.trans_tri_verts) > 0
+    elif mode == SDFDisplayMode.ISO_WIREFRAME:
+        assert len(data.line_verts) > 0 and len(data.line_verts) % 2 == 0
+    elif mode == SDFDisplayMode.SLICE_2D_HEATMAP:
+        assert data.is_2d_slice
+        assert len(data.trans_tri_verts) > 0 or len(data.opaque_tri_verts) > 0
+        assert len(data.line_verts) > 0  # iso-contour lines
+
+
+def test_sdf_cache_hit_and_realtime_animation_invalidation():
+    """Cache returns identical object when static, and recomputes automatically when mesh animates or selection changes."""
+    cyl = CylinderModel(radius=10.0, height=40.0, name="AnimLimb")
+    box = BoxModel(20.0, 20.0, 20.0, name="OtherBox").translate(35.0, 0.0, 0.0)
+    grp = ObjectGroup(name="SceneGrp", objects=[cyl, box])
+
+    cache = SDFInspectionCache()
+    cfg = SDFInspectionConfig(enabled=True, mode=SDFDisplayMode.GRID_POINTS, resolution=18, max_val=0.0)
+
+    # 1. Full scene AABB
+    d1 = cache.get_or_build(grp, cfg)
+    d2 = cache.get_or_build(grp, cfg)
+    assert d1 is not None and d2 is d1  # cache hit!
+    assert d1.target_name == "SceneGrp"
+
+    # 2. Mutate vertices (simulating realtime skeletal animation) -> cache invalidates automatically
+    cyl.vertices = cyl.vertices + np.array([5.0, 0.0, 0.0], dtype=cyl.vertices.dtype)
+    d3 = cache.get_or_build(grp, cfg)
+    assert d3 is not None and d3 is not d1
+
+    # 3. Single selected object -> inspects only that object's AABB
+    d_sel = cache.get_or_build(box, cfg)
+    assert d_sel is not None
+    assert d_sel.target_name == "OtherBox"
+    assert float(np.min(d_sel.point_verts[:, 0])) > 15.0
+
+
+def test_sdf_inspection_no_double_transform_and_no_bridges():
+    """Translated ObjectGroup children match exact world vertices without double-transform or artificial bridges."""
+    left_box = BoxModel(12.0, 12.0, 12.0, name="Left").translate(-25.0, 0.0, 0.0)
+    right_box = BoxModel(12.0, 12.0, 12.0, name="Right").translate(25.0, 0.0, 0.0)
+    grp = ObjectGroup(name="SplitAssembly", objects=[left_box, right_box])
+
+    cache = SDFInspectionCache()
+    cfg = SDFInspectionConfig(enabled=True, mode=SDFDisplayMode.GRID_POINTS, resolution=28, max_val=0.0)
+    data = cache.get_or_build(grp, cfg)
+    assert data is not None
+
+    # SDF interior points must match exact world bbox (no double-translation to +-50)
+    xs = data.point_verts[:, 0]
+    assert float(np.min(xs)) > -35.0 and float(np.max(xs)) < 35.0
+    # Empty gap in the middle (-10 < x < 10) must NOT have artificial rigging bridge voxels!
+    assert not np.any((xs > -10.0) & (xs < 10.0))
+
+
+def test_hessian_overlay_not_recomputed_on_slice_or_minmax_change(monkeypatch):
+    """Changing slice plane, min/max range, opacity, or mode reuses cached Hessian minima without recomputation."""
+    import cad.core.analysis.sdf_inspection as si
+
+    calls = {"count": 0}
+    orig = si.build_hessian_minima_overlay
+
+    def _counted(*args, **kwargs):
+        calls["count"] += 1
+        return orig(*args, **kwargs)
+
+    monkeypatch.setattr(si, "build_hessian_minima_overlay", _counted)
+
+    sph = SphereModel(radius=16.0, name="CachedSphere")
+    cache = SDFInspectionCache()
+    cfg = SDFInspectionConfig(
+        enabled=True,
+        mode=SDFDisplayMode.SLICE_2D_HEATMAP,
+        resolution=20,
+        min_val=-20.0,
+        max_val=0.0,
+        streamline_stride=2.0,
+        show_hessian_minima=True,
+    )
+
+    d1 = cache.get_or_build(sph, cfg, clip_plane=(np.array([0.0, 0.0, 1.0]), 16.0))
+    assert d1 is not None and calls["count"] == 1
+
+    # Move slice plane -> Hessian must NOT recompute!
+    d2 = cache.get_or_build(sph, cfg, clip_plane=(np.array([0.0, 0.0, 1.0]), 12.0))
+    assert d2 is not None and calls["count"] == 1
+
+    # Tighten min/max range -> filters cached Hessian points without recomputing!
+    cfg.min_val = -12.0
+    cfg.max_val = -4.0
+    d3 = cache.get_or_build(sph, cfg, clip_plane=(np.array([0.0, 0.0, 1.0]), 12.0))
+    assert d3 is not None and calls["count"] == 1
+
+    # Change display mode -> still reuses cached Hessian points!
+    cfg.mode = SDFDisplayMode.ISO_WIREFRAME
+    d4 = cache.get_or_build(sph, cfg)
+    assert d4 is not None and calls["count"] == 1
+
+    # Only changing stride (or mesh/resolution) recomputes Hessian
+    cfg.streamline_stride = 1.5
+    d5 = cache.get_or_build(sph, cfg)
+    assert d5 is not None and calls["count"] == 2
+
+
+def test_sliced_3d_heatmap_populates_solid_cross_section_cap():
+    """Sliced Opaque/Transparent 3D heatmaps emit unclipped cross-section cap geometry on the cut plane."""
+    sph = SphereModel(radius=16.0, name="CappedSphere")
+    cache = SDFInspectionCache()
+    clip = (np.array([0.0, 0.0, 1.0]), 16.0)
+
+    cfg = SDFInspectionConfig(
+        enabled=True,
+        mode=SDFDisplayMode.OPAQUE_3D_HEATMAP,
+        resolution=20,
+        min_val=-20.0,
+        max_val=20.0,
+        slice_with_live_slicer=True,
+    )
+    d_unsliced = cache.get_or_build(sph, cfg, clip_plane=clip, clip_plane_active=False)
+    assert d_unsliced is not None and len(d_unsliced.cap_opaque_verts) == 0
+
+    d_sliced = cache.get_or_build(sph, cfg, clip_plane=clip, clip_plane_active=True)
+    assert d_sliced is not None and len(d_sliced.cap_opaque_verts) > 0
+    assert len(d_sliced.line_verts) > 0  # iso-contours on the cut cap
+
+    # Transparent 3D heatmap with opaque core threshold populates both opaque and translucent cap parts
+    cfg.mode = SDFDisplayMode.TRANSPARENT_3D_HEATMAP
+    cfg.opacity = 0.4
+    cfg.opaque_threshold_enabled = True
+    cfg.opaque_threshold = -4.0
+    d_trans = cache.get_or_build(sph, cfg, clip_plane=clip, clip_plane_active=True)
+    assert d_trans is not None
+    assert len(d_trans.cap_opaque_verts) > 0
+    assert len(d_trans.cap_trans_verts) > 0

@@ -565,6 +565,22 @@ DEFAULT_EDITOR_SETTINGS: Dict[str, Any] = {
     "scratchpad_eraser_radius_px": 14.0,
     "measure_snap_to_vertices": True,
     "measure_show_bbox_dims": False,
+    # SDF Inspection
+    "sdf_enabled": False,
+    "sdf_mode": "2D Slice Heatmap + Contours",
+    "sdf_slice_with_slicer": True,
+    "sdf_hide_mesh": False,
+    "sdf_min_val": None,
+    "sdf_max_val": None,
+    "sdf_opacity": 0.35,
+    "sdf_opaque_threshold_enabled": False,
+    "sdf_opaque_threshold": -2.0,
+    "sdf_resolution": 28,
+    "sdf_iso_levels": 4,
+    "sdf_point_size": 4.0,
+    "sdf_hessian_point_size": 7.0,
+    "sdf_streamline_stride": 3.0,
+    "sdf_show_hessian_minima": False,
     # Properties Panel Folded / Expanded Section States ({header_tag: bool})
     "panel_sections": {},
 }

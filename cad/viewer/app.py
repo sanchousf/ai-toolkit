@@ -396,6 +396,7 @@ class SceneViewerApp(
                 self._poll_async_scene_load()
                 self._poll_async_print_check()
                 self._poll_async_panel_tasks()
+                self._poll_sdf_inspector_ui()
                 if not getattr(self, "_scene_loading", False):
                     self.check_active_scene_file_changes()
                 time.sleep(0.02)
@@ -433,6 +434,7 @@ class SceneViewerApp(
                 self._poll_async_scene_load()
                 self._poll_async_print_check()
                 self._poll_async_panel_tasks()
+                self._poll_sdf_inspector_ui()
                 if not getattr(self, "_scene_loading", False):
                     self.check_active_scene_file_changes()
                 model = self.get_model_safe()

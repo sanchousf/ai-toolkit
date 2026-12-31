@@ -627,6 +627,126 @@ class OpenGLOffscreenRenderer:
                 pass
         return False
 
+    def draw_sdf_inspection(self, sdf_data: Any) -> None:
+        """Render SDF inspection geometry (opaque triangles, lines/streamlines, points, transparent triangles)."""
+        if sdf_data is None:
+            return
+        use_clip = (
+            bool(getattr(sdf_data, "slice_with_live_slicer", True))
+            and not bool(getattr(sdf_data, "is_2d_slice", False))
+            and bool(getattr(self, "clip_plane_enabled", False))
+            and getattr(self, "clip_plane", None) is not None
+        )
+        if use_clip:
+            glEnable(GL_CLIP_PLANE0)
+        else:
+            glDisable(GL_CLIP_PLANE0)
+
+        glDisable(GL_CULL_FACE)
+        glBindBuffer(GL_ARRAY_BUFFER, 0) if self._vbo_supported else None
+        glEnableClientState(GL_VERTEX_ARRAY)
+        glEnableClientState(GL_COLOR_ARRAY)
+
+        # 1. Opaque triangles (opaque 3D heatmap, opaque isosurfaces, opaque core below threshold)
+        op_v = getattr(sdf_data, "opaque_tri_verts", None)
+        op_c = getattr(sdf_data, "opaque_tri_colors", None)
+        if op_v is not None and op_c is not None and len(op_v) > 0:
+            glDisable(GL_BLEND)
+            glDepthMask(GL_TRUE)
+            glPolygonMode(GL_FRONT_AND_BACK, GL_FILL)
+            glVertexPointer(3, GL_FLOAT, 0, op_v)
+            glColorPointer(4, GL_FLOAT, 0, op_c)
+            glDrawArrays(GL_TRIANGLES, 0, len(op_v))
+
+        # 1b. Unclipped cross-section cap (opaque core on the Live Slicer cut plane)
+        cap_op_v = getattr(sdf_data, "cap_opaque_verts", None)
+        cap_op_c = getattr(sdf_data, "cap_opaque_colors", None)
+        if cap_op_v is not None and cap_op_c is not None and len(cap_op_v) > 0:
+            glDisable(GL_CLIP_PLANE0)
+            glDisable(GL_BLEND)
+            glDepthMask(GL_TRUE)
+            glPolygonMode(GL_FRONT_AND_BACK, GL_FILL)
+            glVertexPointer(3, GL_FLOAT, 0, cap_op_v)
+            glColorPointer(4, GL_FLOAT, 0, cap_op_c)
+            glDrawArrays(GL_TRIANGLES, 0, len(cap_op_v))
+            if use_clip:
+                glEnable(GL_CLIP_PLANE0)
+
+        # 2. Lines (streamlines, wireframe isosurfaces, 2D iso-contours)
+        ln_v = getattr(sdf_data, "line_verts", None)
+        ln_c = getattr(sdf_data, "line_colors", None)
+        if ln_v is not None and ln_c is not None and len(ln_v) > 0:
+            has_cap_lines = (cap_op_v is not None and len(cap_op_v) > 0) or (
+                getattr(sdf_data, "cap_trans_verts", None) is not None
+                and len(getattr(sdf_data, "cap_trans_verts")) > 0
+            )
+            if has_cap_lines:
+                glDisable(GL_CLIP_PLANE0)
+            glEnable(GL_BLEND)
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+            glLineWidth(1.6)
+            glVertexPointer(3, GL_FLOAT, 0, ln_v)
+            glColorPointer(4, GL_FLOAT, 0, ln_c)
+            glDrawArrays(GL_LINES, 0, len(ln_v))
+            glLineWidth(1.0)
+            if has_cap_lines and use_clip:
+                glEnable(GL_CLIP_PLANE0)
+
+        # 3. Grid points
+        pt_v = getattr(sdf_data, "point_verts", None)
+        pt_c = getattr(sdf_data, "point_colors", None)
+        if pt_v is not None and pt_c is not None and len(pt_v) > 0:
+            glEnable(GL_BLEND)
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+            glPointSize(float(getattr(sdf_data, "point_size", 4.0)))
+            glVertexPointer(3, GL_FLOAT, 0, pt_v)
+            glColorPointer(4, GL_FLOAT, 0, pt_c)
+            glDrawArrays(GL_POINTS, 0, len(pt_v))
+            glPointSize(1.0)
+
+        # 4. Highlight markers (local minima / Hessian shape overlay)
+        mk_v = getattr(sdf_data, "marker_verts", None)
+        mk_c = getattr(sdf_data, "marker_colors", None)
+        if mk_v is not None and mk_c is not None and len(mk_v) > 0:
+            glEnable(GL_BLEND)
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+            glPointSize(float(getattr(sdf_data, "marker_size", 7.0)))
+            glVertexPointer(3, GL_FLOAT, 0, mk_v)
+            glColorPointer(4, GL_FLOAT, 0, mk_c)
+            glDrawArrays(GL_POINTS, 0, len(mk_v))
+            glPointSize(1.0)
+
+        # 5. Transparent triangles (transparent 3D heatmap, transparent isosurfaces, 2D slice quad)
+        tr_v = getattr(sdf_data, "trans_tri_verts", None)
+        tr_c = getattr(sdf_data, "trans_tri_colors", None)
+        if tr_v is not None and tr_c is not None and len(tr_v) > 0:
+            glEnable(GL_BLEND)
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+            glDepthMask(GL_FALSE)
+            glPolygonMode(GL_FRONT_AND_BACK, GL_FILL)
+            glVertexPointer(3, GL_FLOAT, 0, tr_v)
+            glColorPointer(4, GL_FLOAT, 0, tr_c)
+            glDrawArrays(GL_TRIANGLES, 0, len(tr_v))
+            glDepthMask(GL_TRUE)
+
+        # 5b. Unclipped translucent cross-section cap on the Live Slicer cut plane
+        cap_tr_v = getattr(sdf_data, "cap_trans_verts", None)
+        cap_tr_c = getattr(sdf_data, "cap_trans_colors", None)
+        if cap_tr_v is not None and cap_tr_c is not None and len(cap_tr_v) > 0:
+            glDisable(GL_CLIP_PLANE0)
+            glEnable(GL_BLEND)
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+            glDepthMask(GL_FALSE)
+            glPolygonMode(GL_FRONT_AND_BACK, GL_FILL)
+            glVertexPointer(3, GL_FLOAT, 0, cap_tr_v)
+            glColorPointer(4, GL_FLOAT, 0, cap_tr_c)
+            glDrawArrays(GL_TRIANGLES, 0, len(cap_tr_v))
+            glDepthMask(GL_TRUE)
+
+        glDisableClientState(GL_VERTEX_ARRAY)
+        glDisableClientState(GL_COLOR_ARRAY)
+        glDisable(GL_CLIP_PLANE0)
+
     def render(
         self,
         camera: Any,
@@ -641,6 +761,8 @@ class OpenGLOffscreenRenderer:
         diffuse: float = 0.65,
         selected_object: Optional[Any] = None,
         clear_color: Optional[Tuple[float, float, float, float]] = None,
+        sdf_data: Optional[Any] = None,
+        hide_model: bool = False,
     ) -> Optional[np.ndarray]:
         """
         Render full 3D scene using OpenGL FBO with hardware Z-buffering and return RGBA float32 array.
@@ -703,7 +825,7 @@ class OpenGLOffscreenRenderer:
                     self._delete_vbos()
                     self._vbos_dirty = False
 
-                if model is not None:
+                if model is not None and not hide_model:
                     # Check if geometry cache needs update
                     if self._cached_model_ref is not model or self._unrolled_verts is None or (self._vbo_supported and self._vbo_verts is None):
                         ld = light_dir if light_dir is not None else np.array([0.5, -0.6, 0.8], dtype=np.float32)
@@ -811,6 +933,10 @@ class OpenGLOffscreenRenderer:
                     # Render capped cross-section surface and highlighted boundary contour on cut plane
                     if getattr(self, "clip_plane_enabled", False) and getattr(self, "clip_plane", None) is not None:
                         self.draw_section_cap(model, selected_object=selected_object)
+
+                # 3b. SDF Inspection Overlay (opaque -> lines/points/markers -> transparent)
+                if sdf_data is not None:
+                    self.draw_sdf_inspection(sdf_data)
 
                 # 4. Ground Grid (tested against depth buffer)
                 if show_grid:

@@ -3492,6 +3492,69 @@ class PreviewRenderer:
                 parent=self.drawlist_tag
             )
 
+        # Foldable Hessian Medial Legend in top-right corner when SDF + Hessian Minima is active
+        sdf_cfg = getattr(self, "sdf_inspection_config", None)
+        if sdf_cfg is not None and getattr(sdf_cfg, "enabled", False) and getattr(sdf_cfg, "show_hessian_minima", False):
+            is_open = bool(getattr(self, "_hessian_legend_open", True))
+            entries = [
+                ((255, 217, 38, 255), "SPHERE  (+,+,+)  Core / Min"),
+                ((38, 242, 255, 255), "CYLINDER (+,+,0) Limb Axis"),
+                ((255, 64, 217, 255), "PLANE   (+,0,0)  Sheet / Wall"),
+                ((255, 115, 51, 255), "SADDLE  (+,*,-)  Pinch / Fork"),
+                ((204, 204, 204, 220), "FLAT    (0,0,0)  Zero Curv."),
+            ]
+            hdr_txt = "▼ Hessian Legend" if is_open else "▶ Hessian Legend"
+            hdr_h = 24
+            row_h = 18
+            box_w = 212 if is_open else 142
+            box_h = (hdr_h + len(entries) * row_h + 8) if is_open else hdr_h
+            x1 = origin_x + self.width - 12
+            x0 = max(origin_x + 12, x1 - box_w)
+            y0 = origin_y + 12
+            y1 = y0 + box_h
+            self._hessian_legend_header_rect = (x0 - origin_x, y0 - origin_y, x1 - origin_x, y0 + hdr_h - origin_y)
+            dpg.draw_rectangle(
+                (x0, y0),
+                (x1, y1),
+                color=(110, 145, 185, 210),
+                fill=(16, 20, 28, 225),
+                rounding=6,
+                parent=self.drawlist_tag,
+            )
+            dpg.draw_text(
+                (x0 + 10, y0 + 5),
+                hdr_txt,
+                color=(185, 225, 255, 255),
+                size=12,
+                parent=self.drawlist_tag,
+            )
+            if is_open:
+                dpg.draw_line(
+                    (x0 + 6, y0 + hdr_h),
+                    (x1 - 6, y0 + hdr_h),
+                    color=(70, 95, 125, 160),
+                    thickness=1.0,
+                    parent=self.drawlist_tag,
+                )
+                for idx_e, (col_e, lbl_e) in enumerate(entries):
+                    ry = y0 + hdr_h + 6 + idx_e * row_h
+                    dpg.draw_circle(
+                        (x0 + 16, ry + 6),
+                        4.5,
+                        color=(255, 255, 255, 180),
+                        fill=col_e,
+                        parent=self.drawlist_tag,
+                    )
+                    dpg.draw_text(
+                        (x0 + 27, ry),
+                        lbl_e,
+                        color=(225, 232, 240, 255),
+                        size=11,
+                        parent=self.drawlist_tag,
+                    )
+        else:
+            self._hessian_legend_header_rect = None
+
     def _render_cpu_scene(self, model: Optional[MeshObject], origin_x: float, origin_y: float) -> None:
         """Render scene using CPU Painter's algorithm fallback."""
         # Background Fill
@@ -3518,6 +3581,57 @@ class PreviewRenderer:
         # 4. Bounding Box
         if self.show_bbox and model is not None:
             self.draw_bounding_box(origin_x, origin_y, model)
+
+    def get_sdf_inspection_config(self) -> Any:
+        """Return the active ``SDFInspectionConfig`` (lazily created)."""
+        cfg = getattr(self, "sdf_inspection_config", None)
+        if cfg is None:
+            from ..analysis.sdf_inspection import SDFInspectionConfig
+
+            cfg = SDFInspectionConfig()
+            self.sdf_inspection_config = cfg
+        return cfg
+
+    def refresh_sdf_inspection(self, model: Optional[Any]) -> Optional[Any]:
+        """Compute or retrieve cached ``SDFRenderData`` for the selected object or full scene."""
+        cfg = self.get_sdf_inspection_config()
+        if not cfg.enabled or model is None:
+            self.last_sdf_render_data = None
+            return None
+
+        cache = getattr(self, "_sdf_inspection_cache", None)
+        if cache is None:
+            from ..analysis.sdf_inspection import SDFInspectionCache
+
+            cache = SDFInspectionCache()
+            self._sdf_inspection_cache = cache
+
+        from ..geometry.bone import Bone
+
+        sel = getattr(self, "selected_object", None)
+        use_sel = sel is not None and not isinstance(sel, Bone)
+        target = sel if use_sel else model
+        transform = getattr(self, "selected_object_transform", None) if use_sel else None
+
+        clip_plane = (
+            getattr(self.gl_renderer, "clip_plane", None)
+            if self.gl_renderer is not None
+            else None
+        )
+        clip_plane_active = bool(
+            self.gl_renderer is not None
+            and getattr(self.gl_renderer, "clip_plane_enabled", False)
+        )
+
+        data = cache.get_or_build(
+            target,
+            cfg,
+            transform=transform,
+            clip_plane=clip_plane,
+            clip_plane_active=clip_plane_active,
+        )
+        self.last_sdf_render_data = data
+        return data
 
     def update_and_render(self, model: Optional[MeshObject]) -> None:
         """
@@ -3572,6 +3686,8 @@ class PreviewRenderer:
         origin_y = 0.0
 
         if self.use_opengl and self.gl_renderer is not None:
+            sdf_data = self.refresh_sdf_inspection(model)
+            sdf_cfg = self.get_sdf_inspection_config()
             # 1. Hardware-Accelerated OpenGL Z-Buffer Rendering
             pixels = self.gl_renderer.render(
                 camera=self.camera,
@@ -3584,7 +3700,9 @@ class PreviewRenderer:
                 light_dir=self.light_dir,
                 ambient=self.ambient_intensity,
                 diffuse=self.diffuse_intensity,
-                selected_object=self.selected_object
+                selected_object=self.selected_object,
+                sdf_data=sdf_data,
+                hide_model=bool(sdf_data is not None and sdf_cfg.hide_original_mesh),
             )
             expected_size = self.width * self.height * 4
             if pixels is not None and len(pixels) == expected_size:
@@ -3838,6 +3956,17 @@ class PreviewRenderer:
                     is_in_viewport = False
             except Exception:
                 pass
+
+        # Click on foldable Hessian HUD legend header toggles expand/collapse
+        h_rect = getattr(self, "_hessian_legend_header_rect", None)
+        if left_just_pressed and is_in_viewport and h_rect is not None and not self.is_dragging:
+            lx = mouse_pos[0] - vx
+            ly = mouse_pos[1] - vy
+            if h_rect[0] <= lx <= h_rect[2] and h_rect[1] <= ly <= h_rect[3]:
+                self._hessian_legend_open = not bool(getattr(self, "_hessian_legend_open", True))
+                self._was_left_down = True
+                self.mark_dirty(False)
+                return
 
         if right_just_pressed:
             self._right_press_outside_viewport = not is_in_viewport
