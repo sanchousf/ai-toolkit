@@ -181,6 +181,7 @@ class LiveSlicingPanelMixin(PanelSection):
 
             target, center, ext = self._get_slice_target_info()
             if target is None:
+                self.renderer.sdf_slice_plane = None
                 self.renderer.clear_clip_plane()
                 return
 
@@ -192,13 +193,28 @@ class LiveSlicingPanelMixin(PanelSection):
             flip = bool(dpg.get_value("chk_slice_flip")) if dpg.does_item_exist("chk_slice_flip") else False
             cap = bool(dpg.get_value("chk_slice_cap")) if dpg.does_item_exist("chk_slice_cap") else True
 
+            # Always track the live slicer plane on `renderer.sdf_slice_plane` so 2D SDF
+            # Slice Heatmap follows position/orientation even when Cross-Section is unchecked.
+            n_vec, _, plane_d, _ = self._get_slice_normal_and_origin(axis_str=axis_str, offset=offset)
+            if flip:
+                n_vec = -n_vec
+                plane_d = -plane_d
+            self.renderer.sdf_slice_plane = (np.asarray(n_vec, dtype=np.float32), float(plane_d))
+
+            if not enabled:
+                self.renderer.clear_clip_plane()
+                sdf_cfg = getattr(self.renderer, "sdf_inspection_config", None)
+                if sdf_cfg is not None and getattr(sdf_cfg, "enabled", False):
+                    self.renderer.mark_dirty(reload_geometry=False)
+                return
+
             mode = self._parse_slice_axis_mode(axis_str)
             if mode in ("X", "Y", "Z"):
                 ax_idx = 0 if mode == "X" else (1 if mode == "Y" else 2)
                 world_pos = float(center[ax_idx] + offset)
-                self.renderer.set_clip_plane(axis=mode, offset=world_pos, flip=flip, enabled=bool(enabled), cap=cap)
+                self.renderer.set_clip_plane(axis=mode, offset=world_pos, flip=flip, enabled=True, cap=cap)
             else:
-                self.renderer.set_clip_plane(axis=axis_str, offset=offset, flip=flip, enabled=bool(enabled), cap=cap)
+                self.renderer.set_clip_plane(axis=axis_str, offset=offset, flip=flip, enabled=True, cap=cap)
         except Exception as e:
             print(f"[WARN] Failed to apply slicing plane: {e}")
 

@@ -3613,14 +3613,14 @@ class PreviewRenderer:
         target = sel if use_sel else model
         transform = getattr(self, "selected_object_transform", None) if use_sel else None
 
-        clip_plane = (
-            getattr(self.gl_renderer, "clip_plane", None)
-            if self.gl_renderer is not None
-            else None
-        )
         clip_plane_active = bool(
             self.gl_renderer is not None
             and getattr(self.gl_renderer, "clip_plane_enabled", False)
+        )
+        clip_plane = (
+            getattr(self.gl_renderer, "clip_plane", None)
+            if (self.gl_renderer is not None and clip_plane_active)
+            else getattr(self, "sdf_slice_plane", None)
         )
 
         data = cache.get_or_build(
