@@ -209,6 +209,7 @@ class CADPart(MeshObject):
                 else:
                     self._base_object = result_body
                 self._mesh_cached = True
+                self._mesh_sdf = None
                 self.recompute_normals()
                 self.invalidate_transform_cache()
 
