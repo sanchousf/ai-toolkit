@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Optional, Sequence, Tuple
+from typing import Any, Callable, Optional, Sequence, Tuple
 import numpy as np
 
 from ..math import GridScalarField
@@ -149,6 +149,9 @@ def build_hessian_minima_overlay(
 
 class SDFInspectionCache:
     def __init__(self) -> None: ...
+    @property
+    def is_busy(self) -> bool: ...
+    def wait_idle(self, timeout: Optional[float] = ...) -> bool: ...
     def clear(self) -> None: ...
     def get_or_build(
         self,
@@ -158,6 +161,16 @@ class SDFInspectionCache:
         transform: Optional[np.ndarray] = ...,
         clip_plane: Optional[Tuple[np.ndarray, float]] = ...,
         clip_plane_active: bool = ...,
+    ) -> Optional[SDFRenderData]: ...
+    def get_or_build_async(
+        self,
+        target: Any,
+        config: SDFInspectionConfig,
+        *,
+        transform: Optional[np.ndarray] = ...,
+        clip_plane: Optional[Tuple[np.ndarray, float]] = ...,
+        clip_plane_active: bool = ...,
+        on_ready: Optional[Callable[[], None]] = ...,
     ) -> Optional[SDFRenderData]: ...
 
 __all__: Sequence[str]

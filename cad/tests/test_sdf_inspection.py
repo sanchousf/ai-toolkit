@@ -253,3 +253,72 @@ def test_all_primitives_have_negative_interior_sdf():
         node_world = grid.origin + np.array(mid_ijk, dtype=np.float64) * grid.spacing
         exact_node = float(obj.signed_distance(node_world.astype(np.float32)))
         assert abs(float(grid.values[mid_ijk]) - exact_node) < 1e-4
+
+
+def test_sdf_inspection_cache_async_latest_only_coalescing():
+    """
+    Verify get_or_build_async() never blocks the caller, coalesces rapid updates into
+    a single latest pending slot (dropping intermediate frames), invokes on_ready(),
+    and converges to the final target state.
+    """
+    import threading
+    import time
+
+    cache = SDFInspectionCache()
+    box = BoxModel(20.0, 20.0, 20.0)
+    cfg = SDFInspectionConfig(enabled=True, mode=SDFDisplayMode.OPAQUE_3D_HEATMAP, resolution=16, max_val=0.0)
+
+    ready_count = 0
+    ready_lock = threading.Lock()
+
+    def _on_ready():
+        nonlocal ready_count
+        with ready_lock:
+            ready_count += 1
+
+    # First call starts async build and returns None (no previous frame yet)
+    first = cache.get_or_build_async(box, cfg, on_ready=_on_ready)
+    assert cache.wait_idle(timeout=5.0) is True
+    assert ready_count >= 1
+
+    # Subsequent call with unchanged state returns cached result immediately without launching work
+    data1 = cache.get_or_build_async(box, cfg, on_ready=_on_ready)
+    assert data1 is not None
+    assert len(data1.opaque_tri_verts) > 0
+    assert not cache.is_busy
+
+    # Simulate slow worker by wrapping _build_from_snapshot to count actual builds
+    build_positions = []
+    orig_build = cache._build_from_snapshot
+
+    def _slow_build(*args, **kwargs):
+        time.sleep(0.03)
+        res = orig_build(*args, **kwargs)
+        if res is not None and len(res.opaque_tri_verts) > 0:
+            build_positions.append(float(np.mean(res.opaque_tri_verts[:, 0])))
+        return res
+
+    cache._build_from_snapshot = _slow_build  # type: ignore[method-assign]
+
+    # Rapidly move box across 12 positions faster than the worker can finish
+    for i in range(1, 13):
+        box.position = [float(i * 10.0), 0.0, 0.0]
+        cur = cache.get_or_build_async(box, cfg, on_ready=_on_ready)
+        # Never flickers to None while updating!
+        assert cur is not None
+
+    assert cache.wait_idle(timeout=5.0) is True
+    # Trigger the post-completion recheck (simulating the repaint triggered by on_ready)
+    cache.get_or_build_async(box, cfg, on_ready=_on_ready)
+    assert cache.wait_idle(timeout=5.0) is True
+    final_data = cache.get_or_build_async(box, cfg, on_ready=_on_ready)
+    assert final_data is not None
+    # Final SDF vertices must be centered at the last position (x = 120 mm)
+    assert abs(float(np.mean(final_data.opaque_tri_verts[:, 0])) - 120.0) < 3.0
+    # Single-flight coalescing must have dropped intermediate frames (far fewer builds than 12)
+    assert len(build_positions) < 6
+
+    # Disabling clears cache cleanly
+    cfg_off = SDFInspectionConfig(enabled=False)
+    assert cache.get_or_build_async(box, cfg_off) is None
+

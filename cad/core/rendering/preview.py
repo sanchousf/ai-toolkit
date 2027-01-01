@@ -3593,13 +3593,15 @@ class PreviewRenderer:
         return cfg
 
     def refresh_sdf_inspection(self, model: Optional[Any]) -> Optional[Any]:
-        """Compute or retrieve cached ``SDFRenderData`` for the selected object or full scene."""
+        """Compute or retrieve cached ``SDFRenderData`` asynchronously for the selected object or full scene."""
         cfg = self.get_sdf_inspection_config()
+        cache = getattr(self, "_sdf_inspection_cache", None)
         if not cfg.enabled or model is None:
+            if cache is not None:
+                cache.clear()
             self.last_sdf_render_data = None
             return None
 
-        cache = getattr(self, "_sdf_inspection_cache", None)
         if cache is None:
             from ..analysis.sdf_inspection import SDFInspectionCache
 
@@ -3623,12 +3625,13 @@ class PreviewRenderer:
             else getattr(self, "sdf_slice_plane", None)
         )
 
-        data = cache.get_or_build(
+        data = cache.get_or_build_async(
             target,
             cfg,
             transform=transform,
             clip_plane=clip_plane,
             clip_plane_active=clip_plane_active,
+            on_ready=lambda: self.mark_dirty(reload_geometry=False),
         )
         self.last_sdf_render_data = data
         return data

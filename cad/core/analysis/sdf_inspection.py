@@ -11,10 +11,11 @@ animation playback.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
+import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 import numpy as np
 
 from ..math import GridScalarField, ShapeType, classify_local_shape
@@ -308,39 +309,24 @@ def _has_fast_analytical_sdf(obj: Any) -> bool:
     return bool(getattr(obj, "has_analytical_sdf", False))
 
 
-def _eval_leaf_analytical_sdf_f32(
+def _eval_leaf_snapshot_analytical_sdf_f32(
     leaf_obj: Any,
-    parent_mat: Optional[np.ndarray],
+    mat_f64: Optional[np.ndarray],
+    is_composite: bool,
     world_pts_f32: np.ndarray,
 ) -> np.ndarray:
     """
-    Evaluate ``leaf_obj``'s analytical SDF on ``world_pts_f32`` (shape ``(N, 3)``, float32)
-    using a single combined float32 world-to-local affine transform (skipping matmul for
-    identity/translation-only transforms and avoiding homogeneous ``(N, 4)`` allocations).
+    Evaluate ``leaf_obj``'s analytical SDF on ``world_pts_f32`` using a pre-snapshotted
+    world transform matrix (safe to run on a background thread without reading live
+    scene-graph transforms).
     """
-    from ..geometry.transform import combine_transforms
-
-    sb = getattr(leaf_obj, "_skin_binding", None)
-    if sb is not None:
-        sb.ensure_updated(leaf_obj)
-
     eye4 = np.eye(4, dtype=np.float64)
-    p_mat = None
-    if parent_mat is not None:
-        pm = np.asarray(parent_mat, dtype=np.float64)
-        if pm.shape == (4, 4) and not np.allclose(pm, eye4, atol=1e-6):
-            p_mat = pm
-
-    # Direct leaf primitives & SDFModel can use combined world->local + signed_distance_local()
-    # directly; composite containers (ObjectGroup/SDFGroup/CADPart) delegate via signed_distance().
-    is_composite = hasattr(leaf_obj, "children") or hasattr(leaf_obj, "_base_object")
-    if not is_composite and hasattr(leaf_obj, "transform_matrix") and hasattr(leaf_obj, "signed_distance_local"):
-        M = combine_transforms(p_mat, np.asarray(leaf_obj.transform_matrix, dtype=np.float64))
-        if np.allclose(M, eye4, atol=1e-6):
+    if not is_composite and hasattr(leaf_obj, "signed_distance_local"):
+        if mat_f64 is None or np.allclose(mat_f64, eye4, atol=1e-6):
             q_loc = world_pts_f32
             scale_factor = np.float32(1.0)
         else:
-            inv_M = np.linalg.inv(M)
+            inv_M = np.linalg.inv(mat_f64)
             inv_R_T = np.ascontiguousarray(inv_M[:3, :3].T, dtype=np.float32)
             inv_t = np.asarray(inv_M[:3, 3], dtype=np.float32)
             if np.allclose(inv_R_T, np.eye(3, dtype=np.float32), atol=1e-6):
@@ -349,7 +335,7 @@ def _eval_leaf_analytical_sdf_f32(
             else:
                 q_loc = world_pts_f32 @ inv_R_T
                 q_loc += inv_t
-                col_scales = np.linalg.norm(M[:3, :3], axis=0)
+                col_scales = np.linalg.norm(mat_f64[:3, :3], axis=0)
                 scale_factor = np.float32(float(np.min(col_scales)))
         d = np.asarray(leaf_obj.signed_distance_local(q_loc), dtype=np.float32)
         if scale_factor != 1.0:
@@ -358,8 +344,8 @@ def _eval_leaf_analytical_sdf_f32(
 
     q_pts = world_pts_f32
     scale_factor = np.float32(1.0)
-    if p_mat is not None:
-        inv_p = np.linalg.inv(p_mat)
+    if mat_f64 is not None and not np.allclose(mat_f64, eye4, atol=1e-6):
+        inv_p = np.linalg.inv(mat_f64)
         inv_R_T = np.ascontiguousarray(inv_p[:3, :3].T, dtype=np.float32)
         inv_t = np.asarray(inv_p[:3, 3], dtype=np.float32)
         if np.allclose(inv_R_T, np.eye(3, dtype=np.float32), atol=1e-6):
@@ -367,7 +353,7 @@ def _eval_leaf_analytical_sdf_f32(
         else:
             q_pts = world_pts_f32 @ inv_R_T
             q_pts += inv_t
-        col_scales = np.linalg.norm(p_mat[:3, :3], axis=0)
+        col_scales = np.linalg.norm(mat_f64[:3, :3], axis=0)
         scale_factor = np.float32(float(np.min(col_scales)))
     d = np.asarray(leaf_obj.signed_distance(q_pts), dtype=np.float32)
     if scale_factor != 1.0:
@@ -375,64 +361,163 @@ def _eval_leaf_analytical_sdf_f32(
     return d
 
 
-def compute_target_sdf_grid(
+def _fast_target_state_key(
     target: Any,
-    resolution: int = 28,
-    *,
     transform: Optional[np.ndarray] = None,
-    _mesh_pairs: Optional[List[Tuple[np.ndarray, np.ndarray]]] = None,
-) -> Optional[GridScalarField]:
+) -> Tuple[Any, ...]:
     """
-    Compute a ``GridScalarField`` (standard ``SDF < 0`` inside, ``> 0`` outside) over
-    ``target``'s world-space AABB.
+    Ultra-lightweight (< 0.05 ms), zero-copy state key for ``target`` using object IDs,
+    ``transform_version``, ``structure_version``, and bound bone world transforms.
+    Avoids copying vertex/face arrays on every camera-orbit frame when geometry is unchanged.
+    """
+    parts: List[Any] = [id(target)]
+    if transform is not None:
+        arr = np.asarray(transform, dtype=np.float32)
+        parts.append(tuple(np.round(arr.ravel(), 4).tolist()))
 
-    Uses exact analytical ``signed_distance()`` directly whenever ``target`` (or all of its
-    visible leaves, e.g. ``BoxModel``, ``CylinderModel``, ``CapsuleModel``, ``ConeModel``,
-    ``SphereModel``, ``TorusModel``, ``RoundedBoxModel``, ``SDFGroup``) provides fast
-    analytical SDFs (with float32 vectorized evaluation and exact AABB lower-bound pruning
-    for multi-leaf scenes), and falls back to exact Z-column scanline parity voxelization +
-    EDT for arbitrary/skinned triangle meshes.
+    stack: List[Any] = [target]
+    visited: set[int] = set()
+    while stack:
+        node = stack.pop()
+        if node is None:
+            continue
+        nid = id(node)
+        if nid in visited:
+            continue
+        visited.add(nid)
+        vis = bool(getattr(node, "visible", True))
+        if not vis or type(node).__name__ == "Bone":
+            continue
+
+        tv = getattr(node, "transform_version", None)
+        sv = getattr(node, "structure_version", None)
+        if tv is None:
+            # Fallback if custom object lacks transform_version
+            tm = getattr(node, "transform_matrix", None)
+            tv = tuple(np.round(np.asarray(tm, dtype=np.float32).ravel(), 4).tolist()) if tm is not None else 0
+
+        sb = getattr(node, "_skin_binding", None)
+        skin_sig: Any = None
+        if sb is not None and getattr(sb, "bones", None):
+            skin_sig = tuple(
+                getattr(b, "transform_version", None)
+                if getattr(b, "transform_version", None) is not None
+                else tuple(np.round(np.asarray(b.world_transform_matrix, dtype=np.float32).ravel(), 3).tolist())
+                for b in sb.bones
+            )
+
+        parts.append((nid, vis, tv, sv, skin_sig))
+
+        children = getattr(node, "children", None)
+        if children:
+            # Preserve deterministic order
+            for ch in reversed(children):
+                stack.append(ch)
+
+    return tuple(parts)
+
+
+def _snapshot_target_for_sdf(
+    target: Any,
+    transform: Optional[np.ndarray] = None,
+) -> Tuple[
+    List[Tuple[np.ndarray, np.ndarray]],
+    Tuple[Any, ...],
+    str,
+    bool,
+    List[Tuple[Any, Optional[np.ndarray], bool, np.ndarray, np.ndarray, np.ndarray]],
+]:
     """
+    Capture an immutable main-thread snapshot of ``target`` for either synchronous or
+    background-thread SDF grid evaluation.
+
+    Returns ``(mesh_pairs, fingerprint, target_name, all_analytical, leaf_snapshots)``
+    where each entry in ``leaf_snapshots`` is
+    ``(leaf_obj, world_or_parent_mat_copy, is_composite, lmin, lmax, anchor_pt)``.
+    """
+    from ..geometry.transform import combine_transforms
     from ..spatial.raycast import collect_leaf_mesh_objects
 
-    res = max(12, min(128, int(resolution)))
+    t_name = str(getattr(target, "name", type(target).__name__))
     leaves = collect_leaf_mesh_objects(target, parent_transform=transform)
-    if not leaves:
-        return None
-
-    # Gather per-leaf world AABBs + one surface anchor vertex per leaf (for 1-Lipschitz upper bound)
-    leaf_entries: List[Tuple[Any, Optional[np.ndarray], np.ndarray, np.ndarray, np.ndarray]] = []
+    mesh_pairs: List[Tuple[np.ndarray, np.ndarray]] = []
+    fp_parts: List[Any] = [id(target), t_name]
+    leaf_snapshots: List[Tuple[Any, Optional[np.ndarray], bool, np.ndarray, np.ndarray, np.ndarray]] = []
     all_analytical = True
-    bmin_list: List[np.ndarray] = []
-    bmax_list: List[np.ndarray] = []
+    eye4 = np.eye(4, dtype=np.float64)
 
     for leaf_obj, parent_mat, _ in leaves:
         if not getattr(leaf_obj, "visible", True) or type(leaf_obj).__name__ == "Bone":
             continue
+        sb = getattr(leaf_obj, "_skin_binding", None)
+        if sb is not None:
+            sb.ensure_updated(leaf_obj)
         v = leaf_obj.get_vertices(parent_transform=parent_mat)
+        f = leaf_obj.get_faces()
         if v is None or len(v) == 0:
             continue
-        v_arr = np.asarray(v, dtype=np.float32)
+        v_arr = np.asarray(v, dtype=np.float32).copy()
+        f_arr = np.asarray(f, dtype=np.int32).copy() if f is not None and len(f) > 0 else np.zeros((0, 3), dtype=np.int32)
+        mesh_pairs.append((v_arr, f_arr))
+
         lmin = np.min(v_arr, axis=0)
         lmax = np.max(v_arr, axis=0)
         lmid = np.float32(0.5) * (lmin + lmax)
-        # Pick the surface vertex closest to the AABB center as a tight 1-Lipschitz anchor (d == 0)
         anchor_idx = int(np.argmin(np.sum((v_arr - lmid) ** 2, axis=1)))
-        anchor_pt = v_arr[anchor_idx]
-        bmin_list.append(lmin)
-        bmax_list.append(lmax)
+        anchor_pt = v_arr[anchor_idx].copy()
+
+        # Sample deterministic checksum vertices so vertex skinning/deformation invalidates cache
+        step = max(1, len(v_arr) // 32)
+        v_sum = np.sum(v_arr[::step], axis=0)
+        fp_parts.append((
+            id(leaf_obj),
+            len(v_arr),
+            len(f_arr),
+            tuple(np.round(lmin, 3).tolist()),
+            tuple(np.round(lmax, 3).tolist()),
+            tuple(np.round(v_sum, 2).tolist()),
+        ))
+
         if not _has_fast_analytical_sdf(leaf_obj):
             all_analytical = False
-        leaf_entries.append((leaf_obj, parent_mat, lmin, lmax, anchor_pt))
 
-    if not leaf_entries:
+        is_composite = hasattr(leaf_obj, "children") or hasattr(leaf_obj, "_base_object")
+        p_mat: Optional[np.ndarray] = None
+        if parent_mat is not None:
+            pm = np.asarray(parent_mat, dtype=np.float64)
+            if pm.shape == (4, 4) and not np.allclose(pm, eye4, atol=1e-6):
+                p_mat = pm.copy()
+
+        if not is_composite and hasattr(leaf_obj, "transform_matrix"):
+            mat_copy: Optional[np.ndarray] = np.asarray(
+                combine_transforms(p_mat, np.asarray(leaf_obj.transform_matrix, dtype=np.float64)),
+                dtype=np.float64,
+            ).copy()
+        else:
+            mat_copy = p_mat
+
+        leaf_snapshots.append((leaf_obj, mat_copy, is_composite, lmin, lmax, anchor_pt))
+
+    if not leaf_snapshots:
+        all_analytical = False
+    return mesh_pairs, tuple(fp_parts), t_name, all_analytical, leaf_snapshots
+
+
+def _compute_sdf_grid_from_snapshot(
+    mesh_pairs: List[Tuple[np.ndarray, np.ndarray]],
+    all_analytical: bool,
+    leaf_snapshots: List[Tuple[Any, Optional[np.ndarray], bool, np.ndarray, np.ndarray, np.ndarray]],
+    resolution: int,
+) -> Optional[GridScalarField]:
+    """Build ``GridScalarField`` purely from an immutable main-thread snapshot (thread-safe)."""
+    res = max(12, min(128, int(resolution)))
+    if not mesh_pairs:
         return None
 
-    # Fast exact analytical SDF path when every visible leaf has an analytical signed_distance()
-    if all_analytical:
+    if all_analytical and leaf_snapshots:
         try:
-            bmin = np.min(np.vstack(bmin_list), axis=0).astype(np.float64)
-            bmax = np.max(np.vstack(bmax_list), axis=0).astype(np.float64)
+            bmin = np.min(np.vstack([e[3] for e in leaf_snapshots]), axis=0).astype(np.float64)
+            bmax = np.max(np.vstack([e[4] for e in leaf_snapshots]), axis=0).astype(np.float64)
             ext = np.maximum(bmax - bmin, 1e-3)
             pitch = float(np.max(ext)) / float(max(8, res - 2))
             origin = bmin - pitch
@@ -443,40 +528,35 @@ def compute_target_sdf_grid(
             ys = (origin[1] + (np.arange(ny, dtype=np.float32) + np.float32(0.5)) * np.float32(pitch))
             zs = (origin[2] + (np.arange(nz, dtype=np.float32) + np.float32(0.5)) * np.float32(pitch))
 
-            # Build (nx*ny*nz, 3) float32 grid directly via broadcasting (no float64 meshgrid copies)
             grid_pts = np.empty((nx, ny, nz, 3), dtype=np.float32)
             grid_pts[..., 0] = xs[:, None, None]
             grid_pts[..., 1] = ys[None, :, None]
             grid_pts[..., 2] = zs[None, None, :]
             world_pts = grid_pts.reshape(-1, 3)
 
-            if len(leaf_entries) == 1:
-                first_obj, first_pm, _, _, _ = leaf_entries[0]
-                combined = _eval_leaf_analytical_sdf_f32(first_obj, first_pm, world_pts)
+            if len(leaf_snapshots) == 1:
+                first_obj, first_mat, first_comp, _, _, _ = leaf_snapshots[0]
+                combined = _eval_leaf_snapshot_analytical_sdf_f32(first_obj, first_mat, first_comp, world_pts)
             else:
-                # Multi-leaf exact lossless pruning using 1-Lipschitz surface-anchor upper bound:
-                # For every leaf k, d_k(p) <= ||p - anchor_k||, so min_j d_j(p) <= U(p) = min_j ||p - anchor_j||.
-                # Computing U^2(p) via 1D separable sums lets EVERY leaf prune to its local Voronoi region!
                 zero = np.float32(0.0)
                 combined_3d = np.full((nx, ny, nz), np.float32(np.inf), dtype=np.float32)
                 comb_sq_3d = np.full((nx, ny, nz), np.float32(np.inf), dtype=np.float32)
-                for _, _, _, _, anchor in leaf_entries:
+                for _, _, _, _, _, anchor in leaf_snapshots:
                     ax2 = (xs - anchor[0]) ** 2
                     ay2 = (ys - anchor[1]) ** 2
                     az2 = (zs - anchor[2]) ** 2
                     d_anc_sq = ax2[:, None, None] + ay2[None, :, None] + az2[None, None, :]
                     np.minimum(comb_sq_3d, d_anc_sq, out=comb_sq_3d)
-                # Small margin accounts for tessellation chord error on curved surfaces
                 comb_sq_3d += np.float32(max(1e-2, (0.25 * pitch) ** 2))
                 max_comb_sq = float(np.max(comb_sq_3d))
 
-                leaf_entries.sort(
-                    key=lambda e: float(np.prod(np.maximum(e[3] - e[2], 1e-3))),
+                ordered = sorted(
+                    leaf_snapshots,
+                    key=lambda e: float(np.prod(np.maximum(e[4] - e[3], 1e-3))),
                     reverse=True,
                 )
 
-                for leaf_obj, parent_mat, lmin, lmax, _ in leaf_entries:
-                    # 1D separable AABB squared distance along each axis (O(nx+ny+nz), not O(nx*ny*nz))
+                for leaf_obj, mat_copy, is_comp, lmin, lmax, _ in ordered:
                     dx = np.maximum(np.maximum(np.float32(lmin[0]) - xs, zero), xs - np.float32(lmax[0]))
                     dy = np.maximum(np.maximum(np.float32(lmin[1]) - ys, zero), ys - np.float32(lmax[1]))
                     dz = np.maximum(np.maximum(np.float32(lmin[2]) - zs, zero), zs - np.float32(lmax[2]))
@@ -501,7 +581,7 @@ def compute_target_sdf_grid(
                         continue
 
                     sub_pts = grid_pts[i0:i1, j0:j1, k0:k1]
-                    d_sub = _eval_leaf_analytical_sdf_f32(leaf_obj, parent_mat, sub_pts[cand])
+                    d_sub = _eval_leaf_snapshot_analytical_sdf_f32(leaf_obj, mat_copy, is_comp, sub_pts[cand])
                     new_sub = np.minimum(sub_comb[cand], d_sub)
                     sub_comb[cand] = new_sub
                     new_pos = np.maximum(new_sub, zero)
@@ -518,15 +598,10 @@ def compute_target_sdf_grid(
         except Exception:
             pass
 
-    if _mesh_pairs is None:
-        _mesh_pairs, _, _ = _collect_target_meshes_and_fingerprint(target, transform=transform)
-    if not _mesh_pairs:
-        return None
-
     v_list: List[np.ndarray] = []
     f_list: List[np.ndarray] = []
     offset = 0
-    for v_arr, f_arr in _mesh_pairs:
+    for v_arr, f_arr in mesh_pairs:
         v_list.append(v_arr)
         if len(f_arr) > 0:
             f_list.append(f_arr + offset)
@@ -537,6 +612,27 @@ def compute_target_sdf_grid(
 
     occ, origin, pitch = _rasterize_mesh_to_occupancy(all_v, all_f, resolution=res)
     return GridScalarField.from_occupancy_sdf(occ, origin=origin + 0.5 * pitch, spacing=pitch, interp_order=1)
+
+
+def compute_target_sdf_grid(
+    target: Any,
+    resolution: int = 28,
+    *,
+    transform: Optional[np.ndarray] = None,
+) -> Optional[GridScalarField]:
+    """
+    Compute a ``GridScalarField`` (standard ``SDF < 0`` inside, ``> 0`` outside) over
+    ``target``'s world-space AABB.
+
+    Uses exact analytical ``signed_distance()`` directly whenever ``target`` (or all of its
+    visible leaves, e.g. ``BoxModel``, ``CylinderModel``, ``CapsuleModel``, ``ConeModel``,
+    ``SphereModel``, ``TorusModel``, ``RoundedBoxModel``, ``SDFGroup``) provides fast
+    analytical SDFs (with float32 vectorized evaluation and exact 1-Lipschitz AABB pruning
+    for multi-leaf scenes), and falls back to exact Z-column scanline parity voxelization +
+    EDT for arbitrary/skinned triangle meshes.
+    """
+    mesh_pairs, _, _, all_analytical, leaf_snapshots = _snapshot_target_for_sdf(target, transform=transform)
+    return _compute_sdf_grid_from_snapshot(mesh_pairs, all_analytical, leaf_snapshots, resolution)
 
 
 # ---------------------------------------------------------------------------
@@ -1126,7 +1222,35 @@ class SDFInspectionCache:
         self._render_key: Optional[Tuple[Any, ...]] = None
         self._render_data: Optional[SDFRenderData] = None
 
+        # Single-flight latest-only async worker state (zero frame queue, zero busy snapshots)
+        self._lock = threading.Lock()
+        self._idle_event = threading.Event()
+        self._idle_event.set()
+        self._generation: int = 0
+        self._worker_running: bool = False
+        self._needs_recheck: bool = False
+        self._completed_fast_key: Optional[Tuple[Any, ...]] = None
+        self._completed_request_key: Optional[Tuple[Any, ...]] = None
+        self._on_ready_cb: Optional[Callable[[], None]] = None
+
+    @property
+    def is_busy(self) -> bool:
+        """Return True while a background SDF update is running or a recheck is queued."""
+        with self._lock:
+            return self._worker_running or self._needs_recheck
+
+    def wait_idle(self, timeout: Optional[float] = None) -> bool:
+        """Block until the background SDF worker finishes (useful in tests)."""
+        return self._idle_event.wait(timeout=timeout)
+
     def clear(self) -> None:
+        with self._lock:
+            self._generation += 1
+            self._needs_recheck = False
+            self._completed_fast_key = None
+            self._completed_request_key = None
+            self._render_data = None
+            self._on_ready_cb = None
         self._grid_key = None
         self._grid = None
         self._hessian_key = None
@@ -1134,30 +1258,64 @@ class SDFInspectionCache:
         self._hessian_cols = np.zeros((0, 4), dtype=np.float32)
         self._hessian_vals = np.zeros((0,), dtype=np.float64)
         self._render_key = None
-        self._render_data = None
 
-    def get_or_build(
+    @staticmethod
+    def _make_request_key(
+        fp: Tuple[Any, ...],
+        config: SDFInspectionConfig,
+        clip_plane: Optional[Tuple[np.ndarray, float]],
+        clip_plane_active: bool,
+    ) -> Tuple[Any, ...]:
+        needs_slice_cap = (
+            bool(clip_plane_active)
+            and bool(config.slice_with_live_slicer)
+            and clip_plane is not None
+            and config.mode in (SDFDisplayMode.OPAQUE_3D_HEATMAP, SDFDisplayMode.TRANSPARENT_3D_HEATMAP)
+        )
+        cp_key = (
+            (tuple(np.round(clip_plane[0], 4).tolist()), round(float(clip_plane[1]), 3), bool(needs_slice_cap))
+            if (clip_plane is not None and (config.mode == SDFDisplayMode.SLICE_2D_HEATMAP or needs_slice_cap))
+            else None
+        )
+        return (
+            fp,
+            int(config.resolution),
+            config.mode.value,
+            round(float(config.min_val), 3) if config.min_val is not None else None,
+            round(float(config.max_val), 3) if config.max_val is not None else None,
+            round(float(config.opacity), 3),
+            bool(config.opaque_threshold_enabled),
+            round(float(config.opaque_threshold), 3),
+            int(config.iso_levels),
+            round(float(config.point_size), 2),
+            round(float(config.hessian_point_size), 2),
+            round(float(config.streamline_stride), 2),
+            bool(config.show_hessian_minima),
+            bool(config.slice_with_live_slicer),
+            cp_key,
+        )
+
+    def _build_from_snapshot(
         self,
-        target: Any,
+        mesh_pairs: List[Tuple[np.ndarray, np.ndarray]],
+        fp: Tuple[Any, ...],
+        t_name: str,
+        all_analytical: bool,
+        leaf_snapshots: List[Tuple[Any, Optional[np.ndarray], bool, np.ndarray, np.ndarray, np.ndarray]],
         config: SDFInspectionConfig,
         *,
-        transform: Optional[np.ndarray] = None,
         clip_plane: Optional[Tuple[np.ndarray, float]] = None,
         clip_plane_active: bool = False,
     ) -> Optional[SDFRenderData]:
-        if target is None or not config.enabled:
-            return None
-
         t0 = time.perf_counter()
-        mesh_pairs, fp, t_name = _collect_target_meshes_and_fingerprint(target, transform=transform)
         grid_key = (fp, int(config.resolution))
 
         if grid_key != self._grid_key or self._grid is None:
-            grid = compute_target_sdf_grid(
-                target,
+            grid = _compute_sdf_grid_from_snapshot(
+                mesh_pairs,
+                all_analytical,
+                leaf_snapshots,
                 resolution=config.resolution,
-                transform=transform,
-                _mesh_pairs=mesh_pairs,
             )
             if grid is None:
                 return None
@@ -1277,9 +1435,6 @@ class SDFInspectionCache:
             )
 
         if config.show_hessian_minima:
-            # Cache Hessian medial points purely by (grid_key, stride) so changing slice
-            # plane, min/max range, opacity, iso levels, or display mode NEVER recomputes
-            # gradient descent or Hessians — we simply filter the cached points by [eff_min, eff_max].
             h_key = (grid_key, round(float(config.streamline_stride), 2))
             if h_key != self._hessian_key:
                 full_mv, full_mc = build_hessian_minima_overlay(
@@ -1324,8 +1479,179 @@ class SDFInspectionCache:
         data.slice_with_live_slicer = bool(config.slice_with_live_slicer)
 
         self._render_key = render_key
-        self._render_data = data
         return data
+
+    def get_or_build(
+        self,
+        target: Any,
+        config: SDFInspectionConfig,
+        *,
+        transform: Optional[np.ndarray] = None,
+        clip_plane: Optional[Tuple[np.ndarray, float]] = None,
+        clip_plane_active: bool = False,
+    ) -> Optional[SDFRenderData]:
+        if target is None or not config.enabled:
+            return None
+
+        mesh_pairs, fp, t_name, all_analytical, leaf_snapshots = _snapshot_target_for_sdf(
+            target, transform=transform
+        )
+        data = self._build_from_snapshot(
+            mesh_pairs,
+            fp,
+            t_name,
+            all_analytical,
+            leaf_snapshots,
+            config,
+            clip_plane=clip_plane,
+            clip_plane_active=clip_plane_active,
+        )
+        with self._lock:
+            self._render_data = data
+            self._completed_request_key = self._make_request_key(fp, config, clip_plane, clip_plane_active)
+        return data
+
+    def _run_single_build(self, req: Tuple[Any, ...]) -> None:
+        (
+            req_gen,
+            req_fast_key,
+            req_key,
+            mesh_pairs,
+            fp,
+            t_name,
+            all_analytical,
+            leaf_snapshots,
+            cfg_copy,
+            cp_copy,
+            cp_active,
+        ) = req
+
+        try:
+            data = self._build_from_snapshot(
+                mesh_pairs,
+                fp,
+                t_name,
+                all_analytical,
+                leaf_snapshots,
+                cfg_copy,
+                clip_plane=cp_copy,
+                clip_plane_active=cp_active,
+            )
+        except Exception:
+            data = None
+
+        cb: Optional[Callable[[], None]] = None
+        with self._lock:
+            if req_gen == self._generation:
+                if data is not None:
+                    self._render_data = data
+                self._completed_fast_key = req_fast_key
+                self._completed_request_key = req_key
+                cb = self._on_ready_cb
+
+        if cb is not None:
+            try:
+                cb()
+            except Exception:
+                pass
+
+        # Brief GIL-free breath so the main GUI/OpenGL thread always gets smooth frames
+        # between consecutive SDF updates during continuous dragging or animation.
+        time.sleep(0.016)
+
+        recheck_cb: Optional[Callable[[], None]] = None
+        with self._lock:
+            self._worker_running = False
+            needs_recheck = self._needs_recheck
+            self._needs_recheck = False
+            if needs_recheck and req_gen == self._generation:
+                recheck_cb = self._on_ready_cb
+            self._idle_event.set()
+
+        if recheck_cb is not None:
+            try:
+                recheck_cb()
+            except Exception:
+                pass
+
+    def get_or_build_async(
+        self,
+        target: Any,
+        config: SDFInspectionConfig,
+        *,
+        transform: Optional[np.ndarray] = None,
+        clip_plane: Optional[Tuple[np.ndarray, float]] = None,
+        clip_plane_active: bool = False,
+        on_ready: Optional[Callable[[], None]] = None,
+    ) -> Optional[SDFRenderData]:
+        """
+        Non-blocking, single-flight SDF update for realtime viewports.
+
+        - While a background build is in flight, immediately returns the last completed
+          ``SDFRenderData`` with zero vertex copying and marks ``_needs_recheck`` so the
+          main thread captures the latest state once the current build finishes.
+        - When idle, performs a zero-copy fast key check (< 0.05 ms) first so camera
+          orbiting never copies vertices; only snapshots and spawns a worker when the
+          scene or SDF parameters actually changed.
+        """
+        if target is None or not config.enabled:
+            self.clear()
+            return None
+
+        with self._lock:
+            if on_ready is not None:
+                self._on_ready_cb = on_ready
+            if self._worker_running:
+                self._needs_recheck = True
+                return self._render_data
+
+        # Idle fast-path: zero-copy check of transform/structure versions + config + clip plane
+        fast_state = _fast_target_state_key(target, transform=transform)
+        fast_key = self._make_request_key(fast_state, config, clip_plane, clip_plane_active)
+
+        with self._lock:
+            if fast_key == self._completed_fast_key and self._render_data is not None:
+                return self._render_data
+
+        # State changed while idle -> take ONE snapshot of the current state and start worker
+        mesh_pairs, fp, t_name, all_analytical, leaf_snapshots = _snapshot_target_for_sdf(
+            target, transform=transform
+        )
+        req_key = self._make_request_key(fp, config, clip_plane, clip_plane_active)
+
+        with self._lock:
+            if req_key == self._completed_request_key and self._render_data is not None:
+                self._completed_fast_key = fast_key
+                return self._render_data
+            if self._worker_running:
+                self._needs_recheck = True
+                return self._render_data
+
+            cfg_copy = replace(config)
+            cp_copy = (
+                (np.asarray(clip_plane[0], dtype=np.float32).copy(), float(clip_plane[1]))
+                if clip_plane is not None
+                else None
+            )
+            req = (
+                self._generation,
+                fast_key,
+                req_key,
+                mesh_pairs,
+                fp,
+                t_name,
+                all_analytical,
+                leaf_snapshots,
+                cfg_copy,
+                cp_copy,
+                bool(clip_plane_active),
+            )
+            self._worker_running = True
+            self._needs_recheck = False
+            self._idle_event.clear()
+            t = threading.Thread(target=self._run_single_build, args=(req,), name="SDFInspectionWorker", daemon=True)
+            t.start()
+            return self._render_data
 
 
 __all__ = [
