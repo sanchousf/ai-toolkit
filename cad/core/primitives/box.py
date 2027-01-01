@@ -228,14 +228,21 @@ class BoxModel(MeshObject):
         is_single = (p.ndim == 1)
         pts = p.reshape(-1, 3)
 
-        center_z = self._height / 2.0 if self._origin_mode == "ground" else 0.0
-        center = np.array([0.0, 0.0, center_z], dtype=np.float32)
-        b = np.array([self._length / 2.0, self._width / 2.0, self._height / 2.0], dtype=np.float32)
+        zero = np.float32(0.0)
+        hx = np.float32(self._length * 0.5)
+        hy = np.float32(self._width * 0.5)
+        hz = np.float32(self._height * 0.5)
+        cz = hz if self._origin_mode == "ground" else zero
 
-        p_rel = pts - center
-        q = np.abs(p_rel) - b
-        outside = np.linalg.norm(np.maximum(q, 0.0), axis=-1)
-        inside = np.minimum(np.max(q, axis=-1), 0.0)
+        qx = np.abs(pts[:, 0]) - hx
+        qy = np.abs(pts[:, 1]) - hy
+        qz = np.abs(pts[:, 2] - cz) - hz
+
+        ox = np.maximum(qx, zero)
+        oy = np.maximum(qy, zero)
+        oz = np.maximum(qz, zero)
+        outside = np.sqrt(ox * ox + oy * oy + oz * oz)
+        inside = np.minimum(np.maximum(np.maximum(qx, qy), qz), zero)
         dist = outside + inside
 
         return float(dist[0]) if is_single else dist

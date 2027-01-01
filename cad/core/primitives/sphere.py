@@ -146,11 +146,13 @@ class SphereModel(MeshObject):
         is_single = (p.ndim == 1)
         pts = p.reshape(-1, 3)
 
-        center_z = self._radius if self._origin_mode == "ground" else 0.0
-        center = np.array([0.0, 0.0, center_z], dtype=np.float32)
+        r = np.float32(self._radius)
+        cz = r if self._origin_mode == "ground" else np.float32(0.0)
 
-        p_rel = pts - center
-        dist = np.linalg.norm(p_rel, axis=-1) - self._radius
+        x = pts[:, 0]
+        y = pts[:, 1]
+        z = pts[:, 2] - cz
+        dist = np.sqrt(x * x + y * y + z * z) - r
 
         return float(dist[0]) if is_single else dist
 

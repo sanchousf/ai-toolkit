@@ -308,11 +308,79 @@ def _has_fast_analytical_sdf(obj: Any) -> bool:
     return bool(getattr(obj, "has_analytical_sdf", False))
 
 
+def _eval_leaf_analytical_sdf_f32(
+    leaf_obj: Any,
+    parent_mat: Optional[np.ndarray],
+    world_pts_f32: np.ndarray,
+) -> np.ndarray:
+    """
+    Evaluate ``leaf_obj``'s analytical SDF on ``world_pts_f32`` (shape ``(N, 3)``, float32)
+    using a single combined float32 world-to-local affine transform (skipping matmul for
+    identity/translation-only transforms and avoiding homogeneous ``(N, 4)`` allocations).
+    """
+    from ..geometry.transform import combine_transforms
+
+    sb = getattr(leaf_obj, "_skin_binding", None)
+    if sb is not None:
+        sb.ensure_updated(leaf_obj)
+
+    eye4 = np.eye(4, dtype=np.float64)
+    p_mat = None
+    if parent_mat is not None:
+        pm = np.asarray(parent_mat, dtype=np.float64)
+        if pm.shape == (4, 4) and not np.allclose(pm, eye4, atol=1e-6):
+            p_mat = pm
+
+    # Direct leaf primitives & SDFModel can use combined world->local + signed_distance_local()
+    # directly; composite containers (ObjectGroup/SDFGroup/CADPart) delegate via signed_distance().
+    is_composite = hasattr(leaf_obj, "children") or hasattr(leaf_obj, "_base_object")
+    if not is_composite and hasattr(leaf_obj, "transform_matrix") and hasattr(leaf_obj, "signed_distance_local"):
+        M = combine_transforms(p_mat, np.asarray(leaf_obj.transform_matrix, dtype=np.float64))
+        if np.allclose(M, eye4, atol=1e-6):
+            q_loc = world_pts_f32
+            scale_factor = np.float32(1.0)
+        else:
+            inv_M = np.linalg.inv(M)
+            inv_R_T = np.ascontiguousarray(inv_M[:3, :3].T, dtype=np.float32)
+            inv_t = np.asarray(inv_M[:3, 3], dtype=np.float32)
+            if np.allclose(inv_R_T, np.eye(3, dtype=np.float32), atol=1e-6):
+                q_loc = world_pts_f32 + inv_t
+                scale_factor = np.float32(1.0)
+            else:
+                q_loc = world_pts_f32 @ inv_R_T
+                q_loc += inv_t
+                col_scales = np.linalg.norm(M[:3, :3], axis=0)
+                scale_factor = np.float32(float(np.min(col_scales)))
+        d = np.asarray(leaf_obj.signed_distance_local(q_loc), dtype=np.float32)
+        if scale_factor != 1.0:
+            d = d * scale_factor
+        return d
+
+    q_pts = world_pts_f32
+    scale_factor = np.float32(1.0)
+    if p_mat is not None:
+        inv_p = np.linalg.inv(p_mat)
+        inv_R_T = np.ascontiguousarray(inv_p[:3, :3].T, dtype=np.float32)
+        inv_t = np.asarray(inv_p[:3, 3], dtype=np.float32)
+        if np.allclose(inv_R_T, np.eye(3, dtype=np.float32), atol=1e-6):
+            q_pts = world_pts_f32 + inv_t
+        else:
+            q_pts = world_pts_f32 @ inv_R_T
+            q_pts += inv_t
+        col_scales = np.linalg.norm(p_mat[:3, :3], axis=0)
+        scale_factor = np.float32(float(np.min(col_scales)))
+    d = np.asarray(leaf_obj.signed_distance(q_pts), dtype=np.float32)
+    if scale_factor != 1.0:
+        d = d * scale_factor
+    return d
+
+
 def compute_target_sdf_grid(
     target: Any,
     resolution: int = 28,
     *,
     transform: Optional[np.ndarray] = None,
+    _mesh_pairs: Optional[List[Tuple[np.ndarray, np.ndarray]]] = None,
 ) -> Optional[GridScalarField]:
     """
     Compute a ``GridScalarField`` (standard ``SDF < 0`` inside, ``> 0`` outside) over
@@ -321,21 +389,144 @@ def compute_target_sdf_grid(
     Uses exact analytical ``signed_distance()`` directly whenever ``target`` (or all of its
     visible leaves, e.g. ``BoxModel``, ``CylinderModel``, ``CapsuleModel``, ``ConeModel``,
     ``SphereModel``, ``TorusModel``, ``RoundedBoxModel``, ``SDFGroup``) provides fast
-    analytical SDFs, and falls back to exact Z-column scanline parity voxelization + EDT
-    for arbitrary/skinned triangle meshes.
+    analytical SDFs (with float32 vectorized evaluation and exact AABB lower-bound pruning
+    for multi-leaf scenes), and falls back to exact Z-column scanline parity voxelization +
+    EDT for arbitrary/skinned triangle meshes.
     """
     from ..spatial.raycast import collect_leaf_mesh_objects
 
     res = max(12, min(128, int(resolution)))
     leaves = collect_leaf_mesh_objects(target, parent_transform=transform)
-    mesh_pairs, _, _ = _collect_target_meshes_and_fingerprint(target, transform=transform)
-    if not mesh_pairs:
+    if not leaves:
+        return None
+
+    # Gather per-leaf world AABBs + one surface anchor vertex per leaf (for 1-Lipschitz upper bound)
+    leaf_entries: List[Tuple[Any, Optional[np.ndarray], np.ndarray, np.ndarray, np.ndarray]] = []
+    all_analytical = True
+    bmin_list: List[np.ndarray] = []
+    bmax_list: List[np.ndarray] = []
+
+    for leaf_obj, parent_mat, _ in leaves:
+        if not getattr(leaf_obj, "visible", True) or type(leaf_obj).__name__ == "Bone":
+            continue
+        v = leaf_obj.get_vertices(parent_transform=parent_mat)
+        if v is None or len(v) == 0:
+            continue
+        v_arr = np.asarray(v, dtype=np.float32)
+        lmin = np.min(v_arr, axis=0)
+        lmax = np.max(v_arr, axis=0)
+        lmid = np.float32(0.5) * (lmin + lmax)
+        # Pick the surface vertex closest to the AABB center as a tight 1-Lipschitz anchor (d == 0)
+        anchor_idx = int(np.argmin(np.sum((v_arr - lmid) ** 2, axis=1)))
+        anchor_pt = v_arr[anchor_idx]
+        bmin_list.append(lmin)
+        bmax_list.append(lmax)
+        if not _has_fast_analytical_sdf(leaf_obj):
+            all_analytical = False
+        leaf_entries.append((leaf_obj, parent_mat, lmin, lmax, anchor_pt))
+
+    if not leaf_entries:
+        return None
+
+    # Fast exact analytical SDF path when every visible leaf has an analytical signed_distance()
+    if all_analytical:
+        try:
+            bmin = np.min(np.vstack(bmin_list), axis=0).astype(np.float64)
+            bmax = np.max(np.vstack(bmax_list), axis=0).astype(np.float64)
+            ext = np.maximum(bmax - bmin, 1e-3)
+            pitch = float(np.max(ext)) / float(max(8, res - 2))
+            origin = bmin - pitch
+            dims = np.maximum(np.ceil((bmax - origin) / pitch).astype(int) + 2, 4)
+            nx, ny, nz = int(dims[0]), int(dims[1]), int(dims[2])
+
+            xs = (origin[0] + (np.arange(nx, dtype=np.float32) + np.float32(0.5)) * np.float32(pitch))
+            ys = (origin[1] + (np.arange(ny, dtype=np.float32) + np.float32(0.5)) * np.float32(pitch))
+            zs = (origin[2] + (np.arange(nz, dtype=np.float32) + np.float32(0.5)) * np.float32(pitch))
+
+            # Build (nx*ny*nz, 3) float32 grid directly via broadcasting (no float64 meshgrid copies)
+            grid_pts = np.empty((nx, ny, nz, 3), dtype=np.float32)
+            grid_pts[..., 0] = xs[:, None, None]
+            grid_pts[..., 1] = ys[None, :, None]
+            grid_pts[..., 2] = zs[None, None, :]
+            world_pts = grid_pts.reshape(-1, 3)
+
+            if len(leaf_entries) == 1:
+                first_obj, first_pm, _, _, _ = leaf_entries[0]
+                combined = _eval_leaf_analytical_sdf_f32(first_obj, first_pm, world_pts)
+            else:
+                # Multi-leaf exact lossless pruning using 1-Lipschitz surface-anchor upper bound:
+                # For every leaf k, d_k(p) <= ||p - anchor_k||, so min_j d_j(p) <= U(p) = min_j ||p - anchor_j||.
+                # Computing U^2(p) via 1D separable sums lets EVERY leaf prune to its local Voronoi region!
+                zero = np.float32(0.0)
+                combined_3d = np.full((nx, ny, nz), np.float32(np.inf), dtype=np.float32)
+                comb_sq_3d = np.full((nx, ny, nz), np.float32(np.inf), dtype=np.float32)
+                for _, _, _, _, anchor in leaf_entries:
+                    ax2 = (xs - anchor[0]) ** 2
+                    ay2 = (ys - anchor[1]) ** 2
+                    az2 = (zs - anchor[2]) ** 2
+                    d_anc_sq = ax2[:, None, None] + ay2[None, :, None] + az2[None, None, :]
+                    np.minimum(comb_sq_3d, d_anc_sq, out=comb_sq_3d)
+                # Small margin accounts for tessellation chord error on curved surfaces
+                comb_sq_3d += np.float32(max(1e-2, (0.25 * pitch) ** 2))
+                max_comb_sq = float(np.max(comb_sq_3d))
+
+                leaf_entries.sort(
+                    key=lambda e: float(np.prod(np.maximum(e[3] - e[2], 1e-3))),
+                    reverse=True,
+                )
+
+                for leaf_obj, parent_mat, lmin, lmax, _ in leaf_entries:
+                    # 1D separable AABB squared distance along each axis (O(nx+ny+nz), not O(nx*ny*nz))
+                    dx = np.maximum(np.maximum(np.float32(lmin[0]) - xs, zero), xs - np.float32(lmax[0]))
+                    dy = np.maximum(np.maximum(np.float32(lmin[1]) - ys, zero), ys - np.float32(lmax[1]))
+                    dz = np.maximum(np.maximum(np.float32(lmin[2]) - zs, zero), zs - np.float32(lmax[2]))
+                    dx2 = dx * dx
+                    dy2 = dy * dy
+                    dz2 = dz * dz
+
+                    ix = np.flatnonzero(dx2 <= max_comb_sq)
+                    iy = np.flatnonzero(dy2 <= max_comb_sq)
+                    iz = np.flatnonzero(dz2 <= max_comb_sq)
+                    if len(ix) == 0 or len(iy) == 0 or len(iz) == 0:
+                        continue
+                    i0, i1 = int(ix[0]), int(ix[-1]) + 1
+                    j0, j1 = int(iy[0]), int(iy[-1]) + 1
+                    k0, k1 = int(iz[0]), int(iz[-1]) + 1
+
+                    sub_comb = combined_3d[i0:i1, j0:j1, k0:k1]
+                    sub_sq = comb_sq_3d[i0:i1, j0:j1, k0:k1]
+                    d_box_sq = dx2[i0:i1, None, None] + dy2[None, j0:j1, None] + dz2[None, None, k0:k1]
+                    cand = (d_box_sq == zero) | (d_box_sq <= sub_sq)
+                    if not np.any(cand):
+                        continue
+
+                    sub_pts = grid_pts[i0:i1, j0:j1, k0:k1]
+                    d_sub = _eval_leaf_analytical_sdf_f32(leaf_obj, parent_mat, sub_pts[cand])
+                    new_sub = np.minimum(sub_comb[cand], d_sub)
+                    sub_comb[cand] = new_sub
+                    new_pos = np.maximum(new_sub, zero)
+                    sub_sq[cand] = np.minimum(sub_sq[cand], new_pos * new_pos)
+
+                combined = combined_3d.ravel()
+
+            return GridScalarField(
+                combined.reshape((nx, ny, nz)),
+                origin=origin + 0.5 * pitch,
+                spacing=pitch,
+                interp_order=1,
+            )
+        except Exception:
+            pass
+
+    if _mesh_pairs is None:
+        _mesh_pairs, _, _ = _collect_target_meshes_and_fingerprint(target, transform=transform)
+    if not _mesh_pairs:
         return None
 
     v_list: List[np.ndarray] = []
     f_list: List[np.ndarray] = []
     offset = 0
-    for v_arr, f_arr in mesh_pairs:
+    for v_arr, f_arr in _mesh_pairs:
         v_list.append(v_arr)
         if len(f_arr) > 0:
             f_list.append(f_arr + offset)
@@ -343,46 +534,6 @@ def compute_target_sdf_grid(
 
     all_v = np.vstack(v_list)
     all_f = np.vstack(f_list) if f_list else np.zeros((0, 3), dtype=np.int32)
-
-    # Fast exact analytical SDF path when every visible leaf has an analytical signed_distance()
-    if leaves and all(_has_fast_analytical_sdf(leaf_obj) for leaf_obj, _, _ in leaves):
-        try:
-            bmin = np.min(all_v, axis=0).astype(np.float64)
-            bmax = np.max(all_v, axis=0).astype(np.float64)
-            ext = np.maximum(bmax - bmin, 1e-3)
-            pitch = float(np.max(ext)) / float(max(8, res - 2))
-            origin = bmin - pitch
-            dims = np.maximum(np.ceil((bmax - origin) / pitch).astype(int) + 2, 4)
-            nx, ny, nz = int(dims[0]), int(dims[1]), int(dims[2])
-            xs = origin[0] + (np.arange(nx, dtype=np.float64) + 0.5) * pitch
-            ys = origin[1] + (np.arange(ny, dtype=np.float64) + 0.5) * pitch
-            zs = origin[2] + (np.arange(nz, dtype=np.float64) + 0.5) * pitch
-            gx, gy, gz = np.meshgrid(xs, ys, zs, indexing="ij")
-            world_pts = np.column_stack([gx.ravel(), gy.ravel(), gz.ravel()])
-
-            combined: Optional[np.ndarray] = None
-            for leaf_obj, parent_mat, _ in leaves:
-                q_pts = world_pts
-                scale_factor = 1.0
-                if parent_mat is not None:
-                    p_mat = np.asarray(parent_mat, dtype=np.float64)
-                    if p_mat.shape == (4, 4) and not np.allclose(p_mat, np.eye(4)):
-                        inv_p = np.linalg.inv(p_mat)
-                        q_pts = (world_pts @ inv_p[:3, :3].T) + inv_p[:3, 3]
-                        col_scales = np.linalg.norm(p_mat[:3, :3], axis=0)
-                        scale_factor = float(np.min(col_scales))
-                d_leaf = np.asarray(leaf_obj.signed_distance(q_pts.astype(np.float32)), dtype=np.float64) * scale_factor
-                combined = d_leaf if combined is None else np.minimum(combined, d_leaf)
-
-            if combined is not None:
-                return GridScalarField(
-                    combined.reshape((nx, ny, nz)),
-                    origin=origin + 0.5 * pitch,
-                    spacing=pitch,
-                    interp_order=1,
-                )
-        except Exception:
-            pass
 
     occ, origin, pitch = _rasterize_mesh_to_occupancy(all_v, all_f, resolution=res)
     return GridScalarField.from_occupancy_sdf(occ, origin=origin + 0.5 * pitch, spacing=pitch, interp_order=1)
@@ -998,11 +1149,16 @@ class SDFInspectionCache:
             return None
 
         t0 = time.perf_counter()
-        _, fp, t_name = _collect_target_meshes_and_fingerprint(target, transform=transform)
+        mesh_pairs, fp, t_name = _collect_target_meshes_and_fingerprint(target, transform=transform)
         grid_key = (fp, int(config.resolution))
 
         if grid_key != self._grid_key or self._grid is None:
-            grid = compute_target_sdf_grid(target, resolution=config.resolution, transform=transform)
+            grid = compute_target_sdf_grid(
+                target,
+                resolution=config.resolution,
+                transform=transform,
+                _mesh_pairs=mesh_pairs,
+            )
             if grid is None:
                 return None
             self._grid = grid

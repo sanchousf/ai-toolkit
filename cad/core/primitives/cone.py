@@ -151,35 +151,43 @@ class ConeModel(MeshObject):
         is_single = (p.ndim == 1)
         pts = p.reshape(-1, 3)
 
-        z_offset = 0.0 if self._origin_mode == "ground" else -self._height / 2.0
-        r1, r2, h = self._base_radius, self._top_radius, self._height
+        zero = np.float32(0.0)
+        one = np.float32(1.0)
+        r1 = np.float32(self._base_radius)
+        r2 = np.float32(self._top_radius)
+        h = np.float32(self._height)
+        z_offset = zero if self._origin_mode == "ground" else np.float32(-self._height * 0.5)
 
-        x = pts[..., 0]
-        y = pts[..., 1]
-        z = pts[..., 2] - z_offset
+        x = pts[:, 0]
+        y = pts[:, 1]
+        q_z = pts[:, 2] - z_offset
+        q_r = np.sqrt(x * x + y * y)
 
-        q_r = np.sqrt(x**2 + y**2)
-        q_z = z
-
-        dr = r2 - r1
+        dr = np.float32(r2 - r1)
         dh = h
-        seg_len_sq = dr**2 + dh**2
+        seg_len_sq = np.float32(dr * dr + dh * dh)
+        inv_seg_len_sq = np.float32(1.0 / float(seg_len_sq))
+        inv_seg_len = np.float32(1.0 / math.sqrt(float(seg_len_sq)))
+        inv_h = np.float32(1.0 / float(h))
 
         v_r = q_r - r1
-        v_z = q_z
-        t = np.clip((v_r * dr + v_z * dh) / seg_len_sq, 0.0, 1.0)
-        closest_side_r = r1 + t * dr
-        closest_side_z = t * dh
-        d_side_sq = (q_r - closest_side_r)**2 + (q_z - closest_side_z)**2
+        t = np.clip((v_r * dr + q_z * dh) * inv_seg_len_sq, zero, one)
+        dr_side = q_r - (r1 + t * dr)
+        dz_side = q_z - t * dh
+        d_side_sq = dr_side * dr_side + dz_side * dz_side
 
-        d_top_sq = (q_z - h)**2 + np.maximum(q_r - r2, 0.0)**2
-        d_bot_sq = q_z**2 + np.maximum(q_r - r1, 0.0)**2
+        dz_top = q_z - h
+        dr_top = np.maximum(q_r - r2, zero)
+        d_top_sq = dz_top * dz_top + dr_top * dr_top
+
+        dr_bot = np.maximum(q_r - r1, zero)
+        d_bot_sq = q_z * q_z + dr_bot * dr_bot
 
         unsigned_d = np.sqrt(np.minimum(d_side_sq, np.minimum(d_top_sq, d_bot_sq)))
-        r_at_z = r1 + (r2 - r1) * np.clip(q_z / h, 0.0, 1.0)
-        is_inside = (q_z >= 0.0) & (q_z <= h) & (q_r <= r_at_z)
+        r_at_z = r1 + dr * np.clip(q_z * inv_h, zero, one)
+        is_inside = (q_z >= zero) & (q_z <= h) & (q_r <= r_at_z)
 
-        side_dist = np.abs(v_r * dh - v_z * dr) / math.sqrt(seg_len_sq)
+        side_dist = np.abs(v_r * dh - q_z * dr) * inv_seg_len
         inside_d = np.minimum(q_z, np.minimum(h - q_z, side_dist))
 
         dist = np.where(is_inside, -inside_d, unsigned_d)

@@ -150,14 +150,21 @@ class CylinderModel(MeshObject):
         is_single = (p.ndim == 1)
         pts = p.reshape(-1, 3)
 
-        center_z = self._height / 2.0 if self._origin_mode == "ground" else 0.0
-        center = np.array([0.0, 0.0, center_z], dtype=np.float32)
+        zero = np.float32(0.0)
+        r = np.float32(self._radius)
+        hz = np.float32(self._height * 0.5)
+        cz = hz if self._origin_mode == "ground" else zero
 
-        p_rel = pts - center
-        d_xy = np.linalg.norm(p_rel[..., :2], axis=-1) - self._radius
-        d_z = np.abs(p_rel[..., 2]) - self._height / 2.0
-        outside = np.sqrt(np.maximum(d_xy, 0.0)**2 + np.maximum(d_z, 0.0)**2)
-        inside = np.minimum(np.maximum(d_xy, d_z), 0.0)
+        x = pts[:, 0]
+        y = pts[:, 1]
+        z = pts[:, 2] - cz
+
+        d_xy = np.sqrt(x * x + y * y) - r
+        d_z = np.abs(z) - hz
+        ox = np.maximum(d_xy, zero)
+        oz = np.maximum(d_z, zero)
+        outside = np.sqrt(ox * ox + oz * oz)
+        inside = np.minimum(np.maximum(d_xy, d_z), zero)
         dist = outside + inside
 
         return float(dist[0]) if is_single else dist
