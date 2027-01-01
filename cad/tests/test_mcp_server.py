@@ -616,3 +616,41 @@ def test_serve_reconfigures_stdio_to_utf8_and_preserves_unicode(monkeypatch: Any
 
 
 
+
+
+def test_mcp_open_viewer_headless_builds_auto_port_command():
+    """Verify cad_open_viewer(headless=True) auto-picks a free port and passes --headless / --scene-file."""
+    from cad.mcp_server.viewer_tools import build_viewer_tools
+
+    captured_cmds: list[list[str]] = []
+
+    class _FakeProc:
+        pid = 42424
+
+        def poll(self):
+            return None
+
+    def _fake_popen(cmd, **kwargs):
+        captured_cmds.append(list(cmd))
+        return _FakeProc()
+
+    tools, handlers = build_viewer_tools(
+        probe_status_fn=lambda p: {"mode": "headless", "port": p, "active_scene": "sword.fbx"},
+        popen_fn=_fake_popen,
+        sleep_fn=lambda _s: None,
+    )
+    assert any(t["name"] == "cad_open_viewer" for t in tools)
+    res = handlers["cad_open_viewer"]({
+        "headless": True,
+        "scene_file": "assets/sword.fbx",
+        "idle_timeout": 120,
+    })
+    assert res["status"] == "launched"
+    assert res["bridge_ready"] is True
+    assert res["port"] > 0
+    assert len(captured_cmds) == 1
+    cmd = captured_cmds[0]
+    assert "--headless" in cmd
+    assert "--scene-file" in cmd and "assets/sword.fbx" in cmd
+    assert "--idle-timeout" in cmd
+    assert "--bridge-port" in cmd and str(res["port"]) in cmd

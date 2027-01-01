@@ -1,32 +1,34 @@
-"""
-Targeted coverage tests bringing every module under `cad.core.bridge` to >= 90% coverage.
-Covers CLI commands, HTTP request handlers, main-thread actions, request_handler, and bridge.py.
-"""
+"""Unit and integration tests for CollabBridge HTTP server, requests, actions, auth, and lifecycle."""
 
 from __future__ import annotations
 
-import argparse
 import io
+import json
+import os
+import sys
+import threading
+import urllib.error
+import urllib.request
 from http import HTTPStatus
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pytest
 
+from cad.core.bridge import CollabBridge, query_status, send_command
 from cad.core.bridge.actions.auto_rig import AutoRigAction
 from cad.core.bridge.actions.load_project import LoadProjectAction
 from cad.core.bridge.actions.load_scene_code import LoadSceneCodeAction
 from cad.core.bridge.actions.set_visibility import SetVisibilityAction
-from cad.core.bridge.bridge import main as bridge_main
-from cad.core.bridge.collab_bridge import CollabBridge
-from cad.core.bridge.commands.code import CodeCommand
-from cad.core.bridge.commands.fill_cavity import FillCavityCommand
-from cad.core.bridge.commands.rig_check import RigCheckCommand
-from cad.core.bridge.commands.scan_sections import ScanSectionsCommand
-from cad.core.bridge.commands.screenshot import ScreenshotCommand
-from cad.core.bridge.commands.skeleton_graph import SkeletonGraphCommand
-from cad.core.bridge.commands.slice_center import SliceCenterCommand, _parse_normal_arg, _parse_point_arg
-from cad.core.bridge.commands.topology import TopologyCommand
+from cad.core.bridge.collab_bridge import (
+    _is_pid_alive,
+    _json_serializable,
+    bridge_token_file,
+    list_bridge_instances,
+    prune_stale_bridge_tokens,
+)
 from cad.core.bridge.request_handler import _BridgeRequestHandler
 from cad.core.bridge.requests.base import RequestContext
 from cad.core.bridge.requests.get_rig_check import GetRigCheckRequest
@@ -38,15 +40,8 @@ from cad.core.bridge.requests.get_topology import GetTopologyRequest
 from cad.core.bridge.requests.post_screenshot import PostScreenshotRequest
 from cad.core.bridge.requests.post_section import PostSectionRequest
 from cad.core.bridge.requests.post_slice_center import PostSliceCenterRequest
+from cad.core.geometry.object import MeshObject
 from cad.core.primitives import BoxModel
-
-
-def _make_ctx(get_res=None, send_res=None):
-    ctx = MagicMock()
-    ctx.port = 8765
-    ctx.get_json = MagicMock(return_value=get_res if get_res is not None else {})
-    ctx.send_command = MagicMock(return_value=send_res if send_res is not None else {"status": "ok"})
-    return ctx
 
 
 def _make_req_ctx(bridge, method="GET", path="/", query=None, data=None):
@@ -60,120 +55,7 @@ def _make_req_ctx(bridge, method="GET", path="/", query=None, data=None):
     )
 
 
-# ---------------------------------------------------------------------------
-# 1. Bridge CLI Commands
-# ---------------------------------------------------------------------------
-
-
-def test_bridge_commands_skeleton_graph_topology_scan_sections():
-    # SkeletonGraphCommand: digit target, named target, value, flags, json, error, summary
-    ctx_err = _make_ctx(get_res={"error": "no model"})
-    cmd_sg = SkeletonGraphCommand()
-    cmd_sg.execute(
-        argparse.Namespace(target="16", value="20", min_branch_ratio=0.1, bend_angle=25.0, json=False),
-        ctx_err,
-    )
-    cmd_sg.execute(
-        argparse.Namespace(target="Hero", value=None, min_branch_ratio=None, bend_angle=None, json=True),
-        ctx_err,
-    )
-    from cad.core.analysis.anatomy import extract_skeleton_graph, scan_sections
-    box_s = BoxModel(10.0, 10.0, 10.0, name="Hero")
-    ctx_ok = _make_ctx(get_res=extract_skeleton_graph(box_s, num_bands=6).to_dict())
-    cmd_sg.execute(argparse.Namespace(target=None, value=None, json=False), ctx_ok)
-
-    # TopologyCommand: summary string, dataclass fallback, json
-    cmd_top = TopologyCommand()
-    cmd_top.execute(argparse.Namespace(target="Box", json=True), _make_ctx(get_res={"summary": "ok"}))
-    cmd_top.execute(argparse.Namespace(target="Box", json=False), _make_ctx(get_res={"summary": "Topology OK"}))
-    from cad.core.analysis.topology import analyze_topology
-    top_dict = analyze_topology(box_s).to_dict()
-    top_dict.pop("summary", None)
-    cmd_top.execute(argparse.Namespace(target=None, json=False), _make_ctx(get_res=top_dict))
-
-    # ScanSectionsCommand: digit target, named target, extra params, error & summary
-    cmd_sc = ScanSectionsCommand()
-    cmd_sc.execute(
-        argparse.Namespace(
-            target="12", value=None, axis="Z", min_coord=0.0, max_coord=100.0,
-            origin="0,0,0", radius=15.0, json=False,
-        ),
-        _make_ctx(get_res={"error": "failed"}),
-    )
-    cmd_sc.execute(
-        argparse.Namespace(target="Hero", value=None, axis="Z", json=False),
-        _make_ctx(get_res=scan_sections(box_s, axis="Z", num_slices=4).to_dict()),
-    )
-
-
-def test_bridge_commands_screenshot_slice_center_rig_check_code_fill_cavity():
-    # ScreenshotCommand: missing target raises, all flags, error & success output
-    cmd_ss = ScreenshotCommand()
-    with pytest.raises(ValueError):
-        cmd_ss.execute(argparse.Namespace(target=None, value=None), _make_ctx())
-    cmd_ss.execute(
-        argparse.Namespace(
-            target="out.png", value="front", views=None,
-            show_bones=True, xray_bones=True, bone_labels=True, bone_axes=True,
-            focus="Head", show_rulers=True, ruler_step=10.0, json=False,
-        ),
-        _make_ctx(send_res={"filepath": "out.png", "width": 640, "height": 480, "views": ["front"], "bone_count": 5}),
-    )
-    cmd_ss.execute(
-        argparse.Namespace(target="out.png", value=None, views="front,side", json=False),
-        _make_ctx(send_res={"error": "render failed"}),
-    )
-
-    # SliceCenterCommand + helpers
-    with pytest.raises(ValueError):
-        _parse_point_arg("1,2")
-    assert _parse_normal_arg("1,0,0") == [1.0, 0.0, 0.0]
-    with pytest.raises(ValueError):
-        _parse_normal_arg("bad_axis")
-
-    cmd_sl = SliceCenterCommand()
-    with pytest.raises(ValueError):
-        cmd_sl.execute(argparse.Namespace(target=None, value=None), _make_ctx())
-    cmd_sl.execute(
-        argparse.Namespace(target="1,2,3", value="0,0,1", axis="Z", json=False),
-        _make_ctx(send_res={"error": "miss"}),
-    )
-
-    # RigCheckCommand: error + summary
-    from cad.core.analysis.anatomy import verify_rig
-    cmd_rc = RigCheckCommand()
-    cmd_rc.execute(argparse.Namespace(target=None, json=False), _make_ctx(get_res={"error": "no rig"}))
-    cmd_rc.execute(
-        argparse.Namespace(target="Hero", json=False),
-        _make_ctx(get_res=verify_rig(BoxModel(10.0, 10.0, 10.0)).to_dict()),
-    )
-
-    # CodeCommand: error + code text + UnicodeEncodeError fallback
-    cmd_code = CodeCommand()
-    cmd_code.execute(argparse.Namespace(target=None, json=False), _make_ctx(get_res={"error": "none"}))
-    cmd_code.execute(argparse.Namespace(target=None, json=False), _make_ctx(get_res={"code": "x = 1", "scene_name": "s"}))
-    cmd_code.execute(argparse.Namespace(target=None, json=True), _make_ctx(get_res={"code": "x = 1", "scene_name": "s"}))
-    with patch("builtins.print", side_effect=[UnicodeEncodeError("cp1252", "x", 0, 1, "bad"), None]):
-        cmd_code.execute(argparse.Namespace(target=None, json=False), _make_ctx(get_res={"code": "x = 1"}))
-
-    # FillCavityCommand: optional flags
-    cmd_fc = FillCavityCommand()
-    cmd_fc.execute(
-        argparse.Namespace(
-            command="fill-cavity", target="Housing", plug_only=False, close_holes=True,
-            algorithm="step_slice", auto_cap=True, axis="Z", step=1.0,
-            min_vol=10.0, min_coord=0.0, max_coord=50.0,
-        ),
-        _make_ctx(),
-    )
-
-
-# ---------------------------------------------------------------------------
-# 2. Bridge HTTP Requests & RequestHandler
-# ---------------------------------------------------------------------------
-
-
-def test_bridge_requests_edge_cases(tmp_path):
+def test_bridge_requests_edge_cases(tmp_path: Path):
     box = BoxModel(20.0, 20.0, 20.0, name="Box")
     bridge = MagicMock()
     bridge.app = MagicMock()
@@ -184,7 +66,6 @@ def test_bridge_requests_edge_cases(tmp_path):
     bridge.get_active_model.return_value = None
     bridge._find_object_by_name.return_value = None
 
-    # No active model -> 404 paths
     for req_cls, method, path, extra in [
         (GetRigCheckRequest, "GET", "/rig_check", {"target": ["X"]}),
         (GetRigGuidesRequest, "GET", "/rig/guides", {"auto": ["1"], "target": ["X"]}),
@@ -198,17 +79,14 @@ def test_bridge_requests_edge_cases(tmp_path):
         code, _ = req_cls().handle(ctx)
         assert code in (HTTPStatus.NOT_FOUND, HTTPStatus.BAD_REQUEST, HTTPStatus.OK)
 
-    # GetStrokeColorRequest
-    code, body = GetStrokeColorRequest().handle(_make_req_ctx(bridge, "GET", "/color"))
+    code, _ = GetStrokeColorRequest().handle(_make_req_ctx(bridge, "GET", "/color"))
     assert code == HTTPStatus.OK
 
-    # PostSectionRequest clear & normal
-    code, body = PostSectionRequest().handle(_make_req_ctx(bridge, "POST", "/section", data={"clear": True}))
+    code, _ = PostSectionRequest().handle(_make_req_ctx(bridge, "POST", "/section", data={"clear": True}))
     assert code == HTTPStatus.OK
-    code, body = PostSectionRequest().handle(_make_req_ctx(bridge, "POST", "/section", data={"axis": "X", "offset": 5.0}))
+    code, _ = PostSectionRequest().handle(_make_req_ctx(bridge, "POST", "/section", data={"axis": "X", "offset": 5.0}))
     assert code == HTTPStatus.OK
 
-    # Active model error branches
     bridge.get_active_model.return_value = box
     bridge._find_object_by_name.return_value = box
 
@@ -236,7 +114,6 @@ def test_bridge_requests_edge_cases(tmp_path):
         )
         assert code == HTTPStatus.INTERNAL_SERVER_ERROR
 
-    # PostScreenshotRequest exception + focus/views + valid camera/renderer path
     out_png = str(tmp_path / "tmp.png")
     with patch("cad.core.rendering.render_scene_to_file", side_effect=RuntimeError("boom")):
         code, _ = PostScreenshotRequest().handle(
@@ -256,6 +133,68 @@ def test_bridge_requests_edge_cases(tmp_path):
         assert code in (HTTPStatus.OK, HTTPStatus.INTERNAL_SERVER_ERROR)
 
 
+def test_post_screenshot_live_framebuffer_and_error_paths(tmp_path: Path):
+    from cad.core.rendering.camera import FlyingCamera
+
+    box = BoxModel(20.0, 20.0, 20.0)
+    renderer = MagicMock()
+    renderer.get_last_frame_rgba.return_value = np.full((80, 100, 4), 128, dtype=np.uint8)
+    renderer.camera = None
+    renderer.rig_guides = None
+
+    app = MagicMock()
+    app.renderer = renderer
+    bridge = MagicMock()
+    bridge.app = app
+    bridge.get_active_model.return_value = box
+
+    handler = PostScreenshotRequest()
+
+    st, body = handler.handle(RequestContext(bridge=bridge, method="POST", path="/screenshot", raw_path="/screenshot", data={}))
+    assert st == HTTPStatus.BAD_REQUEST
+
+    jpg_path = tmp_path / "live.jpg"
+    st, body = handler.handle(
+        RequestContext(
+            bridge=bridge,
+            method="POST",
+            path="/screenshot",
+            raw_path="/screenshot",
+            data={"filepath": str(jpg_path), "width": 64, "height": 64, "live": True},
+        )
+    )
+    assert st == HTTPStatus.OK
+    assert body["source"] == "live_framebuffer"
+    assert jpg_path.exists()
+
+    renderer.get_last_frame_rgba.return_value = None
+    renderer.camera = FlyingCamera()
+    png_path = tmp_path / "live_cam.png"
+    st, body = handler.handle(
+        RequestContext(
+            bridge=bridge,
+            method="POST",
+            path="/screenshot",
+            raw_path="/screenshot",
+            data={"filepath": str(png_path), "width": 64, "height": 64, "live": True},
+        )
+    )
+    assert st == HTTPStatus.OK
+    assert body["source"] == "live_camera_render"
+
+    with patch("cad.core.rendering.image_renderer.render_scene_to_file", side_effect=RuntimeError("render fail")):
+        st, body = handler.handle(
+            RequestContext(
+                bridge=bridge,
+                method="POST",
+                path="/screenshot",
+                raw_path="/screenshot",
+                data={"filepath": str(png_path), "view": "front", "width": 64, "height": 64},
+            )
+        )
+        assert st == HTTPStatus.INTERNAL_SERVER_ERROR
+
+
 def test_bridge_request_handler_edge_cases():
     handler = _BridgeRequestHandler.__new__(_BridgeRequestHandler)
     handler.server = MagicMock()
@@ -266,37 +205,28 @@ def test_bridge_request_handler_edge_cases():
     handler.send_header = MagicMock()
     handler.end_headers = MagicMock()
 
-    # Empty /api path normalization
     handler.path = "/api"
-    p, q = handler._parse_request_target()
+    p, _ = handler._parse_request_target()
     assert p == "/"
 
-    # Missing bridge on GET & POST
     handler.server.bridge = None
     handler.do_GET()
     assert handler.send_response.call_args[0][0] == HTTPStatus.INTERNAL_SERVER_ERROR
     handler.do_POST()
     assert handler.send_response.call_args[0][0] == HTTPStatus.INTERNAL_SERVER_ERROR
 
-    # Invalid JSON body on POST
     handler.server.bridge = MagicMock()
     handler.headers = {"Content-Length": "5"}
     handler.rfile = io.BytesIO(b"{bad!")
     handler.do_POST()
     assert handler.send_response.call_args[0][0] == HTTPStatus.BAD_REQUEST
 
-    # Unknown GET path -> 404
     handler.path = "/nonexistent_xyz"
     handler.do_GET()
     assert handler.send_response.call_args[0][0] == HTTPStatus.NOT_FOUND
 
 
-# ---------------------------------------------------------------------------
-# 3. Bridge Actions & bridge.py CLI Error Paths
-# ---------------------------------------------------------------------------
-
-
-def test_bridge_actions_edge_cases(tmp_path):
+def test_bridge_actions_edge_cases(tmp_path: Path):
     bridge = MagicMock()
     bridge.app = None
     AutoRigAction().execute(bridge, {})
@@ -305,7 +235,6 @@ def test_bridge_actions_edge_cases(tmp_path):
     bridge.app.active_scene = None
     AutoRigAction().execute(bridge, {})
 
-    # SetVisibilityAction: missing object + valid object (hide & show)
     box = BoxModel(10.0, 10.0, 10.0, name="VisBox")
     bridge.app.active_scene = MagicMock()
     bridge.app.active_scene.get_model.return_value = box
@@ -318,7 +247,6 @@ def test_bridge_actions_edge_cases(tmp_path):
     SetVisibilityAction().execute(bridge, {"target": "VisBox", "visible": True})
     assert box.visible is True
 
-    # LoadSceneCodeAction: watch_dirs + reset_camera + fallback app without register_in_memory_scene + error
     scenes_dir = tmp_path / "scenes"
     scenes_dir.mkdir()
     bridge.app.scenes_dir = str(scenes_dir)
@@ -344,7 +272,6 @@ def test_bridge_actions_edge_cases(tmp_path):
     )
     assert bridge.app.on_scene_changed.called
 
-    # LoadProjectAction: missing load_project + reset_camera + exception
     LoadProjectAction().execute(bridge, {"path": str(tmp_path), "reset_camera": True})
     bridge.app = MagicMock()
     bridge.app.load_project.return_value = ["s1"]
@@ -353,32 +280,59 @@ def test_bridge_actions_edge_cases(tmp_path):
     LoadProjectAction().execute(bridge, {"path": str(tmp_path)})
 
 
-def test_bridge_main_error_handling_and_collab_bridge_helpers():
-    from pathlib import Path
-    import urllib.error
-    from cad.core.bridge.bridge import query_object, run_commands, send_command
+def test_collab_bridge_helpers_token_pruning_discovery_and_serialization(tmp_path: Path):
+    assert _is_pid_alive(0) is False
+    assert _is_pid_alive(-5) is False
+    assert _is_pid_alive(os.getpid()) is True
 
-    # HTTP error paths in send_command and query_object
-    http_err = urllib.error.HTTPError("http://127.0.0.1:8765/x", 400, "Bad", {}, io.BytesIO(b"not json"))
-    with patch("urllib.request.urlopen", side_effect=http_err):
-        res = send_command("test", {})
-        assert "error" in res
-    http_err2 = urllib.error.HTTPError("http://127.0.0.1:8765/object", 404, "Not Found", {}, io.BytesIO(b"not json"))
-    with patch("urllib.request.urlopen", side_effect=http_err2):
-        res2 = query_object("Missing")
-        assert "error" in res2
+    with patch.object(sys, "platform", "linux"):
+        with patch("os.kill", return_value=None):
+            assert _is_pid_alive(12345) is True
+        with patch("os.kill", side_effect=ProcessLookupError()):
+            assert _is_pid_alive(12345) is False
+        with patch("os.kill", side_effect=PermissionError()):
+            assert _is_pid_alive(12345) is True
+        with patch("os.kill", side_effect=OSError()):
+            assert _is_pid_alive(12345) is False
 
-    # Unknown command in run_commands
-    with pytest.raises(ValueError):
-        run_commands([argparse.Namespace(command="no_such_cmd", port=8765, config_dir=None, config=None)], command_map={})
+    assert prune_stale_bridge_tokens(tmp_path / "missing_dir") == 0
+    assert list_bridge_instances(tmp_path / "missing_dir") == []
 
-    # bridge.py main error paths (ValueError -> exit 1)
-    with patch("cad.core.bridge.bridge.run_commands", side_effect=ValueError("bad arg")):
-        with pytest.raises(SystemExit) as exc:
-            bridge_main(["status"])
-        assert exc.value.code == 1
+    (tmp_path / "bridge_token_9901.json").write_text("{corrupt", encoding="utf-8")
+    (tmp_path / "bridge_token_9902.json").write_text(json.dumps({"port": 9902, "pid": 99999999}), encoding="utf-8")
+    (tmp_path / "bridge_token_9903.json").write_text(
+        json.dumps({"port": 9903, "pid": os.getpid(), "mode": "gui", "token": "tok123"}),
+        encoding="utf-8",
+    )
 
-    # CollabBridge helper paths (stop, _find_object_by_name, last_error, queue_action, process_pending_actions)
+    with patch("cad.core.bridge.collab_bridge._is_pid_alive", side_effect=lambda p: p == os.getpid()):
+        items = list_bridge_instances(tmp_path, probe_live=False)
+        assert len(items) == 1
+        assert items[0]["port"] == 9903
+        assert "token" not in items[0]
+
+    fake_resp = MagicMock()
+    fake_resp.read.return_value = json.dumps({
+        "mode": "gui",
+        "workspace": "ws",
+        "active_scene": "BoxScene",
+        "selected_object": {"name": "Box"},
+        "available_scenes": ["BoxScene"],
+        "uptime_seconds": 1.2,
+    }).encode("utf-8")
+    fake_resp.__enter__.return_value = fake_resp
+    with patch("urllib.request.urlopen", return_value=fake_resp):
+        items_live = list_bridge_instances(tmp_path, probe_live=True)
+        assert len(items_live) == 1 and items_live[0]["selected_object"] == "Box"
+
+    with patch("urllib.request.urlopen", side_effect=OSError("unreachable")):
+        items_dead = list_bridge_instances(tmp_path, probe_live=True)
+        assert items_dead == []
+
+    assert _json_serializable(np.array([1, 2])) == [1, 2]
+    assert _json_serializable((1, {"a": object()}))[0] == 1
+
+    # CollabBridge state, start/stop lifecycle, get_object_info fallbacks, and snapshot
     app = MagicMock()
     app.active_scene = None
     app.renderer = MagicMock()
@@ -390,7 +344,6 @@ def test_bridge_main_error_handling_and_collab_bridge_helpers():
     assert cb._find_object_by_name(None, "foo") is None
     cb.queue_action({"type": "unknown_action_xyz"})
     cb.process_pending_actions()
-    # Cover get_active_model, get_snapshot, get_scene_tree, get_active_scene_entry, get_object_info
     app.scene_entries = {}
     app.current_scene_key = None
     assert cb.get_active_model() is None
@@ -412,19 +365,62 @@ def test_bridge_main_error_handling_and_collab_bridge_helpers():
     cb.update_status_message("Ready")
     cb.refresh_scene_objects(box_b)
 
+    bridge = CollabBridge(app=None, port=0, require_auth=True)
+    with patch("cad.core.bridge.collab_bridge.bridge_token_file", return_value=tmp_path / "tok.json"):
+        assert bridge.start() is True
+        assert bridge._is_running is True
+        bridge.stop()
+        assert bridge._is_running is False
 
-def test_collab_bridge_csrf_dns_rebinding_and_bearer_auth(tmp_path, monkeypatch):
+    assert bridge.get_object_info("") is None
+    with bridge._lock:
+        bridge._state["scene_objects"] = [{"name": "CachedBox", "type": "BoxModel"}]
+    assert bridge.get_object_info("cachedbox")["name"] == "CachedBox"
+    assert bridge.get_object_info("missing") is None
+
+    empty_obj = MeshObject("EmptyObj")
+    bridge2 = CollabBridge(app=SimpleNamespace(active_scene=SimpleNamespace(get_model=lambda: empty_obj)))
+    info = bridge2.get_object_info("EmptyObj")
+    assert info is not None and info["name"] == "EmptyObj"
+
+    bad_bbox = SimpleNamespace(name="BadBBox", bounding_box=None)
+    no_geom = SimpleNamespace(name="NoGeom")
+    for obj_case, obj_name in ((bad_bbox, "BadBBox"), (no_geom, "NoGeom")):
+        b_tmp = CollabBridge(app=SimpleNamespace(active_scene=SimpleNamespace(get_model=lambda o=obj_case: o)))
+        res_i = b_tmp.get_object_info(obj_name)
+        assert res_i is not None and res_i["name"] == obj_name
+
+    meas = SimpleNamespace(
+        point1=np.array([0.0, 0.0, 0.0]),
+        point2=np.array([10.0, 0.0, 0.0]),
+        distance_mm=10.0,
+        dx=10.0,
+        dy=0.0,
+        dz=0.0,
+        delta=np.array([10.0, 0.0, 0.0]),
+        label="10mm",
+    )
+    fake_rend = SimpleNamespace(
+        measure_tool=SimpleNamespace(measurements=[meas]),
+        selected_object=None,
+        camera=None,
+    )
+    fake_asm = SimpleNamespace(to_dict=lambda: {"parts": []})
+    app_state = SimpleNamespace(
+        renderer=fake_rend,
+        active_scene=SimpleNamespace(get_model=lambda: BoxModel(10, 10, 10)),
+        _last_valid_model=fake_asm,
+    )
+    b3 = CollabBridge(app=app_state)
+    st = b3.get_snapshot()
+    assert "assembly" in st and "measurements" in st
+
+
+def test_collab_bridge_csrf_dns_rebinding_and_bearer_auth(tmp_path: Path, monkeypatch):
     """Verify CollabBridge blocks browser CSRF/CORS, DNS rebinding, and enforces per-session Bearer tokens."""
-    from pathlib import Path
-    import urllib.error
-    import urllib.request
-    from cad.core.bridge import CollabBridge, query_status, send_command
-    from cad.core.bridge.collab_bridge import bridge_token_file
-
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     monkeypatch.delenv("CAD_BRIDGE_TOKEN", raising=False)
 
-    # Pre-seed a stale crashed-viewer token file (dead PID) and verify startup prunes it
     stale_tok = bridge_token_file(18829)
     stale_tok.parent.mkdir(parents=True, exist_ok=True)
     stale_tok.write_text('{"port": 18829, "token": "old", "pid": 99999999}', encoding="utf-8")
@@ -438,13 +434,11 @@ def test_collab_bridge_csrf_dns_rebinding_and_bearer_auth(tmp_path, monkeypatch)
         assert token_path.is_file()
         assert bridge.auth_token is not None
 
-        # 1. Missing Bearer token -> 401 Unauthorized
         with pytest.raises(urllib.error.HTTPError) as exc_unauth:
             urllib.request.urlopen(f"http://127.0.0.1:{port}/status", timeout=2.0)
         assert exc_unauth.value.code == 401
         assert exc_unauth.value.headers.get("Access-Control-Allow-Origin") is None
 
-        # 2. Wrong Bearer token -> 401 Unauthorized
         req_bad_tok = urllib.request.Request(
             f"http://127.0.0.1:{port}/status",
             headers={"Authorization": "Bearer wrong-token"},
@@ -453,7 +447,6 @@ def test_collab_bridge_csrf_dns_rebinding_and_bearer_auth(tmp_path, monkeypatch)
             urllib.request.urlopen(req_bad_tok, timeout=2.0)
         assert exc_bad_tok.value.code == 401
 
-        # 3. Cross-origin browser request (Origin header) -> 403 Forbidden (even with valid token!)
         req_origin = urllib.request.Request(
             f"http://127.0.0.1:{port}/status",
             headers={
@@ -465,7 +458,6 @@ def test_collab_bridge_csrf_dns_rebinding_and_bearer_auth(tmp_path, monkeypatch)
             urllib.request.urlopen(req_origin, timeout=2.0)
         assert exc_origin.value.code == 403
 
-        # 4. Cross-site browser Sec-Fetch-Site -> 403 Forbidden
         req_fetch = urllib.request.Request(
             f"http://127.0.0.1:{port}/status",
             headers={
@@ -477,7 +469,6 @@ def test_collab_bridge_csrf_dns_rebinding_and_bearer_auth(tmp_path, monkeypatch)
             urllib.request.urlopen(req_fetch, timeout=2.0)
         assert exc_fetch.value.code == 403
 
-        # 5. DNS-rebinding Host header -> 403 Forbidden
         req_dns = urllib.request.Request(
             f"http://127.0.0.1:{port}/status",
             headers={
@@ -489,7 +480,6 @@ def test_collab_bridge_csrf_dns_rebinding_and_bearer_auth(tmp_path, monkeypatch)
             urllib.request.urlopen(req_dns, timeout=2.0)
         assert exc_dns.value.code == 403
 
-        # 6. Legitimate local client auto-reads the 0o600 token file and succeeds!
         st = query_status(port=port)
         assert st["app"] == "3D CAD & Scene Viewer"
         res = send_command("reload", {}, port=port)
@@ -497,23 +487,13 @@ def test_collab_bridge_csrf_dns_rebinding_and_bearer_auth(tmp_path, monkeypatch)
     finally:
         bridge.stop()
 
-    # Token file is cleaned up on stop()
     assert not token_path.exists()
 
 
-def test_headless_viewer_auto_port_instances_screenshot_and_shutdown(tmp_path):
+def test_headless_viewer_auto_port_instances_screenshot_and_shutdown(tmp_path: Path):
     """End-to-end test: headless viewer auto-picks free port, registers instance, renders screenshot, and shuts down cleanly."""
-    import threading
-    from pathlib import Path
-    from cad.core.bridge.bridge import (
-        bridge_token_file,
-        list_bridge_instances,
-        query_status,
-        send_command,
-    )
     from cad.viewer.app import SceneViewerApp
 
-    # Plant a corrupt descriptor and a dead-PID descriptor to verify automatic pruning
     cad_dir = Path.home() / ".cad"
     cad_dir.mkdir(parents=True, exist_ok=True)
     corrupt_file = cad_dir / "bridge_token_65401.json"
@@ -545,7 +525,6 @@ def test_headless_viewer_auto_port_instances_screenshot_and_shutdown(tmp_path):
     t = threading.Thread(target=app.run, name="HeadlessViewerTest", daemon=True)
     t.start()
     try:
-        # 1. Corrupt & dead-PID descriptors were pruned; our live headless instance is discovered
         assert not corrupt_file.exists()
         assert not dead_file.exists()
         instances = list_bridge_instances(probe_live=True)
@@ -554,12 +533,10 @@ def test_headless_viewer_auto_port_instances_screenshot_and_shutdown(tmp_path):
         assert match[0]["mode"] == "headless"
         assert "token" not in match[0]
 
-        # 2. Query status works
         st = query_status(port=port)
         assert st["mode"] == "headless"
         assert st["port"] == port
 
-        # 3. Headless screenshot renders a real PNG file
         out_png = tmp_path / "headless_snap.png"
         snap = send_command(
             "screenshot",
@@ -569,7 +546,6 @@ def test_headless_viewer_auto_port_instances_screenshot_and_shutdown(tmp_path):
         assert snap.get("status") == "ok"
         assert out_png.is_file() and out_png.stat().st_size > 100
 
-        # 4. Shutdown cleanly exits the headless loop and removes the descriptor file
         bye = send_command("shutdown", {}, port=port)
         assert bye.get("status") == "shutting_down"
         t.join(timeout=5.0)
@@ -582,48 +558,8 @@ def test_headless_viewer_auto_port_instances_screenshot_and_shutdown(tmp_path):
     assert not token_path.exists()
 
 
-def test_mcp_open_viewer_headless_builds_auto_port_command():
-    """Verify cad_open_viewer(headless=True) auto-picks a free port and passes --headless / --scene-file."""
-    from cad.mcp_server.viewer_tools import build_viewer_tools
-
-    captured_cmds: list[list[str]] = []
-
-    class _FakeProc:
-        pid = 42424
-
-        def poll(self):
-            return None
-
-    def _fake_popen(cmd, **kwargs):
-        captured_cmds.append(list(cmd))
-        return _FakeProc()
-
-    tools, handlers = build_viewer_tools(
-        probe_status_fn=lambda p: {"mode": "headless", "port": p, "active_scene": "sword.fbx"},
-        popen_fn=_fake_popen,
-        sleep_fn=lambda _s: None,
-    )
-    assert any(t["name"] == "cad_open_viewer" for t in tools)
-    res = handlers["cad_open_viewer"]({
-        "headless": True,
-        "scene_file": "assets/sword.fbx",
-        "idle_timeout": 120,
-    })
-    assert res["status"] == "launched"
-    assert res["bridge_ready"] is True
-    assert res["port"] > 0
-    assert len(captured_cmds) == 1
-    cmd = captured_cmds[0]
-    assert "--headless" in cmd
-    assert "--scene-file" in cmd and "assets/sword.fbx" in cmd
-    assert "--idle-timeout" in cmd
-    assert "--bridge-port" in cmd and str(res["port"]) in cmd
-
-
 def test_multiple_bridges_same_requested_port_get_distinct_ports():
     """Verify two CollabBridge instances requesting the same port never share it on Windows/POSIX."""
-    from cad.core.bridge.bridge import list_bridge_instances
-
     b1 = CollabBridge(port=0, require_auth=True, mode="gui")
     assert b1.start() is True
     b2 = CollabBridge(port=b1.port, require_auth=True, mode="gui")
@@ -637,4 +573,3 @@ def test_multiple_bridges_same_requested_port_get_distinct_ports():
     finally:
         b2.stop()
         b1.stop()
-

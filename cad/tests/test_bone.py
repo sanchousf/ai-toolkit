@@ -1083,3 +1083,52 @@ class TestBoneHingeOrientationAndValidation:
         img_axes = render_scene_to_image(root, width=180, height=180, show_bones=True, bone_axes=True)
         diff = np.abs(np.asarray(img_axes, dtype=np.int16) - np.asarray(img_plain, dtype=np.int16))
         assert int(np.sum(diff > 10)) > 20
+
+
+def test_bone_hinge_orientation_mirror_pose_and_rebind():
+    from cad.core.primitives import BoxModel
+
+    b0 = Bone.from_points("B0", [0.0, 0.0, 2.0], [0.0, 0.0, 20.0], radius=2.0)
+    b1 = b0.add_child_bone_world("B1", [0.0, 0.0, 20.0], [0.0, 0.0, 38.0], radius=1.8)
+    b0.align_roll_to_axis([0.0, 1.0, 0.0], local_axis="Y", preserve_children=True)
+    b0.align_roll_to_axis([1.0, 0.0, 0.0], local_axis="X", preserve_children=False)
+    Bone.orient_chain_hinges([b0, b1])
+
+    with pytest.raises(ValueError):
+        b0.set_pose_offset([1.0, 2.0])
+    b0.set_pose_offset([10.0, 20.0, 30.0], translation=[1.0, 2.0, 3.0])
+
+    hand = Bone.from_points("Hand_L", [0, 0, 0], [8, 0, 0], radius=1.5)
+    for y_i, nm in [(-2.0, "Index"), (0.0, "Middle"), (2.0, "Ring")]:
+        p1 = hand.add_child_bone_world(f"{nm}1_L", [8, y_i, 0], [12, y_i, 0], radius=0.5)
+        p2 = p1.add_child_bone_world(f"{nm}2_L", [12, y_i, 0], [15, y_i, 0], radius=0.4)
+        p2.add_child_bone_world(f"{nm}3_L", [15, y_i, 0], [17, y_i, 0], radius=0.3)
+    Bone.orient_hand_digits(hand)
+    assert hand.get_barycentric_coordinate([4.0, 0.0, 0.0]) == pytest.approx(0.5, abs=0.1)
+    assert 0.0 <= hand.get_skeleton_barycentric_coordinate([4.0, 0.0, 0.0]) <= 1.0
+    hand.set_rig_edit_mode(True)
+    hand.set_rig_edit_mode(False)
+
+    c_mesh = BoxModel(2, 2, 2, name="RigAccessory")
+    hand.attach_mesh(c_mesh)
+    assert c_mesh in hand.child_meshes
+    assert len(hand.leaf_bones) >= 3
+    assert hand.world_rotation_matrix.shape == (3, 3)
+    hand.reset_pose(recursive=True)
+    assert hand.find_mirror_bone() is None
+
+    assert Bone._mirror_bone_name("") is None
+    assert Bone._mirror_bone_name("LeftHand") == "RightHand"
+    assert Bone._mirror_bone_name("RightHand") == "LeftHand"
+    assert Bone._mirror_bone_name("L_Arm") == "R_Arm"
+
+    root_m = Bone.from_points("Pelvis", [0, 0, 0], [0, 0, 10], radius=2.0)
+    bl_ci = root_m.add_child_bone_world("Arm_L", [5, 0, 10], [15, 0, 10], radius=1.5)
+    root_m.add_child_bone_world("arm_r", [-5, 0, 10], [-15, 0, 10], radius=1.5)
+    assert bl_ci.find_mirror_bone() is not None
+    m_sk = BoxModel(20, 6, 12, name="RebindMesh").translate(0, 0, 6)
+    root_m.skin(m_sk)
+    assert root_m.rebind_skinned_targets(recompute_weights=False) == 1
+
+    z_bone = Bone.from_points("ZeroBone", [1.0, 2.0, 3.0], [1.0, 2.0, 3.0], radius=1.0)
+    assert z_bone.is_leaf is True

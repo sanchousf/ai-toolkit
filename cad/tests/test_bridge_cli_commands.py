@@ -1349,3 +1349,260 @@ def test_status_live_scene_objects_and_tree_world_bounds():
     assert child["bounds_min"] == [0.0, -14.0, 10.0]
     assert child["bounds_max"] == [10.0, 6.0, 40.0]
     assert child["center"] == [5.0, -4.0, 25.0]
+
+
+def _make_mock_cmd_ctx(get_res=None, send_res=None):
+    from unittest.mock import MagicMock
+
+    ctx = MagicMock()
+    ctx.port = 8765
+    ctx.get_json = MagicMock(return_value=get_res if get_res is not None else {})
+    ctx.send_command = MagicMock(return_value=send_res if send_res is not None else {"status": "ok"})
+    return ctx
+
+
+def test_bridge_commands_skeleton_graph_topology_scan_sections():
+    import argparse
+
+    from cad.core.analysis.anatomy import extract_skeleton_graph, scan_sections
+    from cad.core.analysis.topology import analyze_topology
+    from cad.core.bridge.commands.scan_sections import ScanSectionsCommand
+    from cad.core.bridge.commands.skeleton_graph import SkeletonGraphCommand
+    from cad.core.bridge.commands.topology import TopologyCommand
+    from cad.core.primitives import BoxModel
+
+    ctx_err = _make_mock_cmd_ctx(get_res={"error": "no model"})
+    cmd_sg = SkeletonGraphCommand()
+    cmd_sg.execute(
+        argparse.Namespace(target="16", value="20", min_branch_ratio=0.1, bend_angle=25.0, json=False),
+        ctx_err,
+    )
+    cmd_sg.execute(
+        argparse.Namespace(target="Hero", value=None, min_branch_ratio=None, bend_angle=None, json=True),
+        ctx_err,
+    )
+    box_s = BoxModel(10.0, 10.0, 10.0, name="Hero")
+    ctx_ok = _make_mock_cmd_ctx(get_res=extract_skeleton_graph(box_s, num_bands=6).to_dict())
+    cmd_sg.execute(argparse.Namespace(target=None, value=None, json=False), ctx_ok)
+
+    cmd_top = TopologyCommand()
+    cmd_top.execute(argparse.Namespace(target="Box", json=True), _make_mock_cmd_ctx(get_res={"summary": "ok"}))
+    cmd_top.execute(argparse.Namespace(target="Box", json=False), _make_mock_cmd_ctx(get_res={"summary": "Topology OK"}))
+    top_dict = analyze_topology(box_s).to_dict()
+    top_dict.pop("summary", None)
+    cmd_top.execute(argparse.Namespace(target=None, json=False), _make_mock_cmd_ctx(get_res=top_dict))
+
+    cmd_sc = ScanSectionsCommand()
+    cmd_sc.execute(
+        argparse.Namespace(
+            target="12", value=None, axis="Z", min_coord=0.0, max_coord=100.0,
+            origin="0,0,0", radius=15.0, json=False,
+        ),
+        _make_mock_cmd_ctx(get_res={"error": "failed"}),
+    )
+    cmd_sc.execute(
+        argparse.Namespace(target="Hero", value=None, axis="Z", json=False),
+        _make_mock_cmd_ctx(get_res=scan_sections(box_s, axis="Z", num_slices=4).to_dict()),
+    )
+
+
+def test_bridge_commands_screenshot_slice_center_rig_check_code_fill_cavity():
+    import argparse
+
+    from cad.core.analysis.anatomy import verify_rig
+    from cad.core.bridge.commands.code import CodeCommand
+    from cad.core.bridge.commands.fill_cavity import FillCavityCommand
+    from cad.core.bridge.commands.rig_check import RigCheckCommand
+    from cad.core.bridge.commands.screenshot import ScreenshotCommand
+    from cad.core.bridge.commands.slice_center import SliceCenterCommand, _parse_normal_arg, _parse_point_arg
+    from cad.core.primitives import BoxModel
+
+    cmd_ss = ScreenshotCommand()
+    with pytest.raises(ValueError):
+        cmd_ss.execute(argparse.Namespace(target=None, value=None), _make_mock_cmd_ctx())
+    cmd_ss.execute(
+        argparse.Namespace(
+            target="out.png", value="front", views=None,
+            show_bones=True, xray_bones=True, bone_labels=True, bone_axes=True,
+            focus="Head", show_rulers=True, ruler_step=10.0, json=False,
+        ),
+        _make_mock_cmd_ctx(send_res={"filepath": "out.png", "width": 640, "height": 480, "views": ["front"], "bone_count": 5}),
+    )
+    cmd_ss.execute(
+        argparse.Namespace(target="out.png", value=None, views="front,side", json=False),
+        _make_mock_cmd_ctx(send_res={"error": "render failed"}),
+    )
+
+    with pytest.raises(ValueError):
+        _parse_point_arg("1,2")
+    assert _parse_normal_arg("1,0,0") == [1.0, 0.0, 0.0]
+    with pytest.raises(ValueError):
+        _parse_normal_arg("bad_axis")
+
+    cmd_sl = SliceCenterCommand()
+    with pytest.raises(ValueError):
+        cmd_sl.execute(argparse.Namespace(target=None, value=None), _make_mock_cmd_ctx())
+    cmd_sl.execute(
+        argparse.Namespace(target="1,2,3", value="0,0,1", axis="Z", json=False),
+        _make_mock_cmd_ctx(send_res={"error": "miss"}),
+    )
+
+    cmd_rc = RigCheckCommand()
+    cmd_rc.execute(argparse.Namespace(target=None, json=False), _make_mock_cmd_ctx(get_res={"error": "no rig"}))
+    cmd_rc.execute(
+        argparse.Namespace(target="Hero", json=False),
+        _make_mock_cmd_ctx(get_res=verify_rig(BoxModel(10.0, 10.0, 10.0)).to_dict()),
+    )
+
+    cmd_code = CodeCommand()
+    cmd_code.execute(argparse.Namespace(target=None, json=False), _make_mock_cmd_ctx(get_res={"error": "none"}))
+    cmd_code.execute(argparse.Namespace(target=None, json=False), _make_mock_cmd_ctx(get_res={"code": "x = 1", "scene_name": "s"}))
+    cmd_code.execute(argparse.Namespace(target=None, json=True), _make_mock_cmd_ctx(get_res={"code": "x = 1", "scene_name": "s"}))
+    with patch("builtins.print", side_effect=[UnicodeEncodeError("cp1252", "x", 0, 1, "bad"), None]):
+        cmd_code.execute(argparse.Namespace(target=None, json=False), _make_mock_cmd_ctx(get_res={"code": "x = 1"}))
+
+    cmd_fc = FillCavityCommand()
+    cmd_fc.execute(
+        argparse.Namespace(
+            command="fill-cavity", target="Housing", plug_only=False, close_holes=True,
+            algorithm="step_slice", auto_cap=True, axis="Z", step=1.0,
+            min_vol=10.0, min_coord=0.0, max_coord=50.0,
+        ),
+        _make_mock_cmd_ctx(),
+    )
+
+
+def test_bridge_instances_and_shutdown_commands():
+    import argparse
+    from unittest.mock import MagicMock
+
+    from cad.core.bridge.commands.instances import InstancesCommand
+    from cad.core.bridge.commands.shutdown import ShutdownCommand
+
+    ctx = CommandContext(
+        port=8766,
+        query_status_fn=MagicMock(return_value={}),
+        send_command_fn=MagicMock(return_value={"status": "shutting_down"}),
+        query_object_fn=MagicMock(return_value={}),
+    )
+
+    with patch("cad.core.bridge.collab_bridge.list_bridge_instances", return_value=[{"port": 8766, "mode": "gui"}]):
+        inst_cmd = InstancesCommand()
+        res = inst_cmd.execute(argparse.Namespace(no_probe=True), ctx)
+        assert res["count"] == 1
+
+    shut_cmd = ShutdownCommand()
+    res_s = shut_cmd.execute(argparse.Namespace(), ctx)
+    assert res_s["status"] == "shutting_down"
+    ctx.send_command_fn.assert_called_with("shutdown", {}, port=8766)
+
+
+def test_bridge_rig_guides_command_error_and_branch_paths(tmp_path):
+    import argparse
+    import json
+    from unittest.mock import MagicMock
+
+    from cad.core.bridge.commands.rig_guides import RigGuidesCommand
+
+    sent = []
+
+    def _send(ep, payload, port=8766, timeout=120.0):
+        sent.append((ep, payload))
+        return {"status": "ok"}
+
+    ctx = CommandContext(
+        port=8766,
+        query_status_fn=MagicMock(return_value={}),
+        send_command_fn=_send,
+        query_object_fn=MagicMock(return_value={}),
+    )
+    cmd = RigGuidesCommand()
+
+    for fake_resp in (
+        {"error": "boom"},
+        {"active": False, "message": "No guides"},
+        {"active": True, "passed": False, "pin_count": 3, "outside_pins": ["a"], "asymmetric_pairs": [], "warnings": ["w1"]},
+    ):
+        with patch.object(ctx, "get_json", return_value=fake_resp):
+            cmd.execute(argparse.Namespace(target="check", value=None, json=False), ctx)
+
+    pf = tmp_path / "pins.json"
+    pf.write_text(json.dumps({"root": "1,2,3", "head": [0, 0, 10]}), encoding="utf-8")
+    cmd.execute(argparse.Namespace(target="set-pins", value=None, pins_file=str(pf), json=False), ctx)
+    assert sent[-1][1]["action"] == "set_pins"
+
+    with pytest.raises(ValueError):
+        cmd.execute(argparse.Namespace(target="set-pins", value=None, pins_file=None, json=False), ctx)
+    with pytest.raises(ValueError):
+        cmd.execute(argparse.Namespace(target="set-pins", value="[]", pins_file=None, json=False), ctx)
+    with pytest.raises(ValueError):
+        cmd.execute(argparse.Namespace(target="set-pins", value='{"bad": 123}', pins_file=None, json=False), ctx)
+
+    for ns in (
+        argparse.Namespace(target="set-pin", value=None, pin=None, pos=None, no_mirror=False, json=False),
+        argparse.Namespace(target="attach", value=None, pin=None, template=None, template_code=None, json=False),
+        argparse.Namespace(target="add-child", value=None, pin=None, pos=None, json=False),
+        argparse.Namespace(target="add-parent", value=None, pin=None, pos=None, json=False),
+        argparse.Namespace(target="remove", value=None, pin=None, json=False),
+        argparse.Namespace(target="mirror", value=None, pin=None, json=False),
+        argparse.Namespace(target="copy", value=None, pin=None, json=False),
+        argparse.Namespace(target="paste", value=None, pin=None, json=False),
+        argparse.Namespace(target="symmetry", value=None, symmetry_axis=None, json=False),
+    ):
+        with pytest.raises(ValueError):
+            cmd.execute(ns, ctx)
+
+    cmd.execute(argparse.Namespace(target="elbow_l", value="1,2,3", pos=None, no_mirror=False, json=False), ctx)
+    assert sent[-1][1]["pin"] == "elbow_l"
+    with patch.object(ctx, "get_json", return_value={"active": False, "message": "none"}):
+        cmd.execute(argparse.Namespace(target=None, value=None, pos=None, json=False), ctx)
+    with patch.object(ctx, "get_json", return_value={"active": True, "pins": {"root": [0, 0, 0]}, "symmetry_center": 0.0}):
+        cmd.execute(argparse.Namespace(target=None, value=None, pos=None, json=False), ctx)
+
+
+def test_bridge_client_helpers_and_main_error_paths(tmp_path, monkeypatch):
+    import argparse
+    import urllib.error
+
+    from cad.core.bridge.bridge import load_bridge_token, query_object, send_command
+
+    monkeypatch.setenv("CAD_BRIDGE_TOKEN", "env-secret")
+    assert load_bridge_token(8766) == "env-secret"
+    monkeypatch.delenv("CAD_BRIDGE_TOKEN", raising=False)
+
+    bad_tf = tmp_path / "bad_token.json"
+    bad_tf.write_text("{bad json", encoding="utf-8")
+    with patch("cad.core.bridge.bridge.bridge_token_file", return_value=bad_tf):
+        assert load_bridge_token(9999) is None
+
+    http_err = urllib.error.HTTPError("http://127.0.0.1:8765/x", 400, "Bad", {}, io.BytesIO(b"not json"))
+    with patch("urllib.request.urlopen", side_effect=http_err):
+        assert "error" in send_command("test", {})
+    http_err2 = urllib.error.HTTPError("http://127.0.0.1:8765/object", 404, "Not Found", {}, io.BytesIO(b"not json"))
+    with patch("urllib.request.urlopen", side_effect=http_err2):
+        assert "error" in query_object("Missing")
+
+    ns = argparse.Namespace(command="nonexistent_cmd", port=8766, config_dir=None, config=None)
+    with pytest.raises(ValueError, match="Unknown bridge command"):
+        run_commands([ns], command_map={})
+
+    with patch("cad.core.bridge.bridge.run_commands", side_effect=ValueError("bad arg")):
+        with pytest.raises(SystemExit) as e0:
+            bridge_main(["status"])
+        assert e0.value.code == 1
+
+    http_err3 = urllib.error.HTTPError("http://127.0.0.1:8766/status", 500, "Err", {}, io.BytesIO(b"fail"))
+    with patch("cad.core.bridge.bridge.run_commands", side_effect=http_err3):
+        with pytest.raises(SystemExit) as e1:
+            bridge_main(["status"])
+        assert e1.value.code == 1
+
+    with patch("cad.core.bridge.bridge.run_commands", side_effect=urllib.error.URLError("refused")):
+        with pytest.raises(SystemExit) as e2:
+            bridge_main(["status"])
+        assert e2.value.code == 2
+
+    with patch("cad.core.bridge.bridge.run_commands", side_effect=RuntimeError("boom")):
+        with pytest.raises(SystemExit) as e3:
+            bridge_main(["status"])
+        assert e3.value.code == 1

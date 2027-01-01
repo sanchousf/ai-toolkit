@@ -1395,3 +1395,580 @@ def test_preview_blocks_viewport_input_when_file_dialog_open():
     mock_dpg2.get_item_configuration.return_value = {}
     with patch("cad.core.rendering.preview.dpg", mock_dpg2):
         assert pr._is_modal_or_dialog_blocking_viewport() is True
+
+
+def _make_humanoid_preview_group():
+    from cad.core.geometry.object_group import ObjectGroup
+    from cad.core.primitives import BoxModel, SphereModel
+
+    grp = ObjectGroup(name="Hero")
+    grp.add(BoxModel(28.0, 18.0, 50.0, name="Torso").translate(0.0, 0.0, 115.0))
+    grp.add(SphereModel(radius=12.0, name="Head").translate(0.0, 0.0, 160.0))
+    grp.add(BoxModel(11.0, 12.0, 82.0, name="Leg_L").translate(9.5, 0.0, 41.0))
+    grp.add(BoxModel(11.0, 12.0, 82.0, name="Leg_R").translate(-9.5, 0.0, 41.0))
+    grp.add(BoxModel(60.0, 9.0, 9.0, name="Arm_L").translate(45.0, 0.0, 134.0))
+    grp.add(BoxModel(60.0, 9.0, 9.0, name="Arm_R").translate(-45.0, 0.0, 134.0))
+    return grp
+
+
+def test_preview_renderer_guide_pins_hud_draw_and_mirror():
+    from unittest.mock import MagicMock, patch
+
+    from cad.core.rendering.preview import PreviewRenderer
+
+    renderer = PreviewRenderer(width=640, height=480, use_opengl=False)
+    humanoid = _make_humanoid_preview_group()
+    renderer._current_model = humanoid
+    renderer.camera.reset_view(center=np.array([0.0, 0.0, 100.0], dtype=np.float32), extent=140.0)
+
+    with pytest.raises(ValueError):
+        renderer.build_rig_from_active_guides(humanoid, auto_detect_if_missing=False)
+
+    d = renderer.set_rig_guide_pin("shoulder_l", [20.0, 0.0, 135.0], mirror=True)
+    assert "shoulder_r" in d["pins"]
+
+    renderer.auto_detect_rig_guides(humanoid, template="humanoid_fingers", detect_eyes=False)
+    sh = renderer._guide_pin_handles["shoulder_l"]
+    sh.rotation = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+    assert len(sh.rotation_quaternion) == 4
+    sh.euler_angles = np.array([5.0, 0.0, 0.0], dtype=np.float32)
+    assert len(sh.euler_angles) == 3
+    sh.scale = np.array([1.0, 1.0, 1.0], dtype=np.float32)
+    assert sh.world_transform_matrix.shape == (4, 4)
+    assert len(sh.bounding_box) == 3
+    assert sh.get_faces().shape == (0, 3)
+    sh.invalidate_cache()
+    sh.invalidate_transform_cache()
+
+    fp_handle = renderer._guide_pin_handles["finger_index_0_l"]
+    renderer.select_object(fp_handle, fp_handle.name, {"name": fp_handle.name}, np.eye(4, dtype=np.float32))
+
+    with patch.multiple(
+        "dearpygui.dearpygui",
+        does_item_exist=MagicMock(return_value=True),
+        draw_line=MagicMock(),
+        draw_circle=MagicMock(),
+        draw_text=MagicMock(),
+        draw_rectangle=MagicMock(),
+    ):
+        renderer.draw_gizmos(model=humanoid)
+        renderer.tool_mode = "place_pin"
+        renderer.draw_hud(0.0, 0.0, model=humanoid)
+        renderer.tool_mode = "translate"
+        renderer.draw_hud(0.0, 0.0, model=humanoid)
+        renderer.clear_rig_guides()
+        renderer.rig_edit_mode = True
+        renderer.draw_hud(0.0, 0.0, model=humanoid)
+        renderer.rig_edit_mode = False
+        renderer.tool_mode = "pivot"
+        renderer.draw_hud(0.0, 0.0, model=humanoid)
+        renderer.tool_mode = "translate"
+        renderer.scratchpad.eraser_mode = True
+        renderer.draw_hud(0.0, 0.0, model=humanoid)
+        renderer.scratchpad.eraser_mode = False
+        renderer.is_ctrl_down = True
+        renderer.draw_hud(0.0, 0.0, model=humanoid)
+        renderer.is_ctrl_down = False
+
+    renderer.auto_detect_rig_guides(humanoid, detect_eyes=False)
+    assert renderer.mirror_guide_pin("shoulder_l", recursive=False) == ["shoulder_r"]
+    f_mir = renderer.mirror_guide_pin("finger_Index_1_l", recursive=True)
+    assert len(f_mir) == 3
+    leg_mir = renderer.mirror_guide_pin("hip_l", recursive=True)
+    assert "knee_r" in leg_mir and "ankle_r" in leg_mir
+    mid_mir = renderer.mirror_guide_pin("pelvis", recursive=True)
+    assert len(mid_mir) > 20
+    assert renderer.undo() is not None
+    assert renderer.redo() is not None
+
+    renderer.rig_mirror_x = True
+    kh = renderer._guide_pin_handles["knee_l"]
+    renderer.select_object(kh, kh.name, {"name": kh.name}, np.eye(4, dtype=np.float32))
+    sc, _, _ = renderer.camera.project_points(np.array([[9.5, 0.0, 41.0]]), view_width=640, view_height=480)
+    hit = renderer.place_selected_pin_at_surface_midpoint(float(sc[0, 0]), float(sc[0, 1]))
+    assert hit is not None
+    assert renderer.undo() is not None
+    assert renderer.redo() is not None
+
+    renderer.custom_orbit_pivot = np.array([0.0, 0.0, 100.0], dtype=np.float32)
+    with patch.multiple(
+        "dearpygui.dearpygui",
+        does_item_exist=MagicMock(return_value=True),
+        draw_line=MagicMock(),
+        draw_circle=MagicMock(),
+        draw_text=MagicMock(),
+        draw_rectangle=MagicMock(),
+    ):
+        renderer.draw_orbit_pivot_marker(0.0, 0.0)
+        for mode in ("AABB Box", "Silhouette", "Corner Brackets", "Origin Halo", "None"):
+            renderer.selection_highlight_mode = mode
+            renderer.select_object(humanoid.children[0], "Torso", {"name": "Torso"}, np.eye(4, dtype=np.float32))
+            renderer.draw_selection_highlight(0.0, 0.0)
+
+    res = renderer.build_rig_from_active_guides(humanoid, weight_method="distance", include_fingers=False)
+    renderer.set_rig_edit_mode(True)
+    renderer.set_rig_edit_mode(False, recompute_weights=False)
+    ua = res.bones["UpperArm_L"]
+    assert len(renderer.mirror_bone(ua, recursive=True)) >= 1
+    renderer.undo()
+    renderer.redo()
+    renderer.align_bone_hinges(ua)
+    renderer.undo()
+    renderer.redo()
+
+
+def test_preview_mouse_input_gizmo_drag_hover_and_place_pin():
+    """Exercise handle_mouse_input drag, hover, Shift+Click, place_pin, and gizmo skinned centroid."""
+    from unittest.mock import MagicMock, patch
+
+    from cad.core.geometry.bone import Bone
+    from cad.core.primitives import BoxModel
+    from cad.core.rendering.gizmo import GizmoMode, GizmoSpace, TransformGizmo
+    from cad.core.rendering.grid import GridPlane
+    from cad.core.rendering.preview import PreviewRenderer
+
+    renderer = PreviewRenderer(width=640, height=480, use_opengl=False)
+    humanoid = _make_humanoid_preview_group()
+    renderer._current_model = humanoid
+    renderer.camera.reset_view(center=np.array([0.0, 0.0, 100.0], dtype=np.float32), extent=140.0)
+    renderer.auto_detect_rig_guides(humanoid, detect_eyes=False)
+
+    b0 = Bone.from_points("RootB", [0, 0, 0], [0, 0, 20], radius=2.0)
+    b1 = b0.add_child_bone_world("ChildB", [0, 0, 20], [0, 0, 40], radius=1.5)
+    box_sk = BoxModel(8, 8, 20, name="SkBox").translate(0, 0, 10)
+    b0.skin(box_sk)
+    gz = TransformGizmo(mode=GizmoMode.TRANSLATE, space=GizmoSpace.LOCAL)
+    assert gz.get_target_world_position(box_sk).shape == (3,)
+    gz._apply_world_position(b1, np.array([1.0, 2.0, 22.0], dtype=np.float32))
+    assert gz.get_axes(b1)[0].shape == (3,)
+
+    sh = renderer._guide_pin_handles["shoulder_l"]
+    renderer.select_object(sh, sh.name, {"name": sh.name}, np.eye(4, dtype=np.float32))
+    renderer.rig_mirror_x = True
+
+    def _run_input(mouse_pos=(320.0, 240.0), left=False, right=False, mid=False, shift=False, ctrl=False, alt=False):
+        def _is_mouse_down(btn):
+            if btn == 0:
+                return left
+            if btn == 1:
+                return right
+            return mid
+
+        mock_dpg = MagicMock()
+        mock_dpg.mvKey_LShift = 1
+        mock_dpg.mvKey_RShift = 2
+        mock_dpg.mvKey_LControl = 3
+        mock_dpg.mvKey_RControl = 4
+        mock_dpg.mvKey_LAlt = 5
+        mock_dpg.mvKey_RAlt = 6
+        mock_dpg.mvMouseButton_Left = 0
+        mock_dpg.mvMouseButton_Right = 1
+        mock_dpg.mvMouseButton_Middle = 2
+        mock_dpg.does_item_exist.return_value = True
+        mock_dpg.get_item_rect_min.return_value = (0.0, 0.0)
+        mock_dpg.get_item_rect_max.return_value = (640.0, 480.0)
+        mock_dpg.get_item_pos.return_value = (0.0, 0.0)
+        mock_dpg.get_mouse_pos.return_value = mouse_pos
+        mock_dpg.is_mouse_button_down.side_effect = _is_mouse_down
+        mock_dpg.is_item_hovered.return_value = True
+        mock_dpg.is_key_down.side_effect = lambda k: (
+            shift if k in (1, 2) else (ctrl if k in (3, 4) else (alt if k in (5, 6) else False))
+        )
+
+        with patch("cad.core.rendering.preview.dpg", mock_dpg):
+            renderer.handle_mouse_input()
+
+    renderer.scratchpad.eraser_mode = True
+    _run_input((320.0, 240.0))
+    renderer.scratchpad.eraser_mode = False
+    _run_input((320.0, 240.0))
+    _run_input((-50.0, -50.0))
+
+    renderer.gizmo.is_dragging = True
+    renderer.gizmo.active_handle = "CENTER"
+    renderer.gizmo.drag_start_screen = (320.0, 240.0)
+    renderer.gizmo.initial_obj_pos = sh.position.copy()
+    renderer.gizmo.initial_obj_rot = sh.rotation.copy()
+    renderer.gizmo.initial_obj_scale = sh.scale.copy()
+    renderer.gizmo.initial_axes = (np.array([1, 0, 0], dtype=np.float32), np.array([0, 1, 0], dtype=np.float32), np.array([0, 0, 1], dtype=np.float32))
+    renderer.gizmo.initial_view_plane_normal = np.array([0, -1, 0], dtype=np.float32)
+    renderer.gizmo.initial_hit_point = sh.position.copy()
+    renderer._gizmo_drag_start_state = (sh, sh.transform.copy(), None)
+    _run_input((340.0, 230.0), left=True)
+    _run_input((340.0, 230.0), left=False)
+
+    sc_leg, _, _ = renderer.camera.project_points(np.array([[9.5, 0.0, 41.0]]), view_width=640, view_height=480)
+    p_leg = (float(sc_leg[0, 0]), float(sc_leg[0, 1]))
+    _run_input(p_leg, left=True, shift=True)
+    _run_input(p_leg, left=False, shift=True)
+
+    renderer.tool_mode = "place_pin"
+    _run_input(p_leg, left=True)
+    _run_input(p_leg, left=False)
+    renderer.tool_mode = "translate"
+
+    renderer.clear_rig_guides()
+    res_b = renderer.build_rig_from_active_guides(humanoid, weight_method="distance", include_fingers=False)
+    renderer.pick_orbit_pivot_at_screen(p_leg[0], p_leg[1])
+    renderer._current_model = None
+    renderer._cached_model_ref = None
+    for gplane in (GridPlane.XY, GridPlane.XZ, GridPlane.YZ):
+        renderer.grid.plane = gplane
+        renderer.pick_orbit_pivot_at_screen(320.0, 240.0)
+    renderer._current_model = humanoid
+    renderer.deselect()
+    assert renderer.get_selected_object_center() is None
+    renderer.select_object(res_b.root_bone, "Pelvis", {"name": "Pelvis"}, np.eye(4, dtype=np.float32))
+    assert renderer.get_selected_object_center() is not None
+    renderer.set_orbit_selected_object(True)
+    renderer.set_tool_mode("pivot")
+    renderer.set_tool_mode("translate")
+    renderer.set_bone_max_distance(150.0)
+    renderer.set_bone_max_distance(0.0)
+
+    renderer.set_clip_plane("Z", 115.0)
+    mock_dpg2 = MagicMock()
+    mock_dpg2.does_item_exist.return_value = True
+    with patch("cad.core.rendering.preview.dpg", mock_dpg2):
+        renderer.render_mesh(humanoid, origin_x=0.0, origin_y=0.0)
+    renderer.clear_clip_plane()
+
+    ua_l = res_b.bones["UpperArm_L"]
+    ua_r = res_b.bones["UpperArm_R"]
+    renderer.select_object(ua_l, ua_l.name, {"name": ua_l.name}, np.eye(4, dtype=np.float32))
+    renderer.rig_mirror_x = True
+    renderer.gizmo.is_dragging = True
+    renderer.gizmo.active_handle = "X"
+    renderer.gizmo.drag_start_screen = (320.0, 240.0)
+    renderer.gizmo.initial_obj_pos = ua_l.position.copy()
+    renderer.gizmo.initial_obj_rot = ua_l.rotation.copy()
+    renderer.gizmo.initial_obj_scale = ua_l.scale.copy()
+    renderer.gizmo.initial_axes = (np.array([1, 0, 0], dtype=np.float32), np.array([0, 1, 0], dtype=np.float32), np.array([0, 0, 1], dtype=np.float32))
+    renderer.gizmo.initial_hit_point = ua_l.world_head.astype(np.float32)
+    renderer._gizmo_drag_start_state = (ua_l, ua_l.transform.copy(), (ua_r, ua_r.transform.copy()))
+    _run_input((345.0, 240.0), left=True)
+    _run_input((345.0, 240.0), left=False)
+    renderer.undo()
+    renderer.redo()
+
+    mid_ua = 0.5 * (ua_l.world_head + ua_l.world_tail)
+    sc_ua, _, _ = renderer.camera.project_points(mid_ua.reshape(1, 3), view_width=640, view_height=480)
+    renderer.pick_orbit_pivot_at_screen(float(sc_ua[0, 0]), float(sc_ua[0, 1]))
+    _run_input((320.0, 240.0), left=True, alt=True)
+    _run_input((320.0, 240.0), left=False, alt=True)
+    _run_input((320.0, 240.0), right=True)
+    _run_input((335.0, 250.0), right=True)
+    _run_input((335.0, 250.0), right=False)
+    _run_input((320.0, 240.0), mid=True)
+    _run_input((330.0, 245.0), mid=True)
+    _run_input((330.0, 245.0), mid=False)
+
+    class _PosOnly:
+        position = np.array([1.0, 2.0, 3.0], dtype=np.float32)
+
+    renderer.selected_object = _PosOnly()
+    assert renderer.get_selected_object_center() is not None
+    renderer.selected_object = object()
+    renderer.selected_object_info = {"centroid": [4.0, 5.0, 6.0]}
+    assert renderer.get_selected_object_center() is not None
+    renderer.selected_object_info = {}
+    assert renderer.get_selected_object_center() is None
+
+    for rmode in ("Wireframe", "Shaded", "Shaded + Wireframe", "Skinning Heatmap"):
+        renderer.render_mode = rmode
+        renderer.mark_dirty(False)
+    for ax in ("X", "Y", "Z", "-X", "-Y", "-Z"):
+        renderer.set_clip_plane(ax, 0.0)
+    renderer.clear_clip_plane()
+    for tmode in ("select", "translate", "rotate", "scale", "measure", "pivot", "place_pin", "translate"):
+        renderer.set_tool_mode(tmode)
+    renderer.set_orbit_selected_object(False)
+    renderer.clear_custom_orbit_pivot()
+
+
+def test_gl_preview_draw_sdf_inspection_all_batches_and_clipping():
+    from cad.core.analysis.sdf_inspection import SDFRenderData
+    from cad.core.geometry.object_group import ObjectGroup
+    from cad.core.primitives import BoxModel, SphereModel
+    from cad.core.rendering.camera import FlyingCamera
+    from cad.core.rendering.gl_preview import HAS_OPENGL, OpenGLOffscreenRenderer
+
+    if not HAS_OPENGL:
+        return
+    glr = OpenGLOffscreenRenderer(width=128, height=96)
+    cam = FlyingCamera()
+    box = BoxModel(20.0, 20.0, 20.0)
+    sph = SphereModel(8.0).translate(25.0, 0.0, 0.0)
+    grp = ObjectGroup("Scene", [box, sph])
+
+    tri = np.array([[0, 0, 0], [5, 0, 0], [0, 5, 0]], dtype=np.float32)
+    tri_c = np.ones((3, 4), dtype=np.float32)
+    ln = np.array([[0, 0, 0], [5, 5, 5]], dtype=np.float32)
+    ln_c = np.ones((2, 4), dtype=np.float32)
+    pt = np.array([[1, 2, 3]], dtype=np.float32)
+    pt_c = np.ones((1, 4), dtype=np.float32)
+
+    sdf_data = SDFRenderData(
+        opaque_tri_verts=tri,
+        opaque_tri_colors=tri_c,
+        trans_tri_verts=tri,
+        trans_tri_colors=tri_c,
+        cap_opaque_verts=tri,
+        cap_opaque_colors=tri_c,
+        cap_trans_verts=tri,
+        cap_trans_colors=tri_c,
+        line_verts=ln,
+        line_colors=ln_c,
+        point_verts=pt,
+        point_colors=pt_c,
+        marker_verts=pt,
+        marker_colors=pt_c,
+        point_size=3.0,
+        marker_size=6.0,
+        slice_with_live_slicer=True,
+        is_2d_slice=False,
+    )
+
+    glr.set_clip_plane(axis="Z", offset=10.0, flip=False, enabled=True, cap=True)
+    px = glr.render(
+        camera=cam,
+        model=grp,
+        render_mode="Shaded + Wireframe",
+        selected_object=box,
+        sdf_data=sdf_data,
+        hide_model=False,
+    )
+    assert px is not None and len(px) == 128 * 96 * 4
+
+    glr.set_clip_plane(axis="Z", offset=10.0, flip=True, enabled=False, cap=False)
+    px2 = glr.render(
+        camera=cam,
+        model=grp,
+        render_mode="Wireframe",
+        backface_culling=False,
+        sdf_data=sdf_data,
+        hide_model=True,
+    )
+    assert px2 is not None and len(px2) == 128 * 96 * 4
+    glr.cleanup()
+
+
+def test_preview_renderer_hessian_hud_and_async_sdf_refresh():
+    from unittest.mock import patch
+
+    from cad.core.analysis.sdf_inspection import SDFDisplayMode
+    from cad.core.primitives import BoxModel
+    from cad.core.rendering.camera import FlyingCamera
+    from cad.core.rendering.preview import PreviewRenderer
+
+    cam = FlyingCamera()
+    rend = PreviewRenderer(width=400, height=300, camera=cam)
+    box = BoxModel(20.0, 20.0, 20.0)
+
+    cfg = rend.get_sdf_inspection_config()
+    cfg.enabled = True
+    cfg.mode = SDFDisplayMode.SLICE_2D_HEATMAP
+    cfg.resolution = 16
+    cfg.show_hessian_minima = True
+
+    rend.refresh_sdf_inspection(box)
+    cache = getattr(rend, "_sdf_inspection_cache", None)
+    assert cache is not None
+    assert cache.wait_idle(timeout=5.0) is True
+    data = rend.refresh_sdf_inspection(box)
+    assert data is not None
+
+    with patch("cad.core.rendering.preview.dpg.draw_rectangle") as mock_rect, \
+         patch("cad.core.rendering.preview.dpg.draw_text") as mock_text, \
+         patch("cad.core.rendering.preview.dpg.draw_line"), \
+         patch("cad.core.rendering.preview.dpg.draw_circle"):
+        rend._hessian_legend_open = True
+        rend.draw_hud(origin_x=0.0, origin_y=0.0)
+        assert mock_rect.called and mock_text.called
+        assert getattr(rend, "_hessian_legend_header_rect", None) is not None
+
+        rend._hessian_legend_open = False
+        rend.draw_hud(origin_x=0.0, origin_y=0.0)
+
+    cfg.enabled = False
+    assert rend.refresh_sdf_inspection(box) is None
+
+
+def test_preview_renderer_ui_clipping_viewport_and_gizmo_undo():
+    from unittest.mock import MagicMock, patch
+
+    from cad.core.geometry.bone import Bone
+    from cad.core.geometry.object_group import ObjectGroup
+    from cad.core.primitives import BoxModel
+    from cad.core.rendering.camera import FlyingCamera
+    from cad.core.rendering.gizmo import GizmoMode
+    from cad.core.rendering.preview import PreviewRenderer
+
+    cam = FlyingCamera()
+    rend = PreviewRenderer(width=400, height=300, camera=cam)
+    box = BoxModel(20.0, 20.0, 20.0)
+    rend._current_model = box
+
+    rend._dpg_context_ready = True
+    fake_theme_cm = MagicMock()
+    fake_theme_cm.__enter__.return_value = 101
+    fake_theme_cm.__exit__.return_value = False
+    with patch("cad.core.rendering.preview.dpg.does_item_exist", return_value=True), \
+         patch("cad.core.rendering.preview.dpg.theme", return_value=fake_theme_cm), \
+         patch("cad.core.rendering.preview.dpg.theme_component", return_value=fake_theme_cm), \
+         patch("cad.core.rendering.preview.dpg.add_theme_color"), \
+         patch("cad.core.rendering.preview.dpg.bind_item_theme") as mock_bind:
+        for mode in ("place_pin", "add_child_pin", "add_parent_pin", "translate"):
+            rend.tool_mode = mode
+            rend._sync_autorig_pin_button_highlights()
+        assert mock_bind.called
+
+    rend.set_use_opengl(False)
+    assert rend.use_opengl is False
+
+    assert rend._get_camera_forward_normal().shape == (3,)
+    assert rend._get_slice_target_center(box).shape == (3,)
+    for ax in ("X (Side)", "Y (Front)", "Z (Top)", [1.0, 1.0, 0.0], "Camera"):
+        rend.set_clip_plane(axis=ax, offset=5.0, enabled=True)
+    rend._on_camera_changed()
+    rend.clear_clip_plane()
+
+    with patch("cad.core.rendering.preview.dpg.does_item_exist", return_value=True), \
+         patch("cad.core.rendering.preview.dpg.get_item_rect_min", return_value=(380.0, 10.0)), \
+         patch("cad.core.rendering.preview.dpg.get_item_rect_max", return_value=(980.0, 610.0)):
+        r = rend._get_viewport_screen_rect()
+        assert r == (380.0, 10.0, 600.0, 600.0)
+
+    with patch("cad.core.rendering.preview.dpg.does_item_exist", return_value=True), \
+         patch("cad.core.rendering.preview.dpg.get_item_rect_min", side_effect=RuntimeError("no rect")), \
+         patch("cad.core.rendering.preview.dpg.get_item_pos", return_value=(380.0, 10.0)), \
+         patch("cad.core.rendering.preview.dpg.get_item_rect_size", return_value=(600.0, 600.0)):
+        assert rend._get_viewport_screen_rect() == (380.0, 10.0, 600.0, 600.0)
+
+    rend._splitter_resizing = True
+    assert rend._is_point_in_viewport((500.0, 200.0), (380.0, 10.0, 600.0, 600.0)) is False
+    rend._splitter_resizing = False
+
+    with patch("cad.core.rendering.preview.dpg.does_item_exist", return_value=True), \
+         patch("cad.core.rendering.preview.dpg.is_item_hovered", side_effect=lambda tag: tag == "properties_panel_splitter"):
+        assert rend._is_point_in_viewport((500.0, 200.0), (380.0, 10.0, 600.0, 600.0)) is False
+
+    with patch("cad.core.rendering.preview.dpg.does_item_exist", return_value=True), \
+         patch("cad.core.rendering.preview.dpg.is_item_hovered", side_effect=lambda tag: tag == "properties_panel"):
+        assert rend._is_point_in_viewport((500.0, 200.0), (380.0, 10.0, 600.0, 600.0)) is False
+
+    with patch("cad.core.rendering.preview.dpg.does_item_exist", return_value=False), \
+         patch("cad.core.rendering.preview.dpg.get_mouse_pos", return_value=(500.0, 200.0)), \
+         patch.object(rend, "_is_modal_or_dialog_blocking_viewport", return_value=False):
+        rend.on_mouse_wheel(1.0)
+        rend.scene_hud_manager = MagicMock(is_point_over_interactive_hud=MagicMock(return_value=True))
+        rend.on_mouse_wheel(1.0)
+        rend.scene_hud_manager = None
+
+    b_l = Bone(name="Arm_L", length=10.0)
+    b_r = Bone(name="Arm_R", length=10.0)
+    before_l = b_l.transform.copy()
+    before_r = b_r.transform.copy()
+    b_l.position = [10.0, 0.0, 0.0]
+    b_r.position = [-10.0, 0.0, 0.0]
+    rend.selected_object = b_l
+    rend.gizmo.enabled = True
+    rend.gizmo.mode = GizmoMode.TRANSLATE
+    rend.gizmo.is_dragging = True
+    rend._gizmo_drag_start_state = (b_l, before_l, (b_r, before_r))
+    with patch("cad.core.rendering.preview.dpg.is_mouse_button_down", return_value=False), \
+         patch("cad.core.rendering.preview.dpg.is_key_down", return_value=False), \
+         patch("cad.core.rendering.preview.dpg.get_mouse_pos", return_value=(500.0, 200.0)), \
+         patch("cad.core.rendering.preview.dpg.does_item_exist", return_value=False), \
+         patch.object(rend, "_is_modal_or_dialog_blocking_viewport", return_value=False), \
+         patch.object(rend, "update_selected_object_info"):
+        rend.handle_mouse_input()
+    assert rend.undo_manager.can_undo
+    rend.undo_manager.undo()
+    rend.undo_manager.redo()
+
+    root_b = Bone(name="Spine", length=15.0)
+    rend.selected_object = root_b
+    rend._current_model = ObjectGroup("Rig", [root_b])
+    rend._rig_clipboard = {
+        "kind": "guide_subtree",
+        "root": "wing_0_l",
+        "order": ["wing_0_l", "wing_1_l"],
+        "nodes": {"wing_0_l": [5.0, 0.0, 0.0], "wing_1_l": [15.0, 0.0, 5.0]},
+        "edges": [("wing_0_l", "wing_1_l")],
+        "symmetry_axis": 0,
+    }
+    res_paste = rend.paste_rig_hierarchy(mirror=True)
+    assert res_paste is not None
+
+    hud = MagicMock()
+    hud.is_dragging_handle = True
+    hud.on_mouse_drag.return_value = True
+    rend.scene_hud_manager = hud
+    rend.gizmo.is_dragging = False
+    with patch("cad.core.rendering.preview.dpg.is_mouse_button_down", side_effect=lambda b: b == 0), \
+         patch("cad.core.rendering.preview.dpg.is_key_down", return_value=False), \
+         patch("cad.core.rendering.preview.dpg.get_mouse_pos", return_value=(500.0, 200.0)), \
+         patch("cad.core.rendering.preview.dpg.does_item_exist", return_value=False), \
+         patch.object(rend, "_is_modal_or_dialog_blocking_viewport", return_value=False):
+        rend.handle_mouse_input()
+        assert hud.on_mouse_drag.called
+
+    with patch("cad.core.rendering.preview.dpg.is_mouse_button_down", return_value=False), \
+         patch("cad.core.rendering.preview.dpg.is_key_down", return_value=False), \
+         patch("cad.core.rendering.preview.dpg.get_mouse_pos", return_value=(500.0, 200.0)), \
+         patch("cad.core.rendering.preview.dpg.does_item_exist", return_value=False), \
+         patch.object(rend, "_is_modal_or_dialog_blocking_viewport", return_value=False):
+        rend.handle_mouse_input()
+        assert hud.on_mouse_up.called
+
+    hud.is_dragging_handle = False
+    hud.on_mouse_hover.return_value = True
+    rend.hovered_bone = root_b
+    rend.scratchpad.hovered_stroke_id = "s1"
+    rend.scratchpad.eraser_cursor_pos = (10.0, 10.0)
+    with patch("cad.core.rendering.preview.dpg.is_mouse_button_down", return_value=False), \
+         patch("cad.core.rendering.preview.dpg.is_key_down", return_value=False), \
+         patch("cad.core.rendering.preview.dpg.get_mouse_pos", return_value=(10.0, 10.0)), \
+         patch("cad.core.rendering.preview.dpg.does_item_exist", return_value=False), \
+         patch.object(rend, "_is_modal_or_dialog_blocking_viewport", return_value=False):
+        rend.handle_mouse_input()
+        assert rend.hovered_bone is None
+        assert rend.scratchpad.hovered_stroke_id is None
+
+    hud.on_mouse_down.return_value = True
+    rend._was_left_down = False
+    rend.gizmo.enabled = False
+    with patch("cad.core.rendering.preview.dpg.is_mouse_button_down", side_effect=lambda b: b == 0), \
+         patch("cad.core.rendering.preview.dpg.is_key_down", return_value=False), \
+         patch("cad.core.rendering.preview.dpg.get_mouse_pos", return_value=(500.0, 200.0)), \
+         patch("cad.core.rendering.preview.dpg.does_item_exist", return_value=False), \
+         patch.object(rend, "_is_modal_or_dialog_blocking_viewport", return_value=False):
+        rend.handle_mouse_input()
+    rend.scene_hud_manager = None
+
+    rend.measure_tool.active = True
+    rend._was_left_down = True
+    rend._click_start_pos = (500.0, 200.0)
+    rend._click_max_drag = 0.0
+    rend._left_click_alt = False
+    rend._left_click_shift = False
+    rend._left_click_ctrl = False
+    fake_m = MagicMock()
+
+    def _fake_meas_click(*a, **kw):
+        rend.measure_tool.measurements.append(fake_m)
+        return True
+
+    with patch("cad.core.rendering.preview.dpg.is_mouse_button_down", return_value=False), \
+         patch("cad.core.rendering.preview.dpg.is_key_down", return_value=False), \
+         patch("cad.core.rendering.preview.dpg.get_mouse_pos", return_value=(500.0, 200.0)), \
+         patch("cad.core.rendering.preview.dpg.does_item_exist", return_value=False), \
+         patch.object(rend, "_is_modal_or_dialog_blocking_viewport", return_value=False), \
+         patch.object(rend.measure_tool, "on_click", side_effect=_fake_meas_click):
+        rend.handle_mouse_input()
+    assert fake_m in rend.measure_tool.measurements
+    rend.undo_manager.undo()
+    assert fake_m not in rend.measure_tool.measurements
+    rend.undo_manager.redo()
+    assert fake_m in rend.measure_tool.measurements

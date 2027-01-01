@@ -210,3 +210,56 @@ class TestSmoothEdges:
             out = rock.smooth_edges(passes=2, angle_deg=14.0, cos_ramp_width=bad_width)
             assert np.all(np.isfinite(out.vertices))
             assert _as_trimesh(out).is_watertight
+
+
+def test_displacement_all_mappings_textures_and_errors():
+    from cad.core.modeling.displacement import (
+        _eval_source_2d,
+        _eval_source_3d,
+        _infer_mapping,
+        _sample_texture_2d,
+        displace_mesh,
+    )
+    from cad.core.noise_generator import PerlinNoise
+    from cad.core.primitives import BoxModel
+
+    tex_rgb = np.linspace(0.0, 1.0, 16 * 16 * 3, dtype=np.float64).reshape(16, 16, 3)
+    u = np.array([0.25, 1.5])
+    v = np.array([0.5, -0.2])
+    assert _sample_texture_2d(tex_rgb, u, v, tile=True).shape == (2,)
+    assert _sample_texture_2d(tex_rgb, u, v, tile=False).shape == (2,)
+    with pytest.raises(ValueError):
+        _sample_texture_2d(np.zeros((0, 0)), u, v, tile=True)
+
+    assert _eval_source_2d(lambda a, b: a + b, u, v, tile=True).shape == (2,)
+    with pytest.raises(TypeError):
+        _eval_source_2d(123, u, v, tile=True)  # type: ignore[arg-type]
+    assert _eval_source_3d(lambda a, b, c: a + b + c, u, v, u).shape == (2,)
+    with pytest.raises(TypeError):
+        _eval_source_3d(tex_rgb, u, v, u)
+    assert _infer_mapping(lambda a, b: a + b) == "xy"
+    assert _infer_mapping(lambda a, b, c: a) == "local"
+    assert _infer_mapping(tex_rgb) == "triplanar"
+
+    box = BoxModel(20.0, 20.0, 20.0)
+    noise = PerlinNoise(seed=1)
+    for mapping in ("world", "triplanar", "xy", "xz", "yz", "cylindrical", "spherical"):
+        src = tex_rgb if mapping == "triplanar" else noise
+        res = displace_mesh(
+            box,
+            src,
+            amplitude=0.5,
+            mapping=mapping,
+            uv_scale=(0.1, 0.2),
+            tile=False,
+            keep_flat_bottom=True,
+            mask_fn=lambda x, y, z: np.ones_like(x),
+        )
+        assert len(res.vertices) > 0
+
+    box_inplace = BoxModel(10.0, 10.0, 10.0)
+    res_in = displace_mesh(box_inplace, lambda x, y: x * 0.01, amplitude=0.2, mapping="auto", direction=(0, 0, 1), copy_object=False, name="InPlace")
+    assert res_in is box_inplace and res_in.name == "InPlace"
+
+    with pytest.raises(ValueError):
+        displace_mesh(box, noise, mapping="unknown_mapping")

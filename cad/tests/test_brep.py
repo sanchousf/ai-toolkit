@@ -371,3 +371,276 @@ def test_brep_step_iges_brep_export_import_roundtrip(tmp_path):
     loaded_brep_asm = CADLoader.load(asm_brep_path)
     assert isinstance(loaded_brep_asm, ObjectGroup)
     assert len(loaded_brep_asm.children) == 2
+
+
+def test_brep_entities_full_api():
+    from OCP.gp import gp_Pnt
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS
+
+    # BRepPoint construction variants & accessors
+    p_xyz = BRepPoint(1.0, 2.0, 3.0)
+    p_gp = BRepPoint(gp_Pnt(4.0, 5.0, 6.0))
+    p_seq = BRepPoint([1.0, 2.0, 3.0])
+    p_vtx = BRepPoint(p_xyz.vertex)
+    assert p_xyz.x == 1.0 and p_xyz.y == 2.0 and p_xyz.z == 3.0
+    assert np.allclose(p_seq.coords, [1.0, 2.0, 3.0])
+    assert p_vtx.distance_to(p_gp) == pytest.approx(math.sqrt(27.0), abs=1e-5)
+    assert p_xyz.gp_pnt.X() == 1.0
+    assert "BRepPoint(" in repr(p_xyz)
+
+    # BRepEdge construction, properties, discretization, and error handling
+    with pytest.raises(TypeError):
+        BRepEdge("not_an_edge")  # type: ignore[arg-type]
+
+    line = BRepEdge.from_points(p_xyz, [11.0, 2.0, 3.0])
+    assert line.curve_type == "line"
+    assert line.length == pytest.approx(10.0, abs=1e-5)
+    assert line.start_point.distance_to(p_xyz) < 1e-5
+    assert line.end_point.distance_to([11.0, 2.0, 3.0]) < 1e-5
+    pts_n = line.discretize(num_points=5)
+    assert pts_n.shape == (5, 3)
+    pts_def = line.discretize(num_points=None, deflection=0.05)
+    assert len(pts_def) >= 2
+    assert "BRepEdge(" in repr(line)
+
+    circ = BRepEdge.circle(center=(0.0, 0.0, 0.0), normal=(0.0, 0.0, 1.0), radius=5.0)
+    assert circ.curve_type == "circle"
+    assert circ.length == pytest.approx(2.0 * math.pi * 5.0, abs=1e-3)
+    assert circ.discretize(num_points=8).shape == (8, 3)
+    assert len(circ.discretize(num_points=None, deflection=0.1)) >= 4
+
+    # BRepPlane construction, bounded/unbounded, and errors
+    with pytest.raises(TypeError):
+        BRepPlane(face="not_a_face")  # type: ignore[arg-type]
+
+    # Non-planar face (from Sphere) raises ValueError
+    sph_brep = SphereModel(10.0).to_brep()
+    exp = TopExp_Explorer(sph_brep.shape, TopAbs_FACE)
+    assert exp.More()
+    with pytest.raises(ValueError, match="not planar"):
+        BRepPlane.from_face(TopoDS.Face(exp.Current()))
+
+    pln_unbounded = BRepPlane(origin=(1.0, 2.0, 3.0), normal=(0.0, 0.0, 1.0), x_dir=(1.0, 0.0, 0.0))
+    assert pln_unbounded.face is None
+    assert pln_unbounded.area == 0.0
+    assert pln_unbounded.gp_pln is not None
+    assert np.allclose(pln_unbounded.origin, [1.0, 2.0, 3.0])
+    assert np.allclose(pln_unbounded.normal, [0.0, 0.0, 1.0])
+    assert np.allclose(pln_unbounded.x_dir, [1.0, 0.0, 0.0])
+    assert np.allclose(pln_unbounded.y_dir, [0.0, 1.0, 0.0])
+    assert pln_unbounded.distance_to([1.0, 2.0, 8.0]) == pytest.approx(5.0, abs=1e-5)
+    f_unbounded = pln_unbounded.to_face(width=20.0, height=10.0)
+    assert f_unbounded is not None
+
+    pln_bounded = BRepPlane(origin=(0.0, 0.0, 0.0), normal=(0.0, 0.0, 1.0), width=10.0, height=20.0)
+    assert pln_bounded.face is not None
+    assert pln_bounded.area == pytest.approx(200.0, abs=1e-3)
+    assert pln_bounded.to_face() is pln_bounded.face
+    assert "BRepPlane(" in repr(pln_bounded)
+
+
+def test_brep_object_transforms_booleans_dressup_and_sdf():
+    from cad.core.brep.converters import box_to_brep
+    from cad.core.geometry.bone import Bone
+
+    b1 = box_to_brep(20.0, 20.0, 20.0, origin_mode="center")
+    b2 = box_to_brep(20.0, 20.0, 20.0, origin_mode="center")
+    b2.position = [10.0, 0.0, 0.0]
+
+    # Non-uniform scale exercises affine gp_GTrsf path in _apply_matrix_to_shape
+    b_scaled = box_to_brep(10.0, 10.0, 10.0, origin_mode="center")
+    b_scaled.scale = [2.0, 1.0, 0.5]
+    ts = b_scaled.transformed_shape()
+    assert ts is not None and not ts.IsNull()
+
+    # to_brep returns self
+    assert b1.to_brep() is b1
+
+    # Booleans: union, difference, intersection
+    u = b1.boolean_union(b2)
+    d = b1.boolean_difference(b2)
+    i = b1.boolean_intersection(b2)
+    assert u.volume() == pytest.approx(12000.0, rel=0.05)
+    assert d.volume() == pytest.approx(4000.0, rel=0.05)
+    assert i.volume() == pytest.approx(4000.0, rel=0.05)
+
+    # Edge resolution & fillet/chamfer validation errors
+    edges = b1.edges()
+    assert len(edges) == 12
+    assert len(b1._resolve_edges([edges[0], edges[1].edge])) == 2
+    with pytest.raises(TypeError):
+        b1._resolve_edges(["bad_edge"])  # type: ignore[list-item]
+    with pytest.raises(ValueError):
+        b1.fillet(0.0)
+    with pytest.raises(ValueError):
+        b1.chamfer(-1.0)
+
+    fil = b1.fillet(2.0, edges=[edges[0]])
+    assert fil.is_valid()
+    ch = b1.chamfer(2.0, edges=[edges[0].edge])
+    assert ch.is_valid()
+
+    # Precise & approximate SDF + to_sdf(precise=True/False)
+    assert float(b1.signed_distance(np.array([0.0, 0.0, 0.0], dtype=np.float32), precise=True)) == pytest.approx(-10.0, abs=1e-3)
+    assert float(b1.signed_distance(np.array([10.0, 0.0, 0.0], dtype=np.float32), precise=True)) == pytest.approx(0.0, abs=1e-3)
+    batch = np.asarray(b1.signed_distance(np.array([[0.0, 0.0, 0.0], [20.0, 0.0, 0.0]], dtype=np.float32), precise=False))
+    assert batch[0] < 0.0 and batch[1] > 0.0
+
+    sdf_approx = b1.to_sdf(resolution=10, precise=False)
+    assert len(sdf_approx.vertices) > 0
+    sdf_precise = b1.to_sdf(resolution=6, precise=True)
+    assert len(sdf_precise.vertices) > 0
+
+    # Vertex-skinned BRepObject falls back to deformed numerical mesh SDF
+    bone = Bone(name="B", length=10.0)
+    bone.skin(b1)
+    bone.position = [40.0, 0.0, 0.0]
+    assert float(b1.signed_distance(np.array([40.0, 0.0, 0.0], dtype=np.float32))) < 0.0
+    assert float(b1.signed_distance(np.array([0.0, 0.0, 0.0], dtype=np.float32))) > 20.0
+
+
+def test_brep_converters_sketch_operations_and_edge_cases():
+    from cad.core.brep.converters import (
+        _combine_shapes,
+        _coords_to_wire,
+        _sketch_to_faces,
+        box_to_brep,
+        extrude_sketch_to_brep,
+        loft_sketches_to_brep,
+        revolve_sketch_to_brep,
+        sweep_sketch_to_brep,
+    )
+    from cad.core.modeling.sketch import Sketch2D, WorkPlane
+
+    # _coords_to_wire edge cases: too short, duplicate consecutive points, closed duplicate
+    assert _coords_to_wire(np.array([[0, 0, 0], [1, 0, 0]])) is None
+    assert _coords_to_wire(np.array([[0, 0, 0], [0, 0, 0], [1, 0, 0]])) is None
+    w = _coords_to_wire(np.array([[0, 0, 0], [10, 0, 0], [10, 0, 0], [10, 10, 0], [0, 0, 0]]))
+    assert w is not None
+
+    # Empty sketch returns [] / None
+    empty_sk = Sketch2D()
+    assert _sketch_to_faces(None) == []
+    assert _sketch_to_faces(empty_sk) == []
+    assert extrude_sketch_to_brep(empty_sk) is None
+    assert revolve_sketch_to_brep(empty_sk) is None
+
+    # Sketch with hole + both_directions extrude
+    sk = Sketch2D.rectangle(30.0, 30.0) - Sketch2D.circle(5.0)
+    ext = extrude_sketch_to_brep(sk, height=10.0, both_directions=True, origin_mode="ground")
+    assert ext is not None and ext.volume() > 0.0
+
+    # Revolve around X, Y, Z (offset off all axes so revolution is non-degenerate)
+    sk_xz = Sketch2D.rectangle(4.0, 4.0, center=(10.0, 10.0), plane=WorkPlane.xz())
+    for ax in ("X", "Z"):
+        rev = revolve_sketch_to_brep(sk_xz, axis=ax, angle_deg=180.0, origin_mode="center")
+        assert rev is not None
+    sk_xy = Sketch2D.rectangle(4.0, 4.0, center=(10.0, 10.0), plane=WorkPlane.xy())
+    rev_y = revolve_sketch_to_brep(sk_xy, axis="Y", angle_deg=180.0, origin_mode="center")
+    assert rev_y is not None
+
+    # Sweep edge cases & valid sweep
+    sk_circ = Sketch2D.circle(3.0)
+    assert sweep_sketch_to_brep(sk_circ, np.array([[0, 0, 0]])) is None
+    assert sweep_sketch_to_brep(sk_circ, np.array([[0, 0, 0], [0, 0, 0]])) is None
+    assert sweep_sketch_to_brep(empty_sk, np.array([[0, 0, 0], [0, 0, 10]])) is None
+    sw = sweep_sketch_to_brep(sk_circ, np.array([[0, 0, 0], [0, 0, 10], [10, 0, 20]]))
+    assert sw is not None and sw.volume() > 0.0
+
+    # Loft edge cases & valid loft
+    assert loft_sketches_to_brep([sk_circ]) is None
+    sk_top = Sketch2D.circle(6.0, plane=WorkPlane(origin=(0.0, 0.0, 15.0), normal=(0.0, 0.0, 1.0)))
+    loft = loft_sketches_to_brep([sk_circ, sk_top])
+    assert loft is not None and loft.volume() > 0.0
+
+    # _combine_shapes single vs multiple
+    b1 = box_to_brep(5.0, 5.0, 5.0)
+    b2 = box_to_brep(5.0, 5.0, 5.0).translate(10.0, 0.0, 0.0)
+    assert _combine_shapes([b1.shape]) is b1.shape
+    comp = _combine_shapes([b1.shape, b2.transformed_shape()])
+    assert comp is not None and not comp.IsNull()
+
+
+def test_step_and_iges_edge_cases_and_fallbacks(tmp_path):
+    from unittest.mock import patch
+
+    from cad.core.brep.converters import _combine_shapes, box_to_brep
+    from cad.core.geometry.object_group import ObjectGroup
+    from cad.core.io.brep.common import (
+        model_to_ocp_shape,
+        resolve_shape_color,
+        transform_to_rigid_trsf,
+    )
+    from cad.core.io.brep.iges import export_iges, export_iges_to_bytes, load_iges
+    from cad.core.io.brep.step import export_step, export_step_to_bytes, load_step
+
+    # Non-uniform transform returns None from transform_to_rigid_trsf
+    b_scaled = BoxModel(10.0, 10.0, 10.0)
+    b_scaled.scale = [2.0, 1.0, 1.0]
+    assert transform_to_rigid_trsf(b_scaled.transform) is None
+
+    # resolve_shape_color with None color_tool
+    assert resolve_shape_color(b_scaled.to_brep().shape, None, (1, 2, 3, 255)) == (1, 2, 3, 255)
+
+    # Empty group & invisible children in model_to_ocp_shape and STEP/IGES export
+    hidden = BoxModel(10.0, 10.0, 10.0)
+    hidden.visible = False
+    empty_grp = ObjectGroup("EmptyOrHidden", [hidden])
+    shp_empty = model_to_ocp_shape(empty_grp)
+    assert shp_empty is not None
+
+    # STEP / IGES export on empty group hits root_lbl is None fallback
+    step_empty = tmp_path / "empty.step"
+    export_step(empty_grp, step_empty)
+    assert step_empty.exists()
+
+    iges_empty = tmp_path / "empty.iges"
+    try:
+        export_iges(empty_grp, iges_empty)
+    except RuntimeError:
+        pass
+
+    # Multi-solid compound expansion in IGES + round-trip bytes
+    b1 = box_to_brep(10.0, 10.0, 10.0)
+    b2 = box_to_brep(10.0, 10.0, 10.0).translate(25.0, 0.0, 0.0)
+    comp_brep = BRepObject(_combine_shapes([b1.shape, b2.transformed_shape()]), name="MultiSolid", color=(200, 50, 50, 255))
+    asm = ObjectGroup("RootAsm", [comp_brep, CylinderModel(5.0, 15.0, name="Pin").translate(0.0, 25.0, 0.0)])
+
+    iges_bytes = export_iges_to_bytes(asm)
+    assert len(iges_bytes) > 100
+    iges_path = tmp_path / "multi.iges"
+    iges_path.write_bytes(iges_bytes)
+    loaded_iges = load_iges(iges_path, name="CustomIGES")
+    assert loaded_iges is not None
+
+    step_bytes = export_step_to_bytes(asm)
+    assert len(step_bytes) > 100
+    step_path = tmp_path / "multi.step"
+    step_path.write_bytes(step_bytes)
+    loaded_step = load_step(step_path, name="CustomSTEP")
+    assert loaded_step is not None
+
+    # Plain STEPControl_Reader fallback when XCAF GetFreeShapes returns 0 roots
+    step_p = tmp_path / "plain_fallback.step"
+    export_step(BoxModel(10.0, 10.0, 10.0), step_p)
+    with patch("OCP.XCAFDoc.XCAFDoc_ShapeTool.GetFreeShapes", lambda self, seq: None):
+        loaded_plain = load_step(step_p, name="FallbackBox")
+        assert loaded_plain is not None and loaded_plain.name == "FallbackBox"
+
+    # Missing file & corrupt file error branches
+    with pytest.raises(FileNotFoundError):
+        load_step(tmp_path / "missing.step")
+    with pytest.raises(FileNotFoundError):
+        load_iges(tmp_path / "missing.iges")
+
+    bad_step = tmp_path / "corrupt.step"
+    bad_step.write_text("NOT A VALID STEP FILE", encoding="utf-8")
+    with pytest.raises(RuntimeError):
+        load_step(bad_step)
+
+    bad_iges = tmp_path / "corrupt.iges"
+    bad_iges.write_text("NOT A VALID IGES FILE", encoding="utf-8")
+    with pytest.raises(RuntimeError):
+        load_iges(bad_iges)

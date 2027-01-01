@@ -2358,3 +2358,33 @@ def test_viewer_project_folder_watch(tmp_path):
 
 
 
+
+
+def test_blender_io_discovery_and_error_fallbacks(tmp_path):
+    from unittest.mock import patch
+
+    from cad.core.io import blender as blender_io
+    from cad.core.primitives import SphereModel
+
+    s1 = SphereModel(radius=10.0)
+    with pytest.raises((FileNotFoundError, RuntimeError, ValueError, Exception)):
+        blender_io.load_blend_file(str(tmp_path / "does_not_exist.blend"))
+    with patch("cad.core.io.blender.find_blender_executable", return_value=None):
+        with pytest.raises((FileNotFoundError, RuntimeError, ValueError, Exception)):
+            blender_io.export_blend_file(s1, str(tmp_path / "out.blend"))
+
+    fake_root = tmp_path / "Blender"
+    fake_root.mkdir()
+    (fake_root / "blender.exe").write_text("", encoding="utf-8")
+    with patch("shutil.which", return_value=None), patch.dict("os.environ", {"ProgramFiles": str(tmp_path)}):
+        found = blender_io.find_blender_executable()
+        assert found is None or found.name.lower().startswith("blender")
+    with patch("shutil.which", return_value=None), patch("os.environ.get", return_value=""):
+        _ = blender_io.find_blender_executable()
+    with patch("shutil.which", return_value=None), patch("sys.platform", "darwin"):
+        blender_io.find_blender_executable()
+    with patch("shutil.which", return_value=None), patch("sys.platform", "linux"):
+        blender_io.find_blender_executable()
+    with patch("cad.core.io.blender.has_bpy", return_value=False), \
+         patch("cad.core.io.blender.find_blender_executable", return_value=None):
+        assert blender_io.get_blender_version() is None

@@ -706,3 +706,46 @@ def test_selection_highlight_modes_and_badge_toggle():
         assert mock_dpg.draw_circle.call_count == 3
 
 
+
+
+def test_gizmo_rotate_scale_and_snap():
+    from cad.core.primitives import BoxModel
+    from cad.core.rendering.camera import FlyingCamera
+    from cad.core.rendering.gizmo import GizmoMode, GizmoSpace, TransformGizmo
+
+    cam = FlyingCamera()
+    cam.reset_view(center=np.array([0.0, 0.0, 0.0], dtype=np.float32), extent=50.0)
+    box = BoxModel(10.0, 10.0, 10.0, name="GizmoBox")
+
+    gizmo = TransformGizmo(mode=GizmoMode.ROTATE, space=GizmoSpace.LOCAL)
+    gizmo.snap_enabled = True
+    gizmo.snap_step_rotate_deg = 15.0
+    gizmo.snap_step_scale = 0.25
+    assert gizmo.snap_step_rotate_deg == 15.0
+    assert gizmo.get_target_world_position(None).shape == (3,)
+
+    gizmo.active_handle = "X"
+    gizmo.is_dragging = True
+    gizmo.drag_start_screen = (320.0, 240.0)
+    gizmo.initial_obj_pos = box.position.copy()
+    gizmo.initial_obj_rot = box.rotation.copy()
+    gizmo.initial_obj_scale = box.scale.copy()
+    gizmo.initial_axes = (np.array([1, 0, 0], dtype=np.float32), np.array([0, 1, 0], dtype=np.float32), np.array([0, 0, 1], dtype=np.float32))
+    gizmo.initial_angle = 0.0
+    fb = gizmo.on_mouse_drag((360.0, 200.0), box, cam, 640, 480)
+    assert isinstance(fb, dict)
+    gizmo.on_mouse_up()
+
+    gizmo.mode = GizmoMode.SCALE
+    for handle in ("CENTER", "X"):
+        gizmo.active_handle = handle
+        gizmo.is_dragging = True
+        gizmo.drag_start_screen = (320.0, 240.0)
+        gizmo.initial_obj_pos = box.position.copy()
+        gizmo.initial_obj_rot = box.rotation.copy()
+        gizmo.initial_obj_scale = np.array([1.0, 1.0, 1.0], dtype=np.float32)
+        gizmo.initial_axes = (np.array([1, 0, 0], dtype=np.float32), np.array([0, 1, 0], dtype=np.float32), np.array([0, 0, 1], dtype=np.float32))
+        gizmo.initial_hit_point = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+        fb_s = gizmo.on_mouse_drag((380.0, 240.0), box, cam, 640, 480)
+        assert isinstance(fb_s, dict)
+        gizmo.on_mouse_up()

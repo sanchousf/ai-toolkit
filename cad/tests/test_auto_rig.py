@@ -2068,3 +2068,162 @@ def test_branch_tree_hessian_shape_classification_coherence_and_bend_normal():
     bend_n = t_wing.estimate_branch_bend_normal(w_path)
     assert bend_n is not None
     assert abs(float(np.dot(bend_n, [0.0, 1.0, 0.0]))) > 0.90
+
+
+def test_auto_rig_multi_loop_fingers_eyes_and_skeleton_extraction():
+    from cad.core.geometry.bone import Bone
+    from cad.core.geometry.object import MeshObject
+    from cad.core.geometry.object_group import ObjectGroup
+    from cad.core.primitives import BoxModel, SphereModel
+    from cad.core.rigging import RigGuideSet, auto_detect_humanoid_guides, build_rig_from_guides
+    from cad.core.rigging.auto_rig import _detect_hand_fingers, _extract_guides_from_skeleton
+
+    # Build a single merged mesh with a palm + 5 separated finger prisms along +X
+    parts = [BoxModel(10.0, 12.0, 4.0).translate(5.0, 0.0, 0.0)]
+    for y_off, length in [(-6.0, 8.0), (-3.2, 11.0), (-0.4, 12.0), (2.4, 11.0), (5.2, 9.0)]:
+        parts.append(BoxModel(length, 1.8, 1.8).translate(10.0 + length * 0.5, y_off, 0.0))
+    verts_list, faces_list = [], []
+    offset = 0
+    for p in parts:
+        v = p.get_vertices()
+        f = p.get_faces()
+        verts_list.append(v)
+        faces_list.append(f + offset)
+        offset += len(v)
+    hand_mesh = MeshObject(vertices=np.vstack(verts_list), faces=np.vstack(faces_list), name="Hand5F")
+
+    fingers = _detect_hand_fingers(
+        hand_mesh,
+        hand_mesh.get_vertices(),
+        wrist_pos=np.array([0.0, 0.0, 0.0]),
+        hand_pos=np.array([9.0, 0.0, 0.0]),
+        height_mm=180.0,
+        facing_sign=-1.0,
+    )
+    assert len(fingers) >= 4
+    assert _detect_hand_fingers(hand_mesh, hand_mesh.get_vertices(), np.zeros(3), np.zeros(3), height_mm=180.0) == {}
+
+    # RigGuideSet edge cases
+    g = RigGuideSet(symmetry_axis=0, symmetry_center=0.0)
+    assert g._parse_finger_pin_key("not_a_finger") is None
+    assert g._parse_finger_pin_key("finger_Index_0") is None
+    assert g._parse_finger_pin_key("finger_Index_0_x") is None
+    assert g._parse_finger_pin_key("finger_Index_bad_l") is None
+    assert g.get_pin("finger_Index_0_l") is None
+
+    box = BoxModel(20.0, 20.0, 40.0, name="Torso").translate(0.0, 0.0, 20.0)
+    snapped = g.set_pin("pelvis", [3.0, 2.0, 20.0], mirror=False, snap_mesh=box, snap_axis="Z")
+    assert np.all(np.isfinite(snapped))
+
+    for fname, jpts in fingers.items():
+        for idx_j, pt in enumerate(jpts):
+            g.set_pin(f"finger_{fname.lower()}_{idx_j}_l", pt, mirror=False)
+    g.mirror_left_to_right()
+    g2 = RigGuideSet.from_dict(g.to_dict())
+    assert sum(1 for k in g2.pins if k.startswith("finger_") and k.endswith("_0_l")) == len(fingers)
+    assert sum(1 for k in g2.pins if k.startswith("finger_") and k.endswith("_0_r")) == len(fingers)
+
+    # _extract_guides_from_skeleton with Mixamo/Rigify names + Blender .l/.r + fallback tails
+    root = Bone.from_points("mixamorig:Hips", [0, 0, 90], [0, 0, 108], radius=3.0)
+    spine = root.add_child_bone_world("mixamorig:Spine1", [0, 0, 108], [0, 0, 128], radius=2.5)
+    chest = spine.add_child_bone_world("mixamorig:Spine2", [0, 0, 128], [0, 0, 145], radius=2.5)
+    neck = chest.add_child_bone_world("mixamorig:Neck", [0, 0, 145], [0, 0, 155], radius=2.0)
+    head = neck.add_child_bone_world("mixamorig:Head", [0, 0, 155], [0, 0, 175], radius=2.5)
+    head.add_child_bone_world("Jaw", [0, -3, 160], [0, -9, 157], radius=1.0)
+    head.add_child_bone_world("Eye_L", [3, -6, 166], [3, -9, 166], radius=0.8)
+    head.add_child_bone_world("Eye_R", [-3, -6, 166], [-3, -9, 166], radius=0.8)
+    head.add_child_bone_world("Mouth_L", [2.5, -8, 160], [2.5, -9.5, 160], radius=0.5)
+    head.add_child_bone_world("Mouth_R", [-2.5, -8, 160], [-2.5, -9.5, 160], radius=0.5)
+
+    for s, sign in (("Left", 1.0), ("Right", -1.0)):
+        clav = chest.add_child_bone_world(f"{s}Shoulder", [0, 0, 142], [sign * 18, 0, 142], radius=2.0)
+        uarm = clav.add_child_bone_world(f"{s}Arm", [sign * 18, 0, 142], [sign * 40, 0, 142], radius=2.0)
+        farm = uarm.add_child_bone_world(f"{s}ForeArm", [sign * 40, 0, 142], [sign * 62, 0, 142], radius=1.8)
+        hand = farm.add_child_bone_world(f"{s}Hand", [sign * 62, 0, 142], [sign * 70, 0, 142], radius=1.5)
+        i1 = hand.add_child_bone_world(f"{s}HandIndex1", [sign * 70, -2, 142], [sign * 74, -2, 142], radius=0.5)
+        i2 = i1.add_child_bone_world(f"{s}HandIndex2", [sign * 74, -2, 142], [sign * 77, -2, 142], radius=0.4)
+        i2.add_child_bone_world(f"{s}HandIndex3", [sign * 77, -2, 142], [sign * 80, -2, 142], radius=0.3)
+        m1 = hand.add_child_bone_world(f"{s}HandMiddle1", [sign * 70, 0, 142], [sign * 75, 0, 142], radius=0.5)
+        m1.add_child_bone_world(f"{s}HandMiddle2", [sign * 75, 0, 142], [sign * 80, 0, 142], radius=0.4)
+        hand.add_child_bone_world(f"{s}HandThumb1", [sign * 68, -4, 142], [sign * 73, -6, 142], radius=0.5)
+
+        thigh = root.add_child_bone_world(f"{s}UpLeg", [sign * 9, 0, 90], [sign * 9, 0, 48], radius=2.5)
+        shin = thigh.add_child_bone_world(f"{s}Leg", [sign * 9, 0, 48], [sign * 9, 0, 6], radius=2.0)
+        foot = shin.add_child_bone_world(f"{s}Foot", [sign * 9, 0, 6], [sign * 9, -10, 2], radius=1.5)
+        foot.add_child_bone_world(f"{s}ToeBase", [sign * 9, -10, 2], [sign * 9, -14, 2], radius=1.0)
+
+    g_sk = RigGuideSet()
+    cnt = _extract_guides_from_skeleton(root.skeleton_bones, g_sk, detect_fingers=True)
+    assert cnt >= 30
+    assert "jaw" in g_sk.pins and "eye_l" in g_sk.pins and "mouth_l" in g_sk.pins
+    assert "finger_index_0_l" in g_sk.pins and "finger_middle_0_l" in g_sk.pins and "finger_thumb_0_l" in g_sk.pins
+    assert _extract_guides_from_skeleton([], RigGuideSet()) == 0
+
+    bl_root = Bone.from_points("pelvis", [0, 0, 90], [0, 0, 108], radius=3.0)
+    bl_sp = bl_root.add_child_bone_world("spine", [0, 0, 108], [0, 0, 130], radius=2.5)
+    bl_ch = bl_sp.add_child_bone_world("chest", [0, 0, 130], [0, 0, 148], radius=2.5)
+    bl_nk = bl_ch.add_child_bone_world("neck", [0, 0, 148], [0, 0, 158], radius=2.0)
+    bl_nk.add_child_bone_world("head", [0, 0, 158], [0, 0, 178], radius=2.5)
+    for suf, sg in ((".l", 1.0), (".r", -1.0)):
+        a = bl_ch.add_child_bone_world(f"upper_arm{suf}", [sg * 18, 0, 142], [sg * 40, 0, 142], radius=2.0)
+        f = a.add_child_bone_world(f"forearm{suf}", [sg * 40, 0, 142], [sg * 60, 0, 142], radius=1.8)
+        f.add_child_bone_world(f"hand{suf}", [sg * 60, 0, 142], [sg * 68, 0, 142], radius=1.5)
+        t = bl_root.add_child_bone_world(f"thigh{suf}", [sg * 9, 0, 90], [sg * 9, 0, 48], radius=2.5)
+        s = t.add_child_bone_world(f"shin{suf}", [sg * 9, 0, 48], [sg * 9, 0, 6], radius=2.0)
+        s.add_child_bone_world(f"foot{suf}", [sg * 9, 0, 6], [sg * 9, -10, 2], radius=1.5)
+    assert _extract_guides_from_skeleton(bl_root.skeleton_bones, RigGuideSet(), detect_fingers=True) >= 16
+
+    sp_root = Bone.from_points("Pelvis", [0, 0, 90], [0, 0, 110], radius=3.0)
+    sp_root.add_child_bone_world("Clavicle_L", [0, 0, 110], [18, 0, 140], radius=2.0)
+    sp_root.add_child_bone_world("Clavicle_R", [0, 0, 110], [-18, 0, 140], radius=2.0)
+    sp_root.add_child_bone_world("Thigh_L", [9, 0, 90], [9, 0, 48], radius=2.0)
+    sp_root.add_child_bone_world("Thigh_R", [-9, 0, 90], [-9, 0, 48], radius=2.0)
+    g_sp = RigGuideSet()
+    assert _extract_guides_from_skeleton(sp_root.skeleton_bones, g_sp, detect_fingers=False) >= 5
+    assert len(g_sp.pins) >= 6
+
+    # Eyeball island detection + single-box fallback & auto-refit
+    body_g = ObjectGroup(name="WithEyes")
+    body_g.add(BoxModel(28.0, 18.0, 150.0, name="Body").translate(0.0, 0.0, 75.0))
+    head_m = SphereModel(radius=12.0).translate(0.0, 0.0, 162.0)
+    eye_l_m = SphereModel(radius=2.0).translate(4.0, -9.0, 165.0)
+    eye_r_m = SphereModel(radius=2.0).translate(-4.0, -9.0, 165.0)
+    hv, hf = head_m.get_vertices(), head_m.get_faces()
+    elv, elf = eye_l_m.get_vertices(), eye_l_m.get_faces()
+    erv, erf = eye_r_m.get_vertices(), eye_r_m.get_faces()
+    merged = MeshObject(
+        vertices=np.vstack([hv, elv, erv]),
+        faces=np.vstack([hf, elf + len(hv), erf + len(hv) + len(elv)]),
+        name="HeadAndEyes",
+    )
+    body_g.add(merged)
+    g_eyes = auto_detect_humanoid_guides(body_g, detect_eyes=True, detect_fingers=False)
+    assert "pelvis" in g_eyes.pins
+
+    tall_box = BoxModel(30.0, 20.0, 170.0, name="SimpleBox").translate(0.0, 0.0, 85.0)
+    g_box = auto_detect_humanoid_guides(tall_box, detect_fingers=True, detect_eyes=False)
+    g_box.set_pin("hand_l", g_box.get_pin("hand_l") + np.array([25.0, 0.0, 0.0]), mirror=True)
+    res_box = build_rig_from_guides(tall_box, g_box, weight_method="distance", include_fingers=True, verify=False)
+    assert res_box.bone_count >= 19
+
+
+def test_ik_parented_chain_and_colinear_cases():
+    """Cover parented _aim_bone_world_tail, default pole vector, zero-distance target, and unreachable FABRIK."""
+    from cad.core.geometry.bone import Bone
+    from cad.core.rigging import solve_fabrik_ik, solve_two_bone_ik
+
+    root = Bone.from_points("Root", [0.0, 0.0, 0.0], [0.0, 0.0, 10.0], radius=2.0)
+    upper = root.add_child_bone_world("Upper", [0.0, 0.0, 10.0], [20.0, 0.0, 10.0], radius=1.8)
+    lower = upper.add_child_bone_world("Lower", [20.0, 0.0, 10.0], [40.0, 0.0, 10.0], radius=1.5)
+    lower.set_pose_offset(0.0, 0.0, 20.0)
+    err = solve_two_bone_ik(upper, lower, [25.0, -15.0, 12.0])
+    assert err < 0.5
+
+    u2 = Bone.from_points("U2", [0, 0, 0], [10, 0, 0], radius=1.0)
+    l2 = u2.add_child_bone_world("L2", [10, 0, 0], [20, 0, 0], radius=1.0)
+    assert np.isfinite(solve_two_bone_ik(u2, l2, [0.0, 0.0, 0.0]))
+
+    b0 = Bone.from_points("F0", [0.0, 0.0, 0.0], [0.0, 0.0, 10.0], radius=1.0)
+    b1 = b0.add_child_bone_world("F1", [0.0, 0.0, 10.0], [0.0, 0.0, 20.0], radius=1.0)
+    err_far = solve_fabrik_ik([b0, b1], [0.0, 0.0, 100.0], max_iters=5)
+    assert err_far == pytest.approx(80.0, abs=0.5)

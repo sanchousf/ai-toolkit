@@ -498,3 +498,90 @@ def test_homogeneous_vec_helpers_and_debug_assertions():
     np.testing.assert_allclose(_pos4_to_vec3_fast(p4), [1.0, 2.0, 3.0])
     np.testing.assert_allclose(_vec4_to_vec3_fast(v4), [1.0, 2.0, 3.0])
     np.testing.assert_allclose(_pos4_normalize_fast(proj), [1.0, 2.0, 3.0, 1.0])
+
+
+def test_transform_vec3_euler_orders_shepperd_and_singular_inverse():
+    from cad.core.geometry.transform import (
+        EulerOrder,
+        Transform,
+        axis_angle_to_matrix,
+        combine_transforms,
+        compose_transform_matrix,
+        euler_to_matrix,
+        euler_to_quat,
+        local_to_world,
+        matrix_to_euler,
+        matrix_to_quat,
+        normalize_vector,
+        quat_conjugate,
+        quat_inverse,
+        quat_multiply,
+        quat_to_euler,
+        quat_to_matrix,
+        transform_normals,
+        world_to_local,
+    )
+    from cad.core.geometry.vector import Vector3
+
+    tf = Transform(position=[10.0, 20.0, 30.0], scale=[2.0, 3.0, 4.0])
+    v = Vector3(1.0, 0.0, 0.0)
+    assert isinstance(tf.transform_position(v), Vector3)
+    assert isinstance(tf.transform_vector(v), Vector3)
+    assert isinstance(tf.transform_direction(v), Vector3)
+    assert isinstance(tf.transform_normal(v), Vector3)
+    assert isinstance(tf.inverse_transform_point(v), Vector3)
+    assert len(tf.transform_vector(np.empty((0, 3), dtype=np.float32))) == 0
+    assert len(tf.transform_direction(np.empty((0, 3), dtype=np.float32))) == 0
+    assert tf.inverse() is not None
+    assert Transform(scale=[0.0, 0.0, 0.0]).inverse() is not None
+    assert tf.copy() == tf
+    assert repr(tf)
+    assert (tf == "not_a_transform") is False
+
+    for order in (EulerOrder.XYZ, EulerOrder.ZYX, EulerOrder.YXZ, EulerOrder.ZXY, EulerOrder.XZY, EulerOrder.YZX):
+        e = np.array([15.0, -25.0, 40.0], dtype=np.float32)
+        q = euler_to_quat(e, order=order)
+        R = euler_to_matrix(e, order=order)
+        np.testing.assert_allclose(quat_to_matrix(q), R, atol=1e-4)
+        assert len(matrix_to_euler(R, order=order)) == 3
+        assert len(quat_to_euler(q, order=order)) == 3
+        q_id = quat_multiply(q, quat_inverse(q))
+        assert abs(q_id[0]) == pytest.approx(1.0, abs=1e-4)
+        assert len(quat_conjugate(q)) == 4
+        assert len(matrix_to_quat(R)) == 4
+
+    assert axis_angle_to_matrix([0.0, 0.0, 1.0], 90.0).shape == (3, 3)
+    np.testing.assert_allclose(axis_angle_to_matrix([0.0, 0.0, 0.0], 0.0), np.eye(3), atol=1e-5)
+    tf2 = Transform(position=[5.0, 0.0, 0.0])
+    wp = local_to_world(np.array([[1.0, 0.0, 0.0]], dtype=np.float32), tf2.to_matrix())
+    lp = world_to_local(wp, tf2.to_matrix())
+    np.testing.assert_allclose(lp, [[1.0, 0.0, 0.0]], atol=1e-4)
+
+    assert np.allclose(normalize_vector([0.0, 0.0, 0.0]), [0.0, 0.0, 0.0])
+    M1 = compose_transform_matrix([1, 2, 3], euler_to_matrix([0, 90, 0]), [2, 2, 2])
+    assert combine_transforms(M1, np.eye(4, dtype=np.float32)).shape == (4, 4)
+    assert transform_normals(np.array([[0.0, 0.0, 1.0]], dtype=np.float32), M1).shape == (1, 3)
+
+    for ang_e in ([180.0, 0.0, 0.0], [0.0, 180.0, 0.0], [0.0, 0.0, 180.0], [90.0, 90.0, 0.0], [0.0, -90.0, 45.0]):
+        R_180 = euler_to_matrix(ang_e)
+        assert np.linalg.norm(matrix_to_quat(R_180)) == pytest.approx(1.0, abs=1e-4)
+        assert len(matrix_to_euler(R_180)) == 3
+
+    tf_m = Transform.from_matrix(M1)
+    assert tf_m.to_matrix().shape == (4, 4)
+    tf_m.position = [1.0, 2.0, 3.0]
+    tf_m.rotation_euler = [10.0, 20.0, 30.0]
+    tf_m.scale = [1.5, 1.5, 1.5]
+    assert tf_m.rotation_matrix.shape == (3, 3)
+    assert Transform.identity().position.tolist() == [0.0, 0.0, 0.0]
+
+    for q_test in (
+        np.array([0.0, 1.0, 0.0, 0.0], dtype=np.float32),
+        np.array([0.0, 0.0, 1.0, 0.0], dtype=np.float32),
+        np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float32),
+        np.array([0.5, 0.5, 0.5, 0.5], dtype=np.float32),
+    ):
+        R_q = quat_to_matrix(q_test)
+        assert matrix_to_quat(R_q).shape == (4,)
+        for ord_e in (EulerOrder.XYZ, EulerOrder.ZYX, EulerOrder.YXZ, EulerOrder.ZXY, EulerOrder.XZY, EulerOrder.YZX):
+            assert len(matrix_to_euler(R_q, order=ord_e)) == 3

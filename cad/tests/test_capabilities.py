@@ -301,3 +301,36 @@ def test_capabilities_import_fallback_branches():
         r_info = get_remesh_info()
         assert r_info["installed"] is False
 
+
+
+def test_capabilities_fallback_and_import_error_branches():
+    import sys
+    from unittest.mock import patch
+
+    from cad.core.common.capabilities import (
+        get_blender_info,
+        get_brep_info,
+        get_remesh_info,
+        is_brep_installed,
+        is_remesh_installed,
+    )
+
+    with patch("cad.core.common.capabilities.is_blender_installed", return_value=False):
+        assert get_blender_info()["installed"] is False
+    with patch("cad.core.common.capabilities.is_remesh_installed", return_value=False):
+        assert get_remesh_info()["installed"] is False
+    with patch("cad.core.common.capabilities.is_brep_installed", return_value=False):
+        assert get_brep_info()["installed"] is False
+
+    assert isinstance(is_remesh_installed(), bool)
+    assert isinstance(is_brep_installed(), bool)
+    assert isinstance(get_remesh_info(), dict)
+    assert isinstance(get_brep_info(), dict)
+
+    with patch.dict(sys.modules, {"pyvista": None}):
+        assert isinstance(get_remesh_info(), dict)
+    with patch.dict(sys.modules, {"OCP": None}):
+        assert isinstance(get_brep_info(), dict)
+    with patch("cad.core.common.capabilities.is_blender_installed", return_value=True), \
+         patch.dict(sys.modules, {"cad.core.io.blender": None}):
+        assert isinstance(get_blender_info(), dict)

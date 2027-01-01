@@ -1253,3 +1253,95 @@ def test_fuzzy_union_and_cavity_extraction():
     except ValueError:
         pass
 
+
+
+def test_modifiers_radial_pattern_relax_and_snuggle():
+    from cad.core.modeling.modifiers import (
+        radial_pattern,
+        relax_sdf_tangential,
+        snuggle_radial_layer,
+    )
+    from cad.core.primitives import BoxModel
+
+    box = BoxModel(10.0, 10.0, 10.0)
+    with pytest.raises(ValueError):
+        radial_pattern([])
+
+    p1 = radial_pattern(box, count=1, radius=20.0, start_angle_deg=15.0)
+    assert len(p1.children) == 1
+    p2 = radial_pattern([box], angles_deg=[0.0, 90.0, 180.0], radius=[15.0, 20.0], z=[0.0, 5.0], tilt_out_deg=[5.0, 10.0])
+    assert len(p2.children) == 3
+
+    a = BoxModel(12.0, 12.0, 12.0).translate(20.0, 0.0, 0.0)
+    b = BoxModel(12.0, 12.0, 12.0).translate(19.0, 3.0, 0.0)
+    pa = BoxModel(12.0, 12.0, 12.0).translate(20.0, 0.0, 0.0)
+    pb = BoxModel(12.0, 12.0, 12.0).translate(19.0, 3.0, 0.0)
+    relax_sdf_tangential([a, b], center=(0.0, 0.0, 0.0), target_overlap=-0.5, iterations=2, proxies=[pa, pb])
+    assert float(np.linalg.norm(a.position - b.position)) > 3.0
+
+    outer = [BoxModel(20.0, 20.0, 20.0, origin_mode="center").translate(35.0, 0.0, 0.0)]
+    inner_far = [BoxModel(6.0, 6.0, 6.0, origin_mode="center").translate(15.0, 0.0, 0.0)]
+    inner_deep = [BoxModel(6.0, 6.0, 6.0, origin_mode="center").translate(30.0, 0.0, 0.0)]
+    snuggle_radial_layer(inner_far, outer, min_radius=10.0, max_radius=40.0, min_overlap=0.5, max_overlap=1.5, iterations=3)
+    assert inner_far[0].position[0] > 15.0
+    snuggle_radial_layer(inner_deep, outer, min_radius=10.0, max_radius=40.0, min_overlap=0.5, max_overlap=1.5, iterations=3)
+    assert inner_deep[0].position[0] < 30.0
+
+
+def test_features_unpinch_mesh_and_batch_boolean_fallbacks():
+    from unittest.mock import patch
+
+    import manifold3d
+
+    from cad.core.geometry.object import MeshObject
+    from cad.core.geometry.object_group import ObjectGroup
+    from cad.core.modeling.features import fuzzy_union, remove_floating_slivers, unpinch_mesh
+    from cad.core.primitives import BoxModel
+
+    verts = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [0.0, 10.0, 0.0],
+            [0.0, 0.0, 10.0],
+            [0.0, 0.0, 0.0],
+            [-10.0, 0.0, 0.0],
+            [0.0, -10.0, 0.0],
+            [0.0, 0.0, -10.0],
+        ],
+        dtype=np.float32,
+    )
+    faces = np.array(
+        [
+            [0, 2, 1], [0, 1, 3], [1, 2, 3], [0, 3, 2],
+            [4, 5, 6], [4, 7, 5], [5, 7, 6], [4, 6, 7],
+        ],
+        dtype=np.int32,
+    )
+    mesh = MeshObject("Pinched", vertices=verts, faces=faces)
+    res = unpinch_mesh(mesh, offset=0.05, tol=1e-4)
+    assert len(res.vertices) == 8
+    assert float(np.linalg.norm(res.vertices[0] - res.vertices[4])) > 1e-4
+
+    v_codir = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [0.0, 10.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [0.0, 10.0, 0.0],
+        ],
+        dtype=np.float32,
+    )
+    f_codir = np.array([[0, 1, 2], [3, 4, 5]], dtype=np.int32)
+    res2 = unpinch_mesh(MeshObject("CoDir", vertices=v_codir, faces=f_codir), offset=0.05, tol=1e-4)
+    assert len(res2.vertices) == 6
+
+    b1 = BoxModel(10.0, 10.0, 10.0)
+    b2 = BoxModel(10.0, 10.0, 10.0).translate(30.0, 0.0, 0.0)
+    with patch.object(manifold3d.Manifold, "batch_boolean", side_effect=RuntimeError("no batch")):
+        fu = fuzzy_union(b1, b2, tolerance=0.2)
+        assert len(fu.vertices) > 0
+        cl = remove_floating_slivers(ObjectGroup("Two", [b1, b2]), min_volume=1.0)
+        assert len(cl.vertices) > 0

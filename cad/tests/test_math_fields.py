@@ -274,3 +274,22 @@ def test_descend_to_medial_ridge_auto_detects_sheet_normal_on_slab():
 def test_normalize_points_validation(bad_shape):
     with pytest.raises(ValueError):
         gradient(lambda p: np.zeros(len(p)), np.zeros(bad_shape))
+
+
+def test_math_calculus_directional_derivative_and_field_validation():
+    from cad.core.math import CallableScalarField, GridScalarField, directional_derivative
+
+    f = CallableScalarField(lambda pts: pts[:, 0] ** 2 + 2.0 * pts[:, 1])
+    pts = np.array([[1.0, 0.0, 0.0], [2.0, 0.0, 0.0]], dtype=np.float64)
+    dd_single = directional_derivative(f, pts, [1.0, 0.0, 0.0])
+    assert np.allclose(dd_single, [2.0, 4.0], atol=1e-3)
+    dirs = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float64)
+    dd_multi = directional_derivative(f, pts, dirs)
+    assert np.allclose(dd_multi, [2.0, 2.0], atol=1e-3)
+
+    with pytest.raises(ValueError):
+        GridScalarField(np.zeros((4, 4)), origin=(0, 0, 0), spacing=1.0)
+    with pytest.raises(ValueError):
+        GridScalarField(np.zeros((4, 4, 4)), origin=(0, 0, 0), spacing=-1.0)
+    cf = CallableScalarField(lambda p: np.linalg.norm(p, axis=-1))
+    assert isinstance(cf.sample([3.0, 4.0, 0.0]), float)

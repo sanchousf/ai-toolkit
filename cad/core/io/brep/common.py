@@ -261,6 +261,8 @@ def decompose_ocp_shape(
     Compounds consisting solely of individual faces (e.g. IGES surface-based solids)
     are kept together as a single BRepObject.
     """
+    if shape is None or shape.IsNull():
+        raise RuntimeError(f"Empty or invalid B-rep shape for '{name}'")
     if shape.ShapeType() == TopAbs_COMPOUND:
         sub_shapes: List[TopoDS_Shape] = []
         it = TopoDS_Iterator(shape)

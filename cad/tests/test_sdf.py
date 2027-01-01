@@ -350,3 +350,240 @@ def test_empty_mesh_object_no_recursion_on_vertices_or_sdf():
 
 
 
+
+
+def test_sdf_advanced_ops_chamfer_xor_blend_plug_and_cavities():
+    from cad.core.sdf import (
+        AddOp,
+        BlendOp,
+        CavitiesOp,
+        ChamferDifferenceOp,
+        ChamferIntersectionOp,
+        ChamferUnionOp,
+        EvaluationPath,
+        PlugOp,
+        SDFGroup,
+        SDFModel,
+        SolidifyOp,
+        SubtractOp,
+        UnionOp,
+        XorOp,
+        is_sdf_object,
+        resolve_evaluation_path,
+    )
+
+    assert is_sdf_object(None) is False
+
+    class _DummySDF:
+        faces: list = []
+
+        def signed_distance_local(self, pts):
+            return np.zeros(len(pts))
+
+    assert is_sdf_object(_DummySDF()) is True
+    assert resolve_evaluation_path(XorOp(), [BoxModel(4, 4, 4)], requested_path=EvaluationPath.SDF) == EvaluationPath.SDF
+    assert resolve_evaluation_path(XorOp(), [_DummySDF()]) == EvaluationPath.SDF
+
+    s1 = SphereModel(radius=10.0)
+    s2 = BoxModel(12.0, 12.0, 12.0)
+    pts = np.array([[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [50.0, 50.0, 50.0]], dtype=np.float32)
+    for op in (
+        ChamferUnionOp(1.5),
+        ChamferDifferenceOp(1.5),
+        ChamferIntersectionOp(1.5),
+        XorOp(),
+        AddOp(),
+        SubtractOp(),
+        BlendOp(2.0),
+    ):
+        grp = SDFGroup(objects=[s1, s2], op=op)
+        d = grp.signed_distance(pts)
+        assert d.shape == (3,)
+        assert np.all(np.isfinite(d))
+
+    hollow = BoxModel(24.0, 24.0, 24.0).difference(BoxModel(14.0, 14.0, 14.0))
+    for cop in (CavitiesOp(), PlugOp()):
+        cg = SDFGroup(objects=[hollow], op=cop)
+        cm = cop.construct_manifold(cg)
+        assert cm is not None
+        assert cop.eval_sdf([hollow], pts).shape == (3,)
+
+    sdf_m = SDFModel(lambda p: np.linalg.norm(p, axis=1) - 5.0, bounding_box=((-6, -6, -6), (6, 6, 6)), name="SphereSDF")
+    assert is_sdf_object(sdf_m) is True
+    comp_op = UnionOp() + SolidifyOp()
+    assert resolve_evaluation_path(comp_op, [s1, s2]) is not None
+    assert resolve_evaluation_path(UnionOp(), [sdf_m]) == EvaluationPath.SDF
+
+
+def test_sdf_operations_brep_cavities_and_helpers():
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    import manifold3d
+
+    from cad.core.brep.entities import HAS_OCP
+    from cad.core.geometry.bone import Bone
+    from cad.core.geometry.enums import CSGOperation, EvaluationPath
+    from cad.core.geometry.object import MeshObject
+    from cad.core.geometry.object_group import ObjectGroup
+    from cad.core.geometry.part import CADPart
+    from cad.core.modeling.features import exact_mesh_merge
+    from cad.core.sdf import (
+        CavitiesOp,
+        CompositeOp,
+        DifferenceOp,
+        IntersectionOp,
+        SDFGroup,
+        SDFModel,
+        SDFOperation,
+        SolidifyOp,
+        UnionOp,
+    )
+    from cad.core.sdf.sdf_helpers import (
+        _is_brep_capable_child,
+        _is_brep_object,
+        _is_valid_csg_child,
+        extract_leaf_objects,
+        is_sdf_object,
+        merge_to_sdf_group,
+        resolve_evaluation_path,
+    )
+
+    b1 = BoxModel(20.0, 20.0, 20.0, origin_mode="center")
+    b2 = BoxModel(20.0, 20.0, 20.0, origin_mode="center").translate(8.0, 0.0, 0.0)
+    grp = ObjectGroup("Pair", [b1, b2])
+    empty_grp = ObjectGroup("Empty")
+
+    u_op = UnionOp()
+    i_op = IntersectionOp()
+    assert u_op.construct_brep(empty_grp) is None
+    assert i_op.construct_brep(empty_grp) is None
+    u_brep = u_op.construct_brep(grp)
+    i_brep = i_op.construct_brep(grp)
+    assert u_brep is not None and u_brep.volume() > 0.0
+    assert i_brep is not None and i_brep.volume() > 0.0
+
+    outer = BoxModel(30.0, 30.0, 30.0, origin_mode="center")
+    inner = BoxModel(14.0, 14.0, 14.0, origin_mode="center")
+    hollow = exact_mesh_merge(ObjectGroup("H", [outer, inner]), op=CSGOperation.DIFFERENCE)
+    h_grp = ObjectGroup("HGrp", [hollow])
+    cav = CavitiesOp(axis="Z", step=2.0, min_volume=10.0, plug_index=0, auto_cap=True)
+    m_cav = cav.construct_manifold(h_grp)
+    assert m_cav is not None
+    assert cav([]) == float("inf")
+
+    sol = SolidifyOp(axis="Z", step=2.0)
+    assert sol.construct_manifold(empty_grp).is_empty()
+    assert not sol.construct_manifold(h_grp).is_empty()
+
+    comp = CompositeOp([UnionOp(), DifferenceOp()])
+    assert repr(comp)
+    assert comp.eval_sdf([b1, b2], np.array([0.0, 0.0, 0.0], dtype=np.float32)) is not None
+    assert SDFOperation().construct_brep(grp) is None
+
+    sg = SDFGroup("TestSG", objects=[b1, b2], op="union", resolution=12, path=EvaluationPath.BREP)
+    assert sg.vertex_count > 0 and sg.face_count > 0
+    assert sg.surface_area > 0.0 and sg.volume > 0.0
+    assert len(sg.face_colors) == sg.face_count
+    assert sg.centroid.shape == (3,)
+    sg.resolution = 10
+    sg.path = EvaluationPath.SDF
+    assert sg.is_sdf_object is True
+    assert sg.to_mesh_object().face_count > 0
+
+    bone = Bone(name="SGBone", length=10.0)
+    bone.skin(sg)
+    bone.position = [40.0, 0.0, 0.0]
+    assert sg.has_analytical_sdf is False
+    assert float(sg.signed_distance(np.array([40.0, 0.0, 0.0], dtype=np.float32))) < 0.0
+
+    assert is_sdf_object(sg) is True
+    assert is_sdf_object(b1) is False
+    fresh_grp = ObjectGroup("FreshPair", [BoxModel(10, 10, 10), SphereModel(5)])
+    assert len(extract_leaf_objects(fresh_grp)) == 2
+    merged = merge_to_sdf_group([b1, b2], op="union")
+    assert isinstance(merged, SDFGroup)
+    assert resolve_evaluation_path(UnionOp(), [b1, b2], EvaluationPath.AUTO) in (
+        EvaluationPath.BREP,
+        EvaluationPath.CSG,
+        EvaluationPath.SDF,
+    )
+    raw = MeshObject("Raw", vertices=b1.local_vertices.copy(), faces=b1.faces.copy())
+    assert resolve_evaluation_path(UnionOp(), [raw], EvaluationPath.AUTO) == EvaluationPath.CSG
+
+    # Sequential fallbacks when batch_boolean raises
+    tb1 = BoxModel(10.0, 10.0, 10.0)
+    tb2 = BoxModel(10.0, 10.0, 10.0).translate(5.0, 0.0, 0.0)
+    two_grp = ObjectGroup("TwoBoxes", [tb1, tb2])
+    with patch.object(manifold3d.Manifold, "batch_boolean", side_effect=RuntimeError("no batch")):
+        assert not UnionOp().construct_manifold(two_grp).is_empty()
+        assert SolidifyOp(axis="Z", min_z=0.0, max_z=10.0).construct_manifold(two_grp) is not None
+
+    cav_objs = [
+        SimpleNamespace(mesh=BoxModel(4.0, 4.0, 4.0)),
+        SimpleNamespace(mesh=BoxModel(4.0, 4.0, 4.0).translate(10.0, 0.0, 0.0)),
+    ]
+    with patch("cad.core.analysis.topology.detect_hollow_spaces", return_value=cav_objs):
+        assert not CavitiesOp(axis="Z", min_z=0.0, max_z=10.0, plug_index=None).construct_manifold(two_grp).is_empty()
+        with patch.object(manifold3d.Manifold, "batch_boolean", side_effect=RuntimeError("no batch")):
+            assert not CavitiesOp(axis="Z", plug_index=0).construct_manifold(two_grp).is_empty()
+        cav_empty = CavitiesOp()
+        assert cav_empty.eval_sdf([tb1], np.array([0.0, 0.0, 0.0], dtype=np.float32)) == float("inf")
+        assert np.all(np.isinf(cav_empty.eval_sdf([tb1], np.zeros((2, 3), dtype=np.float32))))
+
+    c_empty = CompositeOp([])
+    assert c_empty([1.0, 2.0]) == [1.0, 2.0]
+    assert c_empty.construct_manifold(two_grp).is_empty()
+    assert c_empty.eval_sdf([tb1], np.array([0.0, 0.0, 0.0], dtype=np.float32)) is not None
+
+    assert is_sdf_object(None) is False
+    assert is_sdf_object(SimpleNamespace(faces=[], signed_distance_local=lambda p: 0.0)) is True
+    assert _is_brep_object(None) is False
+    assert _is_brep_capable_child(None) is False
+    assert _is_valid_csg_child(None) is False
+    assert _is_valid_csg_child(SimpleNamespace()) is False
+
+    sdf_m = SDFModel(lambda p: np.linalg.norm(p, axis=-1) - 5.0, ((-6, -6, -6), (6, 6, 6)), resolution=8)
+    assert is_sdf_object(sdf_m) is True
+    assert _is_brep_capable_child(sdf_m) is False
+    assert resolve_evaluation_path(UnionOp(), [sdf_m], EvaluationPath.AUTO) == EvaluationPath.SDF
+
+    op_forced = UnionOp()
+    op_forced.path = EvaluationPath.SDF  # type: ignore[attr-defined]
+    assert resolve_evaluation_path(op_forced, [tb1, tb2], EvaluationPath.AUTO) == EvaluationPath.SDF
+
+    comp_csg = CompositeOp([UnionOp(), DifferenceOp()])
+    assert resolve_evaluation_path(comp_csg, [tb1, tb2], EvaluationPath.AUTO) == EvaluationPath.CSG
+    assert resolve_evaluation_path(SimpleNamespace(), [tb1, tb2], EvaluationPath.AUTO) == EvaluationPath.SDF
+
+    sg_empty = SDFGroup("EmptySG", objects=[], op="union")
+    assert sg_empty.signed_distance_local(np.array([0.0, 0.0, 0.0], dtype=np.float32)) == float("inf")
+    assert np.all(np.isinf(sg_empty.signed_distance_local(np.zeros((2, 3), dtype=np.float32))))
+    if HAS_OCP:
+        sg_brep = SDFGroup("BRepSG", objects=[BoxModel(10, 10, 10), SphereModel(6)], op="union", path=EvaluationPath.BREP)
+        sg_brep._brep_object = tb1.to_brep()
+        assert sg_brep.to_brep() is not None
+        sg_csg = SDFGroup("CSGSG", objects=[BoxModel(10, 10, 10), SphereModel(6)], op="union", path=EvaluationPath.CSG)
+        sg_csg._brep_object = None
+        assert sg_csg.to_brep() is not None
+        assert _is_brep_object(CADPart("BP", base_object=tb1.to_brep())) is True
+    sg_chunked = SDFGroup(
+        "ChunkedSG",
+        objects=[SphereModel(5.0).translate(i * 6.0, 0.0, 0.0) for i in range(5)],
+        op="union",
+        resolution=12,
+        path=EvaluationPath.SDF,
+        simplify=False,
+    )
+    sg_chunked.construct_mesh(resolution=12, chunk_size=6)
+    assert sg_chunked.vertex_count > 0
+    sg_empty.construct_mesh()
+    assert sg_empty.vertex_count == 0 and sg_empty.face_count == 0
+    assert len(sg_empty.face_colors) == 0
+    assert sg_empty.bounding_box[0].shape == (3,)
+    sg_g = SDFGroup("GroundSG", objects=[BoxModel(10, 10, 10, origin_mode="center")], op="union", origin_mode="ground")
+    sg_g._z_ground_offset = 5.0
+    assert isinstance(sg_g.signed_distance_local(np.array([0.0, 0.0, 5.0], dtype=np.float32)), float)
+    bone_sg = Bone(name="SGBone2", length=10.0)
+    bone_sg.skin(sg_g)
+    assert isinstance(sg_g.signed_distance(np.array([0.0, 0.0, 5.0], dtype=np.float32)), float)

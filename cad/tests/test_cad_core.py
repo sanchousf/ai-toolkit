@@ -616,3 +616,43 @@ def test_package_relative_imports_and_pyproject_packages():
     assert not missing_from_pyproject, (
         f"Subpackages missing from cad/pyproject.toml [tool.setuptools] packages: {missing_from_pyproject}"
     )
+
+
+def test_object_group_skinning_properties_and_edge_cases():
+    from cad.core.geometry.bone import Bone
+    from cad.core.geometry.object_group import ObjectGroup
+    from cad.core.geometry.skinning import SkinBinding
+    from cad.core.geometry.transform import Transform
+    from cad.core.primitives import BoxModel
+
+    b1 = BoxModel(10.0, 10.0, 10.0)
+    b2 = BoxModel(10.0, 10.0, 10.0).translate(20.0, 0.0, 0.0)
+    grp = ObjectGroup("RigGrp", [b1, b2])
+
+    grp.add(grp)
+    assert grp not in grp.children
+
+    empty = ObjectGroup("Empty")
+    assert empty.signed_distance_local(np.array([0.0, 0.0, 0.0], dtype=np.float32)) == float("inf")
+    assert np.all(np.isinf(empty.signed_distance_local(np.zeros((2, 3), dtype=np.float32))))
+
+    bone = Bone(name="Root", length=10.0)
+    grp.binding = SkinBinding(bones=[bone], rest_vertices=b1.local_vertices.copy(), target_mesh=grp)
+    assert grp.binding is grp.skin_binding
+    grp.rest_vertices = b1.local_vertices.copy()
+    assert grp.rest_vertices is not None
+    grp.rest_transform = np.eye(4, dtype=np.float32)
+    assert isinstance(grp.rest_transform, Transform)
+    grp.rest_transform = Transform()
+    grp.rest_transform = None
+    assert grp.rest_transform is None
+    grp.show_weights = True
+    assert grp.show_weights is True
+    grp.weight_bone_index = 0
+    assert grp.weight_bone_index == 0
+    assert grp.weights is not None
+    grp.weights = np.ones((len(b1.local_vertices), 1), dtype=np.float32)
+    grp.update_skin()
+    grp.reset_pose()
+    grp.skin_binding = None
+    assert grp.weights is None

@@ -605,3 +605,64 @@ def test_sphere_seamless_poles():
     dot_prods = np.sum(normals * radial_dirs, axis=1)
 
     assert np.all(dot_prods > 0.8), f"Found inverted normals: min={np.min(dot_prods)}"
+
+
+def test_rock_and_heightfield_properties_and_updates():
+    from cad.core.presets.rock import RockModel
+    from cad.core.primitives import HeightfieldModel
+
+    r = RockModel(size=25.0, num_planes=10, angularity=0.4, flat_bottom=True, taper_top=0.2, seed=7)
+    assert r.size == (25.0, 25.0, 25.0)
+    assert r.num_planes == 10
+    assert r.angularity == pytest.approx(0.4)
+    assert r.flat_bottom is True
+    assert r.taper_top == pytest.approx(0.2)
+    assert r.seed == 7
+    assert r.origin_mode is not None
+    r.origin_mode = "center"
+    r.update_parameters(size=(30.0, 20.0, 15.0), num_planes=12, angularity=0.6, flat_bottom=False, taper_top=0.1, seed=9, origin_mode="ground")
+    assert r.size == (30.0, 20.0, 15.0)
+    r.update_parameters(size=20.0)
+    with pytest.raises(ValueError):
+        RockModel(size=(10.0, 20.0))  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        r.update_parameters(size=(10.0, 20.0))  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError):
+        HeightfieldModel(mode="invalid")
+    hf = HeightfieldModel(
+        height_fn=lambda x, y: 5.0 + 0.1 * x,
+        bottom_fn=lambda x, y: 0.0,
+        mode="cartesian",
+        length=20.0,
+        width=16.0,
+        nx=4,
+        ny=4,
+        origin_mode="center",
+    )
+    assert hf.mode == "cartesian"
+    assert hf.length == 20.0 and hf.width == 16.0
+    assert hf.radius > 0.0 and hf.inner_radius == 0.0 and hf.base_height > 0.0
+    hf.origin_mode = "ground"
+    hf.update_parameters(
+        height_fn=lambda x, y: 8.0,
+        bottom_fn=lambda x, y: 1.0,
+        mode="polar",
+        length=24.0,
+        width=24.0,
+        nx=5,
+        ny=5,
+        radius=15.0,
+        inner_radius=4.0,
+        radial_segments=4,
+        angular_segments=8,
+        base_height=6.0,
+        z_bottom=0.0,
+        min_thickness=1.0,
+        origin_mode="center",
+    )
+    assert hf.mode == "polar" and len(hf.vertices) > 0
+    with pytest.raises(ValueError):
+        hf.update_parameters(mode="bad")
+    hf_scalar = HeightfieldModel(height_fn=lambda x, y: 4.0 if x > 0 else 2.0, nx=3, ny=3)
+    assert len(hf_scalar.vertices) > 0

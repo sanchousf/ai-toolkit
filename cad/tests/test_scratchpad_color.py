@@ -263,3 +263,41 @@ def test_viewer_color_callbacks_dpg_signatures():
             viewer._on_key_digit_pressed(8)  # white
             assert viewer.renderer.scratchpad.active_color_name == "white"
 
+
+
+def test_color_utilities_all_formats_and_edge_cases():
+    from cad.core.common.color import (
+        color_to_hex,
+        hex_to_rgba,
+        normalize_color,
+        quantity_color_to_rgba,
+        rgba_to_quantity_color,
+    )
+
+    assert normalize_color(None) is not None
+    assert normalize_color([]) is not None
+    assert normalize_color([0.5]) == (128, 128, 128, 255)
+    assert normalize_color([0.5, 0.25]) == (128, 128, 128, 64)
+    assert normalize_color([100, 150, 200]) == (100, 150, 200, 255)
+    assert normalize_color([100, 150, 200, 128, 99]) == (100, 150, 200, 128)
+    assert normalize_color(object(), default=(1, 2, 3, 4)) == (1, 2, 3, 4)
+
+    assert color_to_hex((255, 0, 128, 255), include_alpha=True) == "#FF0080FF"
+    assert color_to_hex((255, 0, 128, 255), include_alpha=False) == "#FF0080"
+    assert color_to_hex(None, default=(1, 2, 3, 4), include_alpha=False) == "#010203"
+
+    assert hex_to_rgba(None, default=(1, 2, 3, 4)) == (1, 2, 3, 4)  # type: ignore[arg-type]
+    assert hex_to_rgba("   ", default=(1, 2, 3, 4)) == (1, 2, 3, 4)
+    assert hex_to_rgba("#F0A") == (255, 0, 170, 255)
+    assert hex_to_rgba("#F0A8") == (255, 0, 170, 136)
+    assert hex_to_rgba("#123456") == (0x12, 0x34, 0x56, 255)
+    assert hex_to_rgba("#12345678") == (0x12, 0x34, 0x56, 0x78)
+    assert hex_to_rgba("#12345", default=(1, 2, 3, 4)) == (1, 2, 3, 4)
+    assert hex_to_rgba("#ZZZZZZ", default=(1, 2, 3, 4)) == (1, 2, 3, 4)
+
+    assert rgba_to_quantity_color(None) is None
+    qcol = rgba_to_quantity_color((200, 100, 50, 255))
+    if qcol is not None:
+        assert normalize_color(qcol) is not None
+        assert quantity_color_to_rgba(qcol) is not None
+    assert quantity_color_to_rgba(None, default=(9, 8, 7, 6)) == (9, 8, 7, 6)

@@ -499,3 +499,30 @@ def test_topology_sliced_edge_cases_and_fallbacks():
     with patch.object(trimesh.Trimesh, "section") as m_sec:
         m_sec.return_value = MagicMock(to_2D=MagicMock(side_effect=Exception("2d err")))
         assert _detect_hollow_spaces_sliced(b1, step=2.0) == []
+
+
+def test_slice_center_normals_open_segments_and_miss_fallback():
+    from cad.core.analysis.slice import _extract_trimesh, _parse_normal, _segments_to_polygons, slice_center
+    from cad.core.geometry.object import MeshObject
+    from cad.core.primitives import CylinderModel
+
+    with pytest.raises(ValueError):
+        _parse_normal("invalid_axis")
+    with pytest.raises(ValueError):
+        _parse_normal([1.0, 2.0])
+    with pytest.raises(ValueError):
+        _parse_normal([0.0, 0.0, 0.0])
+
+    empty = MeshObject(vertices=np.zeros((0, 3)), faces=np.zeros((0, 3)), name="Empty")
+    assert len(_extract_trimesh(empty).vertices) == 0
+    assert _segments_to_polygons(np.zeros((0, 2, 2))) == []
+    open_segs = np.array([[[0.0, 0.0], [5.0, 0.0]], [[5.0, 0.0], [2.5, 4.0]]], dtype=np.float64)
+    assert len(_segments_to_polygons(open_segs)) == 1
+
+    mesh = CylinderModel(radius=6.0, height=40.0, name="Limb").translate(0.0, 0.0, 20.0)
+    res_ob = slice_center(mesh, [0.0, 0.0, 35.0], normal=[0.2, 0.1, 1.0])
+    assert res_ob.summary_text()
+    res_neg = slice_center(mesh, [0.0, 0.0, 35.0], normal="-Z")
+    assert res_neg.loop_count >= 1
+    res_miss = slice_center(mesh, [0.0, 0.0, 500.0], normal="Z")
+    assert res_miss.loop_count == 0

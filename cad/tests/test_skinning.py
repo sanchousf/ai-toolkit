@@ -997,3 +997,90 @@ class TestComputeBoneWeights:
         eye.set_pose_offset(20.0, 0.0, 0.0)
         deformed = mesh.get_vertices()
         np.testing.assert_allclose(deformed[~eye_mask], verts[~eye_mask], atol=1e-4)
+
+
+def test_skinning_linear_axis_weights_lambdas_and_fallbacks():
+    from cad.core.geometry.bone import Bone
+    from cad.core.geometry.object import MeshObject
+    from cad.core.geometry.skinning import (
+        SkinBinding,
+        SkinMethod,
+        compile_transform_lambda,
+        compile_weight_lambda,
+        compute_bone_weights,
+    )
+    from cad.core.primitives import BoxModel, CylinderModel
+
+    cyl = CylinderModel(radius=4.0, height=30.0)
+    b1 = Bone(name="B1", length=15.0)
+    b2 = Bone(name="B2", length=15.0)
+    b2.position = [0.0, 0.0, 15.0]
+    b1.add(b2)
+    binding = SkinBinding(bones=[b1, b2], target_mesh=cyl)
+
+    w = binding.auto_compute_axis_weights(axis=2, joint_positions=[0.0, 15.0])
+    assert w.shape == (len(cyl.local_vertices), 2)
+    assert np.allclose(np.sum(w, axis=1), 1.0, atol=1e-4)
+    with pytest.raises(ValueError):
+        binding.auto_compute_axis_weights(axis=2, joint_positions=[0.0])
+
+    bm = binding.bind_matrices
+    assert len(bm) == 2
+    binding.bind_matrices = bm
+    assert len(binding.inverse_bind_matrices) == 2
+    assert binding.mesh_bind_matrix.shape == (4, 4)
+
+    # Region masks, bone_radii, smoothing, LBS, rebind_pose, empty mesh
+    mesh = CylinderModel(radius=6.0, height=40.0, name="Limb").translate(0.0, 0.0, 20.0)
+    b0 = Bone.from_points("B0", [0.0, 0.0, 2.0], [0.0, 0.0, 20.0], radius=2.0)
+    b1c = b0.add_child_bone_world("B1c", [0.0, 0.0, 20.0], [0.0, 0.0, 38.0], radius=1.8)
+    v = mesh.get_vertices()
+    masks = {"B0": v[:, 2] <= 22.0, "B1c": v[:, 2] >= 18.0}
+    w2 = compute_bone_weights(
+        mesh, [b0, b1c], method="geodesic", bone_radii={"B0": 8.0, "B1c": 6.0},
+        region_masks=masks, smooth_iters=2,
+    )
+    assert w2.shape == (len(v), 2)
+    binding2 = b0.skin(mesh, bones=[b0, b1c], weights=w2, skin_method=SkinMethod.CLASSIC_LINEAR)
+    b1c.set_pose_offset(20.0, 0.0, 0.0)
+    assert len(mesh.get_vertices()) == len(v)
+    binding2.rebind_pose(recompute_weights=True, capture_current_mesh=True)
+
+    empty = MeshObject(vertices=np.zeros((0, 3)), faces=np.zeros((0, 3)), name="Empty")
+    assert compute_bone_weights(empty, [b0], method="distance").shape == (0, 1)
+    with pytest.raises(ValueError):
+        compute_bone_weights(mesh, [], method="distance")
+
+    for fn in (
+        lambda **kw: 1.0,
+        lambda a: 1.0,
+        lambda a, b: 1.0,
+        lambda a, b, c: 1.0,
+        lambda a, b, c, d: 1.0,
+        lambda a, b, c, d, e: 1.0,
+        lambda a, b, c, d=0, e=0, f=0: 1.0,
+    ):
+        caller = compile_weight_lambda(fn)
+        assert caller(0, np.zeros(3), np.zeros(3), np.zeros(3), b0, 0, 0.5, 0.5, 1.0, mesh) == 1.0
+
+    for fn in (
+        lambda **kw: 1.0,
+        lambda a: 1.0,
+        lambda a, b: 1.0,
+        lambda a, b, c: 1.0,
+        lambda a, b=0, c=0, d=0: 1.0,
+    ):
+        tcaller = compile_transform_lambda(fn)
+        assert tcaller(b0, 0, np.zeros(3), np.zeros(3), 0.5, 0.5, 1.0, mesh) == 1.0
+
+    # Point-cloud distance fallback for geodesic & heat, plus rigid transform_weights / weight_fn / transform_fn
+    pts_cloud = np.array([[0.0, 0.0, 2.0], [10.0, 0.0, 10.0], [-10.0, 0.0, 10.0]], dtype=np.float32)
+    assert compute_bone_weights(pts_cloud, [b0, b1c], method="geodesic").shape == (3, 2)
+    assert compute_bone_weights(pts_cloud, [b0, b1c], method="heat").shape == (3, 2)
+
+    rig_acc = BoxModel(3.0, 3.0, 3.0, name="RigidHat")
+    tb = b0.skin(rig_acc, bones=[b0, b1c], transform_weights=[1.0, 0.0])
+    b0.set_pose_offset(10.0, 0.0, 0.0)
+    assert rig_acc.world_transform is not None and tb is not None
+    b0.skin(BoxModel(4.0, 4.0, 4.0, name="FnBox"), bones=[b0, b1c], weight_fn=lambda bone: 1.0)
+    b0.skin(BoxModel(2.0, 2.0, 2.0, name="TFnBox"), bones=[b0, b1c], transform_fn=lambda bone: 1.0)
