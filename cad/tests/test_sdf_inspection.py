@@ -205,3 +205,33 @@ def test_sliced_3d_heatmap_populates_solid_cross_section_cap():
     assert d_trans is not None
     assert len(d_trans.cap_opaque_verts) > 0
     assert len(d_trans.cap_trans_verts) > 0
+
+
+def test_all_primitives_have_negative_interior_sdf():
+    """All closed primitives (Box, RoundedBox, Cylinder, Capsule, Cone, Sphere, Torus) produce strictly negative interior SDFs at low and high resolutions."""
+    from cad.core.analysis.sdf_inspection import compute_target_sdf_grid
+    from cad.core.primitives import (
+        BoxModel,
+        CapsuleModel,
+        ConeModel,
+        CylinderModel,
+        RoundedBoxModel,
+        SphereModel,
+        TorusModel,
+    )
+
+    cases = [
+        ("Box", BoxModel(30.0, 30.0, 30.0), [0.0, 0.0, 15.0], -10.0),
+        ("RoundedBox", RoundedBoxModel(30.0, 30.0, 30.0, 3.0), [0.0, 0.0, 15.0], -10.0),
+        ("Cylinder", CylinderModel(15.0, 30.0), [0.0, 0.0, 15.0], -10.0),
+        ("Capsule", CapsuleModel(10.0, 30.0), [0.0, 0.0, 25.0], -6.0),
+        ("Cone", ConeModel(15.0, 30.0), [0.0, 0.0, 10.0], -6.0),
+        ("Sphere", SphereModel(15.0), [0.0, 0.0, 15.0], -10.0),
+        ("Torus", TorusModel(20.0, 6.0), [20.0, 0.0, 6.0], -3.0),
+    ]
+    for res in (28, 64):
+        for name, obj, probe, max_expected in cases:
+            grid = compute_target_sdf_grid(obj, resolution=res)
+            assert grid is not None, f"{name} returned None grid at res={res}"
+            val = float(grid.sample(np.array(probe, dtype=np.float64)))
+            assert val < max_expected, f"{name} at res={res}: expected interior SDF < {max_expected}, got {val:.2f}"

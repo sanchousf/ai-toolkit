@@ -199,9 +199,14 @@ def _rasterize_mesh_to_occupancy(
     resolution: int = 28,
 ) -> Tuple[np.ndarray, np.ndarray, float]:
     """
-    Rasterize mesh vertices and triangles into a padded 3D boolean voxel occupancy grid
-    and fill closed interiors — WITHOUT adding artificial rigging bridges between
-    disconnected parts.
+    Exact Z-column scanline parity voxelization of a triangle mesh into a padded 3D
+    boolean occupancy grid.
+
+    Unlike fixed-subdivision triangle point sampling (which leaves pinholes on large
+    low-poly faces like Cube/Cylinder/Cone/Capsule and causes ``binary_fill_holes`` to
+    leak and produce positive interior SDFs), vertical-ray parity tests every voxel
+    column analytically against every non-vertical triangle — watertight at all
+    resolutions ``16..128`` with zero artificial bridges between disconnected parts.
     """
     from scipy.ndimage import binary_fill_holes
 
@@ -213,48 +218,86 @@ def _rasterize_mesh_to_occupancy(
     origin = bmin - pitch
 
     dims = np.maximum(np.ceil((bmax - origin) / pitch).astype(int) + 2, 4)
-    occ = np.zeros(tuple(int(d) for d in dims), dtype=bool)
+    nx, ny, nz = int(dims[0]), int(dims[1]), int(dims[2])
 
-    def _mark(pts: np.ndarray) -> None:
-        if len(pts) == 0:
-            return
-        ijk = np.floor((pts - origin[None, :]) / pitch).astype(int)
-        ijk = np.clip(ijk, 0, dims[None, :] - 1)
+    if len(all_f) == 0:
+        occ = np.zeros((nx, ny, nz), dtype=bool)
+        ijk = np.clip(np.floor((all_v - origin[None, :]) / pitch).astype(int), 0, dims[None, :] - 1)
         occ[ijk[:, 0], ijk[:, 1], ijk[:, 2]] = True
+        return np.asarray(binary_fill_holes(occ), dtype=bool), origin, pitch
 
-    _mark(all_v)
+    # Voxel center X, Y coordinates with tiny irrational jitter so vertical rays
+    # never strike exact shared triangle edges or vertices (eliminates double-hits).
+    cx = origin[0] + (np.arange(nx, dtype=np.float64) + 0.5) * pitch + 1.37e-5 * pitch
+    cy = origin[1] + (np.arange(ny, dtype=np.float64) + 0.5) * pitch + 2.71e-5 * pitch
+    z0_center = origin[2] + 0.5 * pitch
 
-    if len(all_f) > 0:
-        v0 = all_v[all_f[:, 0]]
-        v1 = all_v[all_f[:, 1]]
-        v2 = all_v[all_f[:, 2]]
-        # Subdivide triangle edges and interiors densely enough so thin walls have no voxel leaks
-        e01 = np.linalg.norm(v1 - v0, axis=1)
-        e12 = np.linalg.norm(v2 - v1, axis=1)
-        e20 = np.linalg.norm(v0 - v2, axis=1)
-        max_edge = float(np.max(np.maximum(e01, np.maximum(e12, e20))))
-        n_div = int(np.clip(np.ceil(max_edge / max(pitch * 0.5, 1e-4)), 2, 20))
-        us: List[float] = []
-        vs: List[float] = []
-        for i in range(n_div + 1):
-            for j in range(n_div + 1 - i):
-                us.append(i / float(n_div))
-                vs.append(j / float(n_div))
-        u_arr = np.asarray(us, dtype=np.float64)[None, :, None]
-        v_arr = np.asarray(vs, dtype=np.float64)[None, :, None]
-        w_arr = 1.0 - u_arr - v_arr
-        # Process in chunks to keep peak memory small on high-poly meshes
-        chunk = max(1, 20000 // max(1, len(us)))
-        for s_i in range(0, len(all_f), chunk):
-            e_i = min(len(all_f), s_i + chunk)
-            pts = (
-                w_arr * v0[s_i:e_i, None, :]
-                + u_arr * v1[s_i:e_i, None, :]
-                + v_arr * v2[s_i:e_i, None, :]
-            ).reshape(-1, 3)
-            _mark(pts)
+    v0 = all_v[all_f[:, 0]]
+    v1 = all_v[all_f[:, 1]]
+    v2 = all_v[all_f[:, 2]]
 
-    occ = np.asarray(binary_fill_holes(occ), dtype=bool)
+    e1x = v1[:, 0] - v0[:, 0]
+    e1y = v1[:, 1] - v0[:, 1]
+    e2x = v2[:, 0] - v0[:, 0]
+    e2y = v2[:, 1] - v0[:, 1]
+    det = e1x * e2y - e2x * e1y
+
+    valid_tri = np.abs(det) > 1e-12
+    flips = np.zeros((nx, ny, nz), dtype=np.int32)
+
+    tri_indices = np.where(valid_tri)[0]
+    if len(tri_indices) > 0:
+        inv_det = 1.0 / det[tri_indices]
+        v0_v = v0[tri_indices]
+        v1_v = v1[tri_indices]
+        v2_v = v2[tri_indices]
+        e1x_v = e1x[tri_indices]
+        e1y_v = e1y[tri_indices]
+        e2x_v = e2x[tri_indices]
+        e2y_v = e2y[tri_indices]
+
+        tri_xmin = np.minimum(v0_v[:, 0], np.minimum(v1_v[:, 0], v2_v[:, 0]))
+        tri_xmax = np.maximum(v0_v[:, 0], np.maximum(v1_v[:, 0], v2_v[:, 0]))
+        tri_ymin = np.minimum(v0_v[:, 1], np.minimum(v1_v[:, 1], v2_v[:, 1]))
+        tri_ymax = np.maximum(v0_v[:, 1], np.maximum(v1_v[:, 1], v2_v[:, 1]))
+
+        ix0_arr = np.maximum(0, np.searchsorted(cx, tri_xmin, side="left"))
+        ix1_arr = np.minimum(nx, np.searchsorted(cx, tri_xmax, side="right"))
+        iy0_arr = np.maximum(0, np.searchsorted(cy, tri_ymin, side="left"))
+        iy1_arr = np.minimum(ny, np.searchsorted(cy, tri_ymax, side="right"))
+
+        for k in range(len(tri_indices)):
+            ix0, ix1 = int(ix0_arr[k]), int(ix1_arr[k])
+            iy0, iy1 = int(iy0_arr[k]), int(iy1_arr[k])
+            if ix0 >= ix1 or iy0 >= iy1:
+                continue
+            px = cx[ix0:ix1][:, None] - v0_v[k, 0]
+            py = cy[iy0:iy1][None, :] - v0_v[k, 1]
+            id_k = inv_det[k]
+            u = (px * e2y_v[k] - py * e2x_v[k]) * id_k
+            v = (e1x_v[k] * py - e1y_v[k] * px) * id_k
+            hit = (u >= 0.0) & (v >= 0.0) & ((u + v) <= 1.0)
+            if not np.any(hit):
+                continue
+            hi_x, hi_y = np.where(hit)
+            u_h = u[hi_x, hi_y]
+            v_h = v[hi_x, hi_y]
+            w_h = 1.0 - u_h - v_h
+            z_hit = w_h * v0_v[k, 2] + u_h * v1_v[k, 2] + v_h * v2_v[k, 2]
+            iz = np.ceil((z_hit - z0_center) / pitch).astype(np.int32)
+            iz = np.clip(iz, 0, nz)
+            in_z = iz < nz
+            if np.any(in_z):
+                np.add.at(flips, (ix0 + hi_x[in_z], iy0 + hi_y[in_z], iz[in_z]), 1)
+
+    occ = (np.cumsum(flips, axis=2) & 1) != 0
+
+    # Fallback for open / zero-thickness non-watertight shells
+    if not np.any(occ):
+        ijk = np.clip(np.floor((all_v - origin[None, :]) / pitch).astype(int), 0, dims[None, :] - 1)
+        occ[ijk[:, 0], ijk[:, 1], ijk[:, 2]] = True
+        occ = np.asarray(binary_fill_holes(occ), dtype=bool)
+
     return occ, origin, pitch
 
 
