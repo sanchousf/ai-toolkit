@@ -21,6 +21,9 @@ class RoundedBoxModel(MeshObject):
     Parametric 3D Box with rounded vertical corners in XY.
     """
 
+    def _has_analytical_sdf_internal(self) -> bool:
+        return True
+
     def __init__(
         self,
         length: float = 50.0,

@@ -21,6 +21,9 @@ class TorusModel(MeshObject):
     Parametric 3D Torus (Donut / Ring).
     """
 
+    def _has_analytical_sdf_internal(self) -> bool:
+        return True
+
     def __init__(
         self,
         major_radius: float = 25.0,  # Ring radius (R)

@@ -401,6 +401,24 @@ class BRepObject(MeshObject):
 
         return float(out[0]) if is_single else out
 
+    def signed_distance(
+        self,
+        point: np.ndarray,
+        precise: Optional[bool] = None,
+    ) -> Union[float, np.ndarray]:
+        """Evaluate world-space SDF (falls back to numerical mesh SDF if vertex-skinned)."""
+        sb = getattr(self, "_skin_binding", None)
+        if sb is not None:
+            sb.ensure_updated(self)
+            if getattr(sb, "weights", None) is not None:
+                return super().signed_distance(point)
+        p_loc = self.world_to_local(point)
+        min_scale = float(np.min(np.abs(self._transform.scale)))
+        d = self.signed_distance_local(p_loc, precise=precise)
+        if isinstance(d, np.ndarray):
+            return d * min_scale
+        return float(d) * min_scale
+
     def signed_distance_local(
         self,
         point: np.ndarray,

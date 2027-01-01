@@ -223,3 +223,130 @@ def test_sdf_combiners_and_stubs():
     assert SDFOps.plug() is not None
     assert SDFOps.difference() is not None
 
+
+def test_has_analytical_sdf_property_across_object_types():
+    """Verify MeshObject.has_analytical_sdf accurately classifies primitives, groups, raw meshes, and heightfields."""
+    from cad.core.primitives import (
+        CapsuleModel,
+        ConeModel,
+        CylinderModel,
+        HeightfieldModel,
+        RoundedBoxModel,
+        TorusModel,
+    )
+    from cad.core.sdf import SDFModel
+
+    analytical_objs = [
+        BoxModel(10.0, 10.0, 10.0),
+        RoundedBoxModel(10.0, 10.0, 10.0, radius=2.0),
+        CylinderModel(radius=5.0, height=20.0),
+        CapsuleModel(radius=4.0, height=20.0),
+        ConeModel(6.0, 18.0),
+        SphereModel(radius=6.0),
+        TorusModel(major_radius=10.0, minor_radius=3.0),
+        SDFModel(
+            sdf_func=lambda p: np.linalg.norm(p, axis=-1) - 5.0,
+            bounding_box=((-6.0, -6.0, -6.0), (6.0, 6.0, 6.0)),
+            resolution=12,
+        ),
+    ]
+    for obj in analytical_objs:
+        assert obj.has_analytical_sdf is True, f"{type(obj).__name__} should have has_analytical_sdf=True"
+
+    # Raw MeshObject and HeightfieldModel use numerical TriangleMeshSDF
+    box = BoxModel(10.0, 10.0, 10.0)
+    raw_mesh = MeshObject(name="RawMesh", vertices=box.local_vertices.copy(), faces=box.faces.copy())
+    assert raw_mesh.has_analytical_sdf is False
+
+    hf = HeightfieldModel(length=10.0, width=10.0, nx=4, ny=4, base_height=4.0)
+    assert hf.has_analytical_sdf is False
+
+    # ObjectGroup & SDFGroup propagate child analytical status
+    assert ObjectGroup("EmptyGroup").has_analytical_sdf is False
+    assert ObjectGroup("AnalyticGroup", [BoxModel(10, 10, 10), SphereModel(5)]).has_analytical_sdf is True
+    assert ObjectGroup("MixedGroup", [BoxModel(10, 10, 10), raw_mesh]).has_analytical_sdf is False
+    assert SDFGroup("AnalyticSDFGroup", [BoxModel(10, 10, 10), SphereModel(5)]).has_analytical_sdf is True
+    assert SDFGroup("MixedSDFGroup", [BoxModel(10, 10, 10), raw_mesh]).has_analytical_sdf is False
+
+    # CADPart delegates to base_object and returns False for raw meshes or feature-modified parts
+    assert CADPart("MeshPart", base_object=raw_mesh).has_analytical_sdf is False
+    assert CADPart("FromMeshPart", vertices=box.local_vertices.copy(), faces=box.faces.copy()).has_analytical_sdf is False
+    analytic_part = CADPart("BoxPart", base_object=BoxModel(20, 20, 20))
+    assert analytic_part.has_analytical_sdf is True
+    analytic_part.add_hole(size="M3", depth=10.0, position=(0.0, 0.0, 20.0))
+    assert analytic_part.has_analytical_sdf is False
+
+
+def test_signed_distance_falls_back_to_numerical_for_vertex_skinned_primitive():
+    """
+    Vertex-skinned primitives must report has_analytical_sdf=False and evaluate
+    signed_distance() against their live deformed mesh rather than the static rest-pose formula.
+    """
+    from cad.core.geometry.bone import Bone
+
+    box = BoxModel(10.0, 10.0, 10.0, origin_mode=OriginMode.CENTER)
+    assert box.has_analytical_sdf is True
+    assert float(box.signed_distance(np.array([0.0, 0.0, 0.0], dtype=np.float32))) == pytest.approx(-5.0, abs=1e-4)
+
+    bone = Bone(name="Root", length=10.0)
+    bone.position = [0.0, 0.0, 0.0]
+    bone.skin(box)
+
+    assert box.has_analytical_sdf is False
+
+    # Move the bone +30 mm along +X -> deformed vertices shift to x in [25, 35]
+    bone.position = [30.0, 0.0, 0.0]
+
+    # Origin (old rest center) is now 25 mm outside the deformed box
+    d_old = float(box.signed_distance(np.array([0.0, 0.0, 0.0], dtype=np.float32)))
+    assert d_old > 20.0, f"Expected old rest center to be outside (>20 mm), got {d_old}"
+
+    # New deformed center (30, 0, 0) is inside the deformed box (~ -5 mm)
+    d_new = float(box.signed_distance(np.array([30.0, 0.0, 0.0], dtype=np.float32)))
+    assert d_new == pytest.approx(-5.0, abs=0.25), f"Expected ~-5.0 mm at deformed center, got {d_new}"
+
+    # Batched evaluation matches single-point results
+    pts = np.array([[0.0, 0.0, 0.0], [30.0, 0.0, 0.0]], dtype=np.float32)
+    d_batch = np.asarray(box.signed_distance(pts), dtype=np.float32)
+    assert d_batch[0] > 20.0
+    assert d_batch[1] == pytest.approx(-5.0, abs=0.25)
+
+    # Resetting pose invalidates cached _mesh_sdf and restores rest SDF
+    box.reset_pose()
+    box.skin_binding.paused = True
+    assert float(box.signed_distance(np.array([0.0, 0.0, 0.0], dtype=np.float32))) == pytest.approx(-5.0, abs=0.25)
+    assert float(box.signed_distance(np.array([30.0, 0.0, 0.0], dtype=np.float32))) > 20.0
+
+
+def test_signed_distance_updates_transform_for_rigid_skinned_primitive():
+    """
+    Rigid (transform-only) skinned primitives keep has_analytical_sdf=True (local geometry is
+    undeformed) and still reflect bone motion automatically in signed_distance().
+    """
+    from cad.core.geometry.bone import Bone
+
+    box = BoxModel(10.0, 10.0, 10.0, origin_mode=OriginMode.CENTER)
+    bone = Bone(name="RigidBone", length=10.0)
+    bone.position = [0.0, 0.0, 0.0]
+    bone.skin(box, transform_weights=[1.0])
+
+    assert box.has_analytical_sdf is True
+
+    bone.position = [0.0, 25.0, 0.0]
+    assert float(box.signed_distance(np.array([0.0, 25.0, 0.0], dtype=np.float32))) == pytest.approx(-5.0, abs=1e-4)
+    assert float(box.signed_distance(np.array([0.0, 0.0, 0.0], dtype=np.float32))) == pytest.approx(20.0, abs=1e-4)
+
+
+def test_empty_mesh_object_no_recursion_on_vertices_or_sdf():
+    """Calling vertices, bounding_box, or signed_distance on an empty MeshObject must not recurse."""
+    empty = MeshObject(name="Empty")
+    assert empty.has_analytical_sdf is False
+    assert len(empty.vertices) == 0
+    bmin, bmax, bsize = empty.bounding_box
+    assert np.all(bsize == 0)
+    assert float(empty.signed_distance(np.array([0.0, 0.0, 0.0], dtype=np.float32))) == 0.0
+    batch = np.asarray(empty.signed_distance(np.zeros((4, 3), dtype=np.float32)), dtype=np.float32)
+    assert batch.shape == (4,) and np.all(batch == 0.0)
+
+
+

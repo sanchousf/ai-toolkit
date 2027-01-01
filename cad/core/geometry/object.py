@@ -242,6 +242,27 @@ class MeshObject(ABC):
         """
         return False
 
+    def _has_analytical_sdf_internal(self) -> bool:
+        """
+        Subclass hook indicating whether this object's ``signed_distance_local()`` provides
+        a fast analytical SDF (default: False). Override this hook rather than
+        ``has_analytical_sdf`` so base-class invariants (such as vertex skinning) always apply.
+        """
+        return False
+
+    @property
+    def has_analytical_sdf(self) -> bool:
+        """
+        Return True if this object can be evaluated via a fast closed-form analytical
+        ``signed_distance_local()`` formula rather than numerical triangle-mesh SDF estimation.
+        Always returns False when vertex-skinned (since ``_skin_binding.weights`` dynamically
+        deforms local vertices).
+        """
+        sb = getattr(self, "_skin_binding", None)
+        if sb is not None and getattr(sb, "weights", None) is not None:
+            return False
+        return bool(self._has_analytical_sdf_internal())
+
     def get_result_type(self) -> type:
         """
         Return the geometric representation class produced by this object.
@@ -863,17 +884,22 @@ class MeshObject(ABC):
         Default mesh generation implementation using SDFMesher,
         simplified using MeshSimplifier (merges small edges, sliver triangles, and flat surfaces).
         """
+        if not self.has_analytical_sdf:
+            self._mesh_cached = True
+            return
+
         res = resolution if resolution is not None else self.mesh_resolution
         from ..sdf.sdf_mesher import SDFMesher
         mesher = SDFMesher(default_resolution=res)
-        
+
         bbox = None
-        try:
-            b = self.bounding_box
-            if not np.all(b[2] == 0):
-                bbox = b
-        except Exception:
-            bbox = None
+        if self._vertices is not None and len(self._vertices) > 0:
+            v_world = local_to_world_fn(self._vertices, self.transform_matrix)
+            min_xyz = np.min(v_world, axis=0)
+            max_xyz = np.max(v_world, axis=0)
+            size_xyz = max_xyz - min_xyz
+            if not np.all(size_xyz == 0):
+                bbox = (min_xyz, max_xyz, size_xyz)
 
         verts, faces, v_norms, f_norms = mesher.mesh(
             sdf_func=self.signed_distance,
@@ -921,14 +947,17 @@ class MeshObject(ABC):
 
     # ---------------- Signed Distance Function (SDF) Hierarchy ----------------
 
-    def signed_distance_local(self, point: np.ndarray) -> Union[float, np.ndarray]:
+    def _numerical_signed_distance_local(self, point: np.ndarray) -> Union[float, np.ndarray]:
         """
-        Signed distance evaluation in object local space.
-        If canonical triangular geometry is present, evaluates exact triangle mesh distance field
-        with watertight inside/outside sign detection. Leaf primitives with analytical formulas
-        override this method directly.
+        Numerical signed distance evaluation in object local space using the
+        canonical (or currently deformed) triangle mesh via ``TriangleMeshSDF``.
         """
-        if getattr(self, "_faces", None) is not None and len(self._faces) > 0 and getattr(self, "_vertices", None) is not None and len(self._vertices) > 0:
+        if (
+            getattr(self, "_faces", None) is not None
+            and len(self._faces) > 0
+            and getattr(self, "_vertices", None) is not None
+            and len(self._vertices) > 0
+        ):
             if getattr(self, "_mesh_sdf", None) is None:
                 from ..sdf.mesh_sdf import TriangleMeshSDF
                 self._mesh_sdf = TriangleMeshSDF(self._vertices, self._faces)
@@ -939,15 +968,30 @@ class MeshObject(ABC):
             return np.zeros(pts.shape[0], dtype=np.float32)
         return 0.0
 
+    def signed_distance_local(self, point: np.ndarray) -> Union[float, np.ndarray]:
+        """
+        Signed distance evaluation in object local space.
+        If canonical triangular geometry is present, evaluates exact triangle mesh distance field
+        with watertight inside/outside sign detection. Leaf primitives with analytical formulas
+        override this method directly.
+        """
+        return self._numerical_signed_distance_local(point)
+
     def signed_distance(self, point: np.ndarray) -> Union[float, np.ndarray]:
         """
         Evaluate signed distance field in world space.
-        Transforms the query point from world to local space, evaluates local SDF,
-        and scales by the minimum absolute scale factor.
+        Transforms the query point from world to local space, evaluates the analytical local SDF
+        when ``self.has_analytical_sdf`` is True (otherwise falls back to numerical triangle-mesh
+        SDF estimation on the current/deformed vertices), and scales by the minimum absolute scale factor.
         """
+        if getattr(self, "_skin_binding", None) is not None:
+            self._skin_binding.ensure_updated(self)
         p_loc = self.world_to_local(point)
         min_scale = float(np.min(np.abs(self._transform.scale)))
-        d = self.signed_distance_local(p_loc)
+        if self.has_analytical_sdf:
+            d = self.signed_distance_local(p_loc)
+        else:
+            d = self._numerical_signed_distance_local(p_loc)
         if isinstance(d, np.ndarray):
             return d * min_scale
         return float(d) * min_scale
@@ -963,11 +1007,17 @@ class MeshObject(ABC):
     def signed_distance_gradient(self, point: np.ndarray, eps: float = DEFAULT_GRADIENT_EPS) -> np.ndarray:
         """
         Evaluate signed distance gradient in world space.
-        Transforms query point from world to local space, evaluates local gradient,
+        Transforms query point from world to local space, evaluates local gradient
+        (falling back to numerical gradient on deformed geometry when ``not self.has_analytical_sdf``),
         and transforms the resulting normal vector back to world space.
         """
+        if getattr(self, "_skin_binding", None) is not None:
+            self._skin_binding.ensure_updated(self)
         p_loc = self.world_to_local(point)
-        g_loc = self.signed_distance_gradient_local(p_loc, eps=eps)
+        if self.has_analytical_sdf:
+            g_loc = self.signed_distance_gradient_local(p_loc, eps=eps)
+        else:
+            g_loc = self.compute_numerical_gradient_local(p_loc, eps=eps)
         return transform_normals_fn(g_loc, self.transform_matrix)
 
     def compute_numerical_gradient_local(self, point: np.ndarray, eps: float = DEFAULT_GRADIENT_EPS) -> np.ndarray:
@@ -982,12 +1032,13 @@ class MeshObject(ABC):
         dy = np.array([0.0, eps, 0.0], dtype=np.float32)
         dz = np.array([0.0, 0.0, eps], dtype=np.float32)
 
-        d_px = np.asarray(self.signed_distance_local(pts + dx), dtype=np.float32)
-        d_nx = np.asarray(self.signed_distance_local(pts - dx), dtype=np.float32)
-        d_py = np.asarray(self.signed_distance_local(pts + dy), dtype=np.float32)
-        d_ny = np.asarray(self.signed_distance_local(pts - dy), dtype=np.float32)
-        d_pz = np.asarray(self.signed_distance_local(pts + dz), dtype=np.float32)
-        d_nz = np.asarray(self.signed_distance_local(pts - dz), dtype=np.float32)
+        eval_local = self.signed_distance_local if self.has_analytical_sdf else self._numerical_signed_distance_local
+        d_px = np.asarray(eval_local(pts + dx), dtype=np.float32)
+        d_nx = np.asarray(eval_local(pts - dx), dtype=np.float32)
+        d_py = np.asarray(eval_local(pts + dy), dtype=np.float32)
+        d_ny = np.asarray(eval_local(pts - dy), dtype=np.float32)
+        d_pz = np.asarray(eval_local(pts + dz), dtype=np.float32)
+        d_nz = np.asarray(eval_local(pts - dz), dtype=np.float32)
 
         gx = (d_px - d_nx) / (2.0 * eps)
         gy = (d_py - d_ny) / (2.0 * eps)
@@ -1520,6 +1571,7 @@ class MeshObject(ABC):
         """Reset deformed vertices and/or transform back to canonical rest pose."""
         if getattr(self, "_rest_vertices", None) is not None:
             self._vertices = self._rest_vertices.copy()
+            self._mesh_sdf = None
             if len(self._faces) > 0:
                 self.recompute_normals()
         if getattr(self, "_rest_transform", None) is not None:

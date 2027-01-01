@@ -28,6 +28,9 @@ class RockModel(MeshObject):
     suitable for CSG booleans and 3D printing.
     """
 
+    def _has_analytical_sdf_internal(self) -> bool:
+        return len(self._planes_n) > 0
+
     def __init__(
         self,
         size: Union[float, Sequence[float]] = (30.0, 22.0, 20.0),

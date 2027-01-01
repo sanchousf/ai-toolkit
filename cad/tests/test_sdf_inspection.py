@@ -235,3 +235,21 @@ def test_all_primitives_have_negative_interior_sdf():
             assert grid is not None, f"{name} returned None grid at res={res}"
             val = float(grid.sample(np.array(probe, dtype=np.float64)))
             assert val < max_expected, f"{name} at res={res}: expected interior SDF < {max_expected}, got {val:.2f}"
+
+    # Verify exact analytical signed_distance() precision on Box, Cylinder, Capsule, Cone
+    for obj, probe in [
+        (BoxModel(30.0, 30.0, 30.0), [0.0, 0.0, 15.0]),
+        (CylinderModel(15.0, 30.0), [0.0, 0.0, 15.0]),
+        (CapsuleModel(10.0, 30.0), [0.0, 0.0, 25.0]),
+        (ConeModel(15.0, 0.0, 30.0), [0.0, 0.0, 10.0]),
+    ]:
+        grid = compute_target_sdf_grid(obj, resolution=32)
+        assert grid is not None
+        exact = float(obj.signed_distance(np.array(probe, dtype=np.float32)))
+        sampled = float(grid.sample(np.array(probe, dtype=np.float64)))
+        assert abs(sampled - exact) <= 0.8 * grid.pitch_mm, f"{obj.name}: sampled {sampled:.3f} vs exact {exact:.3f}"
+        # At an actual grid node, values match analytical signed_distance() to float32 precision
+        mid_ijk = tuple(s // 2 for s in grid.shape)
+        node_world = grid.origin + np.array(mid_ijk, dtype=np.float64) * grid.spacing
+        exact_node = float(obj.signed_distance(node_world.astype(np.float32)))
+        assert abs(float(grid.values[mid_ijk]) - exact_node) < 1e-4

@@ -156,6 +156,9 @@ class TextObject(MeshObject):
     Supports customizable cross-platform fonts, font height, extrusion depth, round beveling, origin alignment, and STL export.
     """
 
+    def _has_analytical_sdf_internal(self) -> bool:
+        return self._sdf_2d_grid is not None
+
     def __init__(
         self,
         text: str = "CAD",

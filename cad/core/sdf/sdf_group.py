@@ -242,8 +242,19 @@ class SDFGroup(ObjectGroup):
         """
         Evaluate the combined signed distance field across all children using the active functor.
         Transforms query point from world to local space, delegates to children, applies functor,
-        and scales by group's scale factor.
+        and scales by group's scale factor. If this SDFGroup is vertex-skinned, falls back to
+        numerical triangle-mesh SDF on the deformed mesh vertices.
         """
+        sb = getattr(self, "_skin_binding", None)
+        if sb is not None:
+            sb.ensure_updated(self)
+            if getattr(sb, "weights", None) is not None:
+                p_loc = self.world_to_local(point)
+                dist = self._numerical_signed_distance_local(p_loc)
+                min_scale = float(np.min(np.abs(self._transform.scale)))
+                if isinstance(dist, np.ndarray):
+                    return dist * min_scale
+                return float(dist) * min_scale
         p_loc = self.world_to_local(point)
         dist = self.signed_distance_local(p_loc)
         min_scale = float(np.min(np.abs(self._transform.scale)))

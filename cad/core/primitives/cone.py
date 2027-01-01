@@ -21,6 +21,9 @@ class ConeModel(MeshObject):
     Parametric 3D Cone / Frustum (support sharp or truncated top).
     """
 
+    def _has_analytical_sdf_internal(self) -> bool:
+        return True
+
     def __init__(
         self,
         base_radius: float = 22.0,

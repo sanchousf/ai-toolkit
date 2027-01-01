@@ -955,6 +955,7 @@ class SkinBinding:
             if self.weights is not None and self.num_vertices > 0:
                 target_mesh._vertices = self.deform_vertices(world_space=world_space, target_mesh=target_mesh)
                 target_mesh._mesh_cached = True
+                target_mesh._mesh_sdf = None
                 target_mesh._cached_weight_face_colors = None
                 target_mesh.invalidate_transform_cache()
                 if len(target_mesh.faces) > 0:

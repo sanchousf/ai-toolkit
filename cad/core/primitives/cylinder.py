@@ -21,6 +21,9 @@ class CylinderModel(MeshObject):
     Parametric 3D Cylinder with end caps.
     """
 
+    def _has_analytical_sdf_internal(self) -> bool:
+        return True
+
     def __init__(
         self,
         radius: float = 18.0,

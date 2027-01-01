@@ -413,12 +413,9 @@ class MeshFileModel(FileModel):
             return self._mesh_sdf.is_watertight
         return False
 
-    def signed_distance_local(self, point: np.ndarray) -> Union[float, np.ndarray]:
+    def _numerical_signed_distance_local(self, point: np.ndarray) -> Union[float, np.ndarray]:
         """
-        Evaluate exact Signed Distance Field in local coordinates.
-        Computes minimum Euclidean distance to all triangle faces.
-        If watertight and the query point is inside, returns negative distance.
-        Otherwise returns positive distance.
+        Evaluate exact Signed Distance Field in local coordinates using TriangleMeshSDF.
         """
         if len(self._faces) == 0 or len(self._vertices) == 0:
             pts = np.asarray(point, dtype=np.float32)
@@ -433,6 +430,15 @@ class MeshFileModel(FileModel):
                 is_watertight=self._is_watertight_override,
             )
         return self._mesh_sdf.evaluate(point)
+
+    def signed_distance_local(self, point: np.ndarray) -> Union[float, np.ndarray]:
+        """
+        Evaluate exact Signed Distance Field in local coordinates.
+        Computes minimum Euclidean distance to all triangle faces.
+        If watertight and the query point is inside, returns negative distance.
+        Otherwise returns positive distance.
+        """
+        return self._numerical_signed_distance_local(point)
 
 
 class SceneFileModel(FileGroupModel):

@@ -412,6 +412,13 @@ class ObjectGroup(MeshObject):
 
     # ---------------- Signed Distance Function (SDF) Union ----------------
 
+    def _has_analytical_sdf_internal(self) -> bool:
+        """Return True if all visible children have analytical SDFs."""
+        visible_children = [c for c in self.children if c is not None and getattr(c, "visible", True)]
+        if not visible_children:
+            return False
+        return all(bool(getattr(c, "has_analytical_sdf", False)) for c in visible_children)
+
     def signed_distance_local(self, point: np.ndarray) -> Union[float, np.ndarray]:
         """
         Signed distance for the union of all child objects in local space:
@@ -584,6 +591,7 @@ class ObjectGroup(MeshObject):
         """Reset deformed vertices and/or transform back to canonical rest pose for this group and all children."""
         if getattr(self, "_rest_vertices", None) is not None:
             self._vertices = self._rest_vertices.copy()
+            self._mesh_sdf = None
             if len(self._faces) > 0:
                 self.recompute_normals()
         if getattr(self, "_rest_transform", None) is not None:

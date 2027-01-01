@@ -23,6 +23,9 @@ class PolylineModel(MeshObject):
     high-speed analytical swept tube meshing.
     """
 
+    def _has_analytical_sdf_internal(self) -> bool:
+        return True
+
     def __init__(
         self,
         points: Union[Sequence[Sequence[float]], np.ndarray],

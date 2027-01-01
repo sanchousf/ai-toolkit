@@ -21,6 +21,9 @@ class WedgeModel(MeshObject):
     Parametric 3D Wedge / Right-Triangular Prism (Ramp) or Trapezoidal Incline.
     """
 
+    def _has_analytical_sdf_internal(self) -> bool:
+        return True
+
     def __init__(
         self,
         dx: float = 50.0,

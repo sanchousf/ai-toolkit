@@ -17,6 +17,9 @@ class SDFModel(MeshObject):
     Uses SDFMesher (Walking / Marching Cubes) to extract its canonical mesh and normals.
     """
 
+    def _has_analytical_sdf_internal(self) -> bool:
+        return True
+
     @property
     def is_sdf_object(self) -> bool:
         return True

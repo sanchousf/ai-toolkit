@@ -301,6 +301,13 @@ def _rasterize_mesh_to_occupancy(
     return occ, origin, pitch
 
 
+def _has_fast_analytical_sdf(obj: Any) -> bool:
+    """Return True if ``obj`` provides a fast, exact analytical ``signed_distance`` (not triangle-mesh fallback or skinned)."""
+    if obj is None or not callable(getattr(obj, "signed_distance", None)):
+        return False
+    return bool(getattr(obj, "has_analytical_sdf", False))
+
+
 def compute_target_sdf_grid(
     target: Any,
     resolution: int = 28,
@@ -311,31 +318,16 @@ def compute_target_sdf_grid(
     Compute a ``GridScalarField`` (standard ``SDF < 0`` inside, ``> 0`` outside) over
     ``target``'s world-space AABB.
 
-    Uses direct vectorized evaluation for analytic ``SDFObject`` / ``SDFGroup`` targets,
-    and fast voxelization + Euclidean Distance Transform for arbitrary meshes / assemblies.
+    Uses exact analytical ``signed_distance()`` directly whenever ``target`` (or all of its
+    visible leaves, e.g. ``BoxModel``, ``CylinderModel``, ``CapsuleModel``, ``ConeModel``,
+    ``SphereModel``, ``TorusModel``, ``RoundedBoxModel``, ``SDFGroup``) provides fast
+    analytical SDFs, and falls back to exact Z-column scanline parity voxelization + EDT
+    for arbitrary/skinned triangle meshes.
     """
+    from ..spatial.raycast import collect_leaf_mesh_objects
+
     res = max(12, min(128, int(resolution)))
-
-    # Fast path: analytic SDFObject / SDFGroup with direct `.sdf(points)` or callable evaluation
-    if hasattr(target, "sdf") and callable(getattr(target, "sdf")) and hasattr(target, "get_bounds"):
-        try:
-            bmin, bmax = target.get_bounds()
-            bmin = np.asarray(bmin, dtype=np.float64).reshape(3)
-            bmax = np.asarray(bmax, dtype=np.float64).reshape(3)
-            ext = np.maximum(bmax - bmin, 1e-3)
-            pitch = float(np.max(ext)) / float(max(8, res - 2))
-            origin = bmin - pitch
-            dims = np.maximum(np.ceil((bmax - origin) / pitch).astype(int) + 2, 4)
-            xs = origin[0] + np.arange(dims[0], dtype=np.float64) * pitch
-            ys = origin[1] + np.arange(dims[1], dtype=np.float64) * pitch
-            zs = origin[2] + np.arange(dims[2], dtype=np.float64) * pitch
-            gx, gy, gz = np.meshgrid(xs, ys, zs, indexing="ij")
-            pts = np.column_stack([gx.ravel(), gy.ravel(), gz.ravel()])
-            vals = np.asarray(target.sdf(pts), dtype=np.float64).reshape(tuple(int(d) for d in dims))
-            return GridScalarField(vals, origin=origin, spacing=pitch, interp_order=1)
-        except Exception:
-            pass
-
+    leaves = collect_leaf_mesh_objects(target, parent_transform=transform)
     mesh_pairs, _, _ = _collect_target_meshes_and_fingerprint(target, transform=transform)
     if not mesh_pairs:
         return None
@@ -351,6 +343,46 @@ def compute_target_sdf_grid(
 
     all_v = np.vstack(v_list)
     all_f = np.vstack(f_list) if f_list else np.zeros((0, 3), dtype=np.int32)
+
+    # Fast exact analytical SDF path when every visible leaf has an analytical signed_distance()
+    if leaves and all(_has_fast_analytical_sdf(leaf_obj) for leaf_obj, _, _ in leaves):
+        try:
+            bmin = np.min(all_v, axis=0).astype(np.float64)
+            bmax = np.max(all_v, axis=0).astype(np.float64)
+            ext = np.maximum(bmax - bmin, 1e-3)
+            pitch = float(np.max(ext)) / float(max(8, res - 2))
+            origin = bmin - pitch
+            dims = np.maximum(np.ceil((bmax - origin) / pitch).astype(int) + 2, 4)
+            nx, ny, nz = int(dims[0]), int(dims[1]), int(dims[2])
+            xs = origin[0] + (np.arange(nx, dtype=np.float64) + 0.5) * pitch
+            ys = origin[1] + (np.arange(ny, dtype=np.float64) + 0.5) * pitch
+            zs = origin[2] + (np.arange(nz, dtype=np.float64) + 0.5) * pitch
+            gx, gy, gz = np.meshgrid(xs, ys, zs, indexing="ij")
+            world_pts = np.column_stack([gx.ravel(), gy.ravel(), gz.ravel()])
+
+            combined: Optional[np.ndarray] = None
+            for leaf_obj, parent_mat, _ in leaves:
+                q_pts = world_pts
+                scale_factor = 1.0
+                if parent_mat is not None:
+                    p_mat = np.asarray(parent_mat, dtype=np.float64)
+                    if p_mat.shape == (4, 4) and not np.allclose(p_mat, np.eye(4)):
+                        inv_p = np.linalg.inv(p_mat)
+                        q_pts = (world_pts @ inv_p[:3, :3].T) + inv_p[:3, 3]
+                        col_scales = np.linalg.norm(p_mat[:3, :3], axis=0)
+                        scale_factor = float(np.min(col_scales))
+                d_leaf = np.asarray(leaf_obj.signed_distance(q_pts.astype(np.float32)), dtype=np.float64) * scale_factor
+                combined = d_leaf if combined is None else np.minimum(combined, d_leaf)
+
+            if combined is not None:
+                return GridScalarField(
+                    combined.reshape((nx, ny, nz)),
+                    origin=origin + 0.5 * pitch,
+                    spacing=pitch,
+                    interp_order=1,
+                )
+        except Exception:
+            pass
 
     occ, origin, pitch = _rasterize_mesh_to_occupancy(all_v, all_f, resolution=res)
     return GridScalarField.from_occupancy_sdf(occ, origin=origin + 0.5 * pitch, spacing=pitch, interp_order=1)

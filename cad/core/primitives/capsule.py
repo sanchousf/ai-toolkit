@@ -21,6 +21,9 @@ class CapsuleModel(MeshObject):
     Parametric 3D Capsule (Cylinder body + 2 seamless hemispherical caps).
     """
 
+    def _has_analytical_sdf_internal(self) -> bool:
+        return True
+
     def __init__(
         self,
         radius: float = 14.0,

@@ -113,6 +113,15 @@ class CADPart(MeshObject):
 
     # ---------------- Signed Distance Function (SDF) ----------------
 
+    def _has_analytical_sdf_internal(self) -> bool:
+        """
+        Return True only when this CADPart has no modifying features beyond its
+        BaseBodyFeature and its underlying base_object has an analytical SDF.
+        """
+        if self._feature_tree is not None and len(getattr(self._feature_tree, "features", ())) > 1:
+            return False
+        return self._base_object is not None and bool(getattr(self._base_object, "has_analytical_sdf", False))
+
     def signed_distance_local(self, point: np.ndarray) -> Union[float, np.ndarray]:
         """
         Evaluate local signed distance by querying the attached base_object.

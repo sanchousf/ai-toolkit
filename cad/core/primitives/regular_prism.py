@@ -21,6 +21,9 @@ class RegularPrismModel(MeshObject):
     Parametric Regular N-Gon Prism (Hexagonal, Triangular, Pentagonal, Octagonal, etc.).
     """
 
+    def _has_analytical_sdf_internal(self) -> bool:
+        return True
+
     def __init__(
         self,
         sides: int = 6,

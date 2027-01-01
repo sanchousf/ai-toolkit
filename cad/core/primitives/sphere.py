@@ -21,6 +21,9 @@ class SphereModel(MeshObject):
     Parametric 3D UV Sphere with pole apex vertices.
     """
 
+    def _has_analytical_sdf_internal(self) -> bool:
+        return True
+
     def __init__(
         self,
         radius: float = 20.0,
