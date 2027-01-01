@@ -537,7 +537,12 @@ class OpenGLOffscreenRenderer:
             glVertex3fv(corners[i1])
         glEnd()
 
-    def draw_section_cap(self, model: Any, selected_object: Optional[Any] = None) -> None:
+    def draw_section_cap(
+        self,
+        model: Any,
+        selected_object: Optional[Any] = None,
+        sdf_enabled: bool = False,
+    ) -> None:
         """Render capped cross-section surface and highlighted boundary contour on cut plane."""
         if not getattr(self, "clip_plane_enabled", False) or getattr(self, "clip_plane", None) is None:
             return
@@ -573,13 +578,19 @@ class OpenGLOffscreenRenderer:
                         cap_unrolled = cap_verts[cap_faces].reshape(-1, 3).astype(np.float32)
 
                         glDisable(GL_CULL_FACE)
-                        glColor4f(220 / 255.0, 95 / 255.0, 35 / 255.0, 0.95)
+                        glEnable(GL_POLYGON_OFFSET_FILL)
+                        glPolygonOffset(2.0, 2.0)
+                        if sdf_enabled:
+                            glColor4f(0.0, 0.0, 0.0, 1.0)
+                        else:
+                            glColor4f(220 / 255.0, 95 / 255.0, 35 / 255.0, 0.95)
                         glEnableClientState(GL_VERTEX_ARRAY)
                         glDisableClientState(GL_COLOR_ARRAY)
                         glVertexPointer(3, GL_FLOAT, 0, cap_unrolled)
                         glPolygonMode(GL_FRONT_AND_BACK, GL_FILL)
                         glDrawArrays(GL_TRIANGLES, 0, len(cap_unrolled))
                         glDisableClientState(GL_VERTEX_ARRAY)
+                        glDisable(GL_POLYGON_OFFSET_FILL)
                     except Exception:
                         pass
 
@@ -631,9 +642,10 @@ class OpenGLOffscreenRenderer:
         """Render SDF inspection geometry (opaque triangles, lines/streamlines, points, transparent triangles)."""
         if sdf_data is None:
             return
+        is_2d_slice = bool(getattr(sdf_data, "is_2d_slice", False))
         use_clip = (
             bool(getattr(sdf_data, "slice_with_live_slicer", True))
-            and not bool(getattr(sdf_data, "is_2d_slice", False))
+            and not is_2d_slice
             and bool(getattr(self, "clip_plane_enabled", False))
             and getattr(self, "clip_plane", None) is not None
         )
@@ -653,10 +665,15 @@ class OpenGLOffscreenRenderer:
         if op_v is not None and op_c is not None and len(op_v) > 0:
             glDisable(GL_BLEND)
             glDepthMask(GL_TRUE)
+            if is_2d_slice:
+                glEnable(GL_POLYGON_OFFSET_FILL)
+                glPolygonOffset(1.0, 1.0)
             glPolygonMode(GL_FRONT_AND_BACK, GL_FILL)
             glVertexPointer(3, GL_FLOAT, 0, op_v)
             glColorPointer(4, GL_FLOAT, 0, op_c)
             glDrawArrays(GL_TRIANGLES, 0, len(op_v))
+            if is_2d_slice:
+                glDisable(GL_POLYGON_OFFSET_FILL)
 
         # 1b. Unclipped cross-section cap (opaque core on the Live Slicer cut plane)
         cap_op_v = getattr(sdf_data, "cap_opaque_verts", None)
@@ -665,10 +682,13 @@ class OpenGLOffscreenRenderer:
             glDisable(GL_CLIP_PLANE0)
             glDisable(GL_BLEND)
             glDepthMask(GL_TRUE)
+            glEnable(GL_POLYGON_OFFSET_FILL)
+            glPolygonOffset(1.0, 1.0)
             glPolygonMode(GL_FRONT_AND_BACK, GL_FILL)
             glVertexPointer(3, GL_FLOAT, 0, cap_op_v)
             glColorPointer(4, GL_FLOAT, 0, cap_op_c)
             glDrawArrays(GL_TRIANGLES, 0, len(cap_op_v))
+            glDisable(GL_POLYGON_OFFSET_FILL)
             if use_clip:
                 glEnable(GL_CLIP_PLANE0)
 
@@ -723,10 +743,15 @@ class OpenGLOffscreenRenderer:
             glEnable(GL_BLEND)
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
             glDepthMask(GL_FALSE)
+            if is_2d_slice:
+                glEnable(GL_POLYGON_OFFSET_FILL)
+                glPolygonOffset(1.0, 1.0)
             glPolygonMode(GL_FRONT_AND_BACK, GL_FILL)
             glVertexPointer(3, GL_FLOAT, 0, tr_v)
             glColorPointer(4, GL_FLOAT, 0, tr_c)
             glDrawArrays(GL_TRIANGLES, 0, len(tr_v))
+            if is_2d_slice:
+                glDisable(GL_POLYGON_OFFSET_FILL)
             glDepthMask(GL_TRUE)
 
         # 5b. Unclipped translucent cross-section cap on the Live Slicer cut plane
@@ -737,10 +762,13 @@ class OpenGLOffscreenRenderer:
             glEnable(GL_BLEND)
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
             glDepthMask(GL_FALSE)
+            glEnable(GL_POLYGON_OFFSET_FILL)
+            glPolygonOffset(1.0, 1.0)
             glPolygonMode(GL_FRONT_AND_BACK, GL_FILL)
             glVertexPointer(3, GL_FLOAT, 0, cap_tr_v)
             glColorPointer(4, GL_FLOAT, 0, cap_tr_c)
             glDrawArrays(GL_TRIANGLES, 0, len(cap_tr_v))
+            glDisable(GL_POLYGON_OFFSET_FILL)
             glDepthMask(GL_TRUE)
 
         glDisableClientState(GL_VERTEX_ARRAY)
@@ -932,7 +960,11 @@ class OpenGLOffscreenRenderer:
 
                     # Render capped cross-section surface and highlighted boundary contour on cut plane
                     if getattr(self, "clip_plane_enabled", False) and getattr(self, "clip_plane", None) is not None:
-                        self.draw_section_cap(model, selected_object=selected_object)
+                        self.draw_section_cap(
+                            model,
+                            selected_object=selected_object,
+                            sdf_enabled=(sdf_data is not None),
+                        )
 
                 # 3b. SDF Inspection Overlay (opaque -> lines/points/markers -> transparent)
                 if sdf_data is not None:

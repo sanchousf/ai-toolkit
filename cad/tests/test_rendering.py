@@ -823,6 +823,7 @@ def test_gl_preview_clipping_planes():
     import cad.core.rendering.gl_preview as gl_mod
     with patch("cad.core.rendering.gl_preview.glDisable"), \
          patch("cad.core.rendering.gl_preview.glEnable"), \
+         patch("cad.core.rendering.gl_preview.glPolygonOffset"), \
          patch("cad.core.rendering.gl_preview.glColor4f"), \
          patch("cad.core.rendering.gl_preview.glEnableClientState"), \
          patch("cad.core.rendering.gl_preview.glDisableClientState"), \
@@ -1330,7 +1331,8 @@ def test_cross_section_cap_generation_and_rendering():
 
     with patch("cad.core.rendering.gl_preview.glDisable"), \
          patch("cad.core.rendering.gl_preview.glEnable"), \
-         patch("cad.core.rendering.gl_preview.glColor4f"), \
+         patch("cad.core.rendering.gl_preview.glPolygonOffset") as mock_offset, \
+         patch("cad.core.rendering.gl_preview.glColor4f") as mock_color, \
          patch("cad.core.rendering.gl_preview.glEnableClientState"), \
          patch("cad.core.rendering.gl_preview.glDisableClientState"), \
          patch("cad.core.rendering.gl_preview.glVertexPointer") as mock_vptr, \
@@ -1341,9 +1343,15 @@ def test_cross_section_cap_generation_and_rendering():
         # Render cap on single box
         gl.draw_section_cap(box, selected_object=None)
         assert mock_draw.call_count >= 2
+        mock_offset.assert_any_call(2.0, 2.0)
         calls = [c[0][0] for c in mock_draw.call_args_list]
         assert gl_mod.GL_TRIANGLES in calls, "Cap triangles not drawn for single box"
         assert gl_mod.GL_LINES in calls, "Perimeter lines not drawn for single box"
+
+        # Render cap with SDF enabled -> black cap fill to contrast with transparent SDF
+        mock_color.reset_mock()
+        gl.draw_section_cap(box, selected_object=None, sdf_enabled=True)
+        mock_color.assert_any_call(0.0, 0.0, 0.0, 1.0)
 
         # Render cap on assembly group
         mock_draw.reset_mock()
@@ -1750,6 +1758,20 @@ def test_gl_preview_draw_sdf_inspection_all_batches_and_clipping():
         hide_model=True,
     )
     assert px2 is not None and len(px2) == 128 * 96 * 4
+
+    # Render 2D SDF slice plane coplanar with enabled slicing cap (black cap + polygon offset layering)
+    sdf_2d = SDFRenderData(
+        opaque_tri_verts=tri,
+        opaque_tri_colors=tri_c,
+        trans_tri_verts=tri,
+        trans_tri_colors=tri_c,
+        line_verts=ln,
+        line_colors=ln_c,
+        is_2d_slice=True,
+    )
+    glr.set_clip_plane(axis="Z", offset=10.0, flip=False, enabled=True, cap=True)
+    px3 = glr.render(camera=cam, model=grp, render_mode="Shaded", sdf_data=sdf_2d, hide_model=False)
+    assert px3 is not None and len(px3) == 128 * 96 * 4
     glr.cleanup()
 
 
