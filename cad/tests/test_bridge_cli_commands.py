@@ -180,7 +180,7 @@ def test_run_commands_with_custom_command_map():
 
 def test_action_discovery_covers_all_expected_actions():
     classes = discover_action_classes()
-    assert len(classes) == 25
+    assert len(classes) == 26
     for cls in classes:
         assert issubclass(cls, BridgeAction)
         assert cls.action_type
@@ -211,6 +211,9 @@ def test_action_discovery_covers_all_expected_actions():
         "set_exploded_ratio",
         "auto_orient",
         "set_section_plane",
+        "set_sdf_inspection",
+        "sdf_config",
+        "sdf",
         "fill_cavity",
         "export_cad",
         "rig_guides",
@@ -246,7 +249,7 @@ def test_build_action_map_rejects_duplicates():
 
 def test_request_discovery_and_router_resolution():
     classes = discover_request_classes()
-    assert len(classes) == 52
+    assert len(classes) == 58
     for cls in classes:
         assert issubclass(cls, BridgeRequest)
         assert cls.method in ("GET", "POST")
@@ -1606,3 +1609,107 @@ def test_bridge_client_helpers_and_main_error_paths(tmp_path, monkeypatch):
         with pytest.raises(SystemExit) as e3:
             bridge_main(["status"])
         assert e3.value.code == 1
+
+
+def test_sdf_bridge_cli_command_all_subcommands(tmp_path):
+    from unittest.mock import MagicMock
+
+    from cad.core.bridge.commands.sdf import SDFCommand, _parse_points_spec
+
+    # Verify parser builds with zero flag collisions for new SDFCommand
+    parser = build_parser()
+    assert parser is not None
+
+    # Coordinate parser variants & validation
+    assert _parse_points_spec("1,2,3") == [[1.0, 2.0, 3.0]]
+    assert _parse_points_spec("1,2,3; 4,5,6") == [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]
+    assert _parse_points_spec("[1, 2, 3]") == [[1.0, 2.0, 3.0]]
+    assert _parse_points_spec("[[1, 2, 3], [4, 5, 6]]") == [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]
+    for bad in ("", "1,2", "[1,2]", "[]"):
+        with pytest.raises(ValueError):
+            _parse_points_spec(bad)
+
+    cmd = SDFCommand()
+    sent = []
+
+    def _send(ep, payload, port=8765, timeout=120.0):
+        sent.append((ep, payload))
+        if ep == "sdf/probe":
+            return {"target": "Box", "count": 1, "probes": [{"point": [0, 0, 0], "sdf_mm": -5.0, "region": "inside", "gradient_norm": 0.0, "shape_type": "sphere", "critical_type": "attractor"}]}
+        if ep == "sdf/flows":
+            return {"target": "Box", "direction": "descent", "count": 1, "flows": []}
+        if ep == "sdf/extrema":
+            return {"target": "Box", "global_min": {"value_mm": -5.0, "position": [0, 0, 0]}, "global_max": {"value_mm": 5.0, "position": [10, 0, 0]}, "minima_count": 1, "maxima_count": 0, "saddles_count": 0}
+        if ep == "sdf/screenshot":
+            return {"status": "ok", "filepath": payload["filepath"], "width": 128, "height": 96, "mode": "2D Slice Heatmap + Contours", "view": "iso"}
+        return {"status": "ok", "updated": payload}
+
+    ctx = CommandContext(
+        port=8765,
+        query_status_fn=MagicMock(return_value={}),
+        send_command_fn=_send,
+        query_object_fn=MagicMock(return_value={}),
+    )
+
+    # 1. status & stats (GET)
+    with patch.object(
+        ctx,
+        "get_json",
+        return_value={
+            "config": {"enabled": True, "mode": "2D Slice Heatmap + Contours", "resolution": 28, "show_hessian_minima": False},
+            "stats": {"target": "Box", "grid_shape": [16, 16, 16], "analytical_sdf": True, "global_min": {"value_mm": -5.0}, "global_max": {"value_mm": 5.0}, "estimated_volume_mm3": 1000.0},
+        },
+    ):
+        for argv in (["sdf", "status"], ["sdf", "stats", "Box", "--sdf-res", "20", "--json"]):
+            ns = parse_bridge_args(argv)[0]
+            cmd.execute(ns, ctx)
+
+    # 2. probe (inline & from file)
+    pf = tmp_path / "pts.json"
+    pf.write_text("[[0,0,0],[1,2,3]]", encoding="utf-8")
+    for argv in (
+        ["sdf", "probe", "0,0,0;1,2,3", "--object", "Box", "--sdf-res", "24"],
+        ["sdf", "probe", "--points-file", str(pf), "--no-hessian", "--json"],
+    ):
+        cmd.execute(parse_bridge_args(argv)[0], ctx)
+    assert sent[-1][0] == "sdf/probe" and sent[-1][1]["include_hessian"] is False
+
+    # 3. flows
+    cmd.execute(
+        parse_bridge_args(["sdf", "flows", "Box", "--seeds", "1,0,0", "--direction", "ascent", "--stride", "2.0", "--max-steps", "12", "--max-paths", "10", "--sdf-min", "-5", "--sdf-max", "5", "--sdf-res", "16"])[0],
+        ctx,
+    )
+    assert sent[-1][0] == "sdf/flows" and sent[-1][1]["direction"] == "ascent"
+
+    # 4. extrema / minima / maxima / saddles
+    for sub in ("extrema", "minima", "maxima", "saddles"):
+        cmd.execute(parse_bridge_args(["sdf", sub, "Box", "--sdf-res", "16", "--stride", "1.5", "--max-points", "20"])[0], ctx)
+    assert sent[-1][0] == "sdf/extrema" and sent[-1][1]["kind"] == "saddles"
+
+    # 5. screenshot
+    cmd.execute(
+        parse_bridge_args([
+            "sdf", "screenshot", str(tmp_path / "out.png"),
+            "--object", "Box", "--sdf-mode", "2d_slice", "--view", "top",
+            "--width", "128", "--height", "96", "--render-mode", "Shaded",
+            "--slice-axis", "Z", "--slice-offset", "5.0", "--slice-flip", "--no-cap",
+            "--hessian", "--hide-mesh", "--opacity", "0.5", "--opaque-threshold", "-1.0",
+            "--iso-levels", "6", "--point-size", "3.0", "--hessian-point-size", "8.0",
+            "--no-slice-with-slicer",
+        ])[0],
+        ctx,
+    )
+    assert sent[-1][0] == "sdf/screenshot" and sent[-1][1]["cap"] is False
+    with pytest.raises(ValueError):
+        cmd.execute(parse_bridge_args(["sdf", "screenshot"])[0], ctx)
+
+    # 6. enable / disable / config
+    cmd.execute(parse_bridge_args(["sdf", "enable", "streamlines", "--sdf-res", "32"])[0], ctx)
+    assert sent[-1][0] == "sdf/config" and sent[-1][1]["enabled"] is True
+    cmd.execute(parse_bridge_args(["sdf", "disable"])[0], ctx)
+    assert sent[-1][1]["enabled"] is False
+    cmd.execute(parse_bridge_args(["sdf", "config", "opaque_3d", "--no-hessian", "--show-mesh"])[0], ctx)
+    assert sent[-1][1]["show_hessian_minima"] is False and sent[-1][1]["hide_original_mesh"] is False
+
+    with pytest.raises(ValueError):
+        cmd.execute(parse_bridge_args(["sdf", "unknown_subcmd"])[0], ctx)

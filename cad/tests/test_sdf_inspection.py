@@ -322,3 +322,101 @@ def test_sdf_inspection_cache_async_latest_only_coalescing():
     cfg_off = SDFInspectionConfig(enabled=False)
     assert cache.get_or_build_async(box, cfg_off) is None
 
+
+
+def test_sdf_inspection_probe_flows_extrema_stats_and_screenshot(tmp_path):
+    from cad.core.analysis.sdf_inspection import (
+        SDFDisplayMode,
+        SDFInspectionConfig,
+        extract_target_sdf_extrema,
+        extract_target_sdf_flows,
+        probe_target_sdf,
+        render_sdf_screenshot_to_file,
+        resolve_sdf_display_mode,
+        summarize_target_sdf,
+    )
+    from cad.core.rendering.gl_preview import HAS_OPENGL
+
+    # Mode resolution (enum, full label, CLI slugs, invalid)
+    assert resolve_sdf_display_mode(SDFDisplayMode.STREAMLINES) == SDFDisplayMode.STREAMLINES
+    assert resolve_sdf_display_mode("2d_slice") == SDFDisplayMode.SLICE_2D_HEATMAP
+    assert resolve_sdf_display_mode("opaque_3d") == SDFDisplayMode.OPAQUE_3D_HEATMAP
+    assert resolve_sdf_display_mode("Isosurfaces (Wireframe)") == SDFDisplayMode.ISO_WIREFRAME
+    assert resolve_sdf_display_mode("") == SDFDisplayMode.SLICE_2D_HEATMAP
+    with pytest.raises(ValueError):
+        resolve_sdf_display_mode("not_a_real_mode")
+
+    # Summary stats on a centered box
+    box = BoxModel(20.0, 20.0, 20.0, origin_mode="center", name="ProbeBox")
+    stats = summarize_target_sdf(box, resolution=16)
+    assert stats["target"] == "ProbeBox"
+    assert stats["analytical_sdf"] is True
+    assert stats["global_min"]["value_mm"] < -5.0
+    assert stats["global_max"]["value_mm"] > 0.0
+    assert stats["estimated_volume_mm3"] > 0.0
+
+    # Probe inside, on-surface, and outside points with and without Hessian
+    probe_res = probe_target_sdf(
+        box,
+        [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [20.0, 0.0, 0.0]],
+        resolution=18,
+        include_hessian=True,
+    )
+    assert probe_res["count"] == 3
+    assert probe_res["probes"][0]["region"] == "inside"
+    assert probe_res["probes"][0]["sdf_mm"] == pytest.approx(-10.0, abs=0.05)
+    assert "shape_type" in probe_res["probes"][0] and "laplacian" in probe_res["probes"][0]
+    assert probe_res["probes"][1]["region"] == "surface"
+    assert probe_res["probes"][2]["region"] == "outside"
+
+    probe_no_h = probe_target_sdf(box, [0.0, 0.0, 0.0], resolution=14, include_hessian=False)
+    assert probe_no_h["count"] == 1 and "shape_type" not in probe_no_h["probes"][0]
+    with pytest.raises(ValueError):
+        probe_target_sdf(box, [])
+
+    # Flows: explicit descent seed toward center, ascent seed outward, and strided grid
+    flows_desc = extract_target_sdf_flows(box, seeds=[[5.0, 0.0, 0.0]], direction="descent", resolution=18, max_steps=20)
+    assert flows_desc["count"] == 1
+    assert flows_desc["flows"][0]["end_sdf_mm"] < flows_desc["flows"][0]["start_sdf_mm"]
+
+    flows_asc = extract_target_sdf_flows(box, seeds=[[5.0, 0.0, 0.0]], direction="ascent", resolution=18, max_steps=10)
+    assert flows_asc["count"] == 1
+    assert flows_asc["flows"][0]["end_sdf_mm"] > flows_asc["flows"][0]["start_sdf_mm"]
+
+    flows_grid = extract_target_sdf_flows(box, direction="descent", resolution=14, stride=4.0, max_paths=10)
+    assert flows_grid["count"] >= 1
+    with pytest.raises(ValueError):
+        extract_target_sdf_flows(box, direction="sideways")
+
+    # Extrema: all, minima, maxima (hollow box has an interior local maximum!), saddles
+    hollow = BoxModel(24.0, 24.0, 24.0, origin_mode="center").difference(
+        BoxModel(12.0, 12.0, 12.0, origin_mode="center")
+    )
+    ext_all = extract_target_sdf_extrema(hollow, resolution=18, kind="all", stride=2.0, max_points=50)
+    assert ext_all["global_min"]["value_mm"] < 0.0
+    assert ext_all["minima_count"] >= 1
+    assert ext_all["maxima_count"] >= 1
+    with pytest.raises(ValueError):
+        extract_target_sdf_extrema(box, kind="unknown_kind")
+
+    # Offscreen SDF screenshot
+    if HAS_OPENGL:
+        out_png = tmp_path / "sdf_slice.png"
+        cfg = SDFInspectionConfig(
+            enabled=True,
+            mode=SDFDisplayMode.SLICE_2D_HEATMAP,
+            resolution=16,
+            show_hessian_minima=True,
+        )
+        res_ss = render_sdf_screenshot_to_file(
+            out_png,
+            box,
+            config=cfg,
+            clip_plane=(np.array([0.0, 0.0, 1.0], dtype=np.float32), 0.0),
+            clip_enabled=True,
+            view="iso",
+            width=128,
+            height=96,
+        )
+        assert res_ss["status"] == "ok"
+        assert out_png.is_file() and out_png.stat().st_size > 100

@@ -573,3 +573,158 @@ def test_multiple_bridges_same_requested_port_get_distinct_ports():
     finally:
         b2.stop()
         b1.stop()
+
+
+def test_sdf_bridge_requests_and_action(tmp_path: Path):
+    from cad.core.analysis.sdf_inspection import SDFDisplayMode
+    from cad.core.bridge.actions.set_sdf_inspection import SetSDFInspectionAction
+    from cad.core.bridge.requests.get_sdf import GetSDFRequest
+    from cad.core.bridge.requests.post_sdf_config import PostSDFConfigRequest
+    from cad.core.bridge.requests.post_sdf_extrema import PostSDFExtremaRequest
+    from cad.core.bridge.requests.post_sdf_flows import PostSDFFlowsRequest
+    from cad.core.bridge.requests.post_sdf_probe import PostSDFProbeRequest
+    from cad.core.bridge.requests.post_sdf_screenshot import PostSDFScreenshotRequest
+    from cad.core.rendering.gl_preview import HAS_OPENGL
+    from cad.core.rendering.preview import PreviewRenderer
+
+    box = BoxModel(20.0, 20.0, 20.0, origin_mode="center", name="SDFBox")
+    rend = PreviewRenderer(width=200, height=150, use_opengl=False)
+    app = SimpleNamespace(renderer=rend, active_scene=SimpleNamespace(get_model=lambda: box))
+    bridge = CollabBridge(app=app, port=0)
+
+    # 1. GET /sdf & /sdf/stats
+    code, body = GetSDFRequest().handle(_make_req_ctx(bridge, "GET", "/sdf", query={"resolution": ["14"]}))
+    assert code == HTTPStatus.OK and body["stats"]["target"] == "SDFBox" and body["config"] is not None
+
+    code_nf, _ = GetSDFRequest().handle(_make_req_ctx(bridge, "GET", "/sdf/stats", query={"target": ["Missing"]}))
+    assert code_nf == HTTPStatus.NOT_FOUND
+
+    empty_bridge = CollabBridge(app=None, port=0)
+    assert GetSDFRequest().handle(_make_req_ctx(empty_bridge, "GET", "/sdf"))[0] == HTTPStatus.OK
+    assert GetSDFRequest().handle(_make_req_ctx(empty_bridge, "GET", "/sdf/stats"))[0] == HTTPStatus.NOT_FOUND
+
+    # 2. POST /sdf/probe
+    code, body = PostSDFProbeRequest().handle(
+        _make_req_ctx(bridge, "POST", "/sdf/probe", data={"points": [[0, 0, 0], [15, 0, 0]], "target": "SDFBox", "resolution": 14})
+    )
+    assert code == HTTPStatus.OK and body["count"] == 2
+    assert PostSDFProbeRequest().handle(_make_req_ctx(bridge, "POST", "/sdf/probe", data={}))[0] == HTTPStatus.BAD_REQUEST
+    assert PostSDFProbeRequest().handle(_make_req_ctx(bridge, "POST", "/sdf/probe", data={"point": [0, 0, 0], "target": "Nope"}))[0] == HTTPStatus.NOT_FOUND
+    assert PostSDFProbeRequest().handle(_make_req_ctx(empty_bridge, "POST", "/sdf/probe", data={"point": [0, 0, 0]}))[0] == HTTPStatus.NOT_FOUND
+
+    # 3. POST /sdf/flows
+    code, body = PostSDFFlowsRequest().handle(
+        _make_req_ctx(bridge, "POST", "/sdf/flows", data={"seeds": [[4, 0, 0]], "direction": "descent", "resolution": 14, "max_steps": 12})
+    )
+    assert code == HTTPStatus.OK and body["count"] == 1
+    assert PostSDFFlowsRequest().handle(_make_req_ctx(bridge, "POST", "/sdf/flows", data={"direction": "bad"}))[0] == HTTPStatus.BAD_REQUEST
+    assert PostSDFFlowsRequest().handle(_make_req_ctx(bridge, "POST", "/sdf/flows", data={"target": "Nope"}))[0] == HTTPStatus.NOT_FOUND
+    assert PostSDFFlowsRequest().handle(_make_req_ctx(empty_bridge, "POST", "/sdf/flows", data={}))[0] == HTTPStatus.NOT_FOUND
+
+    # 4. POST /sdf/extrema, /sdf/minima, /sdf/maxima
+    for pth in ("/sdf/extrema", "/sdf/minima", "/sdf/maxima"):
+        c_e, b_e = PostSDFExtremaRequest().handle(_make_req_ctx(bridge, "POST", pth, data={"resolution": 14, "stride": 2.0}))
+        assert c_e == HTTPStatus.OK and "global_min" in b_e
+    assert PostSDFExtremaRequest().handle(_make_req_ctx(bridge, "POST", "/sdf/extrema", data={"kind": "bad"}))[0] == HTTPStatus.BAD_REQUEST
+    assert PostSDFExtremaRequest().handle(_make_req_ctx(bridge, "POST", "/sdf/extrema", data={"target": "Nope"}))[0] == HTTPStatus.NOT_FOUND
+    assert PostSDFExtremaRequest().handle(_make_req_ctx(empty_bridge, "POST", "/sdf/extrema", data={}))[0] == HTTPStatus.NOT_FOUND
+
+    # 5. POST /sdf/config + SetSDFInspectionAction
+    code, body = PostSDFConfigRequest().handle(
+        _make_req_ctx(
+            bridge,
+            "POST",
+            "/sdf/config",
+            data={
+                "enabled": True,
+                "mode": "streamlines",
+                "resolution": 32,
+                "min_val": -8.0,
+                "max_val": 4.0,
+                "opacity": 0.6,
+                "opaque_threshold_enabled": True,
+                "opaque_threshold": -2.0,
+                "iso_levels": 6,
+                "point_size": 5.0,
+                "hessian_point_size": 9.0,
+                "streamline_stride": 2.0,
+                "slice_with_live_slicer": False,
+                "hide_original_mesh": True,
+                "show_hessian_minima": True,
+            },
+        )
+    )
+    assert code == HTTPStatus.OK
+    bridge.process_pending_actions()
+    cfg = rend.get_sdf_inspection_config()
+    assert cfg.enabled is True and cfg.mode == SDFDisplayMode.STREAMLINES and cfg.resolution == 32
+    assert cfg.show_hessian_minima is True and cfg.hide_original_mesh is True
+
+    # Invalid mode -> 400; action with no renderer is safe no-op
+    assert PostSDFConfigRequest().handle(_make_req_ctx(bridge, "POST", "/sdf/config", data={"mode": "invalid"}))[0] == HTTPStatus.BAD_REQUEST
+    SetSDFInspectionAction().execute(empty_bridge, {"enabled": True})
+
+    # 6. POST /sdf/screenshot
+    assert PostSDFScreenshotRequest().handle(_make_req_ctx(empty_bridge, "POST", "/sdf/screenshot", data={"filepath": "x.png"}))[0] == HTTPStatus.NOT_FOUND
+    assert PostSDFScreenshotRequest().handle(_make_req_ctx(bridge, "POST", "/sdf/screenshot", data={}))[0] == HTTPStatus.BAD_REQUEST
+    assert PostSDFScreenshotRequest().handle(_make_req_ctx(bridge, "POST", "/sdf/screenshot", data={"filepath": "x.png", "target": "Nope"}))[0] == HTTPStatus.NOT_FOUND
+    assert PostSDFScreenshotRequest().handle(_make_req_ctx(bridge, "POST", "/sdf/screenshot", data={"filepath": "x.png", "mode": "bad_mode"}))[0] == HTTPStatus.BAD_REQUEST
+
+    if HAS_OPENGL:
+        out_png = tmp_path / "bridge_sdf.png"
+        code_s, body_s = PostSDFScreenshotRequest().handle(
+            _make_req_ctx(
+                bridge,
+                "POST",
+                "/sdf/screenshot",
+                data={
+                    "filepath": str(out_png),
+                    "target": "SDFBox",
+                    "mode": "2d_slice",
+                    "resolution": 14,
+                    "min_val": -10.0,
+                    "max_val": 5.0,
+                    "opacity": 0.6,
+                    "opaque_threshold_enabled": True,
+                    "opaque_threshold": -2.0,
+                    "iso_levels": 4,
+                    "point_size": 3.0,
+                    "hessian_point_size": 8.0,
+                    "streamline_stride": 2.0,
+                    "slice_with_live_slicer": True,
+                    "slice_axis": "-X",
+                    "slice_offset": 0.0,
+                    "slice_flip": True,
+                    "show_hessian_minima": True,
+                    "hide_original_mesh": False,
+                    "width": 128,
+                    "height": 96,
+                    "view": "iso",
+                },
+            )
+        )
+        assert code_s == HTTPStatus.OK and out_png.is_file()
+
+        # Also exercise renderer clip_plane fallback, Y/vector axis parsing, and error handling
+        from cad.core.bridge.requests.post_sdf_screenshot import _parse_axis_normal
+
+        assert _parse_axis_normal("Y").tolist() == [0.0, 1.0, 0.0]
+        assert _parse_axis_normal([1.0, 0.0, 0.0]).tolist() == [1.0, 0.0, 0.0]
+        assert _parse_axis_normal([0.0, 0.0, 0.0]).tolist() == [0.0, 0.0, 1.0]
+
+        out_png2 = tmp_path / "bridge_sdf_live_clip.png"
+        code_s2, _ = PostSDFScreenshotRequest().handle(
+            _make_req_ctx(
+                bridge,
+                "POST",
+                "/sdf/screenshot",
+                data={"filepath": str(out_png2), "resolution": 12, "width": 64, "height": 64},
+            )
+        )
+        assert code_s2 == HTTPStatus.OK and out_png2.is_file()
+
+        with patch("cad.core.bridge.requests.post_sdf_screenshot.render_sdf_screenshot_to_file", side_effect=RuntimeError("boom")):
+            code_err, _ = PostSDFScreenshotRequest().handle(
+                _make_req_ctx(bridge, "POST", "/sdf/screenshot", data={"filepath": str(out_png2)})
+            )
+            assert code_err == HTTPStatus.INTERNAL_SERVER_ERROR

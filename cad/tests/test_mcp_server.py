@@ -654,3 +654,65 @@ def test_mcp_open_viewer_headless_builds_auto_port_command():
     assert "--scene-file" in cmd and "assets/sword.fbx" in cmd
     assert "--idle-timeout" in cmd
     assert "--bridge-port" in cmd and str(res["port"]) in cmd
+
+
+def test_mcp_server_exposes_and_invokes_cad_bridge_sdf() -> None:
+    """Verify CadMCPServer auto-exposes `cad_bridge_sdf` with full schema and routes tool calls."""
+    captured: List[List[str]] = []
+
+    def _fake_runner(parsed_cmds: List[Any], *, command_map: Any = None) -> List[Any]:
+        out = []
+        for ns in parsed_cmds:
+            captured.append([ns.command, str(getattr(ns, "target", "")), str(getattr(ns, "value", ""))])
+            out.append({"status": "ok", "command": ns.command, "sub": getattr(ns, "target", None)})
+        return out
+
+    server = CadMCPServer(run_commands_fn=_fake_runner)
+    list_resp = server.handle_message({"jsonrpc": "2.0", "id": 10, "method": "tools/list"})
+    assert list_resp is not None
+    tools_by_name = {t["name"]: t for t in list_resp["result"]["tools"]}
+    assert "cad_bridge_sdf" in tools_by_name
+
+    props = tools_by_name["cad_bridge_sdf"]["inputSchema"]["properties"]
+    for key in (
+        "target",
+        "value",
+        "sdf_object",
+        "sdf_mode",
+        "sdf_res",
+        "sdf_min",
+        "sdf_max",
+        "seeds",
+        "direction",
+        "stride",
+        "hessian",
+        "hide_mesh",
+        "slice_axis",
+        "slice_offset",
+        "view",
+        "width",
+        "height",
+    ):
+        assert key in props, f"Missing '{key}' in cad_bridge_sdf MCP schema"
+
+    # Invoke cad_bridge_sdf via JSON-RPC tools/call (probe, flows, extrema, screenshot)
+    call_resp = server.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {
+                "name": "cad_bridge_sdf",
+                "arguments": {
+                    "target": "probe",
+                    "value": "0,0,0",
+                    "sdf_object": "Box",
+                    "sdf_res": 24,
+                    "json": True,
+                },
+            },
+        }
+    )
+    assert call_resp is not None
+    assert call_resp["result"].get("isError") is not True
+    assert captured == [["sdf", "probe", "0,0,0"]]

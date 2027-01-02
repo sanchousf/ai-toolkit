@@ -1654,6 +1654,576 @@ class SDFInspectionCache:
             return self._render_data
 
 
+# ---------------------------------------------------------------------------
+# High-Level Programmatic & Bridge SDF Inspection Queries
+# ---------------------------------------------------------------------------
+
+_MODE_ALIASES: Dict[str, SDFDisplayMode] = {
+    "opaque": SDFDisplayMode.OPAQUE_3D_HEATMAP,
+    "opaque_3d": SDFDisplayMode.OPAQUE_3D_HEATMAP,
+    "opaque-3d": SDFDisplayMode.OPAQUE_3D_HEATMAP,
+    "opaque_3d_heatmap": SDFDisplayMode.OPAQUE_3D_HEATMAP,
+    "transparent": SDFDisplayMode.TRANSPARENT_3D_HEATMAP,
+    "transparent_3d": SDFDisplayMode.TRANSPARENT_3D_HEATMAP,
+    "transparent-3d": SDFDisplayMode.TRANSPARENT_3D_HEATMAP,
+    "transparent_3d_heatmap": SDFDisplayMode.TRANSPARENT_3D_HEATMAP,
+    "points": SDFDisplayMode.GRID_POINTS,
+    "grid": SDFDisplayMode.GRID_POINTS,
+    "grid_points": SDFDisplayMode.GRID_POINTS,
+    "grid-points": SDFDisplayMode.GRID_POINTS,
+    "streamlines": SDFDisplayMode.STREAMLINES,
+    "flows": SDFDisplayMode.STREAMLINES,
+    "flow": SDFDisplayMode.STREAMLINES,
+    "iso": SDFDisplayMode.ISO_OPAQUE,
+    "iso_opaque": SDFDisplayMode.ISO_OPAQUE,
+    "iso-opaque": SDFDisplayMode.ISO_OPAQUE,
+    "iso_transparent": SDFDisplayMode.ISO_TRANSPARENT,
+    "iso-transparent": SDFDisplayMode.ISO_TRANSPARENT,
+    "iso_wireframe": SDFDisplayMode.ISO_WIREFRAME,
+    "iso-wireframe": SDFDisplayMode.ISO_WIREFRAME,
+    "wireframe": SDFDisplayMode.ISO_WIREFRAME,
+    "slice": SDFDisplayMode.SLICE_2D_HEATMAP,
+    "2d": SDFDisplayMode.SLICE_2D_HEATMAP,
+    "2d_slice": SDFDisplayMode.SLICE_2D_HEATMAP,
+    "2d-slice": SDFDisplayMode.SLICE_2D_HEATMAP,
+    "slice_2d": SDFDisplayMode.SLICE_2D_HEATMAP,
+    "slice-2d": SDFDisplayMode.SLICE_2D_HEATMAP,
+    "slice_2d_heatmap": SDFDisplayMode.SLICE_2D_HEATMAP,
+}
+
+
+def resolve_sdf_display_mode(mode: Any) -> SDFDisplayMode:
+    """Resolve an ``SDFDisplayMode`` from an enum, full UI label, or short CLI slug."""
+    if isinstance(mode, SDFDisplayMode):
+        return mode
+    raw = str(mode or "").strip()
+    if not raw:
+        return SDFDisplayMode.SLICE_2D_HEATMAP
+    for m in SDFDisplayMode:
+        if raw.lower() in (m.value.lower(), m.name.lower()):
+            return m
+    key = raw.lower().replace(" ", "_")
+    if key in _MODE_ALIASES:
+        return _MODE_ALIASES[key]
+    valid = ", ".join(sorted({"2d_slice", "opaque_3d", "transparent_3d", "grid_points", "streamlines", "iso_opaque", "iso_transparent", "iso_wireframe"}))
+    raise ValueError(f"Unknown SDF display mode '{mode}'. Valid modes: {valid}")
+
+
+def _critical_type_from_shape(shape_type: ShapeType, curvature_sign: int) -> str:
+    if curvature_sign > 0:
+        return "attractor"
+    if curvature_sign < 0:
+        return "repeller"
+    if shape_type == ShapeType.SADDLE:
+        return "saddle"
+    return "flat"
+
+
+def summarize_target_sdf(
+    target: Any,
+    *,
+    resolution: int = 28,
+) -> Dict[str, Any]:
+    """Compute a summary of the 3D SDF over ``target`` (bounds, global min/max, interior volume, analytical flag)."""
+    mesh_pairs, _, t_name, all_analytical, leaf_snapshots = _snapshot_target_for_sdf(target)
+    grid = _compute_sdf_grid_from_snapshot(mesh_pairs, all_analytical, leaf_snapshots, resolution)
+    if grid is None:
+        raise ValueError("Target has no valid geometry for SDF evaluation.")
+
+    vals = grid.values
+    min_flat = int(np.argmin(vals))
+    max_flat = int(np.argmax(vals))
+    min_ijk = np.unravel_index(min_flat, vals.shape)
+    max_ijk = np.unravel_index(max_flat, vals.shape)
+    min_pos = grid.origin + np.asarray(min_ijk, dtype=np.float64) * grid.spacing
+    max_pos = grid.origin + np.asarray(max_ijk, dtype=np.float64) * grid.spacing
+
+    voxel_vol = float(np.prod(grid.spacing))
+    interior_mask = vals <= 0.0
+    interior_voxels = int(np.count_nonzero(interior_mask))
+    total_voxels = int(vals.size)
+
+    bmin = grid.origin
+    bmax = grid.origin + (np.asarray(grid.shape, dtype=np.float64) - 1.0) * grid.spacing
+
+    return {
+        "target": t_name,
+        "analytical_sdf": bool(all_analytical),
+        "grid_shape": [int(s) for s in grid.shape],
+        "voxel_spacing_mm": [round(float(s), 4) for s in grid.spacing],
+        "pitch_mm": round(float(grid.pitch_mm), 4),
+        "bbox_min": [round(float(v), 4) for v in bmin],
+        "bbox_max": [round(float(v), 4) for v in bmax],
+        "global_min": {
+            "value_mm": round(float(vals[min_ijk]), 5),
+            "position": [round(float(c), 4) for c in min_pos],
+        },
+        "global_max": {
+            "value_mm": round(float(vals[max_ijk]), 5),
+            "position": [round(float(c), 4) for c in max_pos],
+        },
+        "interior_voxels": interior_voxels,
+        "total_voxels": total_voxels,
+        "interior_fraction": round(float(interior_voxels / max(1, total_voxels)), 5),
+        "estimated_volume_mm3": round(float(interior_voxels * voxel_vol), 3),
+    }
+
+
+def probe_target_sdf(
+    target: Any,
+    points: Any,
+    *,
+    resolution: int = 32,
+    include_hessian: bool = True,
+) -> Dict[str, Any]:
+    """
+    Evaluate SDF value, gradient, Laplacian, and optional Hessian shape/critical classification
+    at one or more 3D world-space query points.
+    """
+    pts = np.asarray(points, dtype=np.float64)
+    if pts.ndim == 1:
+        pts = pts.reshape(1, -1)
+    if pts.ndim != 2 or pts.shape[1] != 3 or len(pts) == 0:
+        raise ValueError("points must have shape (3,) or (N, 3) with N >= 1.")
+
+    mesh_pairs, _, t_name, all_analytical, leaf_snapshots = _snapshot_target_for_sdf(target)
+    grid = _compute_sdf_grid_from_snapshot(mesh_pairs, all_analytical, leaf_snapshots, resolution)
+    if grid is None:
+        raise ValueError("Target has no valid geometry for SDF probing.")
+
+    # Use exact analytical SDF values when available; otherwise sample the grid
+    exact_used = False
+    if all_analytical and hasattr(target, "signed_distance"):
+        try:
+            raw_d = target.signed_distance(pts.astype(np.float32))
+            sdf_vals = np.asarray(raw_d, dtype=np.float64).reshape(-1)
+            if len(sdf_vals) == len(pts) and np.all(np.isfinite(sdf_vals)):
+                exact_used = True
+            else:
+                sdf_vals = np.asarray(grid.sample(pts, sigma=0.0), dtype=np.float64).reshape(-1)
+        except Exception:
+            sdf_vals = np.asarray(grid.sample(pts, sigma=0.0), dtype=np.float64).reshape(-1)
+    else:
+        sdf_vals = np.asarray(grid.sample(pts, sigma=0.0), dtype=np.float64).reshape(-1)
+
+    grads = np.asarray(grid.gradient(pts, sigma=1.0), dtype=np.float64).reshape(len(pts), 3)
+    grad_norms = np.linalg.norm(grads, axis=1)
+    hessians = np.asarray(grid.hessian(pts, sigma=1.2), dtype=np.float64).reshape(len(pts), 3, 3) if include_hessian else None
+
+    bmin = grid.origin
+    bmax = grid.origin + (np.asarray(grid.shape, dtype=np.float64) - 1.0) * grid.spacing
+    results: List[Dict[str, Any]] = []
+    for i in range(len(pts)):
+        p = pts[i]
+        val = float(sdf_vals[i])
+        g = grads[i]
+        gn = float(grad_norms[i])
+        in_bbox = bool(np.all((p >= bmin) & (p <= bmax)))
+        region = "surface" if abs(val) <= 1e-4 else ("inside" if val < 0.0 else "outside")
+        entry: Dict[str, Any] = {
+            "point": [round(float(c), 4) for c in p],
+            "sdf_mm": round(val, 5),
+            "region": region,
+            "in_bbox": in_bbox,
+            "gradient": [round(float(c), 5) for c in g],
+            "gradient_norm": round(gn, 5),
+        }
+        if hessians is not None:
+            H = hessians[i]
+            lap = float(np.trace(H))
+            info = classify_local_shape(H, mode="sdf_valley")
+            entry["laplacian"] = round(lap, 5)
+            entry["shape_type"] = info.shape_type.value
+            entry["critical_type"] = _critical_type_from_shape(info.shape_type, info.curvature_sign)
+            entry["curvature_sign"] = int(info.curvature_sign)
+            entry["eigenvalues"] = [round(float(e), 5) for e in info.eigenvalues]
+            entry["sphericity"] = round(float(info.sphericity), 4)
+            entry["cylindricity"] = round(float(info.cylindricity), 4)
+            entry["planarity"] = round(float(info.planarity), 4)
+            if info.primary_axis is not None:
+                entry["primary_axis"] = [round(float(c), 4) for c in info.primary_axis]
+            if info.plane_normal is not None:
+                entry["plane_normal"] = [round(float(c), 4) for c in info.plane_normal]
+        results.append(entry)
+
+    return {
+        "target": t_name,
+        "analytical_sdf": exact_used,
+        "grid_shape": [int(s) for s in grid.shape],
+        "count": len(results),
+        "probes": results,
+    }
+
+
+def extract_target_sdf_flows(
+    target: Any,
+    *,
+    seeds: Any = None,
+    direction: str = "descent",
+    resolution: int = 28,
+    stride: float = 3.0,
+    max_steps: int = 32,
+    min_val: Optional[float] = None,
+    max_val: Optional[float] = None,
+    max_paths: int = 200,
+) -> Dict[str, Any]:
+    """
+    Trace 3D SDF gradient flow streamlines (``descent`` toward local minima or ``ascent``
+    toward local maxima) from explicit seed points or a strided 3D grid inside ``[min_val, max_val]``.
+    """
+    dir_key = str(direction or "descent").strip().lower()
+    if dir_key not in ("descent", "ascent"):
+        raise ValueError(f"direction must be 'descent' or 'ascent', got '{direction}'")
+    sign = -1.0 if dir_key == "descent" else 1.0
+
+    mesh_pairs, _, t_name, all_analytical, leaf_snapshots = _snapshot_target_for_sdf(target)
+    grid = _compute_sdf_grid_from_snapshot(mesh_pairs, all_analytical, leaf_snapshots, resolution)
+    if grid is None:
+        raise ValueError("Target has no valid geometry for SDF flow tracing.")
+
+    actual_min = float(np.min(grid.values))
+    actual_max = float(np.max(grid.values))
+    vmin = float(min_val) if min_val is not None else actual_min
+    vmax = float(max_val) if max_val is not None else min(0.0, actual_max) if dir_key == "descent" else actual_max
+    if vmax < vmin:
+        vmin, vmax = actual_min, actual_max
+
+    if seeds is not None:
+        seed_pts = np.asarray(seeds, dtype=np.float64)
+        if seed_pts.ndim == 1:
+            seed_pts = seed_pts.reshape(1, -1)
+        if seed_pts.ndim != 2 or seed_pts.shape[1] != 3:
+            raise ValueError("seeds must have shape (3,) or (N, 3).")
+    else:
+        st = max(0.5, float(stride))
+        nx, ny, nz = grid.shape
+        xs = np.arange(0.0, float(nx - 1) + 1e-6, st, dtype=np.float64)
+        ys = np.arange(0.0, float(ny - 1) + 1e-6, st, dtype=np.float64)
+        zs = np.arange(0.0, float(nz - 1) + 1e-6, st, dtype=np.float64)
+        gx, gy, gz = np.meshgrid(xs, ys, zs, indexing="ij")
+        cand = grid.origin[None, :] + np.column_stack([gx.ravel(), gy.ravel(), gz.ravel()]) * grid.spacing[None, :]
+        cvals = np.asarray(grid.sample(cand, sigma=0.0), dtype=np.float64)
+        seed_pts = cand[(cvals >= vmin) & (cvals <= vmax)]
+
+    limit = max(1, int(max_paths))
+    truncated = len(seed_pts) > limit
+    if truncated:
+        idx = np.linspace(0, len(seed_pts) - 1, limit, dtype=np.int64)
+        seed_pts = seed_pts[idx]
+
+    if len(seed_pts) == 0:
+        return {
+            "target": t_name,
+            "direction": dir_key,
+            "grid_shape": [int(s) for s in grid.shape],
+            "count": 0,
+            "truncated": False,
+            "flows": [],
+        }
+
+    step_mm = 0.65 * grid.pitch_mm
+    n_steps = max(2, int(max_steps))
+    cur = seed_pts.copy()
+    cur_val = np.asarray(grid.sample(cur, sigma=1.0), dtype=np.float64)
+    start_vals = np.asarray(grid.sample(cur, sigma=0.0), dtype=np.float64)
+    trajectories: List[List[List[float]]] = [[[round(float(c), 4) for c in p]] for p in cur]
+    active = np.ones(len(cur), dtype=bool)
+    converged = np.zeros(len(cur), dtype=bool)
+
+    for _ in range(n_steps):
+        act_idx = np.where(active)[0]
+        if len(act_idx) == 0:
+            break
+        p_act = cur[act_idx]
+        g = grid.gradient(p_act, sigma=1.1)
+        gn = np.linalg.norm(g, axis=1)
+        moving = gn > 1e-3
+        if not np.any(moving):
+            converged[act_idx] = True
+            break
+        m_idx = act_idx[moving]
+        stopped_grad = act_idx[~moving]
+        converged[stopped_grad] = True
+        active[stopped_grad] = False
+
+        p_m = p_act[moving]
+        d_m = sign * g[moving] / gn[moving, None]
+        nxt = p_m + d_m * step_mm
+        nxt_val = np.asarray(grid.sample(nxt, sigma=1.0), dtype=np.float64)
+        if dir_key == "descent":
+            improved = nxt_val < (cur_val[m_idx] - 1e-3)
+        else:
+            improved = nxt_val > (cur_val[m_idx] + 1e-3)
+
+        imp_idx = m_idx[improved]
+        fail_idx = m_idx[~improved]
+        converged[fail_idx] = True
+        active[fail_idx] = False
+        if len(imp_idx) == 0:
+            break
+
+        cur[imp_idx] = nxt[improved]
+        cur_val[imp_idx] = nxt_val[improved]
+        for local_k, global_i in enumerate(imp_idx):
+            trajectories[int(global_i)].append([round(float(c), 4) for c in nxt[improved][local_k]])
+
+    end_vals = np.asarray(grid.sample(cur, sigma=0.0), dtype=np.float64)
+    flows: List[Dict[str, Any]] = []
+    for i in range(len(cur)):
+        path = trajectories[i]
+        flows.append({
+            "start": path[0],
+            "end": path[-1],
+            "start_sdf_mm": round(float(start_vals[i]), 5),
+            "end_sdf_mm": round(float(end_vals[i]), 5),
+            "steps": len(path) - 1,
+            "converged": bool(converged[i]),
+            "path": path,
+        })
+
+    return {
+        "target": t_name,
+        "direction": dir_key,
+        "grid_shape": [int(s) for s in grid.shape],
+        "count": len(flows),
+        "truncated": truncated,
+        "flows": flows,
+    }
+
+
+def extract_target_sdf_extrema(
+    target: Any,
+    *,
+    resolution: int = 28,
+    kind: str = "all",
+    stride: float = 1.0,
+    settle_iters: int = 10,
+    min_val: Optional[float] = None,
+    max_val: Optional[float] = None,
+    max_points: int = 250,
+) -> Dict[str, Any]:
+    """
+    Extract SDF global extrema, settled interior local minima / medial attractors (classified by
+    Hessian ``ShapeType``), discrete 26-neighbor local maxima (e.g. trapped interior voids or peaks),
+    and saddle points.
+    """
+    kind_key = str(kind or "all").strip().lower()
+    if kind_key not in ("all", "minima", "maxima", "saddles"):
+        raise ValueError(f"kind must be 'all', 'minima', 'maxima', or 'saddles', got '{kind}'")
+
+    mesh_pairs, _, t_name, all_analytical, leaf_snapshots = _snapshot_target_for_sdf(target)
+    grid = _compute_sdf_grid_from_snapshot(mesh_pairs, all_analytical, leaf_snapshots, resolution)
+    if grid is None:
+        raise ValueError("Target has no valid geometry for SDF extrema extraction.")
+
+    vals = grid.values
+    actual_min = float(np.min(vals))
+    actual_max = float(np.max(vals))
+    vmin = float(min_val) if min_val is not None else actual_min
+    vmax = float(max_val) if max_val is not None else actual_max
+
+    min_ijk = np.unravel_index(int(np.argmin(vals)), vals.shape)
+    max_ijk = np.unravel_index(int(np.argmax(vals)), vals.shape)
+    global_min = {
+        "value_mm": round(float(vals[min_ijk]), 5),
+        "position": [round(float(c), 4) for c in (grid.origin + np.asarray(min_ijk, dtype=np.float64) * grid.spacing)],
+    }
+    global_max = {
+        "value_mm": round(float(vals[max_ijk]), 5),
+        "position": [round(float(c), 4) for c in (grid.origin + np.asarray(max_ijk, dtype=np.float64) * grid.spacing)],
+    }
+
+    limit = max(1, int(max_points))
+    minima_list: List[Dict[str, Any]] = []
+    saddles_list: List[Dict[str, Any]] = []
+    maxima_list: List[Dict[str, Any]] = []
+
+    if kind_key in ("all", "minima", "saddles"):
+        med_pts, _ = build_hessian_minima_overlay(
+            grid,
+            vmin,
+            min(vmax, 0.0),
+            stride=stride,
+            settle_iters=settle_iters,
+        )
+        if len(med_pts) > 0:
+            med_d = np.asarray(grid.sample(med_pts, sigma=0.0), dtype=np.float64)
+            med_H = np.asarray(grid.hessian(med_pts, sigma=1.3), dtype=np.float64)
+            order = np.argsort(med_d)
+            for idx in order:
+                p = med_pts[int(idx)]
+                info = classify_local_shape(med_H[int(idx)], mode="sdf_valley")
+                rec: Dict[str, Any] = {
+                    "position": [round(float(c), 4) for c in p],
+                    "sdf_mm": round(float(med_d[int(idx)]), 5),
+                    "shape_type": info.shape_type.value,
+                    "critical_type": _critical_type_from_shape(info.shape_type, info.curvature_sign),
+                    "eigenvalues": [round(float(e), 5) for e in info.eigenvalues],
+                }
+                if info.primary_axis is not None:
+                    rec["primary_axis"] = [round(float(c), 4) for c in info.primary_axis]
+                if info.shape_type == ShapeType.SADDLE:
+                    if len(saddles_list) < limit:
+                        saddles_list.append(rec)
+                elif len(minima_list) < limit:
+                    minima_list.append(rec)
+
+    if kind_key in ("all", "maxima"):
+        # 26-neighbor discrete local maxima inside the interior of the grid (excluding outer border)
+        nx, ny, nz = vals.shape
+        if nx >= 3 and ny >= 3 and nz >= 3:
+            center = vals[1:-1, 1:-1, 1:-1]
+            is_max = np.ones_like(center, dtype=bool)
+            for di in (-1, 0, 1):
+                for dj in (-1, 0, 1):
+                    for dk in (-1, 0, 1):
+                        if di == 0 and dj == 0 and dk == 0:
+                            continue
+                        nb = vals[1 + di : nx - 1 + di, 1 + dj : ny - 1 + dj, 1 + dk : nz - 1 + dk]
+                        is_max &= center >= nb
+            # Require strict superiority over at least one neighbor to skip flat regions
+            strict = np.zeros_like(center, dtype=bool)
+            for di, dj, dk in ((-1, 0, 0), (1, 0, 0), (0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1)):
+                nb = vals[1 + di : nx - 1 + di, 1 + dj : ny - 1 + dj, 1 + dk : nz - 1 + dk]
+                strict |= center > (nb + 1e-6)
+            is_max &= strict & (center >= vmin) & (center <= vmax)
+            coords = np.argwhere(is_max)
+            if len(coords) > 0:
+                ijk = coords + 1
+                max_pts = grid.origin[None, :] + ijk.astype(np.float64) * grid.spacing[None, :]
+                max_vals = vals[ijk[:, 0], ijk[:, 1], ijk[:, 2]]
+                order_mx = np.argsort(-max_vals)[:limit]
+                sel_pts = max_pts[order_mx]
+                sel_vals = max_vals[order_mx]
+                sel_H = np.asarray(grid.hessian(sel_pts, sigma=1.2), dtype=np.float64)
+                for k in range(len(sel_pts)):
+                    info = classify_local_shape(sel_H[k], mode="sdf_valley")
+                    maxima_list.append({
+                        "position": [round(float(c), 4) for c in sel_pts[k]],
+                        "sdf_mm": round(float(sel_vals[k]), 5),
+                        "shape_type": info.shape_type.value,
+                        "critical_type": _critical_type_from_shape(info.shape_type, info.curvature_sign),
+                        "eigenvalues": [round(float(e), 5) for e in info.eigenvalues],
+                    })
+
+    return {
+        "target": t_name,
+        "kind": kind_key,
+        "grid_shape": [int(s) for s in grid.shape],
+        "global_min": global_min,
+        "global_max": global_max,
+        "minima_count": len(minima_list),
+        "maxima_count": len(maxima_list),
+        "saddles_count": len(saddles_list),
+        "minima": minima_list,
+        "maxima": maxima_list,
+        "saddles": saddles_list,
+    }
+
+
+def render_sdf_screenshot_to_file(
+    filepath: Any,
+    model: Any,
+    *,
+    target: Any = None,
+    config: Optional[SDFInspectionConfig] = None,
+    clip_plane: Optional[Tuple[np.ndarray, float]] = None,
+    clip_enabled: bool = False,
+    cap: bool = True,
+    view: str = "iso",
+    width: int = 800,
+    height: int = 600,
+    render_mode: str = "Shaded",
+    live_camera: Any = None,
+) -> Dict[str, Any]:
+    """
+    Render an offscreen OpenGL PNG/JPEG screenshot of ``model`` with an SDF inspection overlay
+    (2D slice heatmap, 3D opaque/transparent heatmap, streamlines, isosurfaces, grid points,
+    Hessian minima markers, and optional live-slicer clipping plane).
+    """
+    import copy
+    from pathlib import Path
+    from PIL import Image
+
+    from ..rendering.gl_preview import HAS_OPENGL, OpenGLOffscreenRenderer
+    from ..rendering.image_renderer import setup_camera_for_scene
+
+    if not HAS_OPENGL:
+        raise RuntimeError("OpenGL offscreen renderer is required for SDF inspection screenshots.")
+
+    cfg = replace(config) if config is not None else SDFInspectionConfig(enabled=True)
+    cfg.enabled = True
+    sdf_target = target if target is not None else model
+
+    cache = SDFInspectionCache()
+    sdf_data = cache.get_or_build(
+        sdf_target,
+        cfg,
+        clip_plane=clip_plane,
+        clip_plane_active=bool(clip_enabled and clip_plane is not None),
+    )
+
+    w = max(64, int(width))
+    h = max(64, int(height))
+    if live_camera is not None and str(view or "").strip().lower() in ("live", "viewport", "current"):
+        cam = copy.deepcopy(live_camera)
+    else:
+        cam = setup_camera_for_scene(
+            model=sdf_target,
+            orientation=str(view or "iso"),
+            aspect=float(w) / float(h),
+        )
+
+    glr = OpenGLOffscreenRenderer(width=w, height=h)
+    try:
+        if clip_plane is not None and clip_enabled:
+            n_vec, d_val = clip_plane
+            glr.set_clip_plane(axis=n_vec, offset=float(d_val), flip=False, enabled=True, cap=bool(cap))
+        else:
+            glr.clear_clip_plane()
+
+        px = glr.render(
+            camera=cam,
+            model=model,
+            render_mode=str(render_mode or "Shaded"),
+            selected_object=target if target is not None and target is not model else None,
+            sdf_data=sdf_data,
+            hide_model=bool(cfg.hide_original_mesh),
+        )
+        if px is None:
+            raise RuntimeError("OpenGL offscreen renderer returned no framebuffer.")
+        rgba = np.clip(
+            np.asarray(px, dtype=np.float32).reshape((h, w, 4)) * 255.0,
+            0.0,
+            255.0,
+        ).astype(np.uint8)
+    finally:
+        glr.cleanup()
+
+    out_path = Path(str(filepath)).expanduser().resolve()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    img = Image.fromarray(rgba, mode="RGBA")
+    if out_path.suffix.lower() in (".jpg", ".jpeg"):
+        img = img.convert("RGB")
+    img.save(str(out_path))
+
+    return {
+        "status": "ok",
+        "filepath": str(out_path),
+        "width": w,
+        "height": h,
+        "view": str(view or "iso"),
+        "mode": cfg.mode.value,
+        "resolution": int(cfg.resolution),
+        "target": sdf_data.target_name if sdf_data is not None else "",
+        "actual_min": round(float(sdf_data.actual_min), 5) if sdf_data is not None else None,
+        "actual_max": round(float(sdf_data.actual_max), 5) if sdf_data is not None else None,
+        "show_hessian_minima": bool(cfg.show_hessian_minima),
+        "hide_original_mesh": bool(cfg.hide_original_mesh),
+        "clip_enabled": bool(clip_enabled and clip_plane is not None),
+    }
+
+
 __all__ = [
     "SDFDisplayMode",
     "SDFInspectionCache",
@@ -1667,5 +2237,11 @@ __all__ = [
     "build_streamlines",
     "build_transparent_3d_heatmap",
     "compute_target_sdf_grid",
+    "extract_target_sdf_extrema",
+    "extract_target_sdf_flows",
+    "probe_target_sdf",
+    "render_sdf_screenshot_to_file",
+    "resolve_sdf_display_mode",
     "sdf_value_to_rgba",
+    "summarize_target_sdf",
 ]
