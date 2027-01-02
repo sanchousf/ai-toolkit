@@ -448,6 +448,15 @@ cad-bridge snapshot preview.png --live --resolution 1280x720    # Resized live v
 cad-bridge screenshot guides_xray.png front,side,iso --xray-guides --guide-labels --rulers
 cad-bridge screenshot rig_xray.png front,side,iso --xray-bones --bone-labels
 cad-bridge screenshot hand_check.png front,side --xray-bones --focus Hand_L
+
+# SDF Inspection (also exposed as MCP tool `cad_bridge_sdf`): stats, point probing, gradient flows, extrema, live config & SDF screenshots
+cad-bridge sdf status --json                                    # Live viewer SDF config + target SDF summary (bounds, global min/max, volume)
+cad-bridge sdf stats "Housing" --sdf-res 32 --json              # Target SDF summary for a specific object
+cad-bridge sdf probe "0,0,10;5,0,10" --object "Housing" --json  # SDF value, region, gradient, Laplacian, Hessian eigenvalues & ShapeType
+cad-bridge sdf flows "Housing" --direction descent --stride 2.5 --json  # 3D gradient-descent streamlines toward local minima (or --direction ascent, --seeds "x,y,z;...")
+cad-bridge sdf extrema "Housing" --sdf-res 32 --json            # Global min/max, settled interior local minima (Hessian ShapeType), discrete local maxima & saddles (or subcommands: minima, maxima, saddles)
+cad-bridge sdf screenshot sdf_slice.png --sdf-mode 2d_slice --slice-axis Z --slice-offset 0.0 --hessian --view iso  # Offscreen OpenGL SDF screenshot (modes: 2d_slice, opaque_3d, transparent_3d, grid_points, streamlines, iso_opaque, iso_transparent, iso_wireframe)
+cad-bridge sdf enable 2d_slice --sdf-res 32 --hessian           # Enable/configure live SDF overlay in viewer (or `sdf disable`, `sdf config ...`)
 ```
 
 #### Checking `cad-bridge` Output & Error Reference

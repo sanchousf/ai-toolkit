@@ -378,6 +378,15 @@ cad-bridge rig-check --json                               # Validate bone SDF co
 cad-bridge screenshot guides.png front,side,iso --xray-guides --guide-labels --rulers
 cad-bridge screenshot rig.png front,side,iso --xray-bones --bone-labels
 cad-bridge screenshot hand.png front,side --xray-bones --focus Hand_L
+
+# SDF Inspection (also exposed via MCP tool `cad_bridge_sdf`)
+cad-bridge sdf status --json                                           # Live viewer SDF config + target SDF summary
+cad-bridge sdf stats "Housing" --sdf-res 32 --json                     # Grid shape, analytical SDF flag, global min/max, volume estimate
+cad-bridge sdf probe "0,0,10;5,0,10" --object "Housing" --json         # Probe SDF value, gradient, Laplacian, Hessian eigenvalues & ShapeType (--points-file PATH|- , --no-hessian)
+cad-bridge sdf flows "Housing" --direction descent --stride 2.5 --json # Trace gradient descent/ascent streamlines (--seeds "x,y,z;...", --max-steps K, --max-paths M)
+cad-bridge sdf extrema "Housing" --sdf-res 32 --json                   # Global & local minima, local maxima, saddles (subcommands: extrema, minima, maxima, saddles)
+cad-bridge sdf screenshot sdf.png --sdf-mode 2d_slice --slice-axis Z --slice-offset 0.0 --hessian --view iso
+cad-bridge sdf enable streamlines --sdf-res 32 --opacity 0.5           # Configure/enable live SDF overlay (or `sdf disable`, `sdf config ...`)
 ```
 
 #### Additional Rigging & Inspection HTTP Endpoints
@@ -386,6 +395,12 @@ cad-bridge screenshot hand.png front,side --xray-bones --focus Hand_L
 - `GET /rig/guides/check` (`/rig-guides/check`, `/analysis/rig_guides_check`): returns `passed`, `pin_count`, `outside_pins`, `asymmetric_pairs`, per-pin `sd_mm` / `inside` / `part`, and `warnings`.
 - `GET /analysis/rig_check` (`/rig-check`): returns `passed`, per-bone SDF containment, `outside_bones`, `symmetry_pairs`, `symmetry_warnings`, and `skinning_checks`.
 - `POST /screenshot` (`/snapshot`): `{ "filepath": "...", "views": "front,side,iso", "xray_bones": true, "bone_labels": false, "xray_guides": true, "guide_labels": false, "show_rulers": true, "focus": "Hand_L", "width": 800, "height": 600 }`.
+- `GET /sdf` (`/sdf/status`, `/sdf/stats`): query params `target=...&resolution=28` -> returns live viewer `SDFInspectionConfig` and target SDF summary (`global_min`, `global_max`, `analytical_sdf`, `grid_shape`, `estimated_volume_mm3`).
+- `POST /sdf/probe`: `{ "points": [[x,y,z], ...], "target": optional, "resolution": 32, "include_hessian": true }` -> returns per-point `sdf_mm`, `region`, `gradient`, `gradient_norm`, `laplacian`, `shape_type`, `critical_type`, `eigenvalues`, `primary_axis`, `plane_normal`.
+- `POST /sdf/flows` (`/sdf/streamlines`): `{ "target": optional, "seeds": optional, "direction": "descent"|"ascent", "resolution": 28, "stride": 3.0, "max_steps": 32, "min_val": optional, "max_val": optional, "max_paths": 200 }` -> returns gradient flow trajectories.
+- `POST /sdf/extrema` (`/sdf/minima`, `/sdf/maxima`): `{ "target": optional, "kind": "all"|"minima"|"maxima"|"saddles", "resolution": 28, "stride": 1.0, "max_points": 250 }` -> returns `global_min`, `global_max`, settled Hessian-classified `minima`, discrete `maxima`, and `saddles`.
+- `POST /sdf/config` (`/sdf/configure`): queues a main-thread `set_sdf_inspection` viewer update (`enabled`, `mode`, `resolution`, `min_val`, `max_val`, `opacity`, `opaque_threshold`, `iso_levels`, `point_size`, `hessian_point_size`, `streamline_stride`, `slice_with_live_slicer`, `hide_original_mesh`, `show_hessian_minima`).
+- `POST /sdf/screenshot` (`/sdf/snapshot`): `{ "filepath": "...", "mode": "2d_slice"|"opaque_3d"|"transparent_3d"|"grid_points"|"streamlines"|"iso_opaque"|"iso_transparent"|"iso_wireframe", "view": "iso", "slice_axis": "Z", "slice_offset": 0.0, "show_hessian_minima": true, "hide_original_mesh": false, "width": 800, "height": 600 }`.
 
 ### Checking Bridge Output & Error Reference
 

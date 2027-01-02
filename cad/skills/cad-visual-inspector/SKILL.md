@@ -73,6 +73,16 @@ python scripts/inspect_visuals.py --input model.stl --output-dir ./renders [opti
 * Launch viewer with active slice: `cad -s model.py --slice --slice-axis X --slice-offset 0.0`
 * Control running viewer via bridge: `cad-bridge section Z 5.0` or `cad-bridge section X 0.0 --flip`
 
+### Native SDF Field Inspection & Visual Audits (`cad-bridge sdf` / MCP `cad_bridge_sdf`):
+* Render a 2D SDF heatmap + iso-contours with Hessian local minima markers (slicing cap renders in black with hardware polygon offset to avoid Z-fighting):
+  `cad-bridge sdf screenshot sdf_slice.png --sdf-mode 2d_slice --slice-axis Z --slice-offset 0.0 --hessian --view iso`
+* Render 3D SDF heatmaps, streamlines, or isosurfaces:
+  `cad-bridge sdf screenshot sdf_flow.png --sdf-mode streamlines --hide-mesh --stride 2.5 --view iso`
+* Probe exact SDF distance, gradient, Laplacian, and Hessian curvature (`sphere`/`cylinder`/`plane`/`saddle`) at specific points:
+  `cad-bridge sdf probe "0,0,10;15,0,10" --json`
+* Extract interior medial minima, trapped cavity local maxima, saddles, and gradient flow trajectories:
+  `cad-bridge sdf extrema --sdf-res 32 --json` and `cad-bridge sdf flows --direction descent --json`
+
 ---
 
 ## 📋 Python Inspection Example
