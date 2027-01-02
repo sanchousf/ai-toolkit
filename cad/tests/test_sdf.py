@@ -587,3 +587,31 @@ def test_sdf_operations_brep_cavities_and_helpers():
     bone_sg = Bone(name="SGBone2", length=10.0)
     bone_sg.skin(sg_g)
     assert isinstance(sg_g.signed_distance(np.array([0.0, 0.0, 5.0], dtype=np.float32)), float)
+
+
+def test_skinned_sdf_group_moving_child_rebuilds_cleanly():
+    """Moving an operand child of a skinned SDFGroup must re-sync rest vertices & weights without corrupting faces."""
+    from cad.core.geometry.bone import Bone
+    from cad.core.sdf import SDFGroup
+
+    b1 = BoxModel(20.0, 20.0, 20.0, origin_mode="center", name="A")
+    b2 = BoxModel(14.0, 14.0, 14.0, origin_mode="center", name="B").translate(8.0, 0.0, 0.0)
+    sg = SDFGroup("SkinnedUnion", objects=[b1, b2], op="union")
+
+    root = Bone.from_points("Root", [0.0, 0.0, -10.0], [0.0, 0.0, 10.0], radius=2.0)
+    tip = root.add_child_bone_world("Tip", [0.0, 0.0, 10.0], [15.0, 0.0, 10.0], radius=1.5)
+    root.skin(sg, bones=[root, tip])
+
+    # Pose the skeleton, then move child B to trigger a full boolean topology rebuild
+    tip.set_pose_offset(0.0, 20.0, 0.0)
+    _ = sg.get_vertices()
+
+    b2.position = [12.0, 4.0, 0.0]
+    verts_after = sg.get_vertices()
+    faces_after = sg.get_faces()
+
+    assert len(verts_after) > 0 and len(faces_after) > 0
+    assert int(np.max(faces_after)) < len(verts_after)
+    assert sg.skin_binding is not None
+    assert sg.skin_binding.num_vertices == len(verts_after)
+    assert sg.skin_binding.weights.shape == (len(verts_after), 2)

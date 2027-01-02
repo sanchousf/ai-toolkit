@@ -953,6 +953,20 @@ class SkinBinding:
         try:
             self._dirty = False
             if self.weights is not None and self.num_vertices > 0:
+                cur_v = getattr(target_mesh, "_vertices", None)
+                if cur_v is not None and len(cur_v) > 0 and len(cur_v) != self.num_vertices:
+                    # Topology changed since binding was created (e.g. boolean/SDF rebuild): re-sync rest & weights
+                    self.rest_vertices = np.asarray(cur_v, dtype=np.float32).copy()
+                    self.num_vertices = len(self.rest_vertices)
+                    target_mesh._rest_vertices = self.rest_vertices.copy()
+                    self.weights = compute_bone_weights(
+                        target_mesh,
+                        self.bones,
+                        method="distance",
+                        power=4.0,
+                        max_influences=4,
+                        smooth_iters=2,
+                    )
                 target_mesh._vertices = self.deform_vertices(world_space=world_space, target_mesh=target_mesh)
                 target_mesh._mesh_cached = True
                 target_mesh._mesh_sdf = None

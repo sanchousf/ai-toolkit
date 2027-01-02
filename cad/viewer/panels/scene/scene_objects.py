@@ -54,7 +54,7 @@ class SceneObjectsPanelMixin(PanelSection):
             visited.add(id(node))
             pid = id(getattr(node, "_parent", None))
             name = getattr(node, "name", "")
-            cls_name = getattr(node, "__class__", type(node)).__name__
+            cls_name = getattr(node, "_sandbox_orig_class", None) or getattr(node, "__class__", type(node)).__name__
             children = getattr(node, "children", [])
             items.append((id(node), name, pid, len(children), cls_name))
             for child in children:
@@ -161,7 +161,7 @@ class SceneObjectsPanelMixin(PanelSection):
                 return False
             current_path = path_visited | {id(node)}
             n_name = (getattr(node, "name", "") or "").lower()
-            c_name = getattr(node, "__class__", type(node)).__name__.lower()
+            c_name = (getattr(node, "_sandbox_orig_class", None) or getattr(node, "__class__", type(node)).__name__).lower()
             u_data = str(getattr(node, "user_data", "") or "").lower()
             if filter_q in n_name or filter_q in c_name or filter_q in u_data:
                 return True
@@ -184,7 +184,7 @@ class SceneObjectsPanelMixin(PanelSection):
             total_count[0] += 1
             node_id = id(node)
             raw_name = getattr(node, "name", None) or f"Object_{node_id & 0xFFFF}"
-            cls_name = getattr(node, "__class__", type(node)).__name__
+            cls_name = getattr(node, "_sandbox_orig_class", None) or getattr(node, "__class__", type(node)).__name__
             icon = get_object_icon(node)
             children = getattr(node, "children", None)
             has_children = bool(children and len(children) > 0)

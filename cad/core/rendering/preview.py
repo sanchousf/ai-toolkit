@@ -1456,7 +1456,7 @@ class PreviewRenderer:
         info = {
             "name": obj_name,
             "type": getattr(closest_obj, "object_type", closest_obj.__class__.__name__),
-            "class": closest_obj.__class__.__name__,
+            "class": getattr(closest_obj, "_sandbox_orig_class", None) or closest_obj.__class__.__name__,
             "parent": getattr(closest_parent, "name", "None") if closest_parent else "None",
             "parent_obj": closest_parent,
             "position": [float(c) for c in pos_val],
@@ -1566,7 +1566,7 @@ class PreviewRenderer:
                 info = {
                     "name": obj_name,
                     "type": getattr(child, "object_type", child.__class__.__name__),
-                    "class": child.__class__.__name__,
+                    "class": getattr(child, "_sandbox_orig_class", None) or child.__class__.__name__,
                     "parent": getattr(parent_group, "name", "None") if parent_group else "None",
                     "parent_obj": parent_group,
                     "position": [float(c) for c in (child.world_position if parent_group is not None else child.position)],
@@ -1591,7 +1591,7 @@ class PreviewRenderer:
         info = {
             "name": obj_name,
             "type": getattr(target_obj, "object_type", target_obj.__class__.__name__),
-            "class": target_obj.__class__.__name__,
+            "class": getattr(target_obj, "_sandbox_orig_class", None) or target_obj.__class__.__name__,
             "parent": getattr(target_obj, "_parent", None).name if getattr(target_obj, "_parent", None) else "None",
             "parent_obj": getattr(target_obj, "_parent", None),
             "position": [float(c) for c in (target_obj.world_position if getattr(target_obj, "_parent", None) is not None else target_obj.position)],

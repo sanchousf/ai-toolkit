@@ -882,3 +882,64 @@ def test_sandboxed_bipedal_rig_uses_delta_updates():
     finally:
         proxy.close()
 
+
+
+def test_sandbox_protocol_serializes_sdf_group_as_single_merged_mesh_with_face_colors():
+    """Verify SDFGroup serializes across sandbox IPC as ONE merged mesh with preserved face colors & skinning."""
+    from cad.core.geometry.bone import Bone
+    from cad.core.geometry.object_group import ObjectGroup
+    from cad.core.primitives import BoxModel
+    from cad.core.sdf import SDFGroup
+    from cad.scene.sandbox.protocol import capture_model_snapshot, deserialize_model, serialize_model
+
+    b1 = BoxModel(20.0, 20.0, 20.0, origin_mode="center", color=(224, 108, 42, 255), name="Torso")
+    b2 = BoxModel(14.0, 14.0, 14.0, origin_mode="center", color=(248, 240, 224, 255), name="Belly").translate(0.0, -8.0, 0.0)
+    merged = SDFGroup(name="MergedChar", objects=[b1, b2], op="union")
+    n_f = len(merged.faces)
+    custom_fc = np.zeros((n_f, 4), dtype=np.uint8)
+    custom_fc[: n_f // 2] = (224, 108, 42, 255)
+    custom_fc[n_f // 2 :] = (248, 240, 224, 255)
+    merged._face_colors = custom_fc
+    root = Bone.from_points("Pelvis", [0.0, 0.0, -10.0], [0.0, 0.0, 10.0], radius=2.0)
+    root.skin(merged)
+    scene_root = ObjectGroup(name="CharRig", objects=[root, merged])
+
+    tree, bufs = serialize_model(scene_root)
+    assert tree is not None
+    assert len(tree["children"]) == 2
+    mesh_node = tree["children"][1]
+    assert mesh_node["name"] == "MergedChar"
+    assert mesh_node["kind"] == "sdf_group"
+    assert len(mesh_node["children"]) == 2
+    assert "verts_buf" in mesh_node and "faces_buf" in mesh_node and "face_colors_buf" in mesh_node
+    assert "skin" in mesh_node
+
+    reconstructed = deserialize_model(tree, bufs)
+    assert reconstructed is not None and isinstance(reconstructed, ObjectGroup)
+    assert len(reconstructed.children) == 2
+    rec_mesh = reconstructed.children[1]
+    assert isinstance(rec_mesh, SDFGroup)
+    assert rec_mesh.name == "MergedChar"
+    assert getattr(rec_mesh, "_sandbox_orig_class", None) == "SDFGroup"
+    orig_props = getattr(rec_mesh, "_sandbox_orig_props", None)
+    assert isinstance(orig_props, dict)
+    assert orig_props.get("operand_count") == 2
+    assert orig_props.get("operands") == ["Torso", "Belly"]
+    # Operand children are preserved and inspectable, while collect_leaf_mesh_objects treats SDFGroup as 1 merged leaf
+    assert [c.name for c in rec_mesh.children] == ["Torso", "Belly"]
+    assert getattr(rec_mesh.children[0], "_sandbox_orig_class", None) == "BoxModel"
+    from cad.core.spatial.raycast import collect_leaf_mesh_objects
+    leaves = collect_leaf_mesh_objects(reconstructed)
+    assert len(leaves) == 1 and leaves[0][0] is rec_mesh
+    assert len(rec_mesh.vertices) == len(merged.vertices)
+    assert len(rec_mesh.faces) == len(merged.faces)
+    # Multi-color face palette preserved across sandbox boundary
+    fc = rec_mesh.face_colors
+    assert len(fc) == len(rec_mesh.faces)
+    unique_cols = {tuple(int(x) for x in row[:3]) for row in fc}
+    assert (224, 108, 42) in unique_cols and (248, 240, 224) in unique_cols
+
+    # Snapshot structure matches deserialized tree (includes operand children paths)
+    snap = capture_model_snapshot(scene_root)
+    assert snap is not None
+    assert "0/1" in snap and "0/1/0" in snap and "0/1/1" in snap

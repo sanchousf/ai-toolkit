@@ -487,7 +487,7 @@ class CollabBridge:
             if node is None:
                 return
             n_name = getattr(node, "name", None) or f"Obj_{id(node) & 0xFFFF}"
-            c_name = getattr(node, "__class__", type(node)).__name__
+            c_name = getattr(node, "_sandbox_orig_class", None) or getattr(node, "__class__", type(node)).__name__
             children = getattr(node, "children", [])
 
             dim = [0.0, 0.0, 0.0]
@@ -681,6 +681,10 @@ class CollabBridge:
 
         # 3. Extract editable properties
         props = {}
+        orig_props = getattr(found_obj, "_sandbox_orig_props", None)
+        if isinstance(orig_props, dict):
+            for pk, pv in orig_props.items():
+                props[pk] = _json_serializable(pv)
         for attr_name in (
             "length", "width", "height", "radius", "thickness",
             "segments", "mesh_resolution", "color", "euler_angles", "origin_mode"
@@ -710,7 +714,7 @@ class CollabBridge:
         result = {
             "name": actual_name,
             "type": getattr(found_obj, "object_type", found_obj.__class__.__name__),
-            "class": found_obj.__class__.__name__,
+            "class": getattr(found_obj, "_sandbox_orig_class", None) or found_obj.__class__.__name__,
             "parent": parent_name,
             "position": _json_serializable(getattr(found_obj, "position", [0, 0, 0])),
             "centroid": centroid_p,
@@ -767,7 +771,7 @@ class CollabBridge:
             if node is None:
                 return {}
             name = getattr(node, "name", "Unnamed")
-            c_name = getattr(node, "__class__", type(node)).__name__
+            c_name = getattr(node, "_sandbox_orig_class", None) or getattr(node, "__class__", type(node)).__name__
             pos = _json_serializable(getattr(node, "position", [0, 0, 0]))
             scale = _json_serializable(getattr(node, "scale", [1, 1, 1]))
             color = _json_serializable(getattr(node, "color", [200, 200, 200, 255]))

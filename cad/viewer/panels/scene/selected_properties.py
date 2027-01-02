@@ -124,7 +124,8 @@ class SelectedPropertiesPanelMixin(PanelSection):
                 dpg.show_item("group_selected_details")
 
             if dpg.does_item_exist("prop_obj_type"):
-                dpg.set_value("prop_obj_type", info.get("class", "MeshObject"))
+                display_cls = getattr(obj, "_sandbox_orig_class", None) or info.get("class", "MeshObject")
+                dpg.set_value("prop_obj_type", display_cls)
             if dpg.does_item_exist("prop_obj_parent"):
                 dpg.set_value("prop_obj_parent", info.get("parent", "None"))
             parent_obj = info.get("parent_obj")
@@ -382,6 +383,29 @@ class SelectedPropertiesPanelMixin(PanelSection):
             wpos = getattr(obj, "world_position", None)
             if wpos is not None:
                 dpg.add_text(f"World Pos: [{wpos[0]:.2f}, {wpos[1]:.2f}, {wpos[2]:.2f}] mm", color=(160, 200, 240, 255), parent="group_dynamic_properties")
+
+        # Original Sandbox Properties (for evaluated SDFGroup / primitive objects across OS sandbox IPC)
+        orig_props = getattr(obj, "_sandbox_orig_props", None)
+        if isinstance(orig_props, dict) and orig_props:
+            orig_cls = getattr(obj, "_sandbox_orig_class", None) or obj.__class__.__name__
+            dpg.add_separator(parent="group_dynamic_properties")
+            dpg.add_text(f"{orig_cls} Properties:", color=(120, 220, 160, 255), parent="group_dynamic_properties")
+            for pk, pv in orig_props.items():
+                if pk == "operands" and isinstance(pv, list):
+                    preview = ", ".join(str(x) for x in pv[:8])
+                    if len(pv) > 8:
+                        preview += f", ... (+{len(pv) - 8} more)"
+                    val_str = preview or "(none)"
+                elif isinstance(pv, float):
+                    val_str = f"{pv:.3f}"
+                else:
+                    val_str = str(pv)
+                dpg.add_text(
+                    f"  {pk}: {val_str}",
+                    color=(200, 230, 255, 255),
+                    wrap=280,
+                    parent="group_dynamic_properties",
+                )
 
         # Bone & Skeleton Inspector
         from cad.core.geometry.bone import Bone

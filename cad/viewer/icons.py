@@ -81,6 +81,9 @@ TYPE_ICONS: Dict[Type[Any], str] = {
 }
 
 
+_TYPE_ICONS_BY_NAME: Dict[str, str] = {cls.__name__: ico for cls, ico in TYPE_ICONS.items()}
+
+
 def get_object_type_icon(obj_type: Type[Any]) -> str:
     """Return an intuitive emoji icon for a CAD class by walking its MRO against TYPE_ICONS."""
     for cls in obj_type.__mro__:
@@ -95,7 +98,11 @@ def get_object_icon(obj: Any) -> str:
     obj_type = obj if isinstance(obj, type) else type(obj)
     obj = obj if not isinstance(obj, type) else None
 
-    icon = get_object_type_icon(obj_type)
+    orig_cls = getattr(obj, "_sandbox_orig_class", None) if obj is not None else None
+    if isinstance(orig_cls, str) and orig_cls in _TYPE_ICONS_BY_NAME:
+        icon = _TYPE_ICONS_BY_NAME[orig_cls]
+    else:
+        icon = get_object_type_icon(obj_type)
 
     if obj is not None:
         if hasattr(obj, "children") and not icon.startswith("📁"):

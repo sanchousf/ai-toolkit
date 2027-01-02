@@ -185,6 +185,89 @@ def _apply_transform(obj: Any, tf_dict: Optional[Dict[str, Any]]) -> None:
         obj.invalidate_transform_cache()
 
 
+def _json_safe_prop_value(val: Any) -> Any:
+    """Convert a property value to a JSON-safe scalar/list/dict, or None if unsupported."""
+    if val is None or isinstance(val, (bool, int, float, str)):
+        return val
+    if hasattr(val, "value") and isinstance(getattr(val, "value"), (str, int, float)):
+        return getattr(val, "value")
+    if isinstance(val, np.ndarray):
+        if val.size <= 16:
+            return [round(float(x), 4) for x in val.ravel()]
+        return None
+    if isinstance(val, (list, tuple)):
+        if len(val) > 64:
+            return None
+        out = []
+        for item in val:
+            s = _json_safe_prop_value(item)
+            if s is None and item is not None:
+                return None
+            out.append(s)
+        return out
+    if isinstance(val, dict):
+        if len(val) > 64:
+            return None
+        out_d: Dict[str, Any] = {}
+        for k, v in val.items():
+            s = _json_safe_prop_value(v)
+            if s is not None or v is None:
+                out_d[str(k)] = s
+        return out_d
+    return None
+
+
+_INSPECTABLE_PROP_ATTRS: Tuple[str, ...] = (
+    "dx",
+    "dy",
+    "dz",
+    "length",
+    "width",
+    "height",
+    "radius",
+    "inner_radius",
+    "outer_radius",
+    "top_radius",
+    "bottom_radius",
+    "thickness",
+    "corner_radius",
+    "segments",
+    "mesh_resolution",
+    "resolution",
+    "sides",
+    "origin_mode",
+    "path",
+    "simplify",
+    "mode",
+    "text",
+    "font_size",
+    "depth",
+)
+
+
+def _extract_orig_props(node: Any, is_sdf_group: bool) -> Dict[str, Any]:
+    props: Dict[str, Any] = {}
+    if is_sdf_group:
+        op_obj = getattr(node, "op", None)
+        if op_obj is not None:
+            props["op"] = getattr(op_obj, "name", None) or type(op_obj).__name__
+        raw_children = getattr(node, "children", None) or []
+        props["operand_count"] = len(raw_children)
+        props["operands"] = [str(getattr(c, "name", type(c).__name__)) for c in raw_children[:32]]
+    for attr in _INSPECTABLE_PROP_ATTRS:
+        if hasattr(node, attr):
+            try:
+                val = getattr(node, attr)
+                if callable(val):
+                    continue
+                safe = _json_safe_prop_value(val)
+                if safe is not None:
+                    props[attr] = safe
+            except Exception:
+                continue
+    return props
+
+
 def serialize_model(model: Optional[MeshObject]) -> Tuple[Optional[Dict[str, Any]], Dict[str, np.ndarray]]:
     """
     Serialize a ``MeshObject`` / ``ObjectGroup`` / ``CADPart`` / ``Bone`` tree
@@ -194,6 +277,7 @@ def serialize_model(model: Optional[MeshObject]) -> Tuple[Optional[Dict[str, Any
         return None, {}
 
     from cad.core.geometry.bone import Bone
+    from cad.core.sdf.sdf_group import SDFGroup
 
     buffers: Dict[str, np.ndarray] = {}
     counter = [0]
@@ -207,11 +291,14 @@ def serialize_model(model: Optional[MeshObject]) -> Tuple[Optional[Dict[str, Any
 
     def _walk(node: Any) -> Dict[str, Any]:
         is_bone = isinstance(node, Bone)
+        is_sdf_group = isinstance(node, SDFGroup)
         children = getattr(node, "children", None)
-        is_group = isinstance(node, ObjectGroup) and not is_bone
+        is_group = isinstance(node, ObjectGroup) and not is_bone and not is_sdf_group
 
         if is_bone:
             kind = "bone"
+        elif is_sdf_group:
+            kind = "sdf_group"
         elif is_group:
             kind = "group"
         elif isinstance(node, CADPart):
@@ -221,11 +308,22 @@ def serialize_model(model: Optional[MeshObject]) -> Tuple[Optional[Dict[str, Any
 
         entry: Dict[str, Any] = {
             "kind": kind,
+            "orig_class": type(node).__name__,
             "name": str(getattr(node, "name", "Object")),
             "visible": bool(getattr(node, "visible", getattr(node, "_visible", True))),
             "color": _color_to_rgba_list(getattr(node, "color", getattr(node, "_color", None))),
             "transform": _serialize_transform(node),
         }
+
+        if not is_bone:
+            orig_props = _extract_orig_props(node, is_sdf_group)
+            if orig_props:
+                entry["orig_props"] = orig_props
+            ud = getattr(node, "user_data", None)
+            if ud is not None:
+                safe_ud = _json_safe_prop_value(ud)
+                if safe_ud is not None:
+                    entry["user_data"] = safe_ud
 
         if is_bone:
             entry["bone_length"] = float(getattr(node, "length", 10.0))
@@ -258,6 +356,17 @@ def serialize_model(model: Optional[MeshObject]) -> Tuple[Optional[Dict[str, Any
             if verts is not None and faces is not None and len(verts) > 0 and len(faces) > 0:
                 entry["verts_buf"] = _add_buf("v", verts, np.float32)
                 entry["faces_buf"] = _add_buf("f", faces, np.int32)
+
+                # Preserve per-face colors (e.g. merged multi-color SDFGroup or painted meshes)
+                if is_sdf_group or getattr(node, "_face_colors", None) is not None:
+                    try:
+                        fcols = getattr(node, "_face_colors", None)
+                        if fcols is None or len(fcols) != len(faces):
+                            fcols = getattr(node, "face_colors", None)
+                        if fcols is not None and len(fcols) == len(faces):
+                            entry["face_colors_buf"] = _add_buf("fc", fcols, np.uint8)
+                    except Exception:
+                        pass
 
                 # Optional skin binding (supports both per-vertex skinning and rigid accessory transform_weights)
                 binding = getattr(node, "_skin_binding", None)
@@ -307,6 +416,7 @@ def deserialize_model(
         return None
 
     from cad.core.geometry.bone import Bone
+    from cad.core.sdf.sdf_group import SDFGroup
 
     bones_by_name: Dict[str, Bone] = {}
     pending_skins: List[Tuple[MeshObject, Dict[str, Any]]] = []
@@ -330,6 +440,27 @@ def deserialize_model(
             if "show_gizmo" in node_dict:
                 obj.show_gizmo = bool(node_dict["show_gizmo"])
             bones_by_name[name] = obj
+        elif kind == "sdf_group":
+            orig_p = node_dict.get("orig_props") or {}
+            op_name = orig_p.get("op", "union")
+            res_val = orig_p.get("resolution", 32)
+            simp_val = bool(orig_p.get("simplify", True))
+            om_val = orig_p.get("origin_mode", "center")
+            path_val = orig_p.get("path", "auto")
+            try:
+                obj = SDFGroup(
+                    name=name,
+                    objects=[],
+                    op=op_name,
+                    resolution=res_val,
+                    color=color,
+                    simplify=simp_val,
+                    origin_mode=om_val,
+                    path=path_val,
+                )
+            except Exception:
+                obj = SDFGroup(name=name, objects=[], color=color)
+            obj.visible = visible
         elif kind == "group":
             obj = ObjectGroup(name=name, objects=[], color=color, visible=visible)
         else:
@@ -340,8 +471,19 @@ def deserialize_model(
                 color=color,
                 visible=visible,
             )
+            if "face_colors_buf" in node_dict:
+                fc_arr = buffers.get(node_dict["face_colors_buf"])
+                if fc_arr is not None:
+                    obj._face_colors = np.asarray(fc_arr, dtype=np.uint8).copy()
 
         _apply_transform(obj, node_dict.get("transform"))
+
+        if "orig_class" in node_dict and node_dict["orig_class"]:
+            obj._sandbox_orig_class = str(node_dict["orig_class"])
+        if "orig_props" in node_dict and isinstance(node_dict["orig_props"], dict):
+            obj._sandbox_orig_props = dict(node_dict["orig_props"])
+        if "user_data" in node_dict:
+            obj.user_data = node_dict["user_data"]
 
         if "skin" in node_dict:
             pending_skins.append((obj, node_dict["skin"]))
@@ -350,6 +492,18 @@ def deserialize_model(
             child_obj = _build(child_dict)
             if isinstance(obj, ObjectGroup):
                 obj.add(child_obj)
+
+        # Restore pre-baked SDFGroup mesh AFTER adding operand children (since .add() invalidates _mesh_cached)
+        if kind == "sdf_group" and verts is not None and faces is not None and len(verts) > 0 and len(faces) > 0:
+            obj._vertices = np.asarray(verts, dtype=np.float32).copy()
+            obj._faces = np.asarray(faces, dtype=np.int32).copy()
+            obj._mesh_cached = True
+            if "face_colors_buf" in node_dict:
+                fc_arr = buffers.get(node_dict["face_colors_buf"])
+                if fc_arr is not None:
+                    fc_copy = np.asarray(fc_arr, dtype=np.uint8).copy()
+                    obj._cached_face_colors = fc_copy
+                    obj._face_colors = fc_copy
 
         return obj
 
@@ -454,14 +608,20 @@ def capture_model_snapshot(model: Optional[MeshObject]) -> Optional[Dict[str, Di
         return None
 
     from cad.core.geometry.bone import Bone
+    from cad.core.sdf.sdf_group import SDFGroup
 
     snap: Dict[str, Dict[str, Any]] = {}
 
     def _walk(node: Any, path_id: str) -> None:
         is_bone = isinstance(node, Bone)
+        is_sdf_group = isinstance(node, SDFGroup)
         children = getattr(node, "children", None) or []
-        is_group = isinstance(node, ObjectGroup) and not is_bone
-        kind = "bone" if is_bone else ("group" if is_group else ("part" if isinstance(node, CADPart) else "mesh"))
+        is_group = isinstance(node, ObjectGroup) and not is_bone and not is_sdf_group
+        kind = (
+            "bone"
+            if is_bone
+            else ("sdf_group" if is_sdf_group else ("group" if is_group else ("part" if isinstance(node, CADPart) else "mesh")))
+        )
         entry: Dict[str, Any] = {
             "kind": kind,
             "name": str(getattr(node, "name", "Object")),

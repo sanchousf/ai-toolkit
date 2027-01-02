@@ -347,6 +347,7 @@ class SDFGroup(ObjectGroup):
                         self._z_ground_offset = 0.0
                     self.recompute_normals()
                     self.invalidate_transform_cache()
+                    self._sync_skin_binding_after_rebuild()
                     return
             except Exception:
                 # Fallback to CSG if B-rep boolean fails
@@ -377,12 +378,14 @@ class SDFGroup(ObjectGroup):
 
                     self.recompute_normals()
                     self.invalidate_transform_cache()
+                    self._sync_skin_binding_after_rebuild()
                     return
                 elif getattr(self._op, "supports_csg", False):
                     self._vertices = np.empty((0, 3), dtype=np.float32)
                     self._faces = np.empty((0, 3), dtype=np.int32)
                     self._mesh_cached = True
                     self.invalidate_transform_cache()
+                    self._sync_skin_binding_after_rebuild()
                     return
             except Exception:
                 # If CSG boolean evaluation fails, fallback to SDF mesher
@@ -524,6 +527,34 @@ class SDFGroup(ObjectGroup):
         self._cached_volume = None
         self._cached_face_count = None
         self._cached_vertex_count = None
+        self._sync_skin_binding_after_rebuild()
+
+    def _sync_skin_binding_after_rebuild(self) -> None:
+        """Re-sync vertex skinning weights & rest vertices when SDFGroup topology is rebuilt."""
+        self._face_colors = None
+        self._cached_face_colors = None
+        sb = getattr(self, "_skin_binding", None)
+        if sb is None or getattr(sb, "weights", None) is None or not getattr(sb, "bones", None):
+            return
+        if self._vertices is None or len(self._vertices) == 0:
+            sb.rest_vertices = np.empty((0, 3), dtype=np.float32)
+            sb.num_vertices = 0
+            sb.weights = np.empty((0, len(sb.bones)), dtype=np.float32)
+            return
+        from ..geometry.skinning import compute_bone_weights
+
+        self._rest_vertices = self._vertices.copy()
+        sb.rest_vertices = self._vertices.copy()
+        sb.num_vertices = len(self._vertices)
+        sb.weights = compute_bone_weights(
+            self,
+            sb.bones,
+            method="distance",
+            power=4.0,
+            max_influences=4,
+            smooth_iters=2,
+        )
+        sb._dirty = True
 
     def recompute_normals(self) -> None:
         """Calculate canonical unit face and vertex normal vectors on local SDF mesh."""
@@ -604,7 +635,10 @@ class SDFGroup(ObjectGroup):
         if self._cached_face_colors is not None:
             return self._cached_face_colors.copy()
         faces = self.get_faces()
-        if len(faces) == 0:
+        custom_fc = getattr(self, "_face_colors", None)
+        if custom_fc is not None and len(custom_fc) == len(faces):
+            res = np.asarray(custom_fc, dtype=np.uint8)
+        elif len(faces) == 0:
             res = np.empty((0, 4), dtype=np.uint8)
         else:
             res = np.tile(np.array(self.color, dtype=np.uint8), (len(faces), 1))

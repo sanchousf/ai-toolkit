@@ -718,6 +718,9 @@ class MeshObject(ABC):
         n_f = len(self.faces)
         if n_f == 0:
             return np.empty((0, 4), dtype=np.uint8)
+        custom_fc = getattr(self, "_face_colors", None)
+        if custom_fc is not None and len(custom_fc) == n_f:
+            return np.asarray(custom_fc, dtype=np.uint8)
         c = getattr(self, "color", None) or (64, 150, 240, 255)
         arr = np.asarray(c, dtype=np.float32)
         if len(arr) == 3:
