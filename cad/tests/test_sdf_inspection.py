@@ -420,3 +420,50 @@ def test_sdf_inspection_probe_flows_extrema_stats_and_screenshot(tmp_path):
         )
         assert res_ss["status"] == "ok"
         assert out_png.is_file() and out_png.stat().st_size > 100
+
+
+def test_hessian_minima_independent_of_show_sdf_and_min_max_range():
+    """Verify Show Local Minima works even when Show SDF is off and is unaffected by Min/Max SDF."""
+    box = BoxModel(20.0, 20.0, 20.0, origin_mode="center")
+    cache = SDFInspectionCache()
+
+    # 1. Show SDF disabled, Show Local Minima enabled -> markers present, no SDF triangles/lines
+    cfg_only_minima = SDFInspectionConfig(
+        enabled=False,
+        show_hessian_minima=True,
+        resolution=16,
+        streamline_stride=1.0,
+        min_val=-1.0,
+        max_val=0.0,
+    )
+    d1 = cache.get_or_build(box, cfg_only_minima)
+    assert d1 is not None
+    assert len(d1.opaque_tri_verts) == 0 and len(d1.trans_tri_verts) == 0
+    assert len(d1.marker_verts) > 0
+
+    # 2. Narrowing Min/Max SDF range does NOT cut out deep interior Hessian minima
+    cfg_full = SDFInspectionConfig(
+        enabled=True,
+        mode=SDFDisplayMode.SLICE_2D_HEATMAP,
+        show_hessian_minima=True,
+        resolution=16,
+        streamline_stride=1.0,
+        min_val=-15.0,
+        max_val=15.0,
+    )
+    cfg_narrow = SDFInspectionConfig(
+        enabled=True,
+        mode=SDFDisplayMode.SLICE_2D_HEATMAP,
+        show_hessian_minima=True,
+        resolution=16,
+        streamline_stride=1.0,
+        min_val=-1.0,
+        max_val=1.0,
+    )
+    d_full = cache.get_or_build(box, cfg_full)
+    d_narrow = cache.get_or_build(box, cfg_narrow)
+    assert d_full is not None and d_narrow is not None
+    assert len(d_full.marker_verts) == len(d_narrow.marker_verts) and len(d_full.marker_verts) > 0
+
+    # 3. Both disabled -> returns None
+    assert cache.get_or_build(box, SDFInspectionConfig(enabled=False, show_hessian_minima=False)) is None

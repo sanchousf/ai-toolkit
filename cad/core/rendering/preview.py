@@ -3492,9 +3492,9 @@ class PreviewRenderer:
                 parent=self.drawlist_tag
             )
 
-        # Foldable Hessian Medial Legend in top-right corner when SDF + Hessian Minima is active
+        # Foldable Hessian Medial Legend in top-right corner whenever Show Local Minima is active
         sdf_cfg = getattr(self, "sdf_inspection_config", None)
-        if sdf_cfg is not None and getattr(sdf_cfg, "enabled", False) and getattr(sdf_cfg, "show_hessian_minima", False):
+        if sdf_cfg is not None and getattr(sdf_cfg, "show_hessian_minima", False):
             is_open = bool(getattr(self, "_hessian_legend_open", True))
             entries = [
                 ((255, 217, 38, 255), "SPHERE  (+,+,+)  Core / Min"),
@@ -3596,7 +3596,7 @@ class PreviewRenderer:
         """Compute or retrieve cached ``SDFRenderData`` asynchronously for the selected object or full scene."""
         cfg = self.get_sdf_inspection_config()
         cache = getattr(self, "_sdf_inspection_cache", None)
-        if not cfg.enabled or model is None:
+        if (not cfg.enabled and not cfg.show_hessian_minima) or model is None:
             if cache is not None:
                 cache.clear()
             self.last_sdf_render_data = None

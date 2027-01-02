@@ -728,6 +728,13 @@ class OpenGLOffscreenRenderer:
         mk_v = getattr(sdf_data, "marker_verts", None)
         mk_c = getattr(sdf_data, "marker_colors", None)
         if mk_v is not None and mk_c is not None and len(mk_v) > 0:
+            clip_markers = (
+                bool(getattr(sdf_data, "slice_with_live_slicer", True))
+                and bool(getattr(self, "clip_plane_enabled", False))
+                and getattr(self, "clip_plane", None) is not None
+            )
+            if clip_markers and not use_clip:
+                glEnable(GL_CLIP_PLANE0)
             glEnable(GL_BLEND)
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
             glPointSize(float(getattr(sdf_data, "marker_size", 7.0)))
@@ -735,6 +742,8 @@ class OpenGLOffscreenRenderer:
             glColorPointer(4, GL_FLOAT, 0, mk_c)
             glDrawArrays(GL_POINTS, 0, len(mk_v))
             glPointSize(1.0)
+            if clip_markers and not use_clip:
+                glDisable(GL_CLIP_PLANE0)
 
         # 5. Transparent triangles (transparent 3D heatmap, transparent isosurfaces, 2D slice quad)
         tr_v = getattr(sdf_data, "trans_tri_verts", None)

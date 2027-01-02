@@ -28,7 +28,7 @@ class SDFInspectorPanelMixin(PanelSection):
         ):
             with dpg.group(horizontal=True):
                 dpg.add_checkbox(
-                    label="Enable SDF",
+                    label="Show SDF",
                     tag="chk_sdf_enable",
                     default_value=bool(cfg.enabled),
                     callback=self._on_sdf_param_changed,
@@ -279,7 +279,7 @@ class SDFInspectorPanelMixin(PanelSection):
         if cfg.enabled and not was_enabled and cfg.min_val is None and cfg.max_val is None:
             cfg.max_val = 0.0
         self._save_sdf_editor_settings(cfg, sender=sender)
-        if not cfg.enabled and dpg.does_item_exist("text_sdf_status"):
+        if not cfg.enabled and not cfg.show_hessian_minima and dpg.does_item_exist("text_sdf_status"):
             dpg.set_value("text_sdf_status", "SDF: Disabled (select an object or inspect full scene AABB).")
         self.renderer.mark_dirty(reload_geometry=False)
 

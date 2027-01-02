@@ -1279,6 +1279,7 @@ class SDFInspectionCache:
         )
         return (
             fp,
+            bool(config.enabled),
             int(config.resolution),
             config.mode.value,
             round(float(config.min_val), 3) if config.min_val is not None else None,
@@ -1352,6 +1353,7 @@ class SDFInspectionCache:
 
         render_key = (
             grid_key,
+            bool(config.enabled),
             config.mode.value,
             round(eff_min, 3),
             round(eff_max, 3),
@@ -1368,8 +1370,9 @@ class SDFInspectionCache:
         if render_key == self._render_key and self._render_data is not None:
             return self._render_data
 
-        mode = config.mode
-        if mode == SDFDisplayMode.OPAQUE_3D_HEATMAP:
+        if not config.enabled:
+            data = SDFRenderData()
+        elif config.mode == SDFDisplayMode.OPAQUE_3D_HEATMAP:
             data = build_opaque_3d_heatmap(grid, eff_min, eff_max)
             if needs_slice_cap and clip_plane is not None:
                 cap = build_2d_slice_heatmap(
@@ -1386,7 +1389,7 @@ class SDFInspectionCache:
                 data.cap_opaque_colors = cap.opaque_tri_colors
                 data.line_verts = cap.line_verts
                 data.line_colors = cap.line_colors
-        elif mode == SDFDisplayMode.TRANSPARENT_3D_HEATMAP:
+        elif config.mode == SDFDisplayMode.TRANSPARENT_3D_HEATMAP:
             data = build_transparent_3d_heatmap(
                 grid, eff_min, eff_max, opacity=config.opacity, opaque_threshold=op_thr
             )
@@ -1407,20 +1410,20 @@ class SDFInspectionCache:
                 data.cap_trans_colors = cap.trans_tri_colors
                 data.line_verts = cap.line_verts
                 data.line_colors = cap.line_colors
-        elif mode == SDFDisplayMode.GRID_POINTS:
+        elif config.mode == SDFDisplayMode.GRID_POINTS:
             data = build_grid_points(
                 grid, eff_min, eff_max, opacity=max(0.4, config.opacity),
                 opaque_threshold=op_thr, point_size=config.point_size,
             )
-        elif mode == SDFDisplayMode.STREAMLINES:
+        elif config.mode == SDFDisplayMode.STREAMLINES:
             data = build_streamlines(
                 grid, eff_min, eff_max, stride=config.streamline_stride,
                 opacity=max(0.5, config.opacity), opaque_threshold=op_thr,
             )
-        elif mode in (SDFDisplayMode.ISO_OPAQUE, SDFDisplayMode.ISO_TRANSPARENT, SDFDisplayMode.ISO_WIREFRAME):
+        elif config.mode in (SDFDisplayMode.ISO_OPAQUE, SDFDisplayMode.ISO_TRANSPARENT, SDFDisplayMode.ISO_WIREFRAME):
             data = build_isosurfaces(
                 grid, eff_min, eff_max, n_levels=config.iso_levels,
-                style=mode, opacity=config.opacity, opaque_threshold=op_thr,
+                style=config.mode, opacity=config.opacity, opaque_threshold=op_thr,
             )
         else:
             data = build_2d_slice_heatmap(
@@ -1452,13 +1455,10 @@ class SDFInspectionCache:
                 )
                 self._hessian_key = h_key
 
-            if len(self._hessian_pts) > 0:
-                h_mask = (self._hessian_vals >= eff_min) & (self._hessian_vals <= eff_max)
-                mv = self._hessian_pts[h_mask]
-                mc = self._hessian_cols[h_mask]
-            else:
-                mv = self._hessian_pts
-                mc = self._hessian_cols
+            # Local minima markers are NOT filtered by Min/Max SDF so deep interior minima
+            # remain visible regardless of the SDF display range (still clipped by Live Slicer).
+            mv = self._hessian_pts
+            mc = self._hessian_cols
 
             if len(mv) > 0:
                 data.marker_size = float(config.hessian_point_size)
@@ -1490,7 +1490,7 @@ class SDFInspectionCache:
         clip_plane: Optional[Tuple[np.ndarray, float]] = None,
         clip_plane_active: bool = False,
     ) -> Optional[SDFRenderData]:
-        if target is None or not config.enabled:
+        if target is None or (not config.enabled and not config.show_hessian_minima):
             return None
 
         mesh_pairs, fp, t_name, all_analytical, leaf_snapshots = _snapshot_target_for_sdf(
@@ -1594,7 +1594,7 @@ class SDFInspectionCache:
           orbiting never copies vertices; only snapshots and spawns a worker when the
           scene or SDF parameters actually changed.
         """
-        if target is None or not config.enabled:
+        if target is None or (not config.enabled and not config.show_hessian_minima):
             self.clear()
             return None
 

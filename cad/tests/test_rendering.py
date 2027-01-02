@@ -1813,6 +1813,8 @@ def test_preview_renderer_hessian_hud_and_async_sdf_refresh():
         rend.draw_hud(origin_x=0.0, origin_y=0.0)
 
     cfg.enabled = False
+    assert rend.refresh_sdf_inspection(box) is not None
+    cfg.show_hessian_minima = False
     assert rend.refresh_sdf_inspection(box) is None
 
 
