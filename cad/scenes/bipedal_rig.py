@@ -14,6 +14,7 @@ from cad.scene import (
     Bone,
     MeshObject,
     ObjectGroup,
+    SDFGroup,
     SceneUI,
     compute_bone_weights,
 )
@@ -241,11 +242,13 @@ class BipedalRigScene(BaseScene):
         super().__init__()
         self.pose: str = "Rest A-Pose"
         self.show_skeleton: bool = True
+        self.merge_single_mesh: bool = False
         self.tail_wag: float = 0.0
         self.ear_perk: float = 0.0
         self.head_turn: float = 0.0
         self._root_bone: Bone | None = None
         self._bones: Dict[str, Bone] = {}
+        self._merged_built: bool = False
         self._build_character()
 
     def setup_ui(self, ui: SceneUI) -> None:
@@ -279,6 +282,10 @@ class BipedalRigScene(BaseScene):
             ui.checkbox(
                 "show_skeleton",
                 label="Show Bones",
+            )
+            ui.checkbox(
+                "merge_single_mesh",
+                label="Merge into Single Mesh (SDFGroup)",
             )
 
     def _build_skeleton(self) -> Tuple[Bone, Dict[str, Bone]]:
@@ -778,7 +785,24 @@ class BipedalRigScene(BaseScene):
             root.skin(tm, bones=tail_chain, weights=W, skin_method="dual_quaternion")
             meshes.append(tm)
 
-        self.model = ObjectGroup(name="BipedalFoxRig", objects=[root, *meshes])
+        if self.merge_single_mesh:
+            for m in meshes:
+                m.skin_binding = None
+            merged = SDFGroup(name="BipedalFoxMesh", objects=meshes, op="union")
+            all_bones = list(bones.values())
+            w_all = compute_bone_weights(
+                merged,
+                all_bones,
+                method="distance",
+                power=4.0,
+                max_influences=4,
+                smooth_iters=2,
+            )
+            root.skin(merged, bones=all_bones, weights=w_all, skin_method="dual_quaternion")
+            self.model = ObjectGroup(name="BipedalFoxRig", objects=[root, merged])
+        else:
+            self.model = ObjectGroup(name="BipedalFoxRig", objects=[root, *meshes])
+        self._merged_built = bool(self.merge_single_mesh)
         self._apply_current_pose()
 
     def _apply_current_pose(self) -> None:
@@ -860,5 +884,8 @@ class BipedalRigScene(BaseScene):
                     b[tname].set_pose_offset(cur[0], cur[1] + float(self.tail_wag) * (0.35 + 0.15 * idx), cur[2])
 
     def construct_model(self) -> ObjectGroup:
-        self._apply_current_pose()
+        if bool(self.merge_single_mesh) != self._merged_built:
+            self._build_character()
+        else:
+            self._apply_current_pose()
         return self.model

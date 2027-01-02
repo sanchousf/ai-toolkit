@@ -23,6 +23,7 @@ from cad.scene import (
     Bone,
     MeshObject,
     ObjectGroup,
+    SDFGroup,
     SceneUI,
     compute_bone_weights,
 )
@@ -624,6 +625,7 @@ class AutoRigShowcaseScene(BaseScene):
         super().__init__()
         self.character: str = "Winged Chimera (Multi-Head)"
         self.rig_state: str = "Partially Rigged"
+        self.merge_single_mesh: bool = False
         self.model = self.construct_model()
 
     def setup_ui(self, ui: SceneUI) -> None:
@@ -638,6 +640,10 @@ class AutoRigShowcaseScene(BaseScene):
                 label="Initial Rig",
                 items=RIG_STATE_CHOICES,
             )
+            ui.checkbox(
+                "merge_single_mesh",
+                label="Merge into Single Mesh (SDFGroup)",
+            )
             ui.text(
                 "Tip: Try '1. Auto Guides' with 'Add Missing Guides' off (1:1 skeleton) vs on, "
                 "or use + Child / + Parent / Copy Branch / Paste Mirrored.",
@@ -648,17 +654,33 @@ class AutoRigShowcaseScene(BaseScene):
         c = self.character
         rs = self.rig_state
         if c == "Stylized Humanoid":
-            self.model = _build_humanoid(rs, four_armed=False)
+            grp = _build_humanoid(rs, four_armed=False)
         elif c == "Four-Armed Biped (Hybrid)":
-            self.model = _build_humanoid(rs, four_armed=True)
+            grp = _build_humanoid(rs, four_armed=True)
         elif c == "Quadruped Fox (Animal)":
-            self.model = _build_quadruped_fox(rs)
+            grp = _build_quadruped_fox(rs)
         elif c == "Arachnid Spider (8-Legged)":
-            self.model = _build_spider(rs)
+            grp = _build_spider(rs)
         elif c == "Winged Chimera (Multi-Head)":
-            self.model = _build_chimera(rs)
+            grp = _build_chimera(rs)
         elif c == "Dragon Wyvern (Winged Biped)":
-            self.model = _build_wyvern(rs)
+            grp = _build_wyvern(rs)
         else:
-            self.model = _build_chimera(rs)
+            grp = _build_chimera(rs)
+
+        if self.merge_single_mesh:
+            bones_list = [o for o in grp.children if isinstance(o, Bone)]
+            mesh_list = [o for o in grp.children if not isinstance(o, Bone)]
+            if mesh_list:
+                for m in mesh_list:
+                    if hasattr(m, "skin_binding"):
+                        m.skin_binding = None
+                merged = SDFGroup(name=f"{grp.name}Mesh", objects=mesh_list, op="union")
+                if bones_list:
+                    _skin_meshes_to_root(bones_list[0], [merged])
+                    grp = ObjectGroup(name=grp.name, objects=[*bones_list, merged])
+                else:
+                    grp = ObjectGroup(name=grp.name, objects=[merged])
+
+        self.model = grp
         return self.model
